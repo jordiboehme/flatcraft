@@ -513,7 +513,7 @@ pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and 
 pub const START: &str = "Start at the origin";
 
 /// Its card.
-pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted. All steps move together, and your objects in Layout stay where they are. Turn it off to cut everything where Layout shows it, for example on a roll that is partly used. Other programs call this Origin Point, and the other way WYSIWYG or Absolute.";
+pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted. All steps move together, and your objects in Layout stay where they are. Turn it off to cut everything where Layout shows it, for example on a roll that is partly used. After the job a vinyl cutter stops behind the last cut (a Silhouette goes back to the start). Some cutters begin the next job there, others at the old origin, so look where the knife waits. Other programs call this Origin Point, and the other way WYSIWYG or Absolute.";
 
 /// The project's own distance, in the Machine group's list.
 pub const START_GAP: &str = "Distance from the edge";
