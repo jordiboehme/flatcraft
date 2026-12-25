@@ -1053,10 +1053,12 @@ fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
         h.query_by_label(flatcraft::ui::timeline::HOLODECK)
             .is_none()
     );
+    // Not a second one. The first may run out meanwhile: it goes by the real
+    // clock, and on a busy computer these frames take longer than it stays.
     for _ in 0..20 {
         h.step();
+        assert!(simulated_toasts(&h) <= 1, "once");
     }
-    assert_eq!(simulated_toasts(&h), 1, "once");
 }
 
 /// Steps frames until `done` holds; fails after 60 s.
