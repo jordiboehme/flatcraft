@@ -333,6 +333,15 @@ impl Bench {
     }
 }
 
+/// Waits until `f` holds, and says what never came when it takes too long.
+fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < deadline, "never {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn bytes(job: &FrozenJob) -> Vec<Vec<u8>> {
     let of = |p: &Payload| match p {
         Payload::Commands(c) => c.bytes.clone(),
@@ -1920,9 +1929,7 @@ impl Walk {
                     self.right(FORTY, &b.check(id, i))?;
                     b.fake.with(|s| s.hold = true);
                     b.start(id);
-                    while b.sent().len() == sent {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    wait_until("sent", || b.sent().len() != sent);
                     self.tab(2, SIXTY);
                     self.truth.put_in(SIXTY);
                     self.windows[0].fake.with(|s| s.hold = false);
@@ -2067,9 +2074,7 @@ fn another_tool_during_a_step_is_seen_by_the_next() {
         b.start(id);
         let sends = |s: &JobState| matches!(s, JobState::Running { .. });
         b.until("running", id, sends);
-        while b.sent().is_empty() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_until("sent", || !b.sent().is_empty());
         b.s.put_tool_in(&m, &sixty).unwrap();
         b.fake.with(|s| s.hold = false);
         assert_eq!(swap(&b.check(id, 1).hand_actions), Some(&*wanted));
@@ -2093,9 +2098,7 @@ fn the_end_of_a_job_changes_no_tool() {
     let id = b.s.jobs.submit(b.frozen());
     b.check(id, 0);
     b.start(id);
-    while b.sent().is_empty() {
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    wait_until("sent", || !b.sent().is_empty());
     b.s.put_tool_in(&b.m.clone(), &sixty).unwrap();
     b.fake.with(|s| s.hold = false);
     assert_eq!(b.ended(id), JobState::Done);
@@ -2154,9 +2157,7 @@ fn a_failed_write_does_not_forget_the_tool() {
                 rights(0o555);
             }
             b.start(id);
-            while b.sent().is_empty() {
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            wait_until("sent", || !b.sent().is_empty());
             if !later {
                 mend();
             }
@@ -2489,9 +2490,7 @@ fn a_running_job_keeps_the_tools_in_the_list() {
     };
     let go = |b: &Bench, id: JobId| {
         b.start(id);
-        while b.sent().is_empty() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_until("sent", || !b.sent().is_empty());
     };
     let done = |b: &Bench, id: JobId| {
         b.fake.with(|s| s.hold = false);

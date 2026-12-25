@@ -239,9 +239,9 @@ pub fn same_angle_guess(deg: f64) -> String {
     format!("From your cuts with another {blade}. Try a small test cut.")
 }
 
-/// The name of a blade the person added and removed since.
 /// A blade FlatCraft has no name for.
 pub(crate) const ANOTHER_BLADE: &str = "another blade";
+/// The name of a blade the person added and removed since.
 pub(crate) const REMOVED_BLADE: &str = "a blade you removed";
 
 /// The name of a blade of another machine that is called like the one here.
