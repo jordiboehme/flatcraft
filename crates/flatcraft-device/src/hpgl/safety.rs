@@ -66,10 +66,11 @@ fn show(bytes: &[u8]) -> String {
     s
 }
 
-/// The places of the two `@` of `@ @` at the padding place of the padded form: right after
-/// the line end of the last command, when that command is a `PU` with a point, the end command
-/// (hpgl.md section 8). Whether the point is a good one is for the grammar. Only these two `@` are left to the grammar (step 1); every other `@` is
-/// forbidden, also one after an earlier end command.
+/// The places of the two `@` of `@ @` at the padding place of the padded form: right after the
+/// line end of the last command, when that command is a `PU` with a point, the end command
+/// (hpgl.md section 8). Whether the point is a good one is for the grammar. Only these two `@`
+/// are left to the grammar (step 1); every other `@` is forbidden, also one after an earlier end
+/// command.
 fn padding_at_signs(bytes: &[u8], variant: HpglVariant) -> [Option<usize>; 2] {
     if variant != HpglVariant::LinePerCommandPadded {
         return [None, None];

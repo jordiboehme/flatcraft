@@ -18,6 +18,7 @@
 #![allow(dead_code)]
 
 pub mod roll;
+pub mod timeline;
 
 use std::fmt::Write as _;
 
