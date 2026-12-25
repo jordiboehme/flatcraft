@@ -1058,7 +1058,11 @@ fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<
                 object_ids,
                 paths: 0,
                 message: crate::handwriting::FOR_A_PEN.into(),
-                hint: crate::handwriting::VINYL_NEEDS_OFFSET.into(),
+                hint: format!(
+                    "{} {}",
+                    crate::handwriting::NEEDS_A_PEN_STEP,
+                    crate::handwriting::VINYL_NEEDS_OFFSET
+                ),
                 fixes: Vec::new(),
             })
         })

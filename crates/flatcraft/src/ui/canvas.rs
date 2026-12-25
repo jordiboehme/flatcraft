@@ -1998,7 +1998,7 @@ pub fn show(
     );
     // The box handwriting is fitted into, where its ink leaves it free.
     if !picking && writing.is_none() {
-        super::handwriting::preview::draw_kept_box(&painter, snap, &view, t, |id| {
+        super::handwriting::preview::draw_kept_box(&painter, snap, &view, t, mat_rgb, |id| {
             drag_preview(st.drag.as_ref(), snap, id)
         });
     }

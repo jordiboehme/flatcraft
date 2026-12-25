@@ -459,6 +459,10 @@ fn a_fresh_marker_has_nothing_to_write_or_discard() {
     d.click_mat(50.0, 60.0);
     assert!(d.marker().is_some() && d.has(WORDS));
     assert!(!d.has(NOT_WRITTEN) && !d.has(DISCARD));
+    // Nothing was changed, so "Apply your changes first." would be wrong.
+    d.dimmed(AGAIN, NOTHING_TO_REPEAT);
+    d.h.get_by_label(WORDS).focus();
+    d.h.step();
     d.h.get_by_label(WORDS).type_text("Dear");
     d.h.step();
     d.h.step();

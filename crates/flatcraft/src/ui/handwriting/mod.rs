@@ -179,6 +179,13 @@ impl HandwritingState {
         })
     }
 
+    /// The writing of `of` was stopped and still has to give up its line.
+    pub fn stops(&self, snap: &Snapshot, of: Of) -> bool {
+        let sent = self.sent.as_ref().map(|s| &s.draft);
+        self.worker.stopping()
+            && sent.is_some_and(|d| d.doc_id == snap.doc_id && same(snap, d.of, of))
+    }
+
     /// The object of this document that is written now, on the person's
     /// order.
     pub fn written_now(&self, doc_id: u64) -> Option<u64> {

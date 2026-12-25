@@ -14,7 +14,9 @@ use flatcraft_core::document::Tool;
 use flatcraft_core::handwriting::{Handwriting, LINE_SPACING, SIZE_MM};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::text::Align;
-use flatcraft_engine::handwriting::{Ask, FOR_A_PEN, Target, VINYL_NEEDS_OFFSET, was_stopped};
+use flatcraft_engine::handwriting::{
+    Ask, EMPTY, FOR_A_PEN, Target, VINYL_NEEDS_OFFSET, was_stopped,
+};
 
 use super::super::calc::{self, Number};
 use super::super::handwriting::draft::{Fields, MAX_SHOWN};
@@ -101,6 +103,9 @@ pub const OWN_NEW_CARD: &str = "FlatCraft writes your words by hand. You can go 
 /// Why something is dimmed.
 pub const NOTHING_CHANGED: &str = "Nothing changed yet. Edit the words or a setting first.";
 pub const APPLY_FIRST: &str = "Apply your changes first.";
+/// Why Write it again is dimmed for a new handwriting.
+pub const NOTHING_TO_REPEAT: &str =
+    "Nothing is written here yet. Type your words and click Apply first.";
 pub const AGENT_WRITES: &str =
     "An agent is writing by hand right now. {button} works again when it is done.";
 pub const OTHER_WRITES: &str =
@@ -123,7 +128,9 @@ pub const TWO_HANDS: &str = "These lines come from different handwriting models.
 pub const OUTLINE_ONLY: &str =
     "Only its outline is cut. The outline follows when you change the words.";
 /// The object itself is cut with a knife; the card says all of it.
-pub const PEN_ONLY: &str = "Made for a pen. To cut the words out of vinyl, use Offset.";
+pub const PEN_ONLY: &str = "Made for a pen, but its step cuts with a blade. Move it into a step with a pen, or use Offset to cut the words out of vinyl.";
+/// The way to a pen, in the card of [`PEN_ONLY`].
+pub const PEN_HOW: &str = "To write with a pen: right-click the handwriting, then Move to step, New step. Click on the empty mat and set Tool to Pen in the panel.";
 /// More was typed or pasted than the field takes.
 pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
@@ -396,6 +403,17 @@ fn body(
         });
     }
     let mut shown: Vec<(String, egui::Color32)> = Vec::new();
+    // Why Apply is dimmed, for all who do not rest the mouse on it.
+    let refused = match typing.ask(o).filter(|_| differs) {
+        Some(ask) => refused(state, snap, o, &ask),
+        None => None,
+    };
+    if state.stops(snap, draft.of) {
+        shown.push((STOPPING.into(), dim));
+    }
+    if let Some(why) = refused.filter(|why| draft.failed.as_ref() != Some(why)) {
+        shown.push((why, t.warn_text));
+    }
     if let Some(why) = &draft.failed {
         // A stop is what the person wanted, no warning.
         shown.push(match (was_stopped(why), o) {
@@ -420,7 +438,7 @@ fn body(
         }
         let r = blocks::note(ui, text, *colour);
         if text == PEN_ONLY {
-            let all = format!("{FOR_A_PEN} {VINYL_NEEDS_OFFSET}");
+            let all = format!("{FOR_A_PEN} {PEN_HOW} {VINYL_NEEDS_OFFSET}");
             groups::card(&r, TITLE, &all, None, false);
         }
     }
@@ -565,6 +583,7 @@ fn buttons(
     });
     let again_why = match (&changes, &again) {
         (None, Some(ask)) => why_not(state, snap, o, ask, AGAIN),
+        (_, None) => Some(NOTHING_TO_REPEAT.to_string()),
         _ => Some(APPLY_FIRST.to_string()),
     };
     blocks::actions_row(ui, "", SECTION_CARD, |ui| {
@@ -584,6 +603,18 @@ fn buttons(
             }
         }
     });
+}
+
+/// What is wrong with `ask` itself, or that there is no model for it. Not
+/// that it has to wait for somebody, and not that the words are missing:
+/// they are about to be typed.
+fn refused(state: &mut State, snap: &Snapshot, o: Option<&ObjView>, ask: &Ask) -> Option<String> {
+    match state.check(snap, o, ask) {
+        Ok(new_lines) => no_model(&snap.handwriter)
+            .filter(|_| new_lines)
+            .map(str::to_owned),
+        Err(why) => (why != EMPTY).then_some(why),
+    }
 }
 
 /// Why `ask` cannot be written now, for the button `button`.
@@ -760,14 +791,25 @@ fn neatness_row(ui: &mut Ui, salt: Salt, value: f64, why: Option<&str>, t: &Toke
     let h = metrics::line_height(ui, &font);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
     let [wild, neat] = NEATNESS_ENDS;
-    let paint = |x: f32, align: egui::Align2, word: &str| {
-        let at = egui::pos2(x, line.top());
-        ui.painter().text(at, align, word, font.clone(), t.text_dim);
-    };
-    paint(track.left(), egui::Align2::LEFT_TOP, wild);
-    paint(track.right(), egui::Align2::RIGHT_TOP, neat);
+    let [wild, neat] = [wild, neat].map(|word| {
+        ui.painter()
+            .layout_no_wrap(word.to_owned(), font.clone(), t.text_dim)
+    });
+    // In a very narrow panel they would lie on each other.
+    if ends_fit(track.width(), [wild.size().x, neat.size().x]) {
+        let end = egui::pos2(track.right() - neat.size().x, line.top());
+        let start = egui::pos2(track.left(), line.top());
+        ui.painter().galley(start, wild, t.text_dim);
+        ui.painter().galley(end, neat, t.text_dim);
+    }
     ui.add_space(metrics::SPACE_4);
     out
+}
+
+/// Whether the words under the two ends of the slider, so wide, have room
+/// next to each other under a track of this width.
+pub fn ends_fit(track: f32, ends: [f32; 2]) -> bool {
+    ends[0] + metrics::SPACE_4 + ends[1] <= track
 }
 
 /// The field with the words; what it holds when that changed, and whether

@@ -624,8 +624,7 @@ fn a_stroke_that_nearly_closes_is_no_open_shape() {
 }
 
 const FOR_A_PEN: &str = "Handwriting is made for a pen. A blade only cuts along the strokes.";
-const USE_OFFSET: &str =
-    "To cut the words out of vinyl, use Offset: it gives the strokes a thickness.";
+const USE_OFFSET: &str = "To write them with a pen, move them into a step whose tool is a pen. To cut the words out of vinyl, use Offset: it gives the strokes a thickness.";
 
 /// What the check says of handwriting under a blade: the objects of each
 /// finding.

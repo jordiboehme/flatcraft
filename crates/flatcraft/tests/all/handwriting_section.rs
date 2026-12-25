@@ -18,7 +18,8 @@ use flatcraft::ui::{Action, Workspace, prepare};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::text::Align;
 use flatcraft_engine::handwriting::{
-    CHANGED, CUT_FIXED, EMPTY, FOR_A_PEN, Handwriter, MISSING, STOPPED, Turn, VINYL_NEEDS_OFFSET,
+    CHANGED, CUT_FIXED, EMPTY, FOR_A_PEN, Handwriter, MISSING, STOPPED, TOO_LONG, TOO_MANY_LINES,
+    Turn, UNSUPPORTED, VINYL_NEEDS_OFFSET,
 };
 use flatcraft_engine::session::Origin;
 use serde_json::json;
@@ -152,7 +153,7 @@ impl Desk {
 }
 
 fn pen_note() -> String {
-    format!("{FOR_A_PEN} {VINYL_NEEDS_OFFSET}")
+    format!("{FOR_A_PEN} {PEN_HOW} {VINYL_NEEDS_OFFSET}")
 }
 
 // ---------------------------------------------------------------- the draft
@@ -511,10 +512,11 @@ fn stop_and_a_failure_keep_the_words() {
     // It gives up its line; the words are there meanwhile.
     d.h.step();
     assert_eq!(d.text(WORDS), "xy");
+    assert!(d.has(STOPPING), "the click on Stop is answered at once");
     d.dimmed(APPLY, STOPPING);
     d.pen.finish();
     d.done();
-    assert!(d.has(STOPPED));
+    assert!(d.has(STOPPED) && !d.has(STOPPING));
     assert_eq!((d.text(WORDS), d.words(id)), ("xy".into(), "ab".into()));
     assert!(d.on(APPLY));
 
@@ -898,6 +900,67 @@ fn a_line_of_another_model_is_named_with_the_hard_ones() {
     assert!(d.has(TWO_HANDS));
 }
 
+/// Why Apply is dimmed stands under it, not only in its card.
+#[test]
+fn what_cannot_be_written_shows_without_a_hover() {
+    let mut d = desk();
+    d.card(&["ab"]);
+    let says = |d: &Desk, why: &str| d.h.query_all_by_label_contains(why).count();
+    let signs = UNSUPPORTED.replace("{chars}", "\u{42f}");
+    d.type_in(WORDS, "ab\u{42f}");
+    assert_eq!(says(&d, &signs), 1);
+    d.type_in(WORDS, "ok\nab");
+    assert_eq!(says(&d, &signs), 0, "it goes with its reason");
+    d.type_in(WORDS, &format!("ok\n{}", "a".repeat(201)));
+    assert_eq!(says(&d, &TOO_LONG.replace("{n}", "2")), 1);
+    d.type_in(WORDS, &["a"; 41].join("\n"));
+    assert_eq!(says(&d, TOO_MANY_LINES), 1);
+    // Nothing is wrong yet while the field is empty.
+    d.type_in(WORDS, "");
+    assert_eq!(says(&d, EMPTY), 0);
+    // Without a model new words wait, lines that only move do not.
+    d.s.lock().unwrap().handwriter = Arc::new(Handwriter::none());
+    d.show();
+    d.type_in(WORDS, "xy");
+    assert_eq!(says(&d, MISSING), 1);
+    d.type_in(WORDS, "ab");
+    d.set("Line spacing", "2");
+    assert_eq!(says(&d, MISSING), 0);
+}
+
+/// The way the pen note names leads to a pen.
+#[test]
+fn the_pen_note_names_a_way_that_works() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    assert!(d.has(PEN_ONLY));
+    // Move to step, New step.
+    let action = Action::NewStepWith {
+        doc_id: d.doc_id(),
+        after: 1,
+        ids: vec![id],
+        project: false,
+    };
+    let ctx = d.h.ctx.clone();
+    app_mut(&mut d.h).apply(&ctx, vec![action]);
+    d.show();
+    // A click on the empty mat shows the step with its tool.
+    d.select(&[]);
+    assert!(d.has("Tool"));
+    let step = d.s.lock().unwrap().doc().document.objects[0].step.0;
+    d.run("steps.set", json!({ "id": step, "tool": "pen" }));
+    d.select(&[id]);
+    assert!(!d.has(PEN_ONLY));
+}
+
+/// In a narrow panel the words under the slider never lie on each other.
+#[test]
+fn the_ends_of_neatness_keep_apart() {
+    for (width, both) in [(200.0, true), (45.0, false)] {
+        assert_eq!(ends_fit(width, [22.0, 24.0]), both, "{width}");
+    }
+}
+
 // ---------------------------------------------------------------- the way there
 
 #[test]
@@ -964,6 +1027,50 @@ fn the_kept_box_shows() {
     assert!(frame(&d), "short lines in a wide box");
     d.select(&[]);
     assert!(!frame(&d), "only while it is selected");
+}
+
+/// The dashes of the kept box: none when the ink almost fills it, where
+/// they would only double the selection, and they read on the light mat in
+/// the dark theme too.
+#[test]
+fn the_kept_box_is_clear_or_not_there() {
+    let mut d = desk();
+    d.s.lock().unwrap().prefs.theme = flatcraft_engine::prefs::Theme::Dark;
+    d.card(&[&"a".repeat(30)]);
+    let dashes = |d: &Desk| -> Vec<egui::Color32> {
+        let canvas = app(&d.h).ui.prepare.canvas_rect;
+        // Not the ticks of the rulers.
+        let mut mat = canvas;
+        mat.min += egui::Vec2::splat(flatcraft::ui::canvas::RULER + 1.0);
+        let found = painted_in(&d.h, canvas)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.width == 1.0
+                        && (points[0] - points[1]).length() < 5.1
+                        && points.iter().all(|p| mat.contains(*p)) =>
+                {
+                    Some(stroke.color)
+                }
+                _ => None,
+            });
+        found.collect()
+    };
+    let before = dashes(&d).len();
+    let apply = |d: &mut Desk, n: usize| {
+        d.type_in(WORDS, &"a".repeat(n));
+        d.click(APPLY);
+        d.done();
+        dashes(d)
+    };
+    assert_eq!(apply(&mut d, 28).len(), before, "7 % are not worth a frame");
+    let shown = apply(&mut d, 10);
+    assert!(shown.len() > before + 10);
+    let ctx = d.h.ctx.clone();
+    let mat = flatcraft::ui::canvas::mat_rgb(&prepare::snapshot(app_mut(&mut d.h), &ctx));
+    let c = shown.last().unwrap();
+    let ratio = flatcraft_core::colour::contrast_ratio([c.r(), c.g(), c.b()], mat);
+    assert!(ratio >= 3.0, "{c:?} on {mat:?}: {ratio}");
 }
 
 // ---------------------------------------------------------------- the rest

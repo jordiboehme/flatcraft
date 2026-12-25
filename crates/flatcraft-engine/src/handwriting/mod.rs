@@ -61,6 +61,9 @@ pub fn was_stopped(why: &str) -> bool {
 pub const FOR_A_PEN: &str = "Handwriting is made for a pen. A blade only cuts along the strokes.";
 pub const VINYL_NEEDS_OFFSET: &str =
     "To cut the words out of vinyl, use Offset: it gives the strokes a thickness.";
+/// The way to a pen, before [`VINYL_NEEDS_OFFSET`] in the check.
+pub const NEEDS_A_PEN_STEP: &str =
+    "To write them with a pen, move them into a step whose tool is a pen.";
 /// What handwriting does not take, and why.
 pub const CUT_FIXED: &str = "Handwriting is drawn once along its strokes, so its line mode and strokes stay as they are. Convert it to paths to change them.";
 pub const NO_SHAPES: &str = "Handwriting has no shapes to edit. Convert it to paths first.";

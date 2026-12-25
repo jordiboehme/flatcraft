@@ -260,9 +260,10 @@ pub(crate) fn draw(
 }
 
 /// The kept box is shown when it is larger than the ink by more than this,
-/// in mm and as a share of the ink.
+/// in mm and as a share of the ink. With less its dashes would lie right
+/// beside the selection.
 const ROOM_MM: f64 = 1.0;
-const ROOM_SHARE: f64 = 1.05;
+const ROOM_SHARE: f64 = 1.1;
 
 /// Draws the box the selected handwriting is fitted into, dashed, where its
 /// ink does not fill it: the next words get that room. Nothing to grab.
@@ -272,9 +273,11 @@ pub fn draw_kept_box(
     snap: &Snapshot,
     view: &CanvasView,
     t: &Tokens,
+    mat_rgb: [u8; 3],
     drag: impl Fn(u64) -> Option<Affine>,
 ) {
-    let stroke = Stroke::new(1.0, t.text_dim);
+    let tints = canvas::Tints::default();
+    let [red, green, blue, _] = t.text_dim.to_array();
     for o in snap
         .selected()
         .filter(|o| o.shown() && o.handwriting.is_some())
@@ -288,6 +291,10 @@ pub fn draw_kept_box(
         {
             continue;
         }
+        // The mat stays light in the dark theme.
+        let ground = canvas::Ground::of(snap, o, drag(o.id), t, mat_rgb);
+        let dim = Some([red, green, blue]);
+        let stroke = Stroke::new(1.0, ground.line_colour(snap, o, t, &tints, false, dim));
         let place = drag(o.id).unwrap_or_default() * o.transform.affine(o.local_bounds);
         let b = object.anchor_frame();
         let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
