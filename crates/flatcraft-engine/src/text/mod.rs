@@ -281,7 +281,7 @@ pub fn rescale_error(why: &'static str) -> crate::session::CommandError {
 /// set again at the new size (shaping does not depend on the size, so
 /// nothing moves, and curves stay smooth). With the font missing the saved
 /// geometry and its `text.svg` are scaled. An object that is no text is
-/// left as it is.
+/// left as it is, and so is a text that keeps its size.
 ///
 /// # Errors
 ///
@@ -295,6 +295,10 @@ pub fn rescale(o: &mut Object, f: f64, lib: &FontLibrary) -> Result<(), &'static
     let size_mm = snap_size(old.size_mm * f);
     if !(f.is_finite() && f > 0.0 && SIZE_MM.contains(&size_mm)) {
         return Err(SIZE_RANGE);
+    }
+    // The same size: a text of an older FlatCraft keeps its lines.
+    if size_mm == old.size_mm {
+        return Ok(());
     }
     let t = Text {
         size_mm,
