@@ -13,6 +13,7 @@
 use super::tools::Setting;
 use crate::ui::metrics;
 use egui::{Color32, Response, RichText, Sense, Ui, vec2};
+use flatcraft_core::names::plain_letters;
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
@@ -364,10 +365,11 @@ pub fn new_preset_id(name: &str, taken: &[&str]) -> String {
 }
 
 /// A preset id from a name: lowercase letters and digits, words joined by
-/// single hyphens ("My Cameo 2" -> "my-cameo-2").
+/// single hyphens ("My Cameo 2" -> "my-cameo-2"), a letter with a mark as
+/// plain ones ("Küche" -> "kueche").
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
+    for c in plain_letters(name).chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             out.push(c);
         } else if !out.is_empty() && !out.ends_with('-') {
@@ -3166,6 +3168,8 @@ mod tests {
         assert_eq!(slug("My Cameo"), "my-cameo");
         assert_eq!(slug("  Cameo 2 -- fast!! "), "cameo-2-fast");
         assert_eq!(slug("!!!"), "");
+        assert_eq!(slug("Cameo Küche, groß"), "cameo-kueche-gross");
+        assert_eq!(slug("Ku\u{308}che Atelier Zoé"), "kueche-atelier-zoe");
         assert_eq!(new_preset_id("Vellum", &["vellum"]), "user-vellum");
         assert_eq!(
             new_preset_id("Vellum", &["user-vellum", "user-vellum-2"]),

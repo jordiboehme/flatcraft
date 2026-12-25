@@ -11,6 +11,8 @@
 
 use std::fmt::Write;
 
+use flatcraft_core::names::plain_letters;
+
 use super::{ExportDoc, ExportLayer, ExportShape, num};
 
 /// Longest layer name R12 takes.
@@ -155,7 +157,8 @@ fn weed_layer(layers: &[String]) -> String {
 }
 
 /// One layer name per object, in order: upper case `A-Z`, `0-9`, `_` and
-/// `-` (anything else becomes `_`), at most 31 characters, never empty and
+/// `-` (a letter with a mark becomes plain, "Küche" gives `KUECHE`, and
+/// anything else `_`), at most 31 characters, never empty and
 /// never twice (a clash gets `_<object id>`).
 fn layer_names(doc: &ExportDoc) -> Vec<String> {
     safe_names(doc.objects.iter().map(|o| (o.name.as_str(), o.id.0)))
@@ -165,7 +168,7 @@ fn layer_names(doc: &ExportDoc) -> Vec<String> {
 fn safe_names<'a>(entries: impl Iterator<Item = (&'a str, u64)>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (raw, id) in entries {
-        let mut name: String = raw
+        let mut name: String = plain_letters(raw)
             .chars()
             .map(|c| {
                 let c = c.to_ascii_uppercase();
@@ -225,6 +228,8 @@ mod tests {
                 object(4, ""),
                 object(5, &"x".repeat(50)),
                 object(6, "Über"),
+                object(7, "Gewu\u{308}rzgläser groß Café"),
+                object(8, "日本"),
             ],
             weeds: Vec::new(),
         };
@@ -234,7 +239,9 @@ mod tests {
         assert_eq!(names[2], "STAR_BADGE_3");
         assert_eq!(names[3], "OBJECT_4");
         assert_eq!(names[4].len(), MAX_LAYER);
-        assert_eq!(names[5], "_BER");
+        assert_eq!(names[5], "UEBER");
+        assert_eq!(names[6], "GEWUERZGLAESER_GROSS_CAFE");
+        assert_eq!(names[7], "__");
     }
 
     #[test]

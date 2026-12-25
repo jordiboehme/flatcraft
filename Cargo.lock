@@ -1550,6 +1550,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "windows-sys 0.101.0",
  "zip",
 ]
@@ -1600,7 +1601,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny-skia",
  "toml",
- "unicode-normalization",
  "usvg",
  "zip",
 ]
