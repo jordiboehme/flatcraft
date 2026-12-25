@@ -3505,7 +3505,8 @@ fn an_hpgl_job_goes_to_the_jinka_without_a_probe_or_question() {
     assert!(full.iter().all(|w| w.len() == 64), "64-byte writes");
     assert!(!last.is_empty() && last.len() <= 64);
     assert!(bytes.starts_with(b"IN;PU"), "{:?}", &bytes[..8]);
-    assert!(bytes.ends_with(b"PU0,0;PG;\r\n"));
+    // Behind the last cut: the feed, and the carriage at 0.
+    assert!(bytes.ends_with(b",0;PG;\r\n") && !bytes.ends_with(b"PU0,0;PG;\r\n"));
     assert!(!contains(&bytes, ESC_ENQ), "no status question");
     let entry = view.cut_log_entry.expect("in the cut log");
     let log = flatcraft_engine::cutlog::read(r.config.path());

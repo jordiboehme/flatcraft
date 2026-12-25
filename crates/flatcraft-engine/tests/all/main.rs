@@ -80,6 +80,7 @@ mod recovery;
 mod report;
 mod ribbon_pins;
 mod roll;
+mod roll_end;
 mod run_again;
 mod save;
 mod save_offer;

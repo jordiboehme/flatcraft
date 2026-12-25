@@ -41,7 +41,7 @@ fn job(s: &mut flatcraft_engine::Session) -> flatcraft_engine::job::JobResult {
 
 /// The written `PU`/`PD` points of a Jinka job as (first, second) numbers:
 /// (feed, carriage) with `swap_xy`. The alignment cut before them and the
-/// final `PU0,0` are left out.
+/// end behind the last cut are left out.
 fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
     let text = String::from_utf8_lossy(bytes);
     let mut runs: Vec<Vec<(i64, i64)>> = Vec::new();
@@ -59,7 +59,9 @@ fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
         let point = (a.parse().unwrap(), b.parse().unwrap());
         runs.last_mut().expect("a move first").push(point);
     }
-    assert_eq!(runs.pop(), Some(vec![(0, 0)]), "{text}");
+    let end = runs.pop().unwrap();
+    let far = runs.iter().flatten().map(|p| p.0).max().unwrap();
+    assert_eq!(end, [(far, 0)], "{text}");
     // The warm-up cut is under 4 mm long, 40 units per mm.
     let long = |w: &[(i64, i64)]| ((w[0].0 - w[1].0) as f64).hypot((w[0].1 - w[1].1) as f64);
     let units: f64 = runs[0].windows(2).map(long).sum();
@@ -238,7 +240,9 @@ fn written_paths(bytes: &[u8]) -> Vec<Vec<(i64, i64)>> {
             paths.last_mut().unwrap().push(point);
         }
     }
-    assert_eq!(paths.pop(), Some(vec![(0, 0)]), "{text}");
+    let end = paths.pop().unwrap();
+    let far = paths.iter().flatten().map(|p| p.0).max().unwrap();
+    assert_eq!(end, [(far, 0)], "{text}");
     paths
 }
 

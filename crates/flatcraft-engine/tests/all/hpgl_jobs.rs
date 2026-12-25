@@ -63,6 +63,21 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Whether a plain or pen select job stops at the side at the furthest
+/// feed it wrote (hpgl.md section 5, "The end of a job on a roll").
+fn ends_behind_the_cut(text: &str) -> bool {
+    let (cut, end) = text.rsplit_once("PU").unwrap();
+    let numbers =
+        |list: &str| -> Vec<u32> { list.split(',').map(|n| n.parse().unwrap()).collect() };
+    let far = cut
+        .split(';')
+        .filter_map(|c| c.strip_prefix("PA"))
+        .flat_map(|list| numbers(list).into_iter().skip(1).step_by(2))
+        .max()
+        .unwrap();
+    end.starts_with(&format!("0,{far};"))
+}
+
 #[test]
 fn an_hpgl_host_job_has_an_alignment_cut_too() {
     use flatcraft_path::ToolpathKind;
@@ -99,7 +114,7 @@ fn hpgl_preview_is_host_compensated_hpgl() {
     let bytes = &result.job.bytes;
     let text = String::from_utf8_lossy(bytes);
     assert!(bytes.starts_with(b"IN;PU;PA"), "{text}");
-    assert!(bytes.ends_with(b"PU0,0; "), "{text}");
+    assert!(ends_behind_the_cut(&text), "{text}");
     check_safe(bytes, HpglVariant::Plain).unwrap();
     assert!(!contains(bytes, b"FS"), "{text}");
     assert!(!contains(bytes, b"FC"), "{text}");
@@ -133,10 +148,10 @@ fn hpgl_send_writes_a_plt_with_listing_and_log() {
         "{}",
         String::from_utf8_lossy(&plt)
     );
+    let text = String::from_utf8_lossy(&plt);
     assert!(
-        plt.ends_with(b"PU0,0;SP0; "),
-        "{}",
-        String::from_utf8_lossy(&plt)
+        text.ends_with(";SP0; ") && ends_behind_the_cut(&text),
+        "{text}"
     );
     check_safe(&plt, HpglVariant::PenSelect).unwrap();
     assert!(out.join("sq.plt.txt").is_file());
@@ -217,11 +232,18 @@ fn hpgl_steps_write_one_complete_file_each() {
         plts,
         [out.join("two-1-Step_1.plt"), out.join("two-2-Step_2.plt")]
     );
-    for f in &plts {
+    for (i, f) in plts.iter().enumerate() {
         let bytes = std::fs::read(f).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(bytes.starts_with(b"IN;"), "{}: {text}", f.display());
-        assert!(bytes.ends_with(b"PU0,0; "), "{}: {text}", f.display());
+        // The second step is cut on the same sheet: the first one goes back.
+        let home = bytes.ends_with(b"PU0,0; ");
+        assert_eq!(home, i == 0, "{}: {text}", f.display());
+        assert!(
+            home || ends_behind_the_cut(&text),
+            "{}: {text}",
+            f.display()
+        );
         check_safe(&bytes, HpglVariant::Plain).unwrap();
     }
 }
@@ -520,7 +542,7 @@ fn job_send_names_the_preset_it_planned_with() {
 /// [`SQUARE_50`] at `VS20` without corner speed: the alignment cut, and then
 /// the bytes of f4d8adc1 without the arc at the start of the square, since
 /// the blade is turned already.
-const PLAIN_SQUARE: &str = "IN;VS20;PU;PA696,757;PD;PA703,751,712,749,722,749,730,753,737,759,742,767,743,777,743,857;PU;PA800,810;PD;PA800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805,809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792;PA2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791,2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802;PA791,803,791,805,792,806,794,808,795,809,797,809,798,810,800,810,800,830;PU0,0; ";
+const PLAIN_SQUARE: &str = "IN;VS20;PU;PA696,757;PD;PA703,751,712,749,722,749,730,753,737,759,742,767,743,777,743,857;PU;PA800,810;PD;PA800,2810,802,2810,803,2809,805,2809,806,2808,808,2806,809,2805,809,2803,810,2802,810,2800,2810,2800,2810,2798,2809,2797,2809,2795,2808,2794,2806,2792;PA2805,2791,2803,2791,2802,2790,2800,2790,2800,790,2798,790,2797,791,2795,791,2794,792,2792,794,2791,795,2791,797,2790,798,2790,800,790,800,790,802;PA791,803,791,805,792,806,794,808,795,809,797,809,798,810,800,810,800,830;PU0,2810; ";
 
 const SQUARE_50: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="50" height="50"/></svg>"#;
 
@@ -568,7 +590,9 @@ fn an_hpgl_job_slows_to_a_fifth_at_most() {
     ] {
         let (job, _) = square_job(protocol, "", "blade");
         assert!(job.starts_with(&format!("IN;VS{set};PU;")), "{job}");
-        assert!(job.ends_with(&format!(";VS{set};PU0,0; ")), "{job}");
+        let (cut, _) = job.rsplit_once("PU").unwrap();
+        assert!(cut.ends_with(&format!(";VS{set};")), "{job}");
+        assert!(ends_behind_the_cut(&job), "{job}");
         assert_eq!(
             speeds(&job),
             [set, slow, set, slow, set, slow, set, slow, set],

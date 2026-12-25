@@ -2447,8 +2447,12 @@ const VS_20: &str = "protocol = { Hpgl = { variant = \"Plain\", speed = 20 } }\n
 
 /// How many speeds the first step of `job` sends.
 fn speeds_of(job: &FrozenJob) -> usize {
+    let swap_xy = matches!(
+        job.profile.protocol,
+        flatcraft_device::Protocol::Hpgl { swap_xy: true, .. }
+    );
     match &job.steps[0].payload {
-        Payload::Commands(c) => c.facts(false).unwrap().speeds.len(),
+        Payload::Commands(c) => c.facts(swap_xy).unwrap().speeds.len(),
         other => panic!("{other:?}"),
     }
 }
@@ -3170,6 +3174,12 @@ fn set(prefix: &'static str, to: impl Into<String>) -> Edit {
     })
 }
 
+/// The command a job ends with: `H`, or the `PU` with a point.
+fn end_of(c: &[String]) -> usize {
+    let point = |c: &str| c.strip_prefix("PU").is_some_and(|p| !p.is_empty());
+    c.iter().rposition(|c| c == "H" || point(c)).unwrap()
+}
+
 /// `add` right before the way home.
 fn at_the_end(add: &'static [&'static str]) -> Edit {
     edit(move |e| add_at_the_end(e, add))
@@ -3177,7 +3187,7 @@ fn at_the_end(add: &'static [&'static str]) -> Edit {
 
 fn add_at_the_end(e: &mut Entries, add: &[&str]) {
     commands(e, 0, |c| {
-        let home = c.iter().rposition(|c| c == "H" || c == "PU0,0").unwrap();
+        let home = end_of(c);
         c.splice(home..home, add.iter().map(ToString::to_string));
     });
 }
@@ -3907,18 +3917,17 @@ fn bytes_outside_the_shown_box_are_refused() {
     r.preset("File Output", JINKA, "");
     let entry = r.ran("File Output");
     let far = edit(|e| {
-        // The Jinka form ends in PU0,0;PG; and CR LF.
+        // The Jinka form ends in PU<feed>,0;PG; and CR LF.
         for (name, home, add) in [
-            ("steps/0.bin", "PU0,0;", "PU100,100;PD110,110;"),
+            ("steps/0.bin", "PU", "PU100,100;PD110,110;"),
             (
                 "steps/0.listing.json",
-                "[\"PU0,0\"",
+                "[\"PU",
                 "[\"PU100,100\",\"x\"],[\"PD110,110\",\"x\"],",
             ),
         ] {
-            let text = String::from_utf8(entry_of(e, name)).unwrap();
-            assert_eq!(text.matches(home).count(), 1);
-            let new = text.replace(home, &format!("{add}{home}"));
+            let mut new = String::from_utf8(entry_of(e, name)).unwrap();
+            new.insert_str(new.rfind(home).unwrap(), add);
             *kept::entry(e, name) = new.into_bytes();
         }
     });
@@ -3929,7 +3938,7 @@ fn bytes_outside_the_shown_box_are_refused() {
 /// Where each path of `c` starts, and the way home at last.
 fn starts(c: &[String]) -> Vec<usize> {
     let up = |c: &str| c.starts_with('M') || c == "PU";
-    let home = c.iter().rposition(|c| c == "H" || c == "PU0,0").unwrap();
+    let home = end_of(c);
     let mut at: Vec<usize> = (0..home).filter(|i| up(&c[*i])).collect();
     at.push(home);
     at
@@ -4024,6 +4033,12 @@ fn bytes_that_cut_more_or_less_than_the_plan_are_refused() {
                     commands(e, 0, |c| {
                         let at = starts(c);
                         c.drain(at[at.len() / 2]..at[at.len() - 1]);
+                        // An end beyond what is left would be refused
+                        // as soon as the file is read.
+                        let end = end_of(c);
+                        if c[end] != "H" {
+                            c[end] = "PU0,0".into();
+                        }
                     });
                 }),
             ),
@@ -4234,7 +4249,7 @@ fn an_hpgl_job_may_slow_down() {
                 edit(|e| {
                     slower_inside("VS4", "VS3")(e);
                     commands(e, 0, |c| {
-                        let end = c.iter().rposition(|c| c == "PU0,0").unwrap();
+                        let end = end_of(c);
                         c.insert(end, "VS20".into());
                     });
                 }),
@@ -5854,4 +5869,40 @@ fn a_far_warm_up_cut_is_sound_only_before_the_job() {
         }
     }
     all_good(&bad);
+}
+
+/// A job on a roll of a FlatCraft before 0.5.0 ends at the origin. It runs
+/// again with that end, byte by byte; one that ends anywhere else is
+/// never sent.
+#[test]
+fn an_old_job_on_a_roll_runs_again_with_its_old_end() {
+    let end = |to: &'static str| {
+        edit(move |e| {
+            commands(e, 0, |c| {
+                let at = end_of(c);
+                c[at] = to.into();
+            });
+        })
+    };
+    let r = Recent::on("File Output", HPGL, "");
+    let entry = r.ran("File Output");
+    let new = r.shop.sent().pop().unwrap();
+    assert!(!new.ends_with(b"PU0,0; "));
+    assert_eq!(r.edited(&entry, &*end("PU0,0")), Try::Ran);
+    let old = r.shop.sent().pop().unwrap();
+    let body = |b: &[u8]| b[..b.windows(2).rposition(|w| w == b"PU").unwrap()].to_vec();
+    assert_eq!(old, [&body(&new)[..], b"PU0,0; "].concat());
+    // The file of a job with any other end is not even read.
+    let file = r.file(&entry);
+    let good = std::fs::read(&file).unwrap();
+    for to in ["PU0,199999", "PU400,400"] {
+        let mut e = unpack(&good);
+        end(to)(&mut e);
+        rehash(&mut e);
+        std::fs::write(&file, pack(&e)).unwrap();
+        assert!(stored::read(r.config(), &entry).is_err(), "{to}");
+        let sent = r.shop.sent().len();
+        assert!(matches!(r.attempt(&entry, None), Try::Refused(_)), "{to}");
+        assert_eq!(r.shop.sent().len(), sent, "{to}");
+    }
 }

@@ -532,7 +532,11 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let merged = merge(&tiles, area);
     let settings = job::cut_settings(job_input);
     let emit_for = job::on_media(plotter, media);
-    let emitted = job::emit_plan(&merged, &objects, &cut, &emit_for, &media.id, &settings)?;
+    // A series is a job of its own: nothing after it has to fit it.
+    let end = crate::roll::behind_the_cut(plotter, media);
+    let emitted = job::emit_plan(
+        &merged, &objects, &cut, &emit_for, &media.id, &settings, end,
+    )?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     warnings.extend(job::plan_warnings(&merged, false, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);

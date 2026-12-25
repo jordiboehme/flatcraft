@@ -1,0 +1,313 @@
+//! A job on a roll ends behind its last cut (hpgl.md section 5, "The end of
+//! a job on a roll"), and goes back to the origin when the next cut has to
+//! fit this one.
+
+use crate::common;
+
+use std::collections::BTreeSet;
+
+use common::*;
+use flatcraft_core::document::{ObjectId, StepId};
+use flatcraft_device::Protocol;
+use flatcraft_engine::Session;
+use flatcraft_engine::job::{JobInput, build_input};
+use flatcraft_engine::jobs::freeze::freeze;
+use flatcraft_engine::jobs::state::FrozenJob;
+use flatcraft_engine::machines::Machine;
+use serde_json::json;
+
+const JINKA: &str = "jinka-xl-pro-1351";
+const CAMEO: &str = "silhouette-cameo-2";
+/// A roll of every HPGL form a preset uses, `swap_xy` on and off.
+const ROLLS: [(&str, &str); 6] = [
+    (JINKA, "roll"),
+    ("jinka-xl-pro-721", "roll"),
+    ("vevor-sk-720t", "roll"),
+    ("skycut-makercraft", "roll"),
+    ("uscutter-mh-mk2", "roll-28in"),
+    ("file-output-hpgl", "roll"),
+];
+
+fn on(d: &Dirs, preset: &str, media: &str) -> Session {
+    let mut s = session(d);
+    file_output_writes(&mut s, preset);
+    run(&mut s, "job.set_plotter", json!({ "id": preset }));
+    run(&mut s, "job.set_media", json!({ "id": media }));
+    s
+}
+
+fn square_at(s: &mut Session, x: f64, y: f64) -> u64 {
+    run(
+        s,
+        "object.add_basic_shape",
+        json!({ "kind": "rectangle", "settings": { "width_mm": 20, "height_mm": 20 },
+                "center_mm": [x + 10.0, y + 10.0] }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A second step with `object` in it.
+fn step_with(s: &mut Session, object: u64) -> u64 {
+    let id = run(s, "steps.add", json!({}))["id"].as_u64().unwrap();
+    run(s, "object.set_step", json!({ "ids": [object], "step": id }));
+    id
+}
+
+fn frozen(s: &Session, only: Option<&[u64]>) -> FrozenJob {
+    let preset = s.doc().document.job.plotter_id.clone();
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &preset);
+    let machine = Machine {
+        profile_id: preset,
+        ..s.machines.list[0].clone()
+    };
+    let ids: Option<BTreeSet<ObjectId>> =
+        only.map(|ids| ids.iter().map(|i| ObjectId(*i)).collect());
+    let only = ids.as_ref().map(|i| (i, knife));
+    freeze(s, s.doc().id(), &machine, None, only).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn bytes(job: &FrozenJob, step: usize) -> &[u8] {
+    &job.steps[step].result.as_deref().unwrap().job.bytes
+}
+
+/// How a job ends: back at the origin, or at the side at the largest feed
+/// it wrote. Anything else is a panic.
+#[derive(Debug, PartialEq)]
+enum End {
+    Origin,
+    Behind,
+}
+use End::{Behind, Origin as Home};
+
+fn end_of(s: &Session, bytes: &[u8]) -> End {
+    let id = &s.doc().document.job.plotter_id;
+    let swapped = matches!(
+        s.profiles.plotter(id).unwrap().protocol,
+        Protocol::Hpgl { swap_xy: true, .. }
+    );
+    let text = String::from_utf8_lossy(bytes);
+    let mut points: Vec<(i64, i64)> = Vec::new();
+    for c in text.split(';').map(str::trim) {
+        let Some(list) = ["PU", "PD", "PA"].iter().find_map(|p| c.strip_prefix(p)) else {
+            continue;
+        };
+        let n: Vec<i64> = list.split(',').filter_map(|v| v.parse().ok()).collect();
+        for p in n.as_chunks::<2>().0 {
+            // (feed, carriage)
+            points.push(if swapped { (p[0], p[1]) } else { (p[1], p[0]) });
+        }
+    }
+    let end = points.pop().unwrap();
+    let far = points.iter().map(|p| p.0).max().unwrap();
+    assert!(far > 0);
+    match end {
+        (0, 0) => Home,
+        (feed, 0) if feed == far => Behind,
+        other => panic!("{other:?}, the furthest feed is {far}: {text}"),
+    }
+}
+
+fn ends(s: &Session, job: &FrozenJob) -> Vec<End> {
+    (0..job.steps.len())
+        .map(|i| end_of(s, bytes(job, i)))
+        .collect()
+}
+
+fn preview(s: &Session, step: u64) -> End {
+    let input = JobInput::of_step(s, StepId(step as u32)).unwrap();
+    end_of(s, &build_input(&input).unwrap().job.bytes)
+}
+
+#[test]
+fn one_step_ends_behind_the_last_cut() {
+    for (preset, media) in ROLLS {
+        for start_at_origin in [true, false] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            run(
+                &mut s,
+                "job.set_start_at_origin",
+                json!({ "on": start_at_origin }),
+            );
+            square_at(&mut s, 30.0, 40.0);
+            square_at(&mut s, 90.0, 80.0);
+            let job = frozen(&s, None);
+            assert_eq!(ends(&s, &job), [Behind], "{preset}");
+            // The preview shows the bytes that are sent.
+            assert_eq!(preview(&s, 1), Behind, "{preset}");
+            let input = JobInput::of_step(&s, StepId(1)).unwrap();
+            assert_eq!(build_input(&input).unwrap().job.bytes, bytes(&job, 0));
+        }
+    }
+}
+
+#[test]
+fn a_mat_and_a_silhouette_roll_end_as_before() {
+    let d = dirs();
+    let mut s = session(&d);
+    square_at(&mut s, 40.0, 40.0);
+    // No built-in HPGL preset has a mat, but the person's own copy may.
+    let mat = s.profiles.plotter(CAMEO).unwrap().media[0].clone();
+    assert!(!mat.is_roll());
+    for (preset, _) in ROLLS {
+        let mut p = s.profiles.plotter(preset).unwrap();
+        p.id = format!("own-{preset}");
+        p.name = p.id.clone();
+        p.media = vec![mat.clone()];
+        s.profiles.save_user_plotter(&p, preset).unwrap();
+        run(&mut s, "job.set_plotter", json!({ "id": p.id }));
+        run(&mut s, "job.set_media", json!({ "id": mat.id }));
+        assert_eq!(ends(&s, &frozen(&s, None)), [Home], "{preset}");
+        assert_eq!(preview(&s, 1), Home, "{preset}");
+    }
+    file_output_writes(&mut s, CAMEO);
+    run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
+    for media in ["no-mat", "mat-12x12"] {
+        run(&mut s, "job.set_media", json!({ "id": media }));
+        let job = frozen(&s, None);
+        let b = bytes(&job, 0);
+        assert!(b.ends_with(b"\x03H\x03"), "{media}");
+        assert!(!b.windows(3).any(|w| w == b"SO0"), "{media}");
+    }
+}
+
+#[test]
+fn a_step_goes_back_when_the_next_one_is_cut_on_the_same_sheet() {
+    for (preset, media) in ROLLS {
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        square_at(&mut s, 30.0, 40.0);
+        let b = square_at(&mut s, 60.0, 80.0);
+        let two = step_with(&mut s, b);
+        assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
+        assert_eq!((preview(&s, 1), preview(&s, two)), (Home, Behind));
+
+        // The sheet comes out between them.
+        let set = |s: &mut Session, id: u64, mut v: serde_json::Value| {
+            v["id"] = json!(id);
+            run(s, "steps.set", v);
+        };
+        set(&mut s, 1, json!({ "mat_stays_loaded": false }));
+        assert_eq!(ends(&s, &frozen(&s, None)), [Behind, Behind], "{preset}");
+        assert_eq!(preview(&s, 1), Behind);
+        set(&mut s, 1, json!({ "mat_stays_loaded": true }));
+        assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
+
+        // Vinyl of another colour. One colour alone says nothing.
+        set(&mut s, 1, json!({ "material_colour": "#FF0000" }));
+        assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
+        set(&mut s, two, json!({ "material_colour": "#0000FF" }));
+        assert_eq!(ends(&s, &frozen(&s, None)), [Behind, Behind], "{preset}");
+        assert_eq!(preview(&s, 1), Behind);
+    }
+}
+
+#[test]
+fn a_next_step_with_nothing_to_cut_does_not_count() {
+    let d = dirs();
+    let mut s = on(&d, JINKA, "roll");
+    square_at(&mut s, 30.0, 40.0);
+    let b = square_at(&mut s, 60.0, 80.0);
+    step_with(&mut s, b);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    assert_eq!(ends(&s, &frozen(&s, None)), [Behind]);
+    assert_eq!(preview(&s, 1), Behind);
+}
+
+#[test]
+fn a_part_of_a_job_goes_back_and_the_whole_does_not() {
+    for (preset, media) in ROLLS {
+        for start_at_origin in [true, false] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            run(
+                &mut s,
+                "job.set_start_at_origin",
+                json!({ "on": start_at_origin }),
+            );
+            let a = square_at(&mut s, 30.0, 40.0);
+            let b = square_at(&mut s, 60.0, 80.0);
+            for part in [a, b] {
+                assert_eq!(ends(&s, &frozen(&s, Some(&[part]))), [Home], "{preset}");
+            }
+            // All of it, picked by hand, is no part.
+            assert_eq!(ends(&s, &frozen(&s, Some(&[a, b]))), [Behind], "{preset}");
+        }
+    }
+}
+
+#[test]
+fn a_part_of_a_job_that_is_too_large_ends_behind_its_cut() {
+    let d = dirs();
+    let mut s = on(&d, JINKA, "roll");
+    run(&mut s, "job.set_roll_width", json!({ "width_mm": 200 }));
+    let a = square_at(&mut s, 30.0, 40.0);
+    square_at(&mut s, 500.0, 80.0);
+    let job = frozen(&s, Some(&[a]));
+    assert!(job.on_its_own);
+    assert_eq!(ends(&s, &job), [Behind]);
+}
+
+/// The runs of a force ladder are cut on one sheet: only the last one ends
+/// behind the cut.
+#[test]
+fn a_force_ladder_goes_back_until_its_last_run() {
+    let d = dirs();
+    let mut s = on(&d, "vevor-sk-720t", "roll");
+    run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    );
+    let job = frozen(&s, None);
+    assert!(job.steps.len() > 2, "{}", job.steps.len());
+    let ends = ends(&s, &job);
+    let (last, before) = ends.split_last().unwrap();
+    assert_eq!(*last, Behind);
+    assert!(before.iter().all(|e| *e == Home), "{ends:?}");
+}
+
+#[test]
+fn an_offset_series_ends_behind_its_last_tile() {
+    let d = dirs();
+    let mut s = on(&d, JINKA, "roll");
+    square_at(&mut s, 30.0, 40.0);
+    // Also in a job whose first step goes back.
+    let b = square_at(&mut s, 60.0, 80.0);
+    step_with(&mut s, b);
+    let r = flatcraft_engine::calibrate::offset_series(&s, &[0.2, 0.25]).unwrap();
+    assert_eq!(end_of(&s, &r.job.bytes), Behind);
+}
+
+/// With the feed block switched on a Silhouette job on a roll passes the
+/// check a send makes, and on a mat nothing changes.
+#[test]
+fn a_silhouette_job_with_the_switch_on_ends_with_the_feed_block() {
+    use flatcraft_device::JobEnd;
+    use flatcraft_device::gpgl::CheckedJob;
+    for (media, block) in [("no-mat", true), ("mat-12x12", false)] {
+        let d = dirs();
+        let mut s = on(&d, CAMEO, media);
+        square_at(&mut s, 40.0, 40.0);
+        let input = JobInput::of_step(&s, StepId(1)).unwrap();
+        assert_eq!(input.end, JobEnd::Origin, "switched off");
+        let before = build_input(&input).unwrap().job;
+        let after = build_input(&input.ending(JobEnd::BehindLastCut))
+            .unwrap()
+            .job;
+        assert_eq!(after != before, block, "{media}");
+        let facts = |job| CheckedJob::check(job).unwrap().facts(false).unwrap();
+        let [_, far] = facts(before.clone()).y;
+        if block {
+            let body = before.bytes.strip_suffix(b"H\x03").unwrap();
+            let end = format!("L0\x03\\0,0\x03M{far},0\x03SO0\x03FN0\x03TB50,0\x03");
+            assert_eq!(after.bytes, [body, end.as_bytes()].concat());
+        }
+        assert_eq!(facts(after), facts(before));
+    }
+}
