@@ -1390,3 +1390,23 @@ fn the_times_of_the_rows_count_the_speed_changes() {
         assert_eq!(notes.len(), 5, "{name}");
     }
 }
+
+/// The files for the bench test of the end on a roll: the same square, and
+/// only the end differs.
+#[test]
+fn the_roll_jobs_differ_only_in_their_end() {
+    use bench::roll;
+    let [new, old] = roll::FILES.map(|f| {
+        let job = roll::job(f.end);
+        check_safe(&job.bytes).unwrap_or_else(|e| panic!("{}: {e}", f.name));
+        String::from_utf8(job.bytes).unwrap()
+    });
+    let body = old.strip_suffix("H\x03").unwrap();
+    assert!(body.starts_with("\x1b\x04!5\x03FX10\x03FC0\x03"), "{body}");
+    assert!(
+        body.ends_with("M200,200\x03D200,600,600,600,600,200,200,200\x03"),
+        "{body}"
+    );
+    let block = "L0\x03\\0,0\x03M600,0\x03SO0\x03FN0\x03TB50,0\x03";
+    assert_eq!(new, format!("{body}{block}"));
+}

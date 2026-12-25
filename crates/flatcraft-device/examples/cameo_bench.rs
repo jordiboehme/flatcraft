@@ -9,6 +9,10 @@
 //!   library's own path (`CheckedJob`, `MachineTransport`, which runs
 //!   `gpgl_driver` for Cameo12) and prints a timeline.
 //!
+//! - `roll-files <folder>`: writes the jobs of the bench test for the end of a
+//!   job on a roll into a folder that is there. No USB.
+//! - `send-file <file>`: sends one of these files, the same way as `send`.
+//!
 //! Options: `--tool pen|blade` and `--force <n>` where the test does not fix
 //! them.
 //!
@@ -21,6 +25,7 @@
 mod bench;
 
 use std::io::BufRead;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +46,8 @@ const USAGE: &str = "Usage:
   cameo_bench list
   cameo_bench print <job> [--tool pen|blade] [--force <n>]
   cameo_bench send <job> [--tool pen|blade] [--force <n>]
+  cameo_bench roll-files <folder>
+  cameo_bench send-file <file>
 
 Run with: cargo run -p flatcraft-device --example cameo_bench -- <command>";
 
@@ -73,13 +80,33 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             };
             let opts = options(&args[2..])?;
             let job = bench::build(name, &opts)?;
-            let checked = checked(&job)?;
+            let checked = checked(job.spec.name, &job.bytes)?;
             if command == "print" {
                 print_job(&job);
                 Ok(ExitCode::SUCCESS)
             } else {
-                send(&job, &checked)
+                describe(&job);
+                send(
+                    job.spec.name,
+                    &format!("the {} and the mat", job.load()),
+                    &checked,
+                )
             }
+        }
+        "roll-files" => {
+            let [folder] = &args[1..] else {
+                return Err(USAGE.into());
+            };
+            roll_files(Path::new(folder))
+        }
+        "send-file" => {
+            let [file] = &args[1..] else {
+                return Err(USAGE.into());
+            };
+            let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            let checked = checked(file, &bytes)?;
+            println!("File:      {file}");
+            send(file, "the pen and the paper", &checked)
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -124,16 +151,38 @@ fn options(args: &[String]) -> Result<Options, String> {
 }
 
 /// The job through the library's own safety check: `check_safe` (Cameo12
-/// allowlist, ends with `H`) and `CheckedJob::check`.
-fn checked(job: &BenchJob) -> Result<CheckedJob, String> {
-    check_safe(&job.bytes).map_err(|e| format!("{}: {e}", job.spec.name))?;
+/// allowlist, ends with `H` or the feed block) and `CheckedJob::check`.
+fn checked(name: &str, bytes: &[u8]) -> Result<CheckedJob, String> {
+    check_safe(bytes).map_err(|e| format!("{name}: {e}"))?;
     CheckedJob::check(EmittedJob {
-        bytes: job.bytes.clone(),
+        bytes: bytes.to_vec(),
         listing: vec![],
         collapsed: vec![],
         language: JobLanguage::Gpgl(GpglDialect::Cameo12),
     })
-    .map_err(|e| format!("{}: {e}", job.spec.name))
+    .map_err(|e| format!("{name}: {e}"))
+}
+
+/// Writes every file of [`bench::roll::FILES`] and a listing beside it.
+fn roll_files(folder: &Path) -> Result<ExitCode, String> {
+    for f in bench::roll::FILES {
+        let job = bench::roll::job(f.end);
+        checked(f.name, &job.bytes)?;
+        let listing: String = job
+            .listing
+            .iter()
+            .map(|l| format!("{:<44}{}\n", l.command, l.note))
+            .collect();
+        for (name, data) in [
+            (format!("{}.gpgl", f.name), job.bytes),
+            (format!("{}.txt", f.name), listing.into_bytes()),
+        ] {
+            let path = folder.join(name);
+            std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("{}", path.display());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn describe(job: &BenchJob) {
@@ -273,9 +322,9 @@ impl RunControl for Ctl {
     }
 }
 
-fn send(job: &BenchJob, checked: &CheckedJob) -> Result<ExitCode, String> {
-    describe(job);
-    println!("Bytes:     {}", job.bytes.len());
+/// Sends `checked`, called `name`, once the person has put in `load`.
+fn send(name: &str, load: &str, checked: &CheckedJob) -> Result<ExitCode, String> {
+    println!("Bytes:     {}", checked.bytes.len());
     println!();
     let finder = system_finder();
     let found: Vec<_> = finder
@@ -305,10 +354,7 @@ fn send(job: &BenchJob, checked: &CheckedJob) -> Result<ExitCode, String> {
         first.serial.as_deref().unwrap_or("none")
     );
     println!();
-    println!(
-        "Load the {} and the mat, then press Enter to send.",
-        job.load()
-    );
+    println!("Load {load}, then press Enter to send.");
     println!("Ctrl-C now sends nothing. After Enter stop only on the plotter's touchscreen");
     println!(
         "(pause or cancel): Ctrl-C during a write can leave part of a command in the plotter."
@@ -346,7 +392,7 @@ fn send(job: &BenchJob, checked: &CheckedJob) -> Result<ExitCode, String> {
     println!();
     println!("Time from the first job write. A status line shows each change.");
     let mut transport = MachineTransport::new(link);
-    let result = transport.send_job(checked, job.spec.name, &mut log, &mut Ctl);
+    let result = transport.send_job(checked, name, &mut log, &mut Ctl);
     let t = timeline
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
