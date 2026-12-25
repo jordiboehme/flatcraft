@@ -1714,6 +1714,13 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
     let (Some(m), Some(base)) = (&snap.material, &snap.material_default) else {
         return;
     };
+    // The tool first: it says why the values are what they are. Without a
+    // line about it, the card stands as it did.
+    let tool_lines = snap.tool.has_lines() || snap.tool.pen_line.is_some();
+    if tool_lines || m.source != ValueSource::NoMachine {
+        ui.add_space(metrics::SPACE_4);
+    }
+    super::super::step_tool::lines(ui, snap, t, actions);
     if m.source == ValueSource::NoMachine {
         return;
     }
@@ -1724,8 +1731,11 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
         _ => None,
     };
     let by_hand = set_by_hand(step, m, base);
-    ui.add_space(metrics::SPACE_4);
-    if by_hand {
+    // Values of another blade, and those of a named pen, have their own
+    // line above.
+    let other_blade = snap.tool.other_values.is_some();
+    if other_blade || snap.tool.pen_line.is_some() {
+    } else if by_hand {
         let line = this_job_text(&now_values(snap, m), base);
         card_line(ui, &line, t.text, THIS_JOB_TITLE, THIS_JOB_HINT);
     } else if let Some(s) = setting {
@@ -1781,7 +1791,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
         // by hand) "In use" says so; else Use this, dimmed with its
         // reason when it does not apply.
         let why = pen.or(sug.is_none().then_some(NO_SUGGESTION_WHY));
-        if why.is_none() && setting.is_none() && !by_hand {
+        if why.is_none() && setting.is_none() && !by_hand && !other_blade {
             blocks::chip(ui, text::IN_USE, text::IN_USE_HINT);
             return;
         }
@@ -1801,7 +1811,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
                 ),
             );
         }
-        if by_hand {
+        if by_hand || other_blade {
             let (label, card) = match setting {
                 Some(s) => (BACK_TO_SETTING, back_to_setting_card(s)),
                 None => (BACK_TO_SUGGESTION, BACK_TO_SUGGESTION_HINT.to_string()),

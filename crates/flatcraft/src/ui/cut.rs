@@ -2167,6 +2167,10 @@ fn recall_card(
 fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     mirror_cards(ui, snap, &t, actions);
+    if snap.tool.has_lines() {
+        super::step_tool::lines(ui, snap, &t, actions);
+        ui.add_space(metrics::SPACE_8);
+    }
     recall_card(ui, app, snap, &t, actions);
     let st = &app.ui.cut;
     match shown_plan(st) {

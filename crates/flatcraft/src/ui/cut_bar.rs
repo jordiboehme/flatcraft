@@ -1203,6 +1203,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     // An export machine: the other program's software sets these.
     let export = export_reason(snap);
     let export = export.as_deref();
+    let mut tool_pick = None;
     grid(ui, mode, "flatcraft-cut-bar-material", |ui| {
         // The material leads its group: the decision the rest follows.
         lead_label(ui, "Material", &materials::picker_card(snap), export);
@@ -1223,8 +1224,18 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         );
         picked = r.1.filter(|_| export.is_none());
         ui.end_row();
-        if let Some(blade) = blade_text(snap) {
-            let card = blade_card(snap);
+        if snap.tool.has_list() {
+            let name = snap.tool.row();
+            let card = snap.tool.list_card();
+            label(ui, name, &card, None);
+            tool_pick = sized(ui, w, |ui| super::step_tool::list(ui, snap, w));
+            ui.end_row();
+        } else if let Some(blade) = blade_text(snap) {
+            let card = match &snap.tool.only {
+                Some(only) => format!("{} {only}", blade_card(snap)),
+                None => blade_card(snap).to_string(),
+            };
+            let card = card.as_str();
             let why = blade_why(snap);
             label(ui, "Blade", card, why);
             // A read-only value named "Blade", as in the panels.
@@ -1251,6 +1262,12 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ui.end_row();
         }
     });
+    if let Some(id) = tool_pick {
+        cx.run(
+            "steps.set",
+            json!({ "id": snap.step().id.0, "tool_id": id }),
+        );
+    }
     match picked {
         Some(materials::Pick::Material(id)) => cx.run(
             "job.set_material",

@@ -3536,3 +3536,40 @@ fn a_picture_over_the_limits_is_not_drawn() {
         b"no picture at all, but a long line of text".to_vec()
     ));
 }
+
+/// The Blade or Pen line names the tool of the machine, also when nothing
+/// has to be changed, and adds no button.
+#[test]
+fn the_check_line_names_the_tool() {
+    let blade = |setting: Option<&str>, name: Option<&str>| ToolLine::Blade {
+        setting: setting.map(str::to_string),
+        name: name.map(str::to_string),
+    };
+    let buttons = |h: &DialogHarness| h.query_all_by_role(Role::Button).count();
+    let plain = dialog(check(CheckReason::Start, blade(Some("3"), None)));
+    plain.get_by_label("Set to 3");
+    plain.get_by_label(start_check::BLADE_SUB);
+
+    let h = dialog(check(
+        CheckReason::Start,
+        blade(Some("3"), Some("Ratchet blade")),
+    ));
+    h.get_by_label("Ratchet blade, set to 3");
+    h.get_by_label(start_check::BLADE_SUB);
+    assert_eq!(buttons(&h), buttons(&plain));
+
+    // A blade without a cap: its name, and no cap to turn.
+    let h = dialog(check(CheckReason::Start, blade(None, Some("60° blade"))));
+    h.get_by_label("60° blade");
+    assert!(h.query_by_label(start_check::BLADE_SUB).is_none());
+    assert!(h.query_by_label(start_check::BLADE_ANY).is_none());
+
+    let pen = ToolLine::Pen {
+        name: Some("Fineliner 0.4".into()),
+    };
+    let h = dialog(check(CheckReason::Start, pen));
+    h.get_by_label("Put Fineliner 0.4 in the holder");
+    assert!(h.query_by_label(start_check::PEN_LINE).is_none());
+    let h = dialog(check(CheckReason::Start, ToolLine::Pen { name: None }));
+    h.get_by_label(start_check::PEN_LINE);
+}

@@ -98,6 +98,20 @@ pub const BLADE_SUB: &str = "turn the blade cap before loading";
 pub const BLADE_ANY: &str = "No setting named for this material";
 /// The Pen line.
 pub const PEN_LINE: &str = "Put the pen in the holder";
+/// The Blade line: the blade's name on a machine with a list of tools, and
+/// the number to turn its cap to.
+pub fn blade_line(name: Option<&str>, setting: Option<&str>) -> String {
+    match (name, setting) {
+        (Some(name), Some(n)) => format!("{name}, set to {n}"),
+        (Some(name), None) => name.to_string(),
+        (None, Some(n)) => format!("Set to {n}"),
+        (None, None) => BLADE_ANY.to_string(),
+    }
+}
+/// The Pen line of a named pen.
+pub fn pen_line(name: &str) -> String {
+    format!("Put {name} in the holder")
+}
 /// Under the lines.
 pub const FOOTER: &str = "Ticking the boxes is optional; they are there to help.";
 /// The button that keeps the job waiting.
@@ -1295,24 +1309,26 @@ pub(crate) fn body(
                 |_| {},
             );
             match &c.tool {
-                ToolLine::Pen { .. } => {
+                ToolLine::Pen { name } => {
                     let colour = pen.as_ref().map(|s| format!("Colour: {}", s.material));
+                    let value = name
+                        .as_ref()
+                        .map_or_else(|| PEN_LINE.to_string(), |n| pen_line(n));
                     line_with(
                         ui,
                         t,
                         tool,
                         "Pen",
-                        (PEN_LINE, None),
+                        (&value, None),
                         (colour.as_deref(), pen.as_ref()),
                         |_| {},
                     );
                 }
-                ToolLine::Blade { setting, .. } => {
-                    let value = match setting {
-                        Some(n) => format!("Set to {n}"),
-                        None => BLADE_ANY.to_string(),
-                    };
-                    line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
+                ToolLine::Blade { setting, name } => {
+                    let value = blade_line(name.as_deref(), setting.as_deref());
+                    // A named blade without a cap has none to turn.
+                    let sub = (name.is_none() || setting.is_some()).then_some(BLADE_SUB);
+                    line(ui, t, tool, "Blade", &value, sub, |_| {});
                 }
             }
         }

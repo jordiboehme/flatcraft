@@ -280,6 +280,16 @@ impl Session {
         }
     }
 
+    /// The person's machine whose tools a step of a job on `plotter` uses
+    /// ([`Session::tool_of`]).
+    pub fn machine_for_step(
+        &self,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<&Machine> {
+        self.machines.get(&self.own_machine(plotter, machine)?)
+    }
+
     /// What to say about the tool of `step`, or `None` when nothing needs
     /// saying: a similar tool was taken, the picked one is not here, or no
     /// blade is picked while the machine has several.

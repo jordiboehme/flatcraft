@@ -93,6 +93,7 @@ mod split_by_colour;
 mod start_check;
 mod start_line;
 mod startup_error;
+mod step_tools;
 mod steps_canvas;
 mod steps_inspector;
 mod steps_list;

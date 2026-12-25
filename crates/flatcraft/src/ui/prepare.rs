@@ -1763,6 +1763,9 @@ pub struct Snapshot {
     /// The active step's typed values are of another blade than it cuts
     /// with, or of none that is known.
     pub unsettled: Option<flatcraft_engine::step_tools::UnsettledValues>,
+    /// The blade or pen of the active step: what to pick from and what to
+    /// say about it.
+    pub tool: super::step_tool::ToolFacts,
     /// FlatCraft's suggestion for the same: the Job card's second line,
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
@@ -2903,10 +2906,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         rate_log = Arc::clone(&cut_log);
         let job_lines =
             cards_cache.lines(&s, active_step, plotter.as_ref(), values.as_ref(), &cut_log);
-        let unsettled = s
-            .destination(st.id())
-            .ok()
+        let goes_to = s.destination(st.id()).ok();
+        let unsettled = goes_to
+            .as_ref()
             .and_then(|to| s.unsettled_values(active_step, &to.plotter, to.machine_id()));
+        let tool = goes_to.as_ref().map_or_else(Default::default, |to| {
+            super::step_tool::ToolFacts::of(&s, active_step, to, sent_elsewhere)
+        });
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
             d.doc_id == st.id()
@@ -3429,6 +3435,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             setting: job_lines.setting,
             blade: job_lines.blade,
             unsettled,
+            tool,
             suggestion: job_lines.suggestion,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,

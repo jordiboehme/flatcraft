@@ -75,6 +75,7 @@ pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
 pub mod stencil_check;
+pub mod step_tool;
 pub mod switcher;
 pub mod sysclip;
 pub mod text_edit;
@@ -492,6 +493,12 @@ pub enum Action {
         doc_id: u64,
         command: &'static str,
         params: Value,
+    },
+    /// "Keep for this pen": the speed and force of the pen step `step`
+    /// become those of its pen ([`Session::keep_for_pen`]).
+    KeepForPen {
+        doc_id: u64,
+        step: u32,
     },
     /// "Add step" in the Objects panel: `steps.add` after the step `after`,
     /// then `steps.show` makes the new step active, so new objects go
@@ -4162,6 +4169,13 @@ impl FlatCraftApp {
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.show_machines(),
             Action::OpenMaterials { select } => self.show_materials(select),
+            Action::KeepForPen { doc_id, step } => {
+                let step = flatcraft_core::document::StepId(step);
+                let kept = lock(&self.session).keep_for_pen(doc_id, step);
+                if let Err(why) = kept {
+                    self.toast(Toast::warning(why));
+                }
+            }
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
