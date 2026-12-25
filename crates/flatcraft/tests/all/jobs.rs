@@ -6501,6 +6501,7 @@ fn another_tool_makes_a_new_card() {
                 let mut s = s.lock().unwrap();
                 let m = s.machines.for_profile("test-machine").unwrap().id.clone();
                 let new = NewTool::Blade {
+                    numbered_cap: false,
                     angle_deg: 60.0,
                     offset_mm: 0.38,
                     name: "Wide".into(),

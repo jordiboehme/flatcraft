@@ -228,6 +228,7 @@ impl Bench {
 
     fn blade(&mut self, angle_deg: f64, offset_mm: f64) -> String {
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg,
             offset_mm,
             name: format!("{angle_deg}° blade"),
@@ -2579,4 +2580,63 @@ fn removing_the_pen_known_by_name_forgets_it_too() {
     let held = b.saved().holds().unwrap();
     assert_eq!((held.tool, held.id), (Tool::Blade, Some(b.first())));
     assert_eq!(b.saved().remembered.gone, None);
+}
+
+/// A cap that is switched off while its job waits is not asked for any more,
+/// and the go for the check of before starts nothing. The job stays as it is.
+#[test]
+fn a_cap_switched_off_is_not_asked_for() {
+    let cap = |c: &Check| c.hand_actions.iter().find(|l| l.contains("cap")).cloned();
+    let mut b = bench(JINKA);
+    b.blade(60.0, 0.38);
+    let (m, first) = (b.m.clone(), b.first());
+    b.cuts_with(&first);
+    b.step_mut(1).blade_setting = Some(3);
+    b.run(b.frozen());
+    let sent = b.sent();
+    b.step_mut(1).blade_setting = Some(5);
+    let id = b.s.jobs.submit(b.frozen());
+    let c = b.check(id, 0);
+    assert!(cap(&c).is_some_and(|l| l.contains('5')), "{c:?}");
+    b.s.change_tool(&m, &first, ToolChange::NumberedCap(false))
+        .unwrap();
+    b.start(id);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let again = loop {
+        let again = b.check(id, 0);
+        if again.number != c.number {
+            break again;
+        }
+        assert!(Instant::now() < deadline, "no other check");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(cap(&again), None, "{again:?}");
+    assert_eq!(again.tool.setting(), None);
+    assert_eq!(b.sent(), sent, "nothing was sent");
+    // On again: the number of the job is there again.
+    b.s.change_tool(&m, &first, ToolChange::NumberedCap(true))
+        .unwrap();
+    b.s.jobs.cancel(id);
+    b.until("cancelled", id, |s| *s == JobState::Cancelled);
+    let job = b.frozen();
+    assert_eq!(job.steps[0].tool.setting(), Some("5"));
+}
+
+/// The same for a kept job that runs again.
+#[test]
+fn run_it_again_asks_for_no_cap_that_is_gone() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    let (m, first) = (b.m.clone(), b.first());
+    b.cuts_with(&first);
+    b.step_mut(1).blade_setting = Some(5);
+    let job = b.frozen();
+    write(&b, &job);
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    assert_eq!(run_again(&b)[0].tool.setting(), Some("5"));
+    b.s.change_tool(&m, &first, ToolChange::NumberedCap(false))
+        .unwrap();
+    let checks = run_again(&b);
+    assert_eq!(checks[0].tool.setting(), None, "{:?}", checks[0]);
+    assert_eq!(b.sent()[1..], bytes(&job), "it sends what it sent");
 }

@@ -89,6 +89,7 @@ fn sha(bytes: &[u8]) -> String {
 
 fn blade(angle_deg: f64, offset_mm: f64, name: &str) -> NewTool {
     NewTool::Blade {
+        numbered_cap: false,
         angle_deg,
         offset_mm,
         name: name.into(),

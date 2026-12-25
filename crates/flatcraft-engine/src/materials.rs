@@ -202,12 +202,15 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
     step.tool == Tool::Blade && m.source == ValueSource::NoData && step.force.is_none()
 }
 
+/// The numbers of a cap nobody knows more about.
+const CAP_NUMBERS: [u8; 2] = [1, 10];
+
 /// Why "Save as my setting" is dimmed while [`invented_values`] holds.
 pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
 
 /// Why a step takes no cap setting while FlatCraft knows of no numbered cap
 /// on its blade ([`Session::numbered_cap`]).
-pub const NO_NUMBERED_CAP: &str = "FlatCraft does not know a numbered cap for this blade. Set it by hand and write it in the step's note.";
+pub const NO_NUMBERED_CAP: &str = "This blade has no numbered cap. If yours has one, turn on Has a numbered cap for it in Machines. If not, set the blade by hand and write it in the step's note.";
 
 /// Why "Save as my setting" is dimmed while the values of a step name no
 /// blade and the machine has several.
@@ -353,6 +356,9 @@ struct Target<'a> {
     file: &'a MachineFile,
     blade: String,
     angle_deg: Option<f64>,
+    /// The blades of the material data whose cap numbers hold for this one
+    /// ([`Session::same_caps`]).
+    same_caps: Vec<String>,
 }
 
 /// The own records a fit of one material with one blade reads.
@@ -489,12 +495,15 @@ impl Session {
             |m| m.blade_of(file),
         );
         let angle_deg = m.and_then(|m| m.blade_tool()?.angle_deg);
-        Some(Target {
+        let mut t = Target {
             own,
             file,
             blade,
             angle_deg,
-        })
+            same_caps: Vec::new(),
+        };
+        t.same_caps = self.same_caps(&t);
+        Some(t)
     }
 
     /// [`Session::target`] with the blade of `step`. A pen step has the one
@@ -512,6 +521,7 @@ impl Session {
         {
             t.blade = blade_id(&id, t.file).to_string();
             t.angle_deg = m.tool(&id).and_then(|tool| tool.angle_deg);
+            t.same_caps = self.same_caps(&t);
         }
         Some(t)
     }
@@ -565,9 +575,62 @@ impl Session {
     /// blade.
     fn without_cap(&self, machine: Option<&MachineId>, blade: &str) -> bool {
         let listed = machine.and_then(|id| self.machines.get(id));
-        // Today the material machine's blade alone says whether it has one.
-        let file = self.materials.data.blade(blade);
-        listed.is_some_and(|m| !m.tools.is_empty()) && file.is_none_or(|b| b.depth_range.is_none())
+        listed.is_some_and(|m| !m.tools.is_empty()) && self.cap_range(machine, blade).is_none()
+    }
+
+    /// The numbers on the cap of the blade `blade` (a blade id of a cut) of
+    /// `machine`; `None` for one without a numbered cap, and for one that is
+    /// not known here. The person says it per blade
+    /// ([`MachineTool::numbered_cap`]), else the material data does.
+    pub fn cap_range(&self, machine: Option<&MachineId>, blade: &str) -> Option<[u8; 2]> {
+        let range = |id: &str| self.materials.data.blade(id).and_then(|b| b.depth_range);
+        let m = machine.and_then(|id| self.machines.get(id));
+        let said = m.and_then(|m| self.blade_tool_of(m, blade)?.numbered_cap);
+        match said {
+            Some(false) => None,
+            Some(true) => range(blade).or(Some(CAP_NUMBERS)),
+            None => range(blade),
+        }
+    }
+
+    /// Whether the blade `tool` of the list of `m` has a numbered cap while
+    /// the person says nothing about it: the blade that was there goes by the
+    /// material data, and keeps its cap on a machine without any. An added
+    /// one has none.
+    pub(crate) fn cap_unless_said(&self, m: &Machine, tool: &str) -> bool {
+        let file = material_machine_of(&self.profiles, &m.profile_id)
+            .and_then(|model| self.materials.data.machine(&model));
+        match file {
+            Some(f) => {
+                let blade = self.materials.data.blade(blade_id(tool, f));
+                blade.is_some_and(|b| b.depth_range.is_some())
+            }
+            None => !crate::machine_tools::is_added_blade(tool),
+        }
+    }
+
+    /// Whether the blade `tool` of the list of `m` has a numbered cap.
+    pub fn has_numbered_cap(&self, m: &Machine, tool: &MachineTool) -> bool {
+        (tool.numbered_cap).unwrap_or_else(|| self.cap_unless_said(m, &tool.id))
+    }
+
+    /// The blades of the material data whose cap numbers hold for the blade
+    /// of `t` too: it has a numbered cap, and they have the same angle.
+    fn same_caps(&self, t: &Target) -> Vec<String> {
+        let m = t.own.as_ref().and_then(|id| self.machines.get(id));
+        let Some((m, angle)) = m.zip(t.angle_deg) else {
+            return Vec::new();
+        };
+        let same = |b: &&String| {
+            **b != t.blade && self.angle_of(m, b).is_some_and(|a| same_angle(a, angle))
+        };
+        let of_file = t.file.blades.iter().filter(same);
+        // Asked last: most blades have no other one of their angle.
+        let found: Vec<String> = of_file.cloned().collect();
+        if found.is_empty() || self.cap_range(t.own.as_ref(), &t.blade).is_none() {
+            return Vec::new();
+        }
+        found
     }
 
     /// Whether a cap setting of `step` counts in a job on `plotter` (the
@@ -590,13 +653,9 @@ impl Session {
         let Some(tool) = self.tool_of(step, plotter, machine).id else {
             return true;
         };
-        let file = material_machine_of(&self.profiles, &m.profile_id)
-            .and_then(|model| self.materials.data.machine(&model));
-        match file {
-            Some(f) => !self.without_cap(own.as_ref(), blade_id(&tool, f)),
-            // No file to ask: the plotter's own blade keeps its cap, as
-            // without a list, and an added one has none.
-            None => !crate::machine_tools::is_added_blade(&tool),
+        match m.tool(&tool) {
+            Some(tool) => self.has_numbered_cap(m, tool),
+            None => m.tools.is_empty() || self.cap_unless_said(m, &tool),
         }
     }
 
@@ -742,9 +801,7 @@ impl Session {
         };
         // A cap setting says nothing about a blade without that cap, and a
         // blade with one needs it.
-        let data = &self.materials.data;
-        let has_cap = |id: &str| data.blade(id).is_some_and(|b| b.depth_range.is_some());
-        let capped = has_cap(&t.blade);
+        let capped = self.cap_range(t.own.as_ref(), &t.blade).is_some();
         // The blade a record gets here, when that is another one.
         let mut lent = HashSet::new();
         let mut blade_here = |r: &'l OwnRecord| {
@@ -769,7 +826,7 @@ impl Session {
         let records = log.records().iter().zip(blades).map(|(r, blade)| {
             let mut r = r.clone();
             if let Some(blade) = blade {
-                if !capped && has_cap(&r.record.blade) {
+                if !capped {
                     r.record.blade_depth = None;
                 }
                 r.record.blade = blade;
@@ -829,7 +886,7 @@ impl Session {
             let theirs = format!("of yours with another {blade}");
             s.based_on = s.based_on.replacen("of yours", &theirs, 1);
             s.note = Some(same_angle_guess(deg));
-        } else if s.counts.total == 0 && start_of(m, t.file, &t.blade).is_none() {
+        } else if s.counts.total == 0 && start_of(m, t.file, &t.blade, &t.same_caps).is_none() {
             // Nothing but cuts of other materials, and those are lent.
             s.note = Some(same_angle_guess(deg));
         }
@@ -949,7 +1006,7 @@ impl Session {
         let intent = m.facts.cut_intent;
         let input = self.fit_input(&known, t);
         let pools = pool_weights(&input, m, &t.blade, intent);
-        let start = start_key(m, t.file, &t.blade, intent);
+        let start = start_key(m, t.file, &t.blade, &t.same_caps, intent);
         choose_pool(&q, &setting, &pools, start.as_ref(), &t.blade, intent)
     }
 
@@ -959,6 +1016,7 @@ impl Session {
             own: &known.records,
             machine_id: t.own.as_ref().map_or("", |id| id.0.as_str()),
             machine: t.file,
+            same_caps: &t.same_caps,
             now: Timestamp::now(),
         }
     }
@@ -1171,7 +1229,7 @@ impl Session {
         });
         if shown.is_none()
             && (depth.is_some() || step.passes.is_some())
-            && let Some(start) = start_of(&m, t.file, &t.blade)
+            && let Some(start) = start_of(&m, t.file, &t.blade, &t.same_caps)
         {
             // The step's pool knows nothing: that pool starts from the start
             // value, never from another pool's cuts or setting.

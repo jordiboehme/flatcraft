@@ -50,6 +50,7 @@ fn again(d: &Dirs) -> Session {
 
 fn add_blade(s: &mut Session, m: &MachineId, angle_deg: f64, name: &str) -> String {
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg,
         offset_mm: 0.4,
         name: name.into(),
@@ -278,6 +279,7 @@ fn an_entry_without_an_angle_has_that_of_its_blade() {
     assert_eq!(cuts(&s).source, ValueSource::Setting);
     // The person knows the angle of the blade that is there.
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "New".into(),
@@ -620,6 +622,7 @@ fn a_blade_with_a_cap_borrows_nothing_without_a_cap_setting() {
     let d = dirs();
     let (mut s, m) = ready(&d);
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "New".into(),
@@ -671,6 +674,7 @@ fn the_blade_of_another_machine_with_another_angle_does_not_count() {
         s.machines.save(d.config.path()).unwrap();
         for (machine, first) in [(&m, here), (&other, there)] {
             let new = NewTool::Blade {
+                numbered_cap: false,
                 angle_deg: 30.0,
                 offset_mm: 0.4,
                 name: "30".into(),

@@ -299,6 +299,7 @@ fn walk() -> (common::Dirs, Walk) {
     let mut s = session(&d);
     let m = s.machines.for_profile(GPGL).unwrap().id.clone();
     let blade = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "60° blade".into(),

@@ -2962,6 +2962,7 @@ fn the_plan_panel_names_an_added_blade() {
     card_at(&s, 14);
     let [flock, old] = ["Flock", "Old"].map(|name| {
         let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: name.into(),
@@ -3983,6 +3984,7 @@ fn prepare_plans_each_step_with_the_blades_of_all() {
     {
         let mut s = s.lock().unwrap();
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 1.8,
             name: "Wide".into(),

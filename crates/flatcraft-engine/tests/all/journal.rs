@@ -1188,6 +1188,7 @@ fn use_plan_turns_no_cap_the_blade_does_not_have() {
     let to = s.destination(s.doc().id()).unwrap();
     let machine = to.machine_id().unwrap().clone();
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "Flock".into(),
@@ -1213,6 +1214,7 @@ fn use_plan_leaves_the_values_of_another_blade_out() {
     let to = s.destination(s.doc().id()).unwrap();
     let machine = to.machine_id().unwrap().clone();
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "Flock".into(),
@@ -1294,6 +1296,7 @@ fn use_plan_leaves_the_values_of_another_blade_out() {
     s.machines.save(d.config.path()).unwrap();
     let [theirs, ours] = [&other, &machine].map(|m| {
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "Flock".into(),

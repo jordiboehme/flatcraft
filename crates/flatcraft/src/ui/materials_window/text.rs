@@ -737,7 +737,7 @@ pub const ADD_DEPTH: &str = "Blade depth";
 pub const ADD_DEPTH_HINT: &str = "The number on the blade's cap that you set for this cut: how far the blade sticks out. Leave it empty if you did not set one.";
 /// Why the blade depth is dimmed: the machine's blade sets it itself.
 pub fn depth_auto(blade: &str) -> String {
-    format!("The {blade} sets its depth itself, so there is nothing to write here.")
+    format!("The {blade} has no numbered cap, so there is nothing to write here.")
 }
 pub const ADD_SPEED: &str = "Speed";
 pub const ADD_SPEED_HINT: &str =

@@ -752,6 +752,13 @@ pub(super) fn name_today(step: &FrozenStep, machine: &Machine) -> Option<String>
     (now != was).then_some(now)
 }
 
+/// Whether the person took the numbered cap from the blade of `step` since it
+/// was frozen with a number for it.
+pub(super) fn lost_its_cap(step: &FrozenStep, machine: &Machine) -> bool {
+    let tool = step.tool_id.as_deref().and_then(|id| machine.tool(id));
+    step.tool.setting().is_some() && tool.is_some_and(|t| t.has_no_cap())
+}
+
 /// Whether [`with_its_blade`] has something to say of `step`.
 pub(super) fn lacks_its_blade(step: &FrozenStep, machine: &Machine) -> bool {
     step.tool_id.is_none() && step.tool.tool() == Tool::Blade && machine.blade_tool().is_some()

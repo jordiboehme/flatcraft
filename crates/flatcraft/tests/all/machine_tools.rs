@@ -76,6 +76,7 @@ fn names(s: &SharedSession, id: &MachineId) -> Vec<String> {
 
 fn blade(s: &SharedSession, id: &MachineId, angle: f64, offset: f64) -> String {
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: angle,
         offset_mm: offset,
         name: format!("{angle}° blade"),
@@ -265,6 +266,7 @@ fn more_tools_are_a_list() {
     let id = add_machine(&s, CAMEO, "Cameo");
     pen(&s, &id, "Fineliner 0.4");
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.23,
         name: "60° blade".into(),
@@ -696,7 +698,7 @@ fn the_dialog_works_with_the_keyboard() {
             .join("+")
     };
     let mut order = Vec::new();
-    for _ in 0..9 {
+    for _ in 0..10 {
         h.key_press(Key::Tab);
         run(h);
         order.push(focused(h));
@@ -710,13 +712,22 @@ fn the_dialog_works_with_the_keyboard() {
             "Angle: 60°",
             "Angle: Other",
             "Offset (mm)",
+            "Has a numbered cap",
             "Tool name",
             "Close dialog",
             ADD_BUTTON,
         ]
     );
     // Enter on a choice picks it and adds nothing.
-    for _ in 0..7 {
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        run(h);
+    }
+    assert_eq!(focused(h), CAP);
+    h.key_press(Key::Enter);
+    run(h);
+    assert!(dialog_open(h) && ticked(h), "only the choice");
+    for _ in 0..5 {
         h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
         run(h);
     }
@@ -1137,4 +1148,94 @@ fn a_job_of_another_window_dims_the_add_of_the_open_dialog() {
     }
     run(h);
     add_waits(h);
+}
+
+// ------------------------------------------------------- the numbered cap
+
+const CAP: &str = "Has a numbered cap";
+
+fn ticked(h: &AppHarness) -> bool {
+    let node = h.get_by_role_and_label(Role::CheckBox, CAP);
+    node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+fn click_cap(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::CheckBox, CAP).click();
+    run(h);
+}
+
+#[test]
+fn a_new_blade_can_have_a_numbered_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    assert!(h.query_by_label(CAP).is_none(), "one blade: nothing new");
+    open_dialog(h);
+    segment(h, "Angle: 60°");
+    let top = |h: &AppHarness, role, label| h.get_by_role_and_label(role, label).rect().top();
+    let cap = top(h, Role::CheckBox, CAP);
+    assert!(top(h, Role::TextInput, "Offset (mm)") < cap);
+    assert!(cap < top(h, Role::TextInput, "Tool name"));
+    assert!(!ticked(h), "a new blade has none");
+    assert!(card_says(
+        h,
+        Role::CheckBox,
+        CAP,
+        "sets how deep the blade cuts"
+    ));
+    segment(h, "Kind: Pen");
+    assert!(h.query_by_label(CAP).is_none(), "a pen has none");
+    segment(h, "Kind: Blade");
+    click_cap(h);
+    assert!(ticked(h));
+    press_add(h);
+    assert_eq!(tool(&s, &id, "60° blade").numbered_cap, Some(true));
+    // The new blade is the picked one, and its values say it.
+    assert!(ticked(h));
+    assert!(card_says(
+        h,
+        Role::CheckBox,
+        CAP,
+        "sets how deep the blade cuts"
+    ));
+    click_cap(h);
+    assert!(!ticked(h));
+    assert_eq!(tool(&s, &id, "60° blade").numbered_cap, None);
+    pick_tool(h, "First blade");
+    assert!(ticked(h), "the first blade keeps its cap");
+}
+
+/// A plotter that sets the depth of its blade itself has no cap to turn.
+#[test]
+fn a_plotter_that_sets_the_depth_dims_the_cap() {
+    const WHY: &str = "This plotter sets the depth of its blade itself";
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("auto.toml"),
+        "id = \"auto\"\nname = \"Auto blade\"\ninherits = \"file-output-gpgl-cameo2\"\n[capabilities]\ntrack_enhancing = true\nregistration_marks = true\nauto_blade = true\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, "auto", "Auto");
+    blade(&s, &id, 60.0, 0.4);
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "60° blade");
+    assert!(disabled(h, Role::CheckBox, CAP) && !ticked(h));
+    assert!(card_says(h, Role::CheckBox, CAP, WHY));
+    pick_tool(h, "45° blade");
+    assert!(
+        disabled(h, Role::CheckBox, CAP) && !ticked(h),
+        "no cap that counts"
+    );
+    open_dialog(h);
+    assert_eq!(
+        h.query_all_by_role(Role::CheckBox)
+            .filter(|n| n.accesskit_node().is_disabled())
+            .count(),
+        2,
+        "in the dialog too"
+    );
 }

@@ -394,6 +394,7 @@ fn machines_list_names_the_tools() {
     };
     let gel = s.add_tool(&m, pen, Some(45.0)).unwrap();
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.25,
         name: "60° blade".into(),
@@ -405,12 +406,14 @@ fn machines_list_names_the_tools() {
                 name: &str,
                 values: [serde_json::Value; 4],
                 is_in: bool,
-                takes: bool| {
+                takes: bool,
+                cap: bool| {
         let [angle_deg, offset_mm, speed, force] = values;
         serde_json::json!({
             "id": id, "kind": kind, "name": name, "angle_deg": angle_deg,
             "offset_mm": offset_mm, "speed": speed, "force": force,
             "in_machine": is_in, "for_unpicked_step": takes,
+            "numbered_cap": (kind == "blade").then_some(cap),
         })
     };
     use serde_json::{Value, json};
@@ -425,6 +428,7 @@ fn machines_list_names_the_tools() {
                 [json!(45.0), none.clone(), none.clone(), none.clone()],
                 false,
                 true,
+                true,
             ),
             tool(
                 &gel,
@@ -433,12 +437,14 @@ fn machines_list_names_the_tools() {
                 [none.clone(), none.clone(), json!(3), json!(7)],
                 true,
                 false,
+                false,
             ),
             tool(
                 &sixty,
                 "blade",
                 "60° blade",
                 [json!(60.0), json!(0.25), none.clone(), none.clone()],
+                false,
                 false,
                 false,
             ),

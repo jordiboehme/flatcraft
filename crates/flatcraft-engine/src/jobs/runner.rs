@@ -1248,7 +1248,8 @@ impl JobRunner {
     }
 
     /// `job` as the start check says it: [`Self::with_its_blades`], each
-    /// tool under the name it has now. Only for what is said: the job and
+    /// tool under the name it has now, and no number for a blade that has no
+    /// numbered cap any more. Only for what is said: the job and
     /// what is noted as in the machine keep the frozen names.
     fn as_said<'a>(&self, job: &'a FrozenJob) -> Cow<'a, FrozenJob> {
         let mut named = self.with_its_blades(job);
@@ -1259,6 +1260,13 @@ impl JobRunner {
             if let Some(name) = again::name_today(&named.steps[i], &m) {
                 let step = &mut named.to_mut().steps[i];
                 step.tool = step.tool.clone().named(Some(name));
+            }
+            // The person says that this blade has no numbered cap: nobody
+            // can turn it to the number the job was made with.
+            if again::lost_its_cap(&named.steps[i], &m) {
+                let step = &mut named.to_mut().steps[i];
+                step.tool = step.tool.clone().without_cap();
+                step.blade_depth = None;
             }
         }
         named

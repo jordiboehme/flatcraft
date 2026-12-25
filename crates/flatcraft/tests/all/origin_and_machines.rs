@@ -1151,6 +1151,7 @@ fn prepare_shows_the_cut_of_the_blade() {
         let config = s.config_dir.clone();
         s.machines.save(&config).unwrap();
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 45.0,
             offset_mm: 0.38,
             name: "Wide".into(),
@@ -1197,6 +1198,7 @@ fn the_start_follows_the_pick(wide_first: bool) {
     {
         let mut s = s.lock().unwrap();
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 45.0,
             offset_mm: 0.38,
             name: "Wide".into(),

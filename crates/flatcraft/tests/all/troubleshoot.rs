@@ -845,6 +845,7 @@ fn the_last_good_cut_of_another_blade_cannot_be_used() {
         run(&mut g, "job.set_overrides", json!({ "force": 9 }));
         let machine = entry.machine_id.unwrap();
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "Flock".into(),

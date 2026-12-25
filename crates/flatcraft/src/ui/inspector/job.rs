@@ -2164,6 +2164,7 @@ fn blade_setting_row(
     let hint = material.blade_depth.map(|d| d.to_string());
     let from_material = match &hint {
         Some(h) => format!("From the material ({h})"),
+        None if snap.tool.several() => "From the material (no number yet)".to_string(),
         None => "From the material (none)".to_string(),
     };
     let mut choices: Vec<(Option<u8>, String)> = vec![(None, from_material.clone())];

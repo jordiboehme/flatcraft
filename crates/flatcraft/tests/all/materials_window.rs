@@ -5622,6 +5622,7 @@ fn a_suggestion_from_another_blade_has_its_note() {
     {
         let mut g = s.lock().unwrap();
         let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "60".into(),
@@ -5647,6 +5648,7 @@ fn use_this_never_puts_the_force_of_another_blade_on_a_step() {
     let sixty = {
         let mut g = s.lock().unwrap();
         let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "60° blade".into(),
@@ -5695,6 +5697,7 @@ fn values_of_another_blade_are_not_saved_as_my_setting() {
     let sixty = {
         let mut g = s.lock().unwrap();
         let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "60° blade".into(),
@@ -5749,6 +5752,7 @@ fn values_of_no_blade_are_saved_once_the_person_says_the_blade() {
     {
         let mut g = s.lock().unwrap();
         let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "60° blade".into(),

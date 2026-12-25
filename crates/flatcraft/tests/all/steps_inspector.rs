@@ -961,6 +961,7 @@ fn second_blade(s: &SharedSession) -> String {
     let mut g = s.lock().unwrap();
     let m = g.machines.list[0].id.clone();
     let new = flatcraft_engine::machine_tools::NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "60° blade".into(),
@@ -1031,4 +1032,32 @@ fn the_same_number_typed_again_is_for_the_blade_of_now() {
         type_into(&mut h, "Force (modified)", "21");
         assert_eq!(undo_len(&s), undo + 1, "nothing left to say, bar: {bar}");
     }
+}
+
+/// A blade of another angle has a cap, and the material has no number for
+/// it yet.
+#[test]
+fn a_cap_without_a_number_says_so() {
+    const NONE: &str = "From the material (no number yet)";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    let sixty = second_blade(&s);
+    {
+        let mut g = s.lock().unwrap();
+        let m = g.machines.list[0].id.clone();
+        let on = flatcraft_engine::machine_tools::ToolChange::NumberedCap(true);
+        g.change_tool(&m, &sixty, on).unwrap();
+    }
+    let mut h = prepare(&dir, &s);
+    let shown = |h: &AppHarness| {
+        let n = h.get_by_label(job::BLADE_SETTING);
+        let n = n.accesskit_node();
+        (n.is_disabled(), n.value().unwrap_or_default().to_string())
+    };
+    let first = shown(&h);
+    assert!(!first.0 && first.1.starts_with("From the material (") && first.1 != NONE);
+    exec(&s, "steps.set", json!({ "id": 2, "tool_id": sixty }));
+    h.run_plan();
+    assert_eq!(shown(&h), (false, NONE.to_string()));
 }

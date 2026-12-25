@@ -264,26 +264,6 @@ fn check_values(p: &PlotterProfile, speed: u8, force: u8, passes: u32) -> Result
     within(passes, p.passes_range, "number of passes")
 }
 
-/// Checks a blade depth against the depth range of `blade`: a blade with
-/// hand-set depths takes a number inside its range, an automatic blade
-/// none. A blade not known here is not checked.
-fn check_depth(data: &Materials, blade: &str, depth: Option<u8>) -> Result<(), String> {
-    let Some(b) = data.blade(blade) else {
-        return Ok(());
-    };
-    match (b.depth_range, depth) {
-        (Some([lo, hi]), Some(d)) if !(lo..=hi).contains(&d) => Err(format!(
-            "The blade depth must be from {lo} to {hi} on the {}.",
-            b.name
-        )),
-        (None, Some(_)) => Err(format!(
-            "The {} sets its depth itself: leave the blade depth out.",
-            b.name
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// What a machine gives a record: its plotter, the material machine id, the
 /// mapping id and the blade a result is of. Refused for a machine FlatCraft does
 /// not drive.
@@ -327,6 +307,33 @@ impl Session {
             blade: blade.unwrap_or_else(|| m.blade_of(file)),
             model,
         })
+    }
+
+    /// Checks a blade depth against the cap of `blade` (of `machine`): a
+    /// blade with a numbered cap takes a number on it, one without a cap
+    /// none. A blade not known here is not checked.
+    fn check_depth(
+        &self,
+        machine: Option<&MachineId>,
+        blade: &str,
+        depth: Option<u8>,
+    ) -> Result<(), String> {
+        let m = machine.and_then(|id| self.machines.get(id));
+        let listed = m.is_some_and(|m| self.blade_tool_of(m, blade).is_some());
+        let known = listed || self.materials.data.blade(blade).is_some();
+        let Some(d) = depth.filter(|_| known) else {
+            return Ok(());
+        };
+        let name = self.blade_name(machine, blade);
+        match self.cap_range(machine, blade) {
+            Some([lo, hi]) if !(lo..=hi).contains(&d) => Err(format!(
+                "The blade depth must be from {lo} to {hi} on the {name}."
+            )),
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "The {name} has no numbered cap: leave the blade depth out."
+            )),
+        }
     }
 
     fn material_here(&self, id: &str) -> Result<MaterialRef, String> {
@@ -464,7 +471,7 @@ impl Session {
         let m = self.material_here(material)?;
         let f = self.machine_facts(machine, material, blade)?;
         check_values(&f.plotter, v.speed, v.force, v.passes)?;
-        check_depth(&self.materials.data, &f.blade, v.blade_depth)?;
+        self.check_depth(Some(&f.machine), &f.blade, v.blade_depth)?;
         if from == (SaveFrom::Job { force_typed: false }) && self.nothing_known(material, &f) {
             return Err(super::NOTHING_TO_SAVE.to_string());
         }
@@ -525,7 +532,7 @@ impl Session {
         let m = self.material_here(&r.material)?;
         let f = self.machine_facts(&r.machine, &r.material, r.blade.as_deref())?;
         check_values(&f.plotter, r.speed, r.force, r.passes)?;
-        check_depth(&self.materials.data, &f.blade, r.blade_depth)?;
+        self.check_depth(Some(&f.machine), &f.blade, r.blade_depth)?;
         if !is_month(&r.month) {
             return Err(format!(
                 "\"{}\" is no month. Write it like 2026-12.",
@@ -796,7 +803,7 @@ impl Session {
                 return Err(LADDER_STEP_NOT_RATED.into());
             }
             if let Some(blade) = &step.blade {
-                check_depth(&self.materials.data, blade, b.blade_depth)?;
+                self.check_depth(e.machine_id.as_ref(), blade, b.blade_depth)?;
             }
             let result = classify(b.through, b.backing, b.something_else);
             let mut line = self.entry_record(

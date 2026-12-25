@@ -55,6 +55,10 @@ const OFFSET_HINT: &str = "The offset is how far the tip of the blade trails beh
 const PRESET_HINT: &str = "Until you type one, this blade takes the offset of the plotter preset.";
 pub const FIRMWARE_OFFSET: &str =
     "Your plotter corrects the corners itself, so this only changes the simulation.";
+pub const CAP: &str = "Has a numbered cap";
+const CAP_HINT: &str = "Some blades have a cap with numbers that sets how deep the blade cuts. Turn this on if yours has one, and FlatCraft tells you the number for each material. Leave it off for a blade you set in another way.";
+pub const NO_CAPS: &str =
+    "This plotter sets the depth of its blade itself, so there is no cap to turn.";
 pub const SPEED: &str = "Speed";
 const SPEED_HINT: &str = "How fast this pen draws. Slower gives cleaner lines.";
 pub const FORCE: &str = "Force";
@@ -108,6 +112,8 @@ pub(crate) struct ToolsRow {
     pub(crate) list: Vec<Line>,
     /// The plotter steers the knife itself.
     firmware: bool,
+    /// The plotter sets the depth of the blade itself.
+    no_caps: bool,
     speed_range: [u8; 2],
     force_range: [u8; 2],
 }
@@ -142,6 +148,8 @@ pub(crate) struct Line {
     /// Of a blade: its own offset, else the preset's.
     offset: f64,
     own_offset: bool,
+    /// Of a blade: it has a cap with numbers.
+    cap: bool,
     speed: Option<u8>,
     force: Option<u8>,
     in_machine: bool,
@@ -189,6 +197,7 @@ pub(crate) fn read(
             kind,
             offset: t.offset_mm.unwrap_or_else(|| preset_offset(preset)),
             own_offset: t.offset_mm.is_some(),
+            cap: t.is_blade() && s.has_numbered_cap(m, t),
             speed,
             force,
             in_machine: t.is_known() && holds.as_deref() == Some(t.id.as_str()),
@@ -212,6 +221,7 @@ pub(crate) fn read(
             preset.knife_compensation,
             KnifeCompensation::Firmware { .. }
         ),
+        no_caps: preset.capabilities.auto_blade,
         speed_range: preset.speed_range,
         force_range: preset.force_range,
     }
@@ -454,6 +464,22 @@ fn list_ui(
     }
 }
 
+/// The choice whether a blade has a cap with numbers. `why` dims it.
+/// `no_caps`: the plotter sets the depth itself, and nobody turns a cap.
+/// True when it was changed.
+fn cap_choice(ui: &mut Ui, on: &mut bool, why: Option<&str>, no_caps: bool) -> bool {
+    let why = why.or(no_caps.then_some(NO_CAPS));
+    let mut shown = *on && !no_caps;
+    let r = ui
+        .add_enabled_ui(why.is_none(), |ui| ui.checkbox(&mut shown, CAP))
+        .inner;
+    card(&r, CAP, CAP_HINT, why, false);
+    if r.changed() {
+        *on = shown;
+    }
+    r.changed()
+}
+
 /// One tool in the list: its name, and whether it is in. True when it was
 /// clicked.
 fn tool_line(ui: &mut Ui, t: &Tokens, key: (&MachineId, usize), line: &Line, on: bool) -> bool {
@@ -632,6 +658,13 @@ fn details(
         let offset = (OFFSET, OFFSET, hint.as_str());
         let stored = millimetres(line.offset);
         field(ui, ToolField::Offset, offset, stored, out);
+        ui.horizontal_top(|ui| {
+            manage::label(ui, t, "");
+            let mut cap = line.cap;
+            if cap_choice(ui, &mut cap, why, row.no_caps) {
+                out.push(Do::SetCap(machine.clone(), line.id.clone(), cap));
+            }
+        });
     } else {
         let [lo, hi] = row.speed_range;
         let hint = format!("{SPEED_HINT} It goes from {lo} to {hi} here.");
@@ -713,6 +746,8 @@ pub(crate) struct AddTool {
     other: String,
     offset: String,
     offset_typed: bool,
+    /// The new blade has a cap with numbers.
+    cap: bool,
     name: String,
     name_typed: bool,
     speed: String,
@@ -734,6 +769,7 @@ impl AddTool {
             other: String::new(),
             offset: String::new(),
             offset_typed: false,
+            cap: false,
             name: String::new(),
             name_typed: false,
             speed: within(PEN_SPEED, preset.speed_range),
@@ -775,6 +811,7 @@ impl AddTool {
         let name = self.name.clone();
         Ok(match self.kind {
             NewKind::Blade => NewTool::Blade {
+                numbered_cap: self.cap,
                 angle_deg: angle_of(self.angle, &self.other, ToolField::Angle)?,
                 offset_mm: number(
                     Field::new(NumKind::Length),
@@ -966,6 +1003,17 @@ fn dialog_content(
                     );
                 });
             }
+            let sets_itself = preset
+                .as_ref()
+                .and_then(|p| session.profiles.plotter(p).ok())
+                .is_some_and(|p| p.capabilities.auto_blade);
+            ui.horizontal_top(|ui| {
+                dialog_label(ui, t, "");
+                if cap_choice(ui, &mut d.cap, None, sets_itself) {
+                    // An Enter on it is used up, as on the other choices.
+                    ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                }
+            });
             angle.map(blade_name)
         }
         NewKind::Pen => Some("Pen".to_string()),

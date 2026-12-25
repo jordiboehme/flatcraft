@@ -128,6 +128,7 @@ fn undo_brings_a_force_back_only_with_its_blade() {
         s.machines.save(d.config.path()).unwrap();
         let mut add = |angle_deg: f64| {
             let new = NewTool::Blade {
+                numbered_cap: false,
                 angle_deg,
                 offset_mm: 0.4,
                 name: angle_deg.to_string(),
@@ -510,6 +511,7 @@ fn another_blade_takes_no_value_from_a_pen() {
     set(&mut s, json!({ "speed": 2, "force": 15 }));
     set(&mut s, json!({ "force": 16 }));
     let sixty = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: "60° blade".into(),

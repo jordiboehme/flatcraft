@@ -71,6 +71,7 @@ impl Setup {
     /// Adds a blade of `angle`. The blade that is there is the 45° blade.
     fn blade(&self, angle: f64, offset: f64) -> String {
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: angle,
             offset_mm: offset,
             name: format!("{angle}° blade"),

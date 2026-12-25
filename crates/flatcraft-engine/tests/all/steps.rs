@@ -1238,6 +1238,7 @@ fn pen(s: &mut Session, m: &MachineId, name: &str, speed: u8, force: u8) -> Stri
 
 fn blade(s: &mut Session, m: &MachineId, angle_deg: f64, name: &str) -> String {
     let new = NewTool::Blade {
+        numbered_cap: false,
         angle_deg,
         offset_mm: 0.4,
         name: name.into(),
@@ -2013,7 +2014,7 @@ fn a_blade_without_a_cap_takes_no_cap_setting() {
     run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 3 }));
     run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
     let before = s.doc().document.job.clone();
-    let why = "FlatCraft does not know a numbered cap for this blade. Set it by hand and write it in the step's note.";
+    let why = "This blade has no numbered cap. If yours has one, turn on Has a numbered cap for it in Machines. If not, set the blade by hand and write it in the step's note.";
     for (command, what) in [
         ("steps.set", json!({ "id": 1, "blade_setting": 4 })),
         (

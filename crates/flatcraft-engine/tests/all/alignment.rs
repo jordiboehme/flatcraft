@@ -1147,6 +1147,7 @@ fn the_cut_keeps_clear_of_the_weed_box_of_another_blade() {
     s.machines.save(d.config.path()).unwrap();
     let m = s.machines.list[0].id.clone();
     let wide = NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 1.8,
         name: "Wide".into(),

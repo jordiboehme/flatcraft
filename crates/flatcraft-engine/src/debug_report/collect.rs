@@ -336,6 +336,7 @@ pub(crate) fn machine(
                 "default_name": given,
                 "angle_deg": t.angle_deg,
                 "offset_mm": t.offset_mm,
+                "numbered_cap": t.numbered_cap,
                 "new_blade_at": t.new_blade_at,
                 "speed": t.speed,
                 "force": t.force,

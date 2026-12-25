@@ -1012,6 +1012,7 @@ pub fn jinka_with_blade(
     held::run(s, "job.set_plotter", json!({ "id": JINKA }));
     let mut s = s.lock().unwrap();
     let new = flatcraft_engine::machine_tools::NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 45.0,
         offset_mm,
         name: "Wide".into(),

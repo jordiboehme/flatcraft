@@ -76,6 +76,14 @@ impl ToolLine {
         }
     }
 
+    /// The line without a blade setting.
+    pub fn without_cap(mut self) -> Self {
+        if let Self::Blade { setting, .. } = &mut self {
+            *setting = None;
+        }
+        self
+    }
+
     /// The line with the name `tool`.
     pub fn named(mut self, tool: Option<String>) -> Self {
         match &mut self {

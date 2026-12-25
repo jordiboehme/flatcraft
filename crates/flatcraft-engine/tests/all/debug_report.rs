@@ -1424,6 +1424,7 @@ fn the_report_lists_the_tools_without_the_names_a_person_typed() {
     let mut r = usb_rig(SERIAL);
     let m = r.machine.clone();
     let blade = |angle_deg, name: &str| NewTool::Blade {
+        numbered_cap: false,
         angle_deg,
         offset_mm: 0.4,
         name: name.into(),
@@ -1545,6 +1546,7 @@ fn the_design_hides_the_name_of_a_tool_a_person_typed() {
     let mut r = usb_rig(SERIAL);
     let m = r.machine.clone();
     let blade = |name: &str| NewTool::Blade {
+        numbered_cap: false,
         angle_deg: 60.0,
         offset_mm: 0.4,
         name: name.into(),

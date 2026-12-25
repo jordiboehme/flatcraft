@@ -784,11 +784,9 @@ pub fn result_blades(s: &Session, id: &str, machine: &MachineId) -> Vec<ResultBl
             let mut step = Step::new(StepId(0), "", id);
             step.tool_id = pick;
             let t = s.target_of(&step, &to.plotter, to.machine_id())?;
-            let of_file = s.materials.data.blade(&t.blade);
             Some(ResultBlade {
                 name: s.blade_name(Some(machine), &t.blade),
-                without_cap: s.without_cap(Some(machine), &t.blade)
-                    || of_file.is_some_and(|b| b.depth_range.is_none()),
+                without_cap: s.cap_range(Some(machine), &t.blade).is_none(),
                 suggestion: s.suggestion_in(&fm, &t, &s.pool_of(&fm, &t, None, None)),
                 id: t.blade,
             })

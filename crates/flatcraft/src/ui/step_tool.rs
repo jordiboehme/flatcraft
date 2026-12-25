@@ -99,6 +99,11 @@ pub struct ToolFacts {
 }
 
 impl ToolFacts {
+    /// Whether there are several tools of the step's kind to pick from.
+    pub fn several(&self) -> bool {
+        self.entries.len() > 1
+    }
+
     /// The facts of `step` in a job that goes to `to`. `elsewhere` are the
     /// machines another window sends to.
     pub fn of(s: &Session, step: &Step, to: &Destination, elsewhere: &HashSet<MachineId>) -> Self {

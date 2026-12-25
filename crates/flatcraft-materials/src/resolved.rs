@@ -198,6 +198,9 @@ pub struct FitInput<'a> {
     pub machine_id: &'a str,
     /// The material machine (model) of the plotter.
     pub machine: &'a MachineFile,
+    /// The blades whose cap settings hold for the blade of the fit too, see
+    /// [`start_of`].
+    pub same_caps: &'a [String],
     pub now: Timestamp,
 }
 
@@ -261,11 +264,12 @@ pub fn pool_weights(
 /// The start values of `material` for a fit on `machine` with `blade`. When
 /// it has none there for this blade, its first one there counts, made for
 /// another blade: as written, but without the cap setting, which says
-/// nothing about this blade.
+/// nothing about this blade unless the other one is one of `same_caps`.
 fn starts_with<'a>(
     material: &'a MaterialRef,
     machine: &MachineFile,
     blade: &str,
+    same_caps: &[String],
 ) -> Cow<'a, [Start]> {
     let mut there = material.start.iter().filter(|s| s.machine == machine.id);
     if there.clone().any(|s| s.blade == blade) {
@@ -274,7 +278,7 @@ fn starts_with<'a>(
     match there.next() {
         Some(other) => Cow::Owned(vec![Start {
             blade: blade.to_string(),
-            blade_depth: None,
+            blade_depth: (other.blade_depth).filter(|_| same_caps.contains(&other.blade)),
             ..other.clone()
         }]),
         None => Cow::Borrowed(&material.start),
@@ -287,13 +291,19 @@ pub fn start_is_of_another_blade(
     machine: &MachineFile,
     blade: &str,
 ) -> bool {
-    matches!(starts_with(material, machine, blade), Cow::Owned(_))
+    matches!(starts_with(material, machine, blade, &[]), Cow::Owned(_))
 }
 
 /// The material's start value on `machine` with `blade`, else the one it has
 /// there for another blade (see [`start_is_of_another_blade`]).
-pub fn start_of(material: &MaterialRef, machine: &MachineFile, blade: &str) -> Option<Start> {
-    starts_with(material, machine, blade)
+/// Its cap setting is there when `same_caps` has that other blade.
+pub fn start_of(
+    material: &MaterialRef,
+    machine: &MachineFile,
+    blade: &str,
+    same_caps: &[String],
+) -> Option<Start> {
+    starts_with(material, machine, blade, same_caps)
         .iter()
         .find(|s| s.machine == machine.id && s.blade == blade)
         .cloned()
@@ -304,9 +314,10 @@ pub fn start_key(
     material: &MaterialRef,
     machine: &MachineFile,
     blade: &str,
+    same_caps: &[String],
     intent: CutIntent,
 ) -> Option<PoolKey> {
-    let s = start_of(material, machine, blade)?;
+    let s = start_of(material, machine, blade, same_caps)?;
     Some(PoolKey {
         blade: s.blade.clone(),
         depth: s.blade_depth,
@@ -343,7 +354,7 @@ fn prior_at(
     if material.start_own {
         normals.extend(starts_prior(
             input.materials,
-            starts_with(material, input.machine, &key.blade)
+            starts_with(material, input.machine, &key.blade, input.same_caps)
                 .iter()
                 .filter(|s| start_in_key(s, key)),
         ));
@@ -445,7 +456,7 @@ pub fn suggestion_for(
     key: &PoolKey,
 ) -> Option<Suggestion> {
     let prior = hierarchy_prior(input, material, key, &[]);
-    let starts = starts_with(material, input.machine, &key.blade);
+    let starts = starts_with(material, input.machine, &key.blade, input.same_caps);
     let start = starts
         .iter()
         .find(|s| s.machine == input.machine.id && start_in_key(s, key));

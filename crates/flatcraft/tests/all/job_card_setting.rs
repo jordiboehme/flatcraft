@@ -602,6 +602,7 @@ fn the_card_follows_the_blade_of_its_step() {
     let sixty = {
         let mut g = s.lock().unwrap();
         let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 0.4,
             name: "60".into(),

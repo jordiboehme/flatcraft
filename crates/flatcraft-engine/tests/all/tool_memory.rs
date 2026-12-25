@@ -64,6 +64,7 @@ impl Bench {
     /// Adds a blade; the one that is there is the 45° blade then.
     fn blade(&mut self, angle_deg: f64, name: &str) -> String {
         let new = NewTool::Blade {
+            numbered_cap: false,
             angle_deg,
             offset_mm: 0.4,
             name: name.into(),

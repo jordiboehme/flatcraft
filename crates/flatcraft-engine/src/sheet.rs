@@ -662,6 +662,7 @@ mod tests {
         let what = json!({ "ids": [last], "step": step });
         s.execute("object.set_step", what, Origin::User).unwrap();
         let blade = NewTool::Blade {
+            numbered_cap: false,
             angle_deg: 60.0,
             offset_mm: 1.8,
             name: "60".into(),

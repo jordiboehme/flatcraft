@@ -37,6 +37,7 @@ const OFFSET: &str = "offset_mm";
 const NEW_AT: &str = "new_blade_at";
 const SPEED: &str = "speed";
 const FORCE: &str = "force";
+const CAP: &str = "numbered_cap";
 
 /// One tool. The fields of another kind stay `None`. Reading one never
 /// fails: a kind or a field this FlatCraft does not know, and a value that
@@ -57,6 +58,10 @@ pub struct MachineTool {
     /// The offset of a blade; `None` follows the preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset_mm: Option<f64>,
+    /// Whether the person turns a cap with numbers to set the depth of this
+    /// blade. `None` goes by the machine ([`Session::cap_unless_said`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub numbered_cap: Option<bool>,
     /// When this blade was new, RFC 3339 (UTC).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_blade_at: Option<String>,
@@ -103,6 +108,9 @@ impl From<toml::Table> for MachineTool {
             });
             tool.speed = take(&mut t, SPEED, |v| *v > 0);
             tool.force = take(&mut t, FORCE, |v| *v > 0);
+            if tool.is_blade() {
+                tool.numbered_cap = take(&mut t, CAP, |_| true);
+            }
         }
         tool.rest = t;
         tool
@@ -144,6 +152,12 @@ impl MachineTool {
         )
     }
 
+    /// Whether the list itself says that this blade has no numbered cap: the
+    /// person said so, or added it and said nothing.
+    pub(crate) fn has_no_cap(&self) -> bool {
+        self.is_blade() && !(self.numbered_cap).unwrap_or_else(|| !is_added_blade(&self.id))
+    }
+
     // A right value takes the place of a damaged one: never both.
 
     fn set_offset(&mut self, mm: f64) {
@@ -159,6 +173,13 @@ impl MachineTool {
     fn set_force(&mut self, v: u8) {
         self.rest.remove(FORCE);
         self.force = Some(v);
+    }
+
+    /// `unless_said` is what a blade that says nothing has: that is not
+    /// written.
+    fn set_cap(&mut self, on: bool, unless_said: bool) {
+        self.rest.remove(CAP);
+        self.numbered_cap = (on != unless_said).then_some(on);
     }
 
     fn set_new_at(&mut self, at: String) {
@@ -182,6 +203,8 @@ pub enum NewTool {
     Blade {
         angle_deg: f64,
         offset_mm: f64,
+        /// See [`MachineTool::numbered_cap`].
+        numbered_cap: bool,
         name: String,
     },
     Pen {
@@ -196,6 +219,7 @@ pub enum NewTool {
 pub enum ToolChange {
     Name(String),
     Offset(f64),
+    NumberedCap(bool),
     Speed(u8),
     Force(u8),
 }
@@ -412,6 +436,7 @@ fn list_before(
 fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, String), String> {
     Ok(match new {
         NewTool::Blade {
+            numbered_cap,
             angle_deg,
             offset_mm,
             name,
@@ -421,6 +446,8 @@ fn checked_new(new: NewTool, preset: &PlotterProfile) -> Result<(MachineTool, St
                 kind: BLADE.into(),
                 angle_deg: Some(checked_angle(angle_deg)?),
                 offset_mm: Some(checked_offset(offset_mm)?),
+                // An added blade has none unless the person says so.
+                numbered_cap: numbered_cap.then_some(true),
                 ..MachineTool::default()
             };
             (tool, name)
@@ -691,6 +718,11 @@ impl Session {
                     let mm = checked_offset(mm)?;
                     usable(&mut m.tools, tool)?.set_offset(mm);
                 }
+                ToolChange::NumberedCap(on) => {
+                    only(BLADE, "a numbered cap")?;
+                    let unless_said = s.cap_unless_said(m, tool);
+                    usable(&mut m.tools, tool)?.set_cap(on, unless_said);
+                }
                 ToolChange::Speed(v) => {
                     only(PEN, "a speed")?;
                     let v = checked_range("speed", v, preset_of(s, m)?.speed_range)?;
@@ -855,6 +887,7 @@ impl Session {
         }
         let (values, name) = match new {
             NewTool::Blade {
+                numbered_cap: _,
                 angle_deg,
                 offset_mm,
                 name,

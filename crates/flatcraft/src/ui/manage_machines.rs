@@ -38,7 +38,7 @@ use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
-use flatcraft_engine::machine_tools::{JOB_RUNS, ToolField};
+use flatcraft_engine::machine_tools::{JOB_RUNS, ToolChange, ToolField};
 use flatcraft_engine::machines::{
     self, EjectReason, MachineId, MachineKind, Machines, MarkKind, SaveTo,
 };
@@ -435,6 +435,8 @@ pub(crate) enum Do {
     SelectTool(MachineId, String),
     /// What was typed for a value of a tool, and whether Enter stored it.
     ChangeTool(MachineId, String, ToolField, String, bool),
+    /// Whether a blade has a cap with numbers.
+    SetCap(MachineId, String, bool),
     RemoveTool(MachineId, String),
     /// Opens a web page (the plotter form of the issue tracker).
     OpenUrl(String),
@@ -1708,6 +1710,13 @@ impl FlatCraftApp {
                 Do::SelectTool(id, tool) => self.ui.manage.tool = Some((id, tool)),
                 Do::ChangeTool(id, tool, field, text, enter) => {
                     self.change_tool(&id, &tool, field, &text, enter);
+                }
+                Do::SetCap(id, tool, on) => {
+                    let change = ToolChange::NumberedCap(on);
+                    let done = lock(&self.session).change_tool(&id, &tool, change);
+                    if let Err(e) = done {
+                        self.toast(Toast::error(e));
+                    }
                 }
                 Do::RemoveTool(id, tool) => self.remove_tool(&id, &tool),
                 Do::NewBlade(id, tool) => {
