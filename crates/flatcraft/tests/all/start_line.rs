@@ -1341,6 +1341,7 @@ fn the_switch_has_its_card() {
     rect_at(&s, 90.0, 100.0, 20.0, 20.0);
     let mut h = prepare(&dir, &s);
     assert!(card_of(&mut h, START, START_CARD));
+    assert!(START_CARD.contains("so set the origin again before the next job"));
     let node = h.get_by_role_and_label(Role::CheckBox, START);
     assert_eq!(
         node.accesskit_node().data().toggled(),

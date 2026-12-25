@@ -17,6 +17,9 @@
 
 #![allow(dead_code)]
 
+pub mod roll;
+pub mod timeline;
+
 use std::fmt::Write as _;
 
 use flatcraft_core::device_grid::DeviceGrid;

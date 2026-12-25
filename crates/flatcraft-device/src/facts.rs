@@ -6,9 +6,11 @@
 //! Every command the safety check allows is named here as a move, a value or a setting that
 //! moves nothing. A command that is none of these, a setup that is missing or late, or a
 //! command that makes the coordinates mean something else gives no facts at all. So a box
-//! that comes out holds every move and draw except the way home: `H`, or the closing
-//! `PU0,0`. A last Jinka `PU` to any other point is in the box.
+//! that comes out holds every move and draw except the end of the job: `H`, the closing `PU0,0`,
+//! or the stop behind the last cut of a roll. A stop anywhere but at the carriage 0 and inside the
+//! feed of the box gives no facts.
 
+use crate::gpgl::safety::split_feed_block;
 use crate::hpgl::{split_commands, trailer};
 use crate::profile::{GpglDialect, HpglVariant, JobLanguage};
 
@@ -16,8 +18,8 @@ use crate::profile::{GpglDialect, HpglVariant, JobLanguage};
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobFacts {
     /// Lowest and highest value over every move and draw, across the
-    /// carriage and in the feed direction. The way home (`H`, or the closing
-    /// `PU0,0`) is not in it; a last Jinka `PU` to any other point is.
+    /// carriage and in the feed direction. The end of the job is not in it:
+    /// `H`, the closing `PU0,0`, or the stop behind the last cut of a roll.
     pub x: [u32; 2],
     pub y: [u32; 2],
     /// How far the tool travels while it is down, in units.
@@ -119,6 +121,17 @@ impl Reader {
     fn go_home(&mut self) {
         self.lift();
         self.at = None;
+    }
+
+    /// The job stops behind its last cut: up, to the side at a feed the job already had. `None`
+    /// for any other place.
+    fn stop_at(&mut self, x: u32, y: u32) -> Option<()> {
+        let [_, feed] = self.area?;
+        if x != 0 || !(feed[0]..=feed[1]).contains(&y) {
+            return None;
+        }
+        self.go_home();
+        Some(())
     }
 
     /// The tool goes up, or stays there.
@@ -262,9 +275,14 @@ fn read_gpgl(bytes: &[u8], dialect: GpglDialect) -> Option<JobFacts> {
     let mut job = Reader::default();
     let mut setup = Setup::default();
     // Every command but the init ends with ETX, also the last one.
-    let commands = bytes.strip_prefix(INIT)?;
+    // The feed block of a roll is no part of the cut (gpgl.md section 9).
+    let block = split_feed_block(bytes);
+    let commands = block.map_or(bytes, |(body, _)| body).strip_prefix(INIT)?;
     for command in commands.strip_suffix(&[ETX])?.split(|b| *b == ETX) {
         gpgl_command(command, dialect, &mut job, &mut setup)?;
+    }
+    if let Some((_, end)) = block {
+        job.stop_at(0, u32::try_from(end).ok()?)?;
     }
     job.finish()
 }
@@ -369,18 +387,19 @@ fn read_hpgl(bytes: &[u8], variant: HpglVariant, swap_xy: bool) -> Option<JobFac
                     point(&mut job, down, to)?;
                 }
             }
-            // The way home of the PA forms, the only `PU` with a point they have.
-            b"PU0,0" if !jinka => {
-                down = false;
-                job.go_home();
-            }
-            [b'P', b'U', to @ ..] if jinka => {
+            [b'P', b'U', to @ ..] => {
                 let to = pair(to)?;
-                // The last `PU` is the way home. The safety check allows any point there
-                // (hpgl.md section 8), and one that is not 0,0 is a move like the others.
-                let last = pieces.peek().is_some_and(|next| next.starts_with(b"PG;"));
-                if !(last && to == (0, 0)) {
+                // The end of the job: the only `PU` with a point of the PA forms, and the last
+                // one of the Jinka page form (hpgl.md section 8).
+                let end = !jinka || pieces.peek().is_some_and(|next| next.starts_with(b"PG;"));
+                down = false;
+                if !end {
                     point(&mut job, false, to)?;
+                } else if to == (0, 0) {
+                    job.go_home();
+                } else {
+                    let (x, y) = if swap_xy { (to.1, to.0) } else { to };
+                    job.stop_at(x, y)?;
                 }
             }
             [b'P', b'D', to @ ..] if jinka => point(&mut job, true, pair(to)?)?,

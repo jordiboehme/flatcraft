@@ -133,11 +133,8 @@ fn leave(h: &mut AppHarness) {
 
 /// Opens Machines from the Machines panel's footer.
 fn open_from_panel(h: &mut AppHarness) {
-    if !app(h).machines_open() {
-        let label = machines_panel::indicator_label(&app(h).ui.machines.counts());
-        h.get_by_role_and_label(Role::Button, &label).click();
-        h.run_plan();
-    }
+    app_mut(h).set_machines_open(true);
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, machines_panel::MANAGE)
         .click();
     h.run_plan();

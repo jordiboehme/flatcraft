@@ -514,6 +514,11 @@ fn names_are_sanitised() {
     assert_eq!(sanitize_name("My Badge v2.1"), "My_Badge_v2.1");
     // Umlauts are spelled out, other marks go; a Mac stores a name with the
     // marks apart.
+    assert_eq!(
+        sanitize_name("Gewürzgläser Etiketten Küche"),
+        "Gewuerzglaeser_Etiketten_Kueche"
+    );
+    assert_eq!(sanitize_name("Þór Ðe ħ Ŧ"), "Thor_De_h_T");
     for name in [
         "Gewürzgläser groß Öl",
         "Gewu\u{308}rzgla\u{308}ser groß O\u{308}l",

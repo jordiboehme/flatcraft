@@ -863,11 +863,6 @@ fn the_groups_hold_every_row_there_was() {
         (NAME, &gpgl[..], false),
         ("Mine", &gpgl[..], true),
         ("File Output (HPGL)", &file[..], false),
-        (
-            "Cricut Design Space (SVG)",
-            &["Protocol", "File extension"][..],
-            false,
-        ),
     ] {
         click_preset(&mut h, preset);
         for row in ROWS
@@ -916,24 +911,50 @@ fn the_groups_hold_every_row_there_was() {
     }
 }
 
-/// An export has no plotter values: they stay in view, dimmed, and say why.
+/// An export has no plotter values: one sentence stands in place of the
+/// form. The values of another machine are there again when it is picked.
 #[test]
-fn an_export_preset_stays_dimmed_with_its_reason() {
+fn an_export_preset_says_why_in_place_of_its_values() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _) = cameo(&dir);
     add_machine(&s, "cricut-design-space-svg", "Cricut", None);
-    let mut h = window(&dir, &s, TALL);
-    page_of(&mut h, "Cricut");
-    assert!(h.get_by_label(BLADE).accesskit_node().is_disabled());
-    let at = h.get_by_label(BLADE).rect().center();
+    let stored = |s: &SharedSession| {
+        let g = s.lock().unwrap();
+        g.profiles.plotter("cricut-design-space-svg").unwrap()
+    };
+    let before = stored(&s);
     let why =
         "This machine writes a file for another program, so there are no plotter values to change.";
-    assert!(card_at(&mut h, at, why));
+    let mut h = window(&dir, &s, TALL);
+    page_of(&mut h, "Cricut");
+    h.get_by_label(why);
+    let there = |h: &AppHarness, l: &str| h.query_all_by_label(l).next().is_some();
+    let rows = [
+        "Blade",
+        BLADE,
+        "Speed and force",
+        "Speed min",
+        "Size",
+        "Scale x",
+        "Direction",
+        "Mirror x",
+        "Connection",
+    ];
+    for l in rows {
+        assert!(!there(&h, l), "{l}");
+    }
+    // Its notes can still be written.
     assert!(
         !h.get_by_label("Preset notes")
             .accesskit_node()
             .is_disabled()
     );
+    assert_eq!(stored(&s), before);
+    page_of(&mut h, NAME);
+    assert!(!there(&h, why));
+    for l in rows {
+        assert!(there(&h, l), "{l}");
+    }
 }
 
 /// The mats of a built-in preset are changed the same way.

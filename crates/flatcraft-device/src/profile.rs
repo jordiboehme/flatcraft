@@ -21,8 +21,8 @@ pub enum HpglVariant {
     PenSelect,
     /// One command per line, each ending with LF.
     LinePerCommand,
-    /// The Jinka page form: `PU` and `PD` with one point each, ending
-    /// `PU0,0;PG;` and CR LF. Takes no speed.
+    /// The Jinka page form: `PU` and `PD` with one point each, ending with
+    /// the `PU` of the end, `PG;` and CR LF. Takes no speed.
     JinkaPage,
     /// One command per line, each ending with CR LF.
     LinePerCommandCrLf,

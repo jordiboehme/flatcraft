@@ -1390,3 +1390,92 @@ fn the_times_of_the_rows_count_the_speed_changes() {
         assert_eq!(notes.len(), 5, "{name}");
     }
 }
+
+/// The files for the bench test of the end on a roll: the same square, and
+/// only the end differs.
+#[test]
+fn the_roll_jobs_differ_only_in_their_end() {
+    use bench::roll;
+    let [new, old] = roll::FILES.map(|f| {
+        let job = roll::job(f.end);
+        check_safe(&job.bytes).unwrap_or_else(|e| panic!("{}: {e}", f.name));
+        String::from_utf8(job.bytes).unwrap()
+    });
+    let body = old.strip_suffix("H\x03").unwrap();
+    assert!(body.starts_with("\x1b\x04!5\x03FX10\x03FC0\x03"), "{body}");
+    assert!(
+        body.ends_with("M200,200\x03D200,600,600,600,600,200,200,200\x03"),
+        "{body}"
+    );
+    let block = "L0\x03\\0,0\x03M600,0\x03SO0\x03FN0\x03TB50,0\x03";
+    assert_eq!(new, format!("{body}{block}"));
+}
+
+/// The timeline sees the last write by the length of the job, with the feed
+/// block and with `H`, and takes the time of the first `0` after it.
+#[test]
+fn the_timeline_ends_with_the_last_write_whatever_it_holds() {
+    use bench::timeline::Timeline;
+    use flatcraft_device::bytelog::{Dir, LogEntry};
+    for f in bench::roll::FILES {
+        let bytes = bench::roll::job(f.end).bytes;
+        let mut t = Timeline::new(bytes.len());
+        let mut at = 1000;
+        let mut put = |t: &mut Timeline, dir, bytes: &[u8]| {
+            at += 10;
+            let bytes = bytes.to_vec();
+            t.entry(&LogEntry {
+                t_ms: at,
+                dir,
+                bytes,
+            })
+        };
+        let ask = b"\x1b\x05";
+        assert_eq!(put(&mut t, Dir::Out, ask), None);
+        put(&mut t, Dir::In, b"0\x03");
+        // Cut in the middle of the feed block, and once more before it.
+        let cut = [bytes.len() / 2, bytes.len() - 9];
+        for part in [&bytes[..cut[0]], &bytes[cut[0]..cut[1]]] {
+            let line = put(&mut t, Dir::Out, part).unwrap();
+            assert!(!line.contains("the last one"), "{}: {line}", f.name);
+            put(&mut t, Dir::Out, ask);
+            put(&mut t, Dir::In, b"0\x03");
+            assert_eq!(t.zero_at, None, "{}: not the end yet", f.name);
+        }
+        let line = put(&mut t, Dir::Out, &bytes[cut[1]..]).unwrap();
+        assert!(line.ends_with(", the last one"), "{}: {line}", f.name);
+        put(&mut t, Dir::Out, ask);
+        put(&mut t, Dir::In, b"1\x03");
+        assert_eq!(t.zero_at, None);
+        put(&mut t, Dir::Out, ask);
+        put(&mut t, Dir::In, b"0\x03");
+        assert_eq!((t.t0, t.zero_at), (Some(1030), Some(1130)), "{}", f.name);
+        assert!(!t.saw_pause_or_cancel);
+    }
+}
+
+/// A file says where it moves before the person presses Enter; one whose
+/// bytes do not say it is refused.
+#[test]
+fn a_file_without_facts_is_refused() {
+    use bench::timeline::facts_text;
+    use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
+    use flatcraft_device::{GpglDialect, JobLanguage};
+    for f in bench::roll::FILES {
+        let job = CheckedJob::check(bench::roll::job(f.end)).unwrap();
+        assert_eq!(
+            facts_text(f.name, &job).unwrap(),
+            "Box:       feed 10 to 30 mm, across 10 to 30 mm\nSpeed:     5\nForce:     10\n"
+        );
+    }
+    // The check lets it through, but the setup is missing.
+    let job = CheckedJob::check(EmittedJob {
+        bytes: b"\x1b\x04M100,100\x03D200,200\x03H\x03".to_vec(),
+        listing: vec![],
+        collapsed: vec![],
+        language: JobLanguage::Gpgl(GpglDialect::Cameo12),
+    })
+    .unwrap();
+    let e = facts_text("odd", &job).unwrap_err();
+    assert!(e.ends_with("Nothing was sent."), "{e}");
+}

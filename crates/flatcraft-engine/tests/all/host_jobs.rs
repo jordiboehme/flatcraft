@@ -279,6 +279,7 @@ fn forged_plan_with_axis_under_firmware_is_refused() {
         &input.plotter,
         &media_id(&s),
         &settings(&result),
+        flatcraft_device::JobEnd::Origin,
     )
     .unwrap_err();
     assert_eq!(e, CommandError::Failed(PLAN_MISMATCH.into()));
@@ -290,6 +291,7 @@ fn forged_plan_with_axis_under_firmware_is_refused() {
         &input.plotter,
         &media_id(&s),
         &settings(&result),
+        flatcraft_device::JobEnd::Origin,
     )
     .unwrap();
 }
@@ -310,6 +312,7 @@ fn host_plan_missing_axis_is_refused() {
         &input.plotter,
         &media_id(&s),
         &settings(&result),
+        flatcraft_device::JobEnd::Origin,
     )
     .unwrap_err();
     assert_eq!(e, CommandError::Failed(PLAN_MISMATCH.into()));

@@ -9,14 +9,16 @@ use flatcraft_core::document::{
     WeedSettings,
 };
 use flatcraft_core::geometry::CutPath;
+use flatcraft_core::names::plain_letters;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::command::speed_range;
 use flatcraft_device::gpgl::{
-    CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
+    CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job_ending,
 };
 use flatcraft_device::{
-    HPGL_SPEED_RANGE, KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError,
+    HPGL_SPEED_RANGE, JobEnd, KnifeCompensation, PlotterProfile, Protocol, SendReport,
+    TransportError,
 };
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
@@ -26,7 +28,6 @@ use flatcraft_path::{
     ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
-use unicode_normalization::UnicodeNormalization as _;
 
 use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
@@ -532,7 +533,8 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
 /// compensation: a plan that does not is refused before anything is
 /// emitted. The emitter then refuses geometry that does not fit the
 /// plotter's knife compensation. `objects` and the pieces of `cut` name
-/// the toolpaths in the listing.
+/// the toolpaths in the listing. `end` is where the head stops after the
+/// last cut of a roll ([`JobInput::end`]); on a mat it changes nothing.
 pub fn emit_plan(
     plan: &CutPlan,
     objects: &[JobObject],
@@ -540,6 +542,7 @@ pub fn emit_plan(
     plotter: &PlotterProfile,
     media_id: &str,
     settings: &CutSettings,
+    end: JobEnd,
 ) -> Result<EmittedJob, CommandError> {
     let host = matches!(
         plan.compensation,
@@ -556,12 +559,12 @@ pub fn emit_plan(
     match plotter.protocol {
         // HPGL has no speed, force or passes commands: `settings` is not used.
         Protocol::Hpgl { .. } => {
-            flatcraft_device::hpgl::emit_job(&paths, geometry, plotter, media_id)
+            flatcraft_device::hpgl::emit_job_ending(&paths, geometry, plotter, media_id, end)
                 .map_err(|e| emit_error(e, "HPGL"))
         }
         // An export machine reaches the GPGL emitter, which refuses it.
         Protocol::Gpgl { .. } | Protocol::Export { .. } => {
-            emit_job(&paths, geometry, plotter, media_id, settings)
+            emit_job_ending(&paths, geometry, plotter, media_id, settings, end)
                 .map_err(|e| emit_error(e, "GPGL"))
         }
     }
@@ -843,6 +846,9 @@ pub struct JobInput {
     /// the whole job. `None` elsewhere: the input's own objects give the
     /// roll's length.
     pub roll_end_mm: Option<f64>,
+    /// Where the head stops after the last cut of a roll
+    /// ([`crate::roll::end_of_step`]); on a mat always the origin.
+    pub end: JobEnd,
     /// What else lies on the sheet, for the alignment cut
     /// ([`crate::sheet`]). Empty for a step that gets none, so another step
     /// changes nothing here.
@@ -1568,6 +1574,8 @@ impl JobInput {
         let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
         let mut input =
             Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm);
+        // The step alone does not know that another one follows.
+        input.end = crate::roll::end_of_step(doc, own, &input.plotter);
         if input.steers_a_blade() {
             input.sheet = sheet.map_or_else(|| Sheet::of(doc), Sheet::clone);
         }
@@ -1659,6 +1667,7 @@ impl JobInput {
             cut_mirror: self.cut_mirror,
             cut_nowhere: Vec::new(),
             roll_end_mm: self.roll_end_mm,
+            end: self.end,
             sheet: Sheet::default(),
             start: self.start,
             placing_offset_mm: self.placing_offset_mm,
@@ -1702,6 +1711,7 @@ impl JobInput {
             crate::auto_group::taken_frames(&doc.tree(), |l| doc.get(l).is_some_and(|o| o.visible))
         };
         let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
+        let end = crate::roll::end_of_step(doc, primary, &plotter);
         Self {
             objects: Self::objects_of(doc),
             job: doc.job.clone(),
@@ -1718,6 +1728,7 @@ impl JobInput {
             cut_mirror: None,
             cut_nowhere,
             roll_end_mm,
+            end,
             sheet: Sheet::default(),
             start: None,
             placing_offset_mm: None,
@@ -1843,6 +1854,12 @@ impl JobInput {
     /// whole document it was narrowed from.
     pub fn with_roll_end(mut self, end: Option<f64>) -> Self {
         self.roll_end_mm = end;
+        self
+    }
+
+    /// The input with the head stopping at `end` ([`JobInput::end`]).
+    pub fn ending(mut self, end: JobEnd) -> Self {
+        self.end = end;
         self
     }
 
@@ -2463,7 +2480,9 @@ pub(crate) fn build_planned_with(
         plotter
     };
     let emit_for = &on_media(emit_for, media);
-    let mut emitted = emit_plan(&cut_plan, objects, &cut, emit_for, &media.id, &settings)?;
+    let mut emitted = emit_plan(
+        &cut_plan, objects, &cut, emit_for, &media.id, &settings, input.end,
+    )?;
     let simulation_only = units == PlanUnits::Float;
     if simulation_only {
         // Emitted only to learn which paths collapse, so the float run
@@ -2640,41 +2659,20 @@ pub fn display_name(name: &str) -> String {
 }
 
 /// `name` reduced to `[A-Za-z0-9._-]`: a letter with a mark becomes plain
-/// (ä ae, ß ss, é e, ł l) and any other character `_`; without leading
+/// ([`plain_letters`]) and any other character `_`; without leading
 /// dots, at most 100 characters; empty gives `flatcraft-job`, and a name
 /// Windows keeps for a device gets a `_`.
 pub fn sanitize_name(name: &str) -> String {
-    let mut mapped = String::with_capacity(name.len());
-    for c in name.nfc() {
-        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-            mapped.push(c);
-            continue;
-        }
-        match c {
-            'ä' => mapped.push_str("ae"),
-            'ö' => mapped.push_str("oe"),
-            'ü' => mapped.push_str("ue"),
-            'Ä' => mapped.push_str("Ae"),
-            'Ö' => mapped.push_str("Oe"),
-            'Ü' => mapped.push_str("Ue"),
-            'ß' | 'ẞ' => mapped.push_str("ss"),
-            'æ' => mapped.push_str("ae"),
-            'Æ' => mapped.push_str("Ae"),
-            'œ' => mapped.push_str("oe"),
-            'Œ' => mapped.push_str("Oe"),
-            'ł' => mapped.push('l'),
-            'Ł' => mapped.push('L'),
-            'ø' => mapped.push('o'),
-            'Ø' => mapped.push('O'),
-            'đ' => mapped.push('d'),
-            'Đ' => mapped.push('D'),
-            'ı' => mapped.push('i'),
-            _ => {
-                let plain = std::iter::once(c).nfd().next();
-                mapped.push(plain.filter(char::is_ascii_alphanumeric).unwrap_or('_'));
+    let mapped: String = plain_letters(name)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+                c
+            } else {
+                '_'
             }
-        }
-    }
+        })
+        .collect();
     let trimmed: String = mapped
         .trim_start_matches('.')
         .chars()

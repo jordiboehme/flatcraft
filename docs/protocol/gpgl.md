@@ -56,6 +56,13 @@ way FlatCraft uses it is our choice.
 - B2: corner speed bench on the same Cameo 2, 2026-12-19, jobs `circle-passes`, `circle-quarters`, `t1`, `t3`, `t4`, `t5` and `t6` of
   `docs/protocol/bench/corner-speed-cameo2.md`, results in `docs/protocol/research/corner-speed-cutters.md` section 3.
 - J: Jordi's statement about his Cameo 2 (2026-12-18). Not seen in a capture or a bench check.
+- RE: FlatCraft research of 2026-12-25 on the end of a job on a roll (other projects' notes and source, read
+  for facts only; nothing was sent to a plotter). Its own sources: captures of Silhouette Studio 3.3 in
+  `Commands.md` of inkscape-silhouette (from line 275,
+  https://github.com/fablabnbg/inkscape-silhouette/blob/aa6ce7cd990c1f2f277d26808f67b5a958ccc1dd/Commands.md#L275),
+  a report on a Portrait 2
+  (https://github.com/fablabnbg/inkscape-silhouette/issues/128#issuecomment-6790684385) and notes on the
+  CC100 (https://dim13.org/GP-GL-on-the-Graphtec-CC100).
 
 ### Notation
 
@@ -216,7 +223,8 @@ Whether Silhouette Studio itself sends them is open question 5.
 
 FlatCraft M1 uses this shape with three differences, all FlatCraft choice (provisional):
 no `FG` inside the job bytes (a firmware query belongs to the connection, not to the job file),
-no `FW`, and `H` at the end of every completely sent job (FlatCraft rule). Section 9 has the exact bytes.
+no `FW`, and `H` at the end of every completely sent job (FlatCraft rule; the one exception is the feed
+block on a roll in section 9, which is switched off). Section 9 has the exact bytes.
 
 ## 6. Forbidden commands
 
@@ -237,7 +245,7 @@ Rules for FlatCraft (FlatCraft rule, not provisional):
 
 | Quirk | What to do | Conf. | Source |
 |---|---|---|---|
-| One command of look-ahead | The device holds back the last command until the next one arrives (it needs it for the blade offset). The last `D` of a job is not cut until another command follows. Every job that was sent completely ends with `H` (FlatCraft rule). | [M] | R |
+| One command of look-ahead | The device holds back the last command until the next one arrives (it needs it for the blade offset). The last `D` of a job is not cut until another command follows. Every job that was sent completely ends with `H`, or on a roll with the feed block of section 9 (FlatCraft rule). Both send at least one command after the last `D`. | [M] | R |
 | Speed change in a job | On the Cameo 2 (firmware 1.60) a new `!` takes effect at its place in the stream: between paths and between two `D` commands of one pen-down run. The head does not stop or lift at the change, and the new speed does not come one command early. Each `!` costs a short hesitation, also when the speed stays the same (100 `!10` in one line stuttered, the same line without them was smooth). So send `!` only when the speed changes. Not yet known for `FX`. | [C] | B2 |
 | `!` inside a run with `FC18` | With firmware compensation on (`FC18`), a `!2` before the 1 mm `D` to a corner and `!10` after it sent the head to the left edge of the mat after each edge. It came back to the same spot and the corners still cut correctly, so the trip costs time and wear but not accuracy. With `FC0` a `!` inside a run caused no trip: the same squares with `FC0` (`t5-c-fc0`) kept the head on the squares. One square with `FC18` and a single `!2` / `!10` pair (`t5-c-one`) still sent the head to the left edge two or more times (from memory, not counted on video); the job has two `!`. `t5-a` with `FC18` and no `!` made no trip. So the trips come from `!` together with `FC18`. Why, and why several trips for one pair, is open question 23. | [C] | B2 |
 | Never resend | After a timeout or a partial write, part of the data may already be in the device. Sending it again cuts twice. | [M] | R |
@@ -266,7 +274,7 @@ normalized to (direction, endpoint, hex) lines for replay tests. [1] U
 | 3 | Does Studio send `FC18`, or `FC0` with its own geometry correction? | Knife compensation mode | [M] (FC18 seen in other senders) | R, K |
 | 4 | What does FC18 mean physically? One hint: 18 units are 0.9 mm, twice the best host offset we found (question 19) [I]. What range does the Cameo 2 accept? | FC limit (now 0-100) | [1] | R, K |
 | 5 | Does Studio send `TB50,0` on a Cameo 2, and is it needed? | Section 9 keeps it | [M] | R |
-| 6 | How does Studio start and end a job (`H`, or `M<end>,0` + `SO0`)? Does it send `FG` or `FW`? | Job start and end bytes | [M] | R |
+| 6 | How does Studio start and end a job? Answered for the end, from captures of Studio 3.3 (one on a Portrait): no `H`, but one of the two blocks in section 9, "The end of a job on a roll". Still open: does it send `FG` or `FW`? | Job start and end bytes | [M] | R, RE |
 | 7 | How many points does Studio put in one `D`? Does it use decimals? | Draw chunking (FlatCraft uses 16) | [1] | R |
 | 8 | Do `BZ`, `Y` or other curve commands work on a Cameo 2? | Curves are flattened today | [1] | R |
 | 9 | What do `FY`, `FM`, `TB55`, `TB51` and `TB53` mean exactly? | Decoder text, regmarks | [1] | R, K |
@@ -372,7 +380,7 @@ Command 8 (`\\0,0`) is a single backslash `0x5c` followed by `0,0`. The job has 
 | `FY1` is sent when track enhancing is off, `FY0` when it is on. It is always sent. `FN0` and `TB50,0` are always sent. The FY on/off meaning is from one source. | FlatCraft choice (provisional); FY meaning [1] | R |
 | A path with fewer than 2 points is skipped: nothing is emitted for it, and FlatCraft reports it as left out, never silently. A job with no paths left is an error, never an empty job. | FlatCraft rule | - |
 | Each path is one `M` to its first point, then `D` commands with the remaining points, at most 16 points per `D`. A 40-point path gives `M` plus `D` commands with 16, 16 and 7 points. | FlatCraft choice (provisional) | - |
-| Every job that is sent completely ends with `H`. After a failed or partial write or a cancel, nothing more is sent, not even `H` (section 7, failure stop). | FlatCraft rule, based on the look-ahead quirk [M] | R |
+| Every job that is sent completely ends with `H`. The one exception is the feed block on a roll ("The end of a job on a roll" below), switched off until the bench test passed. After a failed or partial write or a cancel, nothing more is sent, not even `H` (section 7, failure stop). | FlatCraft rule, based on the look-ahead quirk [M] | R |
 | Valid ranges checked before emitting: speed 1-10, force 1-33, FC 0-100, coordinates 0..media (section 2). Out of range is an error, not a clamp. | speed, force [M]; FC: FlatCraft choice (provisional) | R |
 | A `!` may stand between two `D` commands of one path, and before the `M` of a path. Only a job with host compensation (`FC0`) has one after the setup: with `FC18` a `!` inside a run sends the head to the left edge of the mat in the middle of the cut (section 7). Speeds for the points of a path with a firmware or "none" profile are an error before anything is emitted. The bytes are below. | `FC0` and `FC18`: [C]; the refusal: FlatCraft rule | B2 |
 | A `!` is sent only where the speed changes, compared with the `!` sent last, also across a lift: each one costs a short hesitation, also when the speed stays the same (section 7). The setup always has the job's speed. So a path that ends slow leaves that speed active for the next `M` and for `H`; whether they then take longer is open question 24. | the hesitation: [C]; the rest: FlatCraft rule | B2 |
@@ -411,6 +419,51 @@ No cut leads to the first point of a path, so its speed is that of the move afte
 | `H\x03` | Home |
 
 The Cameo3+ and Cameo4+ dialects send their own form of `!` at the same places (section 10).
+
+### The end of a job on a roll
+
+Status: **switched off.** FlatCraft sends `H` on a roll too, until the bench test on the Cameo 2 passed. One
+constant in the code (`gpgl::FEED_BLOCK_ON_A_ROLL`) turns the block on.
+
+| Fact | Conf. | Source |
+|---|---|---|
+| Silhouette Studio has two ends for a job. "Return to Origin": `L0`, `\0,0`, `M0,0`, `FN0`, `TB50,0`. "Feed": `L0`, `\0,0`, `M<end>,<x>`, `SO0`, `FN0`, `TB50,0`. Neither has an `H`. In one capture `<x>` is 0, in another 30, the left edge used there. | [M] | RE |
+| `SO` is "set origin": the place of the carriage becomes the new origin. `H` goes home; on the CC100 it also undoes the feed. What `H` does after `SO0` on a Cameo is not known. | [1] | RE |
+| On a Portrait 2 (firmware 1.20) the next job started at the end of the last one. | [1] | RE |
+| On a Cameo 2 nobody has reported it. The Cameo 2 starts a job where the head stands (section 7, "Head not at home"), and one sender notes that it does not start a job when the head is not parked on the left. | [C] and [1] | B, RE |
+| On a Cameo 3 and later: only the code of one sender. It also sends `J0` in the block, Studio's capture has none. | [1] | RE, S 6.7 |
+
+The feed block, in this order, in place of `H`:
+
+| Bytes (hex-escaped ASCII) | Meaning |
+|---|---|
+| `L0\x03` | Solid line |
+| `\\0,0\x03` | Work area upper-left = `0,0` |
+| `M<end>,0\x03` | Move to the carriage 0 at the feed `<end>` |
+| `SO0\x03` | Set the origin here |
+| `FN0\x03` | Portrait |
+| `TB50,0\x03` | Portrait (TB50 form) |
+
+| Rule | Conf. |
+|---|---|
+| `<end>` is the largest feed number of all points of the job, after the mirrors, the scale and the rounding (section 2). So it is never further than the job already was. The carriage is 0. | FlatCraft rule |
+| The commands after `SO0` stay: the plotter holds back the last command until the next one comes (section 7), so `SO0` alone at the end could wait there. What waits now is a `TB50,0`, and it moves nothing. | FlatCraft rule, based on the look-ahead [M] |
+| A job on a roll still ends with `H` when the next cut has to fit this one: another step of the same job follows and its sheet stays in, or only a part of a job is cut. The caller of the emitter decides that. | FlatCraft rule |
+| On a mat every job ends with `H`, whatever the caller asks for. | FlatCraft rule |
+| A job has exactly one of the two ends: never both, never none. | FlatCraft rule |
+
+The safety check takes the block in every dialect, also while it is switched off, because the jobs of the
+bench test go through it. It takes it only as the last six commands of the job, whole and in this order,
+only when the rest of the job has no `H`, and only when `<end>` is not below the smallest and not above the
+largest feed number of the `M` and `D` before it. On Cameo3+ and Cameo4+ the job must also have `TG0`, the
+code of a roll. `SO0` anywhere else is `unrecognised`. The vectors are
+`docs/protocol/vectors/roll-end/gpgl-safety.json`.
+
+Example: the job of this section on a roll. The largest feed number is 400, so in place of `H\x03` it ends
+
+```text
+L0\x03\\0,0\x03M400,0\x03SO0\x03FN0\x03TB50,0\x03
+```
 
 ## 10. Cameo3+ and Cameo4+ job sequences, exact bytes
 
@@ -485,7 +538,7 @@ reason.
 | 21 | `FY0` only when track enhancing is on, else no `FY` | same | sent as S says; but FlatCraft does not ask for it on Cameo3+ or Cameo4+ (0.3.0, see the section 10 note) | [M] that `FY1` is never sent there | S 4, 6.7, 9 |
 | 22 | - | - | `L0`, sent (FlatCraft choice (provisional), as in section 9; S shows `L0` only in the end block) | [M] for the command | S 4 |
 | 23 | `M` / `D` | same, plain `D` (no `BE`) | sent, exactly as section 9 | [1] | S 6.5, 6.8 |
-| 24 | end `L0`, `\0,0`, `M0,0`, `J0`, `FN0`, `TB50,0` | same | not sent: FlatCraft ends every completely sent job with `H` (FlatCraft rule, section 7). S section 9 keeps `H` too. | [1] | S 6.7, 9 |
+| 24 | end `L0`, `\0,0`, `M0,0`, `J0`, `FN0`, `TB50,0` | same | not sent: FlatCraft ends every completely sent job with `H` (FlatCraft rule, section 7), on a roll with the feed block of section 9 once that is switched on. S section 9 keeps `H` too. | [1] | S 6.7, 9 |
 
 Notes:
 
@@ -592,7 +645,7 @@ Points in device units (`y,x`): `200,200`, `200,600`, `600,600`, `600,200`, `200
 ### Safety allowlist (Cameo3+ and Cameo4+)
 
 The safety check (`check_safe_for`) accepts a job of these dialects only when it parses completely as these
-tokens, and ends with `H`. `<n>` is as in section 9's rules.
+tokens, and ends with `H` or, with `TG0`, the feed block of section 9. `<n>` is as in section 9's rules.
 
 - `ESC 0x04` as the very first token only. `ESC 0x05`, `ESC 0x15` and any other ESC byte never.
 - `TG0`, `TG1`, `TG2`, `TG8`, `TG9`, `FN0`, `TB50,0`, `\<n>,<n>`, `Z<n>,<n>`, `J1`, `FE0,1`, `FF0,0,1`,

@@ -2018,7 +2018,7 @@ impl JobRunner {
             // send-only cutter never answers: every step asks whether it
             // is ready at the origin, and nothing else of the kind.
             let first = match plotter.eject.as_ref().map(|a| a.reason) {
-                _ if send_only => Some(check::READY_AT_ORIGIN),
+                _ if send_only => Some(check::ready_at_origin(job, i)),
                 Some(machines::EjectReason::CancelledAtPlotter)
                 | Some(machines::EjectReason::StoppedBeforeHome) => Some(check::EJECT_FIRST),
                 Some(machines::EjectReason::EndNotSeen) => Some(check::END_NOT_SEEN),

@@ -41,8 +41,24 @@ fn job(s: &mut flatcraft_engine::Session) -> flatcraft_engine::job::JobResult {
 
 /// The written `PU`/`PD` points of a Jinka job as (first, second) numbers:
 /// (feed, carriage) with `swap_xy`. The alignment cut before them and the
-/// final `PU0,0` are left out.
+/// end behind the last cut are left out.
 fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
+    let (points, end) = written_to(bytes);
+    let far = furthest(bytes);
+    assert_eq!(end, (far, 0));
+    points
+}
+
+/// The furthest feed of a job, its end left out.
+fn furthest(bytes: &[u8]) -> i64 {
+    let text = String::from_utf8_lossy(bytes);
+    let (cut, _) = text.rsplit_once("PU").unwrap();
+    let feed = |c: &str| c.get(2..)?.split_once(',')?.0.parse().ok();
+    cut.split(';').filter_map(feed).max().unwrap()
+}
+
+/// [`written`] for any end, with the point the job ends at.
+fn written_to(bytes: &[u8]) -> (Vec<(i64, i64)>, (i64, i64)) {
     let text = String::from_utf8_lossy(bytes);
     let mut runs: Vec<Vec<(i64, i64)>> = Vec::new();
     for c in text.split(';') {
@@ -59,12 +75,12 @@ fn written(bytes: &[u8]) -> Vec<(i64, i64)> {
         let point = (a.parse().unwrap(), b.parse().unwrap());
         runs.last_mut().expect("a move first").push(point);
     }
-    assert_eq!(runs.pop(), Some(vec![(0, 0)]), "{text}");
+    let end = runs.pop().unwrap()[0];
     // The warm-up cut is under 4 mm long, 40 units per mm.
     let long = |w: &[(i64, i64)]| ((w[0].0 - w[1].0) as f64).hypot((w[0].1 - w[1].1) as f64);
     let units: f64 = runs[0].windows(2).map(long).sum();
     assert!((120.0..165.0).contains(&units), "{units} {text}");
-    runs[1..].concat()
+    (runs[1..].concat(), end)
 }
 
 /// A design on the right of the canvas: a square at the top right and one
@@ -212,7 +228,10 @@ fn an_offset_series_on_the_roll_is_cut_on_the_jobs_roll_too() {
     let home = Point::new(job.media.width_mm, job.media.height_mm);
     assert!(job.plan.home.distance(home) < 1e-9, "{:?}", job.plan.home);
     let limit = (job.media.height_mm * 40.0).round() as i64;
-    for (feed, carriage) in written(&job.job.bytes) {
+    // The design still fits beside the row.
+    let (points, end) = written_to(&job.job.bytes);
+    assert_eq!(end, (0, 0));
+    for (feed, carriage) in points {
         assert!((0..=limit).contains(&feed) && (0..=8000).contains(&carriage));
     }
 }
@@ -238,7 +257,9 @@ fn written_paths(bytes: &[u8]) -> Vec<Vec<(i64, i64)>> {
             paths.last_mut().unwrap().push(point);
         }
     }
-    assert_eq!(paths.pop(), Some(vec![(0, 0)]), "{text}");
+    let end = paths.pop().unwrap();
+    let far = paths.iter().flatten().map(|p| p.0).max().unwrap();
+    assert_eq!(end, [(far, 0)], "{text}");
     paths
 }
 
