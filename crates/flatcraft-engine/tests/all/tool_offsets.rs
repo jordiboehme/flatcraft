@@ -146,8 +146,27 @@ fn star_bytes(preset: &str, tool: &str, change: impl Fn(&mut Session, &MachineId
 /// What the tag v0.4.0 sent. A blade FlatCraft steers gets a curved warm-up
 /// cut since then, the only thing that differs: for those presets
 /// `blade_curved_warm_up` was recorded right before steps knew their blade.
+/// Where a job on a roll ends is another one now ([`ending_as_0_4_0`]).
 fn recorded() -> Value {
     serde_json::from_str(include_str!("../fixtures/bytes-0.4.0.json")).unwrap()
+}
+
+/// `bytes` with the last move of 0.4.0. It went back to 0,0. On the roll of an
+/// HPGL cutter a job stops behind its last cut since then, at the carriage
+/// number 0 (`roll_end` tests where), and all before that move is as it was.
+fn ending_as_0_4_0(bytes: Vec<u8>) -> Vec<u8> {
+    if !bytes.starts_with(b"IN") {
+        return bytes; // GPGL, which ends as before
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    let last = text.rmatch_indices("PU").find_map(|(at, _)| {
+        let to = text[at + 2..].split(';').next()?;
+        to.contains(',').then_some((at + 2, to))
+    });
+    let (at, to) = last.unwrap();
+    let (x, y) = to.split_once(',').unwrap();
+    assert!(x == "0" || y == "0", "{to}");
+    format!("{}0,0{}", &text[..at], &text[at + to.len()..]).into_bytes()
 }
 
 fn sends_what_was_recorded(change: impl Fn(&mut Session, &MachineId)) {
@@ -156,7 +175,7 @@ fn sends_what_was_recorded(change: impl Fn(&mut Session, &MachineId)) {
     assert_eq!(presets.len(), recorded.as_object().unwrap().len());
     for p in presets {
         for tool in ["blade", "pen"] {
-            let now = sha(&star_bytes(&p.id, tool, &change));
+            let now = sha(&ending_as_0_4_0(star_bytes(&p.id, tool, &change)));
             let was = &recorded[&p.id];
             let was = match &was["blade_curved_warm_up"] {
                 curved if tool == "blade" && !curved.is_null() => curved,
@@ -325,7 +344,10 @@ fn two_steps_two_offsets() {
     for (i, bytes) in both.iter().enumerate() {
         let (offset, alone) = job(Some(i));
         assert_eq!(offset, [offsets[i]]);
-        assert!(alone[0] == *bytes, "step {}", i + 1);
+        // A step before another one on the same sheet goes back to the start,
+        // alone it stops behind its cut.
+        let same_end = |b: &[u8]| ending_as_0_4_0(b.to_vec());
+        assert!(same_end(&alone[0]) == same_end(bytes), "step {}", i + 1);
     }
 }
 
