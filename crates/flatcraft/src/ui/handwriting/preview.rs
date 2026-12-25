@@ -1,6 +1,6 @@
 //! The finished lines of a handwriting that is written now, where they will
-//! be: placed as the engine places them, with an estimate for the lines
-//! that are still to come. Only drawn, in Layout; the document has the old
+//! be: placed as the engine places them. Lines that are still to come keep
+//! the room their old strokes take, or an estimate for new words. Only drawn, in Layout; the document has the old
 //! writing until the whole new one is stored.
 
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use egui::{Color32, Pos2, Stroke};
 use flatcraft_core::text::Align;
 use flatcraft_core::transform::Transform;
 use flatcraft_engine::handwriting::{
-    Fit, Placed, Seat, Strokes, estimate, kept_box, on_mat, place,
+    Fit, Placed, Seat, Strokes, estimate, kept_box, on_mat, place, strokes_of,
 };
 use kurbo::{Affine, Point, Rect};
 
@@ -70,17 +70,36 @@ pub struct Cache {
 }
 
 impl Cache {
-    fn placed(&mut self, key: Key, run: &Running<'_>) -> Arc<Placed> {
+    /// `old` gives the lines the object has, their words and strokes: the
+    /// same words take about the same room again.
+    fn placed(
+        &mut self,
+        key: Key,
+        run: &Running<'_>,
+        old: impl FnOnce() -> Vec<(String, Strokes)>,
+    ) -> Arc<Placed> {
         if let Some((k, placed)) = &self.placed
             && *k == key
         {
             return Arc::clone(placed);
         }
+        let old = old();
+        let room = |words: &String| {
+            let same = old.iter().find(|(w, _)| w == words);
+            same.map_or_else(|| estimate(words), |(_, strokes)| strokes.clone())
+        };
         let lines = run.done.iter().zip(run.words);
         let lines: Vec<Strokes> = lines
-            .map(|(done, words)| done.clone().unwrap_or_else(|| estimate(words)))
+            .map(|(done, words)| done.clone().unwrap_or_else(|| room(words)))
             .collect();
-        let placed = Arc::new(place(&lines, key.line_spacing, key.align, key.fit));
+        let mut placed = place(&lines, key.line_spacing, key.align, key.fit);
+        // Those still to come only keep their room.
+        for (strokes, done) in placed.lines.iter_mut().zip(run.done) {
+            if done.is_none() {
+                strokes.clear();
+            }
+        }
+        let placed = Arc::new(placed);
         self.made += 1;
         self.placed = Some((key, Arc::clone(&placed)));
         placed
@@ -176,7 +195,20 @@ pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<
         line_spacing: run.line_spacing.unwrap_or(line_spacing),
         align: run.align.unwrap_or(align),
     };
-    let placed = cache.placed(key, run);
+    let old = || {
+        let o = object.and_then(|id| snap.object(id)).map(object_of);
+        let lines = o.and_then(|o| {
+            let words = o
+                .handwriting
+                .as_ref()?
+                .lines
+                .iter()
+                .map(|l| l.words.clone());
+            Some(words.zip(strokes_of(&o)?).collect())
+        });
+        lines.unwrap_or_default()
+    };
+    let placed = cache.placed(key, run, old);
     let ink = placed.ink();
     let spots = seats
         .into_iter()

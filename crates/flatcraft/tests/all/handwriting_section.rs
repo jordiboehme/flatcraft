@@ -609,6 +609,34 @@ fn fields_are_dimmed_while_it_writes() {
     assert!(d.on(WORDS) && d.has(APPLY));
 }
 
+/// Words that were written before take the room they took, not a guess, so
+/// the finished lines hardly move or grow until the last one is there.
+#[test]
+fn the_same_words_again_do_not_jump() {
+    let mut d = desk();
+    let id = d.card(&["ab", "abcdefghij", "cd"]);
+    d.pen.hold();
+    d.click(AGAIN);
+    d.pen.begins("ab");
+    d.pen.finish();
+    d.pen.begins("abcdefghij");
+    d.note(&writing_note(2, 3));
+    let p = d.preview().unwrap();
+    let lines: Vec<usize> = p.placed.lines.iter().map(Vec::len).collect();
+    assert_eq!(lines, [2, 0, 0], "the old strokes only keep the room");
+    let first = p.placed.size_mm;
+    assert!(
+        (first - 10.0).abs() < 0.01,
+        "{first}: the long line decides"
+    );
+    d.pen.finish();
+    d.pen.begins("cd");
+    d.pen.finish();
+    d.done();
+    let last = d.object(id).handwriting.unwrap().size_mm;
+    assert!((last - first).abs() < 0.01, "{first} and {last}");
+}
+
 #[test]
 fn a_double_click_on_apply_writes() {
     for button in [APPLY, AGAIN] {
