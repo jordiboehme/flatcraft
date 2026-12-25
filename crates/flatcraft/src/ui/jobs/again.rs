@@ -665,7 +665,7 @@ mod tests {
             let said = if what == "it started" {
                 let runner = &r.runner;
                 runner
-                    .start_as_then(r.id, 0, &c.reason, &c.changed_since, Origin::User)
+                    .start_as_then(r.id, c.number, 0, &c.reason, &c.changed_since, Origin::User)
                     .unwrap();
                 r.wait("it is done", || {
                     (r.runner.get(r.id)?.state == JobState::Done).then_some(())
@@ -705,8 +705,14 @@ mod tests {
         let seen = r.check().unwrap();
         *r.shift.lock().unwrap() = 2.5;
         let go = |r: &Repeat| {
-            r.runner
-                .start_as_then(r.id, 0, &seen.reason, &seen.changed_since, Origin::User)
+            r.runner.start_as_then(
+                r.id,
+                seen.number,
+                0,
+                &seen.reason,
+                &seen.changed_since,
+                Origin::User,
+            )
         };
         go(&r).unwrap();
         let now = r.wait("the new lines", || {
@@ -715,14 +721,24 @@ mod tests {
         let runner = Arc::clone(&r.runner);
         let card = |r: &Repeat| r.app.ui.start_check.card(r.id).unwrap().check.clone();
         assert_eq!(card(&r).changed_since, seen.changed_since);
-        r.app
-            .start_job(&runner, r.id, 0, &seen.reason, &seen.changed_since);
+        r.app.start_job(
+            &runner,
+            r.id,
+            (seen.number, 0),
+            &seen.reason,
+            &seen.changed_since,
+        );
         assert_eq!(r.check(), Some(now.clone()));
         assert_eq!(card(&r).changed_since, now.changed_since);
         assert!(r.toasts().is_empty(), "{:?}", r.toasts());
         // The lines the person read now start it.
-        r.app
-            .start_job(&runner, r.id, 0, &now.reason, &now.changed_since);
+        r.app.start_job(
+            &runner,
+            r.id,
+            (now.number, 0),
+            &now.reason,
+            &now.changed_since,
+        );
         r.wait("it is done", || {
             (r.runner.get(r.id)?.state == JobState::Done).then_some(())
         });

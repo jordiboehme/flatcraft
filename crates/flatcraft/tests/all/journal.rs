@@ -1667,6 +1667,9 @@ fn bladed(mut e: CutEntry) -> CutEntry {
         material_type: e.material_id.clone(),
         bounds: None,
         material_colour: None,
+        cut_mm: None,
+        blade_cut_m: None,
+        blade_name: None,
     }];
     e
 }
@@ -6932,4 +6935,134 @@ fn undo_in_a_field_stays_with_its_job() {
             assert_eq!(detail_field(&mut h, field), owl, "{field}, was {start}");
         }
     }
+}
+
+/// The ladder of a machine with several blades: the blade it was cut with
+/// is new. One that is not in the list any more is named once.
+#[test]
+fn a_new_blade_for_a_ladder_is_the_blade_of_the_ladder() {
+    use flatcraft_materials::record::CutResult;
+    for removed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = window(&dir);
+        let (machine, wide) = common::jinka_with_blade(&s, 0.9);
+        let first = {
+            let mut s = s.lock().unwrap();
+            let first = s.machines.get(&machine).unwrap().tools[0].id.clone();
+            s.put_tool_in(&machine, &first).unwrap();
+            if removed {
+                s.remove_tool(&machine, &wide).unwrap();
+            }
+            // Marks of a while ago.
+            let mut all = flatcraft_engine::machines::Machines::load(dir.path());
+            let m = all.list.iter_mut().find(|m| m.id == machine).unwrap();
+            for t in &mut m.tools {
+                t.new_blade_at = Some("2026-01-01T00:00:00Z".into());
+            }
+            all.save(dir.path()).unwrap();
+            s.machines = all;
+            first
+        };
+        let mut e = bladed(entry("lad", "Ladder", "2026-12-10T10:00:00Z"));
+        e.machine_id = Some(machine.clone());
+        let ladder = flatcraft_core::test_pattern::Ladder {
+            start_force: 6,
+            step: 2,
+            count: 2,
+        };
+        let mut run = e.steps[0].clone();
+        run.blade = Some(wide.clone());
+        run.ladder = Some(ladder);
+        e.steps = (ladder.forces().into_iter())
+            .map(|force| cutlog::LoggedStep {
+                force,
+                ..run.clone()
+            })
+            .collect();
+        archive(&dir, 2025, std::slice::from_ref(&e));
+        let marks = || {
+            let s = s.lock().unwrap();
+            let m = s.machines.get(&machine).unwrap();
+            let of = |id: &str| m.tool(id).and_then(|t| t.new_blade_at.clone());
+            (of(&first), of(&wide))
+        };
+        let was = marks();
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(
+            &ctx,
+            vec![Action::RecordOutcome {
+                entry: e.id.clone(),
+                blocks: Vec::new(),
+                ladders: vec![(0, vec![(6, Some(CutResult::Worked)), (8, None)])],
+                note: String::new(),
+                new_blade: true,
+                loaded: Some(Box::new(e.clone())),
+            }],
+        );
+        let is = marks();
+        assert_eq!(is.0, was.0, "the other blade");
+        assert_eq!(is.1 != was.1, !removed);
+        let toasts = &app(&h).ui.toasts;
+        let said = |t: &str| {
+            toasts
+                .iter()
+                .map(|x| x.text.matches(t).count())
+                .sum::<usize>()
+        };
+        assert_eq!(said("The new blade was not noted:"), usize::from(removed));
+        assert_eq!(
+            said("does not have that blade any more."),
+            usize::from(removed)
+        );
+    }
+}
+
+/// A job put another blade in: the window knows it in its next frame,
+/// also while it is covered and without a command.
+#[test]
+fn the_window_follows_the_tool_a_job_put_in() {
+    use flatcraft_engine::jobs::JobState;
+    use flatcraft_engine::session::Origin;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir);
+    let (machine, wide) = common::jinka_with_blade(&s, 0.9);
+    common::import_square(&s);
+    let job = {
+        let mut g = s.lock().unwrap();
+        let first = g.machines.get(&machine).unwrap().tools[0].id.clone();
+        g.put_tool_in(&machine, &first).unwrap();
+        g.doc_mut().document.job.steps[0].tool_id = Some(wide.clone());
+        let m = g.machines.get(&machine).unwrap().clone();
+        flatcraft_engine::jobs::freeze(&g, g.doc().id(), &m, None, None).unwrap()
+    };
+    // Every machine is a fake one that is let go at once.
+    let hold = common::held::Hold::default();
+    hold.release();
+    let runner = {
+        let mut g = s.lock().unwrap();
+        g.use_transports(Box::new(common::held::HoldAll(hold)));
+        g.jobs.clone()
+    };
+    let id = runner.submit(job);
+    let until = |done: &dyn Fn(&JobState) -> bool| {
+        let begin = Instant::now();
+        while !done(&runner.get(id).unwrap().state) {
+            assert!(begin.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(&|s| matches!(s, JobState::Waiting(_)));
+    runner.start(id, Origin::User, false).unwrap();
+    until(&|s| *s == JobState::Done);
+    let is_in = || {
+        let g = s.lock().unwrap();
+        g.machines.get(&machine).unwrap().blade.clone()
+    };
+    assert_ne!(is_in().as_deref(), Some(&*wide), "nobody asked yet");
+    // All that eframe runs of a covered window. A shown one may have asked
+    // with a command of its own.
+    let ctx = h.ctx.clone();
+    let mut frame = eframe::Frame::_new_kittest();
+    eframe::App::logic(app_mut(&mut h), &ctx, &mut frame);
+    assert_eq!(is_in().as_deref(), Some(&*wide));
 }

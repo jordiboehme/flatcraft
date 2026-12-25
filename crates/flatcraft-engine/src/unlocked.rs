@@ -686,7 +686,8 @@ pub fn queue_window_send(
         // As the cut lies, like the plan the window shows.
         let doc = &s.doc().document;
         let facts = crate::mirror::MirrorFacts::from_session(doc, &s);
-        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, s.prefs.roll_start_gap());
+        let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
+        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, &placing, gap);
         let planned = planned.filter(|(input, _)| *input == now);
         (click, planned)
     };

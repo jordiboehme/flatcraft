@@ -49,6 +49,8 @@ pub(crate) struct MachineCopy {
     /// The preset is one of the person's own.
     pub own_preset: bool,
     pub modified_fields: Vec<String>,
+    /// For each of its tools: FlatCraft gave it its name.
+    pub given_tool_names: Vec<bool>,
 }
 
 /// The placeholders of a report: which label each machine, own preset and
@@ -65,6 +67,8 @@ pub(crate) struct Names {
     preset_markers: Vec<(String, String)>,
     /// Own material ids, in the order they were first seen.
     materials: Vec<String>,
+    /// Tool names a person typed, in the order they were first seen.
+    tools: Vec<String>,
     /// Every system preset id: any other preset id is the person's own.
     system_presets: BTreeSet<String>,
     pub redactor: Redactor,
@@ -99,6 +103,7 @@ impl Names {
             presets: Vec::new(),
             preset_markers: Vec::new(),
             materials: Vec::new(),
+            tools: Vec::new(),
             system_presets,
             redactor,
         };
@@ -131,6 +136,11 @@ impl Names {
             }
             names.machines.insert(m.id.clone(), label.clone());
             names.machine_names.push((m.name.clone(), label));
+        }
+        for c in machines {
+            for (tool, given) in c.machine.tools.iter().zip(&c.given_tool_names) {
+                names.tool(&tool.name, *given);
+            }
         }
         names
     }
@@ -181,6 +191,31 @@ impl Names {
         self.redactor.replace(id, &format!("own-material-{n}"));
         self.redactor.replace(name, &format!("own material {n}"));
         n
+    }
+
+    /// The name of a tool as the report writes it: as it is when FlatCraft
+    /// gave it, else "own tool <n>". The name is a needle for other texts
+    /// only when it has more than one word: "speed" or "pen" are also keys
+    /// and words of the report itself, so each field that holds the name of
+    /// a tool is written through here.
+    pub fn tool(&mut self, name: &str, given: bool) -> String {
+        if given || name.is_empty() {
+            self.redactor.given_tool(name);
+            return name.to_string();
+        }
+        let n = match self.tools.iter().position(|t| t == name) {
+            Some(i) => i + 1,
+            None => {
+                self.tools.push(name.to_string());
+                self.tools.len()
+            }
+        };
+        let label = format!("own tool {n}");
+        self.redactor.typed_tool(name, &label);
+        if name.trim().contains(char::is_whitespace) {
+            self.redactor.replace(name, &label);
+        }
+        label
     }
 
     /// A serial left out of the report.
@@ -264,7 +299,9 @@ fn kind_word(kind: MachineKind) -> &'static str {
 
 /// One machine of `machines[]`: `{label, id, kind, name, default_name,
 /// profile_id, preset, modified_fields, serial, blade, new_blade_at,
-/// folder, marks, current}`.
+/// tool_in, tools, folder, marks, current}`. Of a tool, the fields that were
+/// not read (of a newer FlatCraft, or damaged) are named without their
+/// values: a person may have typed them.
 pub(crate) fn machine(
     names: &mut Names,
     c: &MachineCopy,
@@ -290,6 +327,23 @@ pub(crate) fn machine(
         Some(SaveTo::Ask) => json!("(asks at every send)"),
         Some(SaveTo::Remember(None)) | None => Value::Null,
     };
+    let tools: Vec<Value> = (m.tools.iter().zip(&c.given_tool_names))
+        .map(|(t, given)| {
+            json!({
+                "id": t.id,
+                "kind": t.kind,
+                "name": names.tool(&t.name, *given),
+                "default_name": given,
+                "angle_deg": t.angle_deg,
+                "offset_mm": t.offset_mm,
+                "numbered_cap": t.numbered_cap,
+                "new_blade_at": t.new_blade_at,
+                "speed": t.speed,
+                "force": t.force,
+                "not_read": t.rest.keys().collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     json!({
         "label": name,
         "id": m.id.0,
@@ -301,7 +355,9 @@ pub(crate) fn machine(
         "modified_fields": c.modified_fields,
         "serial": m.serial.as_ref().filter(|_| serials),
         "blade": m.blade,
-        "new_blade_at": m.new_blade_at,
+        "new_blade_at": m.new_blade_mark(),
+        "tool_in": m.tool_in().map(|t| &t.id),
+        "tools": tools,
         "folder": folder,
         "marks": {
             "needs_reset": m.needs_reset,

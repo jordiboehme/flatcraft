@@ -113,11 +113,12 @@ impl Bench {
     }
 
     /// Job `id` once it waits at the start check of its first step.
-    fn waiting(&self, id: JobId) {
+    fn waiting(&self, id: JobId) -> u64 {
         match self.runner().wait_settled(id).unwrap().state {
             JobState::Waiting(c) => {
                 assert_eq!(c.step_index, 0);
                 assert_eq!(c.reason, CheckReason::Start);
+                c.number
             }
             other => panic!("not waiting: {other:?}"),
         }
@@ -126,7 +127,8 @@ impl Bench {
     /// The person starts job `id` at its first check; waits until it is done.
     fn start_and_finish(&self, id: JobId) {
         let r = self.runner();
-        r.start_if(id, 0, &CheckReason::Start, Origin::User, false)
+        let number = self.waiting(id);
+        r.start_if(id, number, 0, &CheckReason::Start, Origin::User, false)
             .unwrap();
         assert_eq!(r.wait_finished(id).unwrap().state, JobState::Done);
     }

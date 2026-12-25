@@ -1608,6 +1608,40 @@ fn hints_are_checked_off_the_ui_thread_and_the_last_check_shows_faded() {
     assert_eq!(app(&h).ui.prepare.object_hints.started, started + 1);
 }
 
+/// The offset of the blade is no part of the design, but the hints are
+/// checked with it.
+#[test]
+fn hints_follow_a_changed_offset_of_the_blade() {
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let tool = std::cell::RefCell::new(None);
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        *tool.borrow_mut() = Some(common::jinka_with_blade(s, 0.3));
+        two_squares(s);
+    });
+    let (machine, blade) = tool.take().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = seen.clone();
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .object_hints
+        .set_checker(Arc::new(move |input, ids, stop| {
+            note.lock().unwrap().push(input.plotter.blade_offset_mm);
+            flatcraft_engine::report::check_selection_until(input, ids, stop)
+        }));
+    let id = s.lock().unwrap().doc().document.objects[0].id.0;
+    run(&s, "object.select", json!({ "ids": [id] }));
+    h.run_plan();
+    assert_eq!(seen.lock().unwrap().last(), Some(&0.3));
+    let wide = flatcraft_engine::machine_tools::ToolChange::Offset(0.9);
+    (s.lock().unwrap())
+        .change_tool(&machine, &blade, wide)
+        .unwrap();
+    h.run_plan();
+    assert_eq!(seen.lock().unwrap().last(), Some(&0.9));
+}
+
 #[test]
 fn hints_say_when_there_is_nothing_to_check_with_and_count_the_rest() {
     let dir = tempfile::tempdir().unwrap();

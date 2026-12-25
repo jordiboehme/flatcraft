@@ -92,6 +92,13 @@ fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Com
             step.passes = None;
             clear[2] = true;
         }
+        step.settle_values_for();
+        // The values a picked pen brought back may be of another plotter.
+        if step.tool == flatcraft_core::document::Tool::Pen && step.tool_id.is_some() {
+            let within = |v: u8, r: [u8; 2]| v.clamp(r[0], r[1].max(r[0]));
+            step.speed = step.speed.map(|v| within(v, plotter.speed_range));
+            step.force = step.force.map(|v| within(v, plotter.force_range));
+        }
     }
     for (name, on) in ["speed", "force", "passes"].into_iter().zip(clear) {
         if on {
@@ -119,7 +126,7 @@ command!(
     mutates: true,
     params: IdParams,
     run: run_set_plotter,
-    description: "Sets the plotter preset of the active document. If the current media is not available on it, the plotter's first media is used. Speed, force or passes overrides outside the new plotter's ranges are cleared, in every step. A preset that a machine of the person uses, or one of that machine's model, can move the design to that machine: job.send without a machine_id cuts there then, with the preset of that machine. Returns {plotter_id (the design's preset now), media_id, cleared_overrides: [name], machine_id and machine (the id and the name of the machine the design goes to now; both null for a simulator and for a preset no machine uses), planned_plotter_id (the preset the job is planned with there: its ranges hold for speed, force and passes)}.",
+    description: "Sets the plotter preset of the active document. If the current media is not available on it, the plotter's first media is used. Speed, force or passes overrides outside the new plotter's ranges are cleared, in every step. A step with a picked pen takes the pen's own speed or force again, kept inside the new ranges. A preset that a machine of the person uses, or one of that machine's model, can move the design to that machine: job.send without a machine_id cuts there then, with the preset of that machine. Returns {plotter_id (the design's preset now), media_id, cleared_overrides: [name], machine_id and machine (the id and the name of the machine the design goes to now; both null for a simulator and for a preset no machine uses), planned_plotter_id (the preset the job is planned with there: its ranges hold for speed, force and passes)}.",
 );
 
 /// The step a `job.set_*` command changes: `step` when given (it must
@@ -176,24 +183,27 @@ pub(crate) fn put_label(step: &mut Step, m: &MaterialLabel) {
 }
 
 /// Gives `step` the material `m` and clears its speed, force and passes
-/// overrides, which were meant for the old one. Returns the names of the
-/// overrides it cleared, in the order speed, force, passes. The same
-/// material again changes nothing.
+/// overrides, which were meant for the old one. A picked pen keeps its speed
+/// and force, typed ones too: it draws the same on every material. Returns
+/// the names of the overrides it cleared, in the order speed, force, passes.
+/// The same material again changes nothing.
 pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static str> {
     let mut cleared = Vec::new();
     if step.material_id == m.id {
         return cleared;
     }
     put_label(step, m);
-    if step.speed.take().is_some() {
+    let pen = step.tool == flatcraft_core::document::Tool::Pen && step.tool_id.is_some();
+    if !pen && step.speed.take().is_some() {
         cleared.push("speed");
     }
-    if step.force.take().is_some() {
+    if !pen && step.force.take().is_some() {
         cleared.push("force");
     }
     if step.passes.take().is_some() {
         cleared.push("passes");
     }
+    step.settle_values_for();
     cleared
 }
 
@@ -213,8 +223,14 @@ fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Val
     // undo step and leaves the revision alone.
     let cleared = put_material(step_mut(s, id)?, &material);
     let to = s.destination(s.doc().id())?;
-    let (setting, suggestion) =
-        crate::materials::setting_and_suggestion(s, &material.id, &to.plotter, to.machine_id());
+    let step = step_mut(s, id)?.clone();
+    let (setting, suggestion) = crate::materials::setting_and_suggestion(
+        s,
+        &material.id,
+        &step,
+        &to.plotter,
+        to.machine_id(),
+    );
     Ok(json!({
         "material_id": material.id,
         "cleared_overrides": cleared,
@@ -230,7 +246,7 @@ command!(
     mutates: true,
     params: MaterialParams,
     run: run_set_material,
-    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. id is a type, a product or one of the person's own materials (see materials.list). Returns {material_id, cleared_overrides: [name] (in the order speed, force, passes), your_setting (the person's own values that worked last time on the job's machine: {speed, force, passes, blade_depth, record_id, at, month}, or null), suggestion (FlatCraft's suggestion on that machine, as materials.list shows it, or null; both null on an export plotter)}. Without overrides the step cuts with your setting, else the suggestion.",
+    description: "Sets the material of a step of the active document: step (an id from steps.list), default the active step. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. A step with a picked pen keeps its speed and force: a pen draws the same on every material. id is a type, a product or one of the person's own materials (see materials.list). Returns {material_id, cleared_overrides: [name] (in the order speed, force, passes), your_setting (the person's own values that worked last time on the job's machine: {speed, force, passes, blade_depth, record_id, at, month}, or null), suggestion (FlatCraft's suggestion on that machine, as materials.list shows it, with its note when the values are from another blade, or null; both null on an export plotter)}. Without overrides the step cuts with your setting, else the suggestion.",
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
@@ -469,7 +485,18 @@ impl Overrides {
         })
     }
 
-    pub(crate) fn apply(&self, step: &mut Step) {
+    /// Puts the values into step `id` of the active document. What the
+    /// person types is for the blade the step has now. The force decides:
+    /// speed or passes typed next to a force leave it to the blade that force
+    /// was typed for.
+    pub(crate) fn apply(&self, s: &mut Session, id: StepId) -> Result<(), CommandError> {
+        let typed = self.speed.flatten().is_some()
+            || self.force.flatten().is_some()
+            || self.passes.flatten().is_some();
+        let blade = typed
+            .then(|| s.typed_for(s.doc().document.job.step(id)?))
+            .flatten();
+        let step = step_mut(s, id)?;
         if let Some(v) = self.speed {
             step.speed = v;
         }
@@ -479,6 +506,11 @@ impl Overrides {
         if let Some(v) = self.passes {
             step.passes = v;
         }
+        if typed && (self.force.is_some() || step.force.is_none()) {
+            step.values_for = blade;
+        }
+        step.settle_values_for();
+        Ok(())
     }
 }
 
@@ -494,9 +526,19 @@ fn run_set_overrides(
         step.speed = None;
         step.force = None;
         step.passes = None;
+        step.settle_values_for();
     }
-    overrides.apply(step);
-    Ok(json!({ "speed": step.speed, "force": step.force, "passes": step.passes }))
+    overrides.apply(s, id)?;
+    let doc = &s.doc().document;
+    let step = doc.job.step(id).ok_or_else(|| steps::missing(id))?;
+    let facts = crate::commands::steps::tool_facts(s, doc, step);
+    Ok(json!({
+        "speed": step.speed,
+        "force": step.force,
+        "passes": step.passes,
+        "values_for": facts.values_for,
+        "values_note": facts.values_note,
+    }))
 }
 
 command!(
@@ -506,7 +548,7 @@ command!(
     mutates: true,
     params: OverridesParams,
     run: run_set_overrides,
-    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. Returns {speed, force, passes}, where null means the material value.",
+    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a value given again, the same number too, is said for the blade the step cuts with now (values_for); a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]

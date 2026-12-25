@@ -14,6 +14,7 @@ pub mod designs;
 pub mod list;
 pub mod roll;
 pub mod save_bar;
+pub(crate) mod tools;
 pub mod uses;
 pub(crate) mod values;
 pub mod view;
@@ -78,6 +79,7 @@ impl FlatCraftApp {
             if self.ui.manage.name_of.is_some() {
                 self.store_typed_name();
             }
+            self.store_typed_tool();
             if self.ui.manage.shown.is_some() {
                 self.ui.manage.leave();
             }
@@ -208,6 +210,7 @@ impl FlatCraftApp {
         let asked = std::mem::take(&mut self.ui.manage.asked);
         self.do_manage(ctx, asked);
         self.remove_question(ctx);
+        self.add_tool_dialog(ctx);
         let t = self.tokens;
         if presets::leave_dialog(ctx, &mut self.ui.profiles, &t) {
             // Keep editing: back to the tab with the changes.

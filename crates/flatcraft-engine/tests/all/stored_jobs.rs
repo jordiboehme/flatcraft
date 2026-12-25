@@ -622,7 +622,7 @@ fn long_names_are_cut_when_they_are_read() {
     .unwrap();
     let f = &kept.frozen;
     let step = &f.steps[0];
-    let flatcraft_engine::jobs::ToolLine::Blade { setting } = &step.tool else {
+    let flatcraft_engine::jobs::ToolLine::Blade { setting, .. } = &step.tool else {
         panic!("{:?}", step.tool);
     };
     let mut wrong = Vec::new();
@@ -1342,7 +1342,14 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
         cut_intent: Some(CutIntent::Kiss),
         tool: ToolLine::Blade {
             setting: Some("3".into()),
+            name: None,
         },
+        tool_id: None,
+        offset_mm: None,
+        values_note: None,
+        tool_note: None,
+        pen_values: false,
+        blade_cut_m: None,
         payload: Payload::Commands(payload),
         summary: JobSummary {
             toolpaths: 9,
@@ -1440,8 +1447,14 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
             ),
         ]
     );
-    assert_eq!(job.steps[1].tool, ToolLine::Blade { setting: None });
-    assert_eq!(job.steps[2].tool, ToolLine::Pen);
+    assert_eq!(
+        job.steps[1].tool,
+        ToolLine::Blade {
+            setting: None,
+            name: None
+        }
+    );
+    assert_eq!(job.steps[2].tool, ToolLine::Pen { name: None });
 }
 
 #[test]
@@ -1890,7 +1903,7 @@ fn a_job_run_again_logs_where_it_came_from() {
                 return false;
             };
             s.jobs
-                .start_as_then(id, 0, &c.reason, &c.changed_since, Origin::User)
+                .start_as_then(id, c.number, 0, &c.reason, &c.changed_since, Origin::User)
                 .unwrap();
             true
         });

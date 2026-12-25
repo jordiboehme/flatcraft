@@ -473,7 +473,7 @@ async fn an_agent_troubleshoots_like_the_window() {
     let want = {
         let s = f.session.lock().unwrap();
         let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
-        let good = s.last_good_cut(s.doc().id());
+        let good = s.last_good(s.doc().id());
         checklist(&input, Symptom::NotThrough, good.as_ref())
     };
     // The command adds what the material database knows (your setting,
@@ -862,6 +862,17 @@ fn instructions_name_journal_note() {
         "{text}"
     );
     assert!(!text.contains('\u{2014}'));
+}
+
+#[test]
+fn instructions_say_how_tools_work() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(text.contains("blades and pens"), "{text}");
+    assert!(text.contains("tool_id"), "{text}");
+    assert!(
+        text.contains("only the person adds or changes them"),
+        "{text}"
+    );
 }
 
 /// Writing by hand takes seconds: the server answers other calls

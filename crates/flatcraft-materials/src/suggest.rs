@@ -59,6 +59,10 @@ pub struct Suggestion {
     pub clip: Option<Clip>,
     /// What the suggestion is based on, for its hover card.
     pub based_on: String,
+    /// Set by the app while the blade has no cuts of its own: whose values
+    /// these are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// The range is wider than T.
     pub wide: bool,
     /// The posterior summary of the edges, for "Narrow it down".
@@ -339,6 +343,7 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
         counts,
         clip,
         based_on: based_on(&counts, input.machine_name, input.start.is_some()),
+        note: None,
         wide: width > t + 1e-9,
         edges: post.summary(),
     })

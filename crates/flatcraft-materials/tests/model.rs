@@ -55,6 +55,31 @@ fn the_shipped_tree_loads() {
     assert!(db.blades.contains_key("silhouette-ratchet"));
 }
 
+/// An offset of a blade needs a value the knife can have, the plotters it
+/// is for and its source.
+#[test]
+fn a_blade_offset_needs_its_source() {
+    let blade = |angle: &str, profiles: &str, mm: &str, source: &str| {
+        let text = format!(
+            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\nsource = \"{source}\"\n"
+        );
+        load(&[MANIFEST, ("blades/b.toml", &text)])
+    };
+    let db = blade("60.0", "\"m\"", "0.23", "A manual.").unwrap();
+    assert_eq!(db.blades["b"].angle_deg, Some(60.0));
+    assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
+    for (angle, profiles, mm, source) in [
+        ("0.0", "\"m\"", "0.23", "A manual."),
+        ("60.0", "", "0.23", "A manual."),
+        ("60.0", "\"m\"", "0.0", "A manual."),
+        ("60.0", "\"m\"", "2.1", "A manual."),
+        ("60.0", "\"m\"", "nan", "A manual."),
+        ("60.0", "\"m\"", "0.23", " "),
+    ] {
+        assert!(blade(angle, profiles, mm, source).is_err(), "{mm} {source}");
+    }
+}
+
 /// `min_radius_mm` does nothing any more: a value that was refused once
 /// must not keep an own type from loading, and it stays in the file.
 #[test]

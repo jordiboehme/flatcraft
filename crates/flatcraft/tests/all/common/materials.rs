@@ -101,6 +101,7 @@ pub fn add(
         .add_result(AddedResult {
             material: material.into(),
             machine,
+            blade: None,
             blade_depth: Some(depth),
             speed: 5,
             force,

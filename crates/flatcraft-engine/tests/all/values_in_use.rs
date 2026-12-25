@@ -8,6 +8,7 @@ use common::*;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::Origin;
 use flatcraft_engine::Session;
+use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::MachineId;
 use serde_json::{Value, json};
 
@@ -34,12 +35,8 @@ fn two(d: &Dirs) -> (Session, u64, [MachineId; 2]) {
     let mut s = session(d);
     let ids = ["Kitchen", "Garage"].map(|n| add(&mut s, CAMEO, n));
     for (id, blade) in ids.iter().zip(BLADES) {
-        s.machines
-            .list
-            .iter_mut()
-            .find(|m| &m.id == id)
-            .unwrap()
-            .blade = Some(blade.into());
+        let m = s.machines.list.iter_mut().find(|m| &m.id == id);
+        blade_in(m.unwrap(), blade);
     }
     run(&mut s, "job.set_plotter", json!({ "id": CAMEO }));
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
@@ -110,7 +107,7 @@ fn a_force_comes_back_with_its_blade() {
         set(&mut s, json!({ "force": 5 }));
         let put = |s: &mut Session, blade: &str| {
             let m = s.machines.list.iter_mut().find(|m| m.id == ids[0]);
-            m.unwrap().blade = Some(blade.into());
+            blade_in(m.unwrap(), blade);
         };
         put(&mut s, BLADES[1]);
         if again {
@@ -118,6 +115,39 @@ fn a_force_comes_back_with_its_blade() {
         }
         agent(&mut s, "edit.undo");
         assert_eq!(values(&s).1, back, "{again}");
+    }
+}
+
+/// A step with a blade of its own: what is in the machine does not matter,
+/// and once its blade is gone the value was for another one.
+#[test]
+fn undo_brings_a_force_back_only_with_its_blade() {
+    for (gone, back) in [(false, Some(19)), (true, None)] {
+        let d = dirs();
+        let (mut s, _, ids) = two(&d);
+        s.machines.save(d.config.path()).unwrap();
+        let mut add = |angle_deg: f64| {
+            let new = NewTool::Blade {
+                numbered_cap: false,
+                angle_deg,
+                offset_mm: 0.4,
+                name: angle_deg.to_string(),
+            };
+            s.add_tool(&ids[0], new, None).unwrap()
+        };
+        let [mine, other] = [60.0, 45.0].map(&mut add);
+        s.doc_mut().document.job.steps[0].tool_id = Some(mine.clone());
+        set(&mut s, json!({ "force": 19 }));
+        set(&mut s, json!({ "force": 5 }));
+        s.put_tool_in(&ids[0], &other).unwrap();
+        if gone {
+            s.remove_tool(&ids[0], &mine).unwrap();
+        }
+        let reply = agent(&mut s, "edit.undo");
+        assert_eq!(values(&s).1, back, "{gone}");
+        assert_eq!(reply["cleared_overrides"] == json!(["force"]), gone);
+        let whose = s.doc().document.job.steps[0].values_for.clone();
+        assert_eq!(whose, back.map(|_| mine));
     }
 }
 
@@ -406,7 +436,7 @@ fn undo_is_as_it_always_was_on_one_machine() {
             for _ in 0..40 {
                 if next(6) == 0 {
                     match s.machines.for_profile(CAMEO).map(|m| m.id.clone()) {
-                        Some(id) => s.mark_new_blade(&id).unwrap(),
+                        Some(id) => s.mark_new_blade(&id, None).unwrap(),
                         None if first => {
                             add(&mut s, CAMEO, "First");
                             s.machines.save(d.config.path()).unwrap();
@@ -451,4 +481,59 @@ fn undo_is_as_it_always_was_on_one_machine() {
             }
         }
     }
+}
+
+/// The pen "Gel" (speed 3, force 7) of Kitchen, picked for the step.
+fn gel_on_the_step(s: &mut Session, kitchen: &MachineId) -> String {
+    let pen = NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    // A tool is added to the machines file.
+    let dir = s.config_dir.clone();
+    s.machines.save(&dir).unwrap();
+    let gel = s.add_tool(kitchen, pen, None).unwrap();
+    run(
+        s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "tool_id": gel }),
+    );
+    gel
+}
+
+/// Which blade is in has nothing to do with what a pen draws with.
+#[test]
+fn another_blade_takes_no_value_from_a_pen() {
+    let d = dirs();
+    let (mut s, _, ids) = two(&d);
+    gel_on_the_step(&mut s, &ids[0]);
+    set(&mut s, json!({ "speed": 2, "force": 15 }));
+    set(&mut s, json!({ "force": 16 }));
+    let sixty = NewTool::Blade {
+        numbered_cap: false,
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "60° blade".into(),
+    };
+    let sixty = s.add_tool(&ids[0], sixty, Some(45.0)).unwrap();
+    s.put_tool_in(&ids[0], &sixty).unwrap();
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!((values(&s).0, values(&s).1), (Some(2), Some(15)), "{reply}");
+}
+
+/// A value that is left out and comes back as the pen's own, the same, was
+/// not left out.
+#[test]
+fn a_pen_value_that_comes_back_the_same_is_not_said_to_be_left_out() {
+    let d = dirs();
+    let (mut s, doc, ids) = two(&d);
+    gel_on_the_step(&mut s, &ids[0]);
+    set(&mut s, json!({ "force": 19 }));
+    s.pick_machine(doc, Some(ids[1].clone()));
+    // Back to the pen's 7, which was only in use in Kitchen.
+    let reply = agent(&mut s, "edit.undo");
+    assert_eq!(values(&s).1, Some(7), "{reply}");
+    assert_eq!(reply["cleared_overrides"], Value::Null, "{reply}");
+    assert!(s.take_left_out().is_empty());
 }

@@ -928,7 +928,9 @@ impl Limits {
             step.is_some_and(|s| s.tool == Tool::Blade)
         };
         let blade = input.objects.iter().any(is_blade);
-        let largest = crate::start::largest(&input.plotter, &input.job, blade);
+        // The room is the one of the whole job, whatever the blade here is.
+        let placing = input.plotter.with_blade_offset(input.placing_offset_mm);
+        let largest = crate::start::largest(&placing, &input.job, blade);
         let by_size = largest.map(|l| Rect::new(0.0, 0.0, l.width_mm, l.height_mm));
         let in_place = || {
             crate::commands::effective_media(&input.plotter, &input.job)
@@ -1041,6 +1043,10 @@ fn check_light_until(
 /// a blade cuts itself, one issue for each step. Not one that is skipped,
 /// hidden or left to its outline, and not one without a line to cut.
 fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let needs = match input.job.steps.len() {
+        1 => crate::handwriting::NEEDS_A_PEN_ONE_STEP,
+        _ => crate::handwriting::NEEDS_A_PEN_STEP,
+    };
     let blades = input.job.steps.iter().filter(|s| s.tool == Tool::Blade);
     blades
         .filter_map(|step| {
@@ -1058,11 +1064,7 @@ fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<
                 object_ids,
                 paths: 0,
                 message: crate::handwriting::FOR_A_PEN.into(),
-                hint: format!(
-                    "{} {}",
-                    crate::handwriting::NEEDS_A_PEN_STEP,
-                    crate::handwriting::VINYL_NEEDS_OFFSET
-                ),
+                hint: format!("{needs} {}", crate::handwriting::VINYL_NEEDS_OFFSET),
                 fixes: Vec::new(),
             })
         })

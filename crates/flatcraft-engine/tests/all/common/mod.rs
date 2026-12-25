@@ -364,3 +364,15 @@ pub fn rate_all(s: &mut Session, entry: &str, worked: bool, note: &str) -> Resul
         .unwrap_or_default();
     s.record_rating(entry, &blocks, note, false).map(|_| ())
 }
+
+/// Puts the blade `id` into `m`, as the only tool of its list.
+pub fn blade_in(m: &mut flatcraft_engine::machines::Machine, id: &str) {
+    m.tools = vec![flatcraft_engine::machine_tools::MachineTool {
+        id: id.into(),
+        kind: "blade".into(),
+        name: id.into(),
+        new_blade_at: m.new_blade_mark().map(str::to_string),
+        ..Default::default()
+    }];
+    m.blade = Some(id.into());
+}

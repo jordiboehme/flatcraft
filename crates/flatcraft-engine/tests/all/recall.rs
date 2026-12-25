@@ -397,11 +397,20 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         blade_depth: (tool == Tool::Blade).then_some(3),
         cut_intent: (tool == Tool::Blade).then_some(CutIntent::Through),
         tool: if tool == Tool::Blade {
-            ToolLine::Blade { setting: None }
+            ToolLine::Blade {
+                setting: None,
+                name: None,
+            }
         } else {
-            ToolLine::Pen
+            ToolLine::Pen { name: None }
         },
         payload: Payload::Export(Vec::new()),
+        tool_id: None,
+        offset_mm: None,
+        values_note: None,
+        tool_note: None,
+        pen_values: false,
+        blade_cut_m: None,
         summary: JobSummary {
             toolpaths: 1,
             cut_mm: 1.0,

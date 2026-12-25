@@ -444,6 +444,7 @@ fn the_saver_answers_off_the_ui_thread() {
     assert!(!saver.busy());
     let after = After::Start {
         job: id,
+        number: 1,
         step_index: 0,
         reason: CheckReason::Start,
     };
@@ -1238,6 +1239,7 @@ fn a_save_worker_that_dies_answers_save_lost() {
     let job = JobId(1);
     let after = After::Start {
         job,
+        number: 1,
         step_index: 0,
         reason: CheckReason::Start,
     };

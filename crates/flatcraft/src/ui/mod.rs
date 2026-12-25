@@ -77,6 +77,7 @@ pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
 pub mod stencil_check;
+pub mod step_tool;
 pub mod switcher;
 pub mod sysclip;
 pub mod text_edit;
@@ -510,6 +511,12 @@ pub enum Action {
         command: &'static str,
         params: Value,
     },
+    /// "Keep for this pen": the speed and force of the pen step `step`
+    /// become those of its pen ([`Session::keep_for_pen`]).
+    KeepForPen {
+        doc_id: u64,
+        step: u32,
+    },
     /// "Add step" in the Objects panel: `steps.add` after the step `after`,
     /// then `steps.show` makes the new step active, so new objects go
     /// into it. An agent's `steps.add` leaves the active step alone.
@@ -847,6 +854,8 @@ pub enum Action {
         material: String,
         name: String,
         machine: flatcraft_engine::machines::MachineId,
+        /// The blade of the step, by the id its cuts have.
+        blade: Option<String>,
         values: flatcraft_engine::materials::CutValues,
         /// The person typed the step's force (see
         /// [`flatcraft_engine::materials::SaveFrom`]).
@@ -1966,12 +1975,13 @@ impl FlatCraftApp {
                 }
             }
             if !blade_marked && new_blade && saved > 0 {
-                let machine = match loaded {
-                    Some(e) => e.machine_id.clone(),
-                    None => s.cut_log().get(entry).and_then(|e| e.machine_id.clone()),
+                let cut = match loaded {
+                    Some(e) => Some(e.clone()),
+                    None => s.cut_log().get(entry).cloned(),
                 };
-                if let Some(m) = machine
-                    && let Err(e) = s.mark_new_blade(&m)
+                let rated: Vec<u32> = ladders.iter().map(|(run, _)| *run).collect();
+                if let Some(cut) = cut
+                    && let Err(e) = s.mark_new_blade_of(&cut, &rated)
                 {
                     warnings.push(format!("The new blade was not noted: {e}"));
                 }
@@ -2997,11 +3007,20 @@ impl FlatCraftApp {
                     // The hints plan nothing: no sheet to read.
                     flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
-                        plotter.clone(),
+                        s.plotter_of_step(
+                            st.document.job.primary(),
+                            plotter,
+                            snap.goes.machine.as_ref(),
+                        ),
                         material,
                         Some(&Default::default()),
                     )
-                    .with_seed(st.cached_cut_geometry()),
+                    .with_seed(st.cached_cut_geometry())
+                    .in_job_on(&s.plotter_of_job(
+                        &st.document,
+                        plotter,
+                        snap.goes.machine.as_ref(),
+                    )),
                 )
             }
             _ => None,
@@ -3026,7 +3045,11 @@ impl FlatCraftApp {
             }
             flatcraft_engine::job::JobInput::from_parts_on(
                 &st.document,
-                plotter.clone(),
+                s.plotter_of_step(
+                    st.document.job.primary(),
+                    plotter,
+                    snap.goes.machine.as_ref(),
+                ),
                 material,
                 Some(&Default::default()),
             )
@@ -3067,7 +3090,7 @@ impl FlatCraftApp {
                     material: job.primary().material_id.clone(),
                     input: flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
-                        p,
+                        s.plotter_of_step(job.primary(), &p, None),
                         &m,
                         Some(&Default::default()),
                     )
@@ -4197,16 +4220,26 @@ impl FlatCraftApp {
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.show_machines(),
             Action::OpenMaterials { select } => self.show_materials(select),
+            Action::KeepForPen { doc_id, step } => {
+                let step = flatcraft_core::document::StepId(step);
+                let kept = lock(&self.session).keep_for_pen(doc_id, step);
+                if let Err(why) = kept {
+                    self.toast(Toast::warning(why));
+                }
+            }
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
                 name,
                 machine,
+                blade,
                 values,
                 force_typed,
             } => {
                 let from = flatcraft_engine::materials::SaveFrom::Job { force_typed };
-                let r = lock(&self.session).save_as_my_setting(&material, &machine, values, from);
+                let blade = blade.as_deref();
+                let r =
+                    lock(&self.session).save_step_setting(&material, &machine, blade, values, from);
                 match r {
                     Ok(_) => self.toast(Toast::info(materials_window::text::saved_setting(&name))),
                     Err(e) => self.toast(Toast::error(e)),
@@ -4485,6 +4518,7 @@ impl FlatCraftApp {
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
         self.store_typed_name();
+        self.store_typed_tool();
         self.ui.closing = true;
         self.ui.unsaved = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -6242,6 +6276,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // dialog closes, so it does not fade unread.
     let behind = app.ui.materials.form_open()
         || app.ui.manage.remove.is_some()
+        || app.ui.manage.add_tool.is_some()
         || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
@@ -6327,6 +6362,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Err(e) = put {
                     app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
+                app.put_tool_back(id, &machine, *was);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
@@ -6425,6 +6464,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
         || ui.manage.remove.is_some()
+        || ui.manage.add_tool.is_some()
         || ui.materials.form_open()
         || ui.home.discard.is_some()
         || profiles_window::asking(&ui.profiles)
@@ -6461,9 +6501,10 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let jobs = app.unfinished_jobs() > 0;
     let words = !app.docs_with_words(&[]).is_empty();
     if dirty.is_empty() && !words && !busy && !jobs {
-        // The window closes now: a machine's name typed and not left yet
-        // counts, as it does when Machines is left.
+        // The window closes now: a machine's name or a tool's value typed
+        // and not left yet counts, as it does when Machines is left.
         app.store_typed_name();
+        app.store_typed_tool();
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -7067,6 +7108,8 @@ impl eframe::App for FlatCraftApp {
         self.quit_when_stopped(ctx);
         self.pump_awake();
         self.pump_os_quit(ctx);
+        // A job may have put another tool into its machine.
+        lock(&self.session).follow_tools();
         // Also while the window is hidden.
         autosave::pump(self, ctx);
         // While the window is covered or minimized, eframe runs only this,

@@ -16,7 +16,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use flatcraft_core::document::Document;
+use flatcraft_core::document::{Document, Step};
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
 
 use crate::commands::profile_error;
@@ -24,6 +24,7 @@ use crate::cutlog::{CutEntry, CutLanguage, Here};
 use crate::in_use::{BladeIn, Limits};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Session};
+use crate::troubleshoot::LastGood;
 
 /// Where a job goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +258,40 @@ impl Session {
         let material = self.resolve_material(step, &to.plotter, here.machine.as_ref());
         let intent = material.ok().map(|m| m.cut_intent);
         self.cut_log().last_good_for(step, &here, intent).cloned()
+    }
+
+    /// [`Session::last_good_cut`] as the troubleshooter shows it.
+    pub fn last_good(&self, doc_id: u64) -> Option<LastGood> {
+        let cut = self.last_good_cut(doc_id)?;
+        let doc = &self.docs[self.doc_index(doc_id).ok()?].document;
+        let step = doc.job.step(doc.active_step())?;
+        let to = self.destination(doc_id).ok()?;
+        let machine = self.values_machine(doc_id);
+        Some(self.last_good_of(&cut, step, &to.plotter, machine.as_ref()))
+    }
+
+    /// The good cut `cut` for `step`, which goes to `plotter` and `machine`:
+    /// with the name of its blade, and of that of the step when it is another
+    /// one.
+    pub fn last_good_of(
+        &self,
+        cut: &CutEntry,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> LastGood {
+        let mut good = LastGood::of(cut);
+        if let Some(was) = &cut.blade {
+            let from = cut.machine_id.as_ref();
+            good.blade = Some(self.blade_name(from, was));
+            let now = self.blade_of_cut(step, plotter, machine);
+            let two = now.and_then(|now| self.two_blades((from, was), (machine, &now)));
+            if let Some((was, now)) = two {
+                good.blade = Some(was);
+                good.step_blade = Some(now);
+            }
+        }
+        good
     }
 
     /// The machine a design on `plotter_id` goes to with the pick `pick`.

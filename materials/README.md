@@ -4,7 +4,7 @@ This folder is the material database of FlatCraft. It is plain TOML files, one f
 
 ## What is in here
 
-- Blades (`blades/`): a blade a machine can use, with the range of its depth numbers when you set the depth by hand.
+- Blades (`blades/`): a blade a machine can use, with the range of its depth numbers when you set the depth by hand. A blade can also have its angle (`angle_deg`) and the offsets a manual names for it (`[[offsets]]`): the plotter profiles, the offset in mm, and the source as FlatCraft shows it.
 - Machines (`machines/`): a plotter model. It lists its blades, its plotter profiles in FlatCraft, and two mappings that tell what its force and speed numbers mean in grams and mm/s.
 - Types (`types/`): a kind of material, like permanent adhesive vinyl or light cardstock. A type has the facts (thickness or weight, backing, cut intent, overcut, corner mode, mat grip, tips) and a starting value for each machine.
 - Products (`products/<brand>/`): one maker's product, like ORACAL 651 for Europe. A product carries facts only: who makes it, the datasheet and what is known about it. It borrows its starting values from its type and learns from reports.

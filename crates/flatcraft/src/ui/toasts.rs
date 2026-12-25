@@ -143,6 +143,13 @@ pub enum ToastAction {
         name: String,
         card: String,
     },
+    /// Puts a removed tool back on the list of `machine`
+    /// ([`super::FlatCraftApp::put_tool_back`]).
+    ToolBack {
+        machine: flatcraft_engine::machines::MachineId,
+        was: Box<flatcraft_engine::machine_tools::RemovedTool>,
+        card: String,
+    },
     /// Puts the values `before` of an own preset back while it is still
     /// `after` ([`super::FlatCraftApp::change_preset_of`]).
     ValuesBack {
@@ -191,6 +198,7 @@ impl ToastAction {
             Self::Undo { .. }
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
+            | Self::ToolBack { .. }
             | Self::RestoreEntries { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
@@ -203,7 +211,9 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
-            Self::PresetBack { card, .. } | Self::ValuesBack { card, .. } => card,
+            Self::PresetBack { card, .. }
+            | Self::ValuesBack { card, .. }
+            | Self::ToolBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,

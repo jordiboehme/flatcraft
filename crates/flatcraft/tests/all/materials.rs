@@ -240,6 +240,38 @@ fn a_material_never_cut_suggests_a_test_cut() {
     h.get_by_label(materials::TEST_CUT_TITLE);
 }
 
+/// A pen cuts nothing: no test cut is offered for it, and the legend says so.
+#[test]
+fn a_pen_step_gets_no_test_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    h.get_by_label(materials::TEST_CUT_TITLE);
+    let legend = |h: &AppHarness| {
+        let has = |name: &str| {
+            h.query_all_by_label(name)
+                .any(|n| n.accesskit_node().role() == Role::Label)
+        };
+        (has("Cut"), has("Drawn"))
+    };
+    assert_eq!(legend(&h), (true, false));
+    let tool = |h: &mut AppHarness, tool: &str| {
+        s.lock()
+            .unwrap()
+            .execute("steps.set", json!({ "id": 1, "tool": tool }), Origin::User)
+            .unwrap();
+        h.run_plan();
+    };
+    tool(&mut h, "pen");
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
+    assert_eq!(legend(&h), (false, true));
+    tool(&mut h, "blade");
+    h.get_by_label(materials::TEST_CUT_TITLE);
+    assert_eq!(legend(&h), (true, false));
+}
+
 /// The Peel test pattern of the active document, if there is one.
 fn peel_pattern(s: &flatcraft_mcp::SharedSession) -> Option<u64> {
     let peel = std::collections::BTreeSet::from([flatcraft_core::test_pattern::PatternTest::Peel]);

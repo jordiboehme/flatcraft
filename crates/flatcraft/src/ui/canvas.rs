@@ -1802,6 +1802,7 @@ pub fn show(
         // while handwriting is written. Without a plan the picker's bar
         // says why.
         && st.show_kept_waste
+        && super::cut::kept_why(snap).is_none()
         && writing.is_none()
         && st.drag.is_none()
         && st.nudge.is_none()
@@ -1812,6 +1813,7 @@ pub fn show(
             .draw(ui.ctx(), &painter, &plan, &job, area, mat_rgb, t);
     } else if !picking
         && st.show_kept_waste
+        && super::cut::kept_why(snap).is_none()
         && matches!(cut.plan, Some(Err(_)))
         // The frame tool's prompt and the Text tool's hint take the
         // same corner: only one shows.

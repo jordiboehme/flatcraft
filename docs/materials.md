@@ -41,7 +41,7 @@ How it works, in short: every rated cut says too shallow (it did not cut through
 
 Two more rules:
 
-- A setting belongs to the blade in the machine. Pick the blade in Machines; a setting made with another blade is not used, and it comes back when that blade is in again.
+- A setting belongs to the blade it was made with. Add your blades with "Add tool..." in Machines. A blade step takes the blade you pick in Prepare, or on "Automatic" the one this material was last cut well with, else the one that was last in the machine. A setting made with another blade is not used as yours, and it comes back with its blade. A blade without cuts of its own starts from your cuts with another blade of the same angle, else from the values FlatCraft ships for the material, and the line under them says so. Where FlatCraft ships none for your plotter, set force and speed by hand.
 - Only a job that ran to the end can be rated. For a job that stopped half way, send it again and rate that one.
 
 ## The Materials workspace
@@ -64,7 +64,7 @@ Materials works on the step you came from. The line at the top names it, like "P
 
 - Speed: 1 (slowest) to 10 on a Cameo 2. The database stores the number you set on the machine and translates it to mm/s when it reads it.
 - Force: 1 to 33. It is a scale from the plotter's lightest to its strongest blade pressure, not a unit. On a Cameo 2 it is about 7 grams per unit, about 231 grams at 33 (the mapping in `materials/machines/silhouette-cameo-2.toml`, from public sources until it is measured with a kitchen scale; see `materials/README.md`). Every machine counts force in its own numbers, and FlatCraft translates them through grams, so cuts from one machine can help on another.
-- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder.
+- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder. A blade without a numbered cap gets no number.
 - Passes: how often the blade runs over each line.
 - Mat tack: how sticky the cutting mat should be (light, standard or strong). A recommendation only.
 - Corner mode: what the blade does at a sharp corner when FlatCraft steers it (host knife compensation): swivel on the spot (the arc), or lift and overshoot. See "Corner mode" below.

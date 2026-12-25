@@ -472,6 +472,37 @@ fn compare_strategies_lists_all_three_and_uses_one() {
     );
 }
 
+/// The offset of the blade is no part of the design: a compare from before it
+/// changed is gone, and a new one cuts with the new offset.
+#[test]
+fn a_compare_follows_a_changed_offset_of_the_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (machine, blade) = common::jinka_with_blade(&s, 0.3);
+    import(&s, common::SQUARES);
+    let mut h = harness(&dir, s.clone(), false);
+    to_simulate(&mut h);
+    let offsets = |h: &mut AppHarness| {
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+        let rows = app(h).ui.cut.sim.compared(&snap)?.as_ref().unwrap();
+        let of = |r: &Arc<flatcraft_engine::simulate::SimRun>| r.job.built_for.blade_offset_mm;
+        Some(rows.iter().map(of).collect::<Vec<_>>())
+    };
+    h.get_by_label(sim::COMPARE).click();
+    h.run_plan();
+    assert_eq!(offsets(&mut h), Some(vec![0.3; 3]));
+    let wide = flatcraft_engine::machine_tools::ToolChange::Offset(0.9);
+    (s.lock().unwrap())
+        .change_tool(&machine, &blade, wide)
+        .unwrap();
+    h.run_plan();
+    assert_eq!(offsets(&mut h), None, "the grades of the old offset");
+    h.get_by_label(sim::COMPARE).click();
+    h.run_plan();
+    assert_eq!(offsets(&mut h), Some(vec![0.9; 3]));
+}
+
 #[test]
 fn the_simulation_view_never_shows_an_old_grade() {
     let dir = tempfile::tempdir().unwrap();

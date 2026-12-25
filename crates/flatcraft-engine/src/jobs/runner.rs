@@ -7,12 +7,14 @@
 //! transport runs, and `on_change` listeners are called after it is
 //! released, so a listener may read the runner.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Instant, SystemTime};
 
+use flatcraft_core::document::Tool;
 use flatcraft_device::bytelog::{ByteLog, Dir, LogEntry, PROVISIONAL_IN_EP, PROVISIONAL_OUT_EP};
 use flatcraft_device::driver::EndWatch;
 use flatcraft_device::{
@@ -22,12 +24,15 @@ use flatcraft_device::{
 
 use super::again::{self, Misfit, When};
 use super::check;
+use super::freeze;
 use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
-    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState,
+    CheckReason, FrozenJob, FrozenStep, JobId, JobPhase, JobState, JobView, Payload, Setup,
+    StepState, Then,
 };
 use super::stored::{self, Logged};
-use crate::cutlog::{self, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
+use crate::cutlog::{self, BladeAngle, CutEntry, CutLanguage, JobEnd, JobSize, LoggedStep, Target};
+use crate::machine_tools::{ToolIn, setup_is_in};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::session::{CommandError, Origin};
 
@@ -42,6 +47,10 @@ pub const NOT_WAITING: &str = "This job is not waiting for a start.";
 /// than the one that was shown.
 pub const OTHER_CHECK: &str =
     "This job now waits at another check. Look at it again before you start.";
+
+/// Refusal of an agent's start without the number of the check
+/// ([`JobRunner::start_numbered`]) when the job asks again.
+pub const ASKS_AGAIN: &str = "This machine changed while the check was open, so the job asks again. Read its new check with jobs.get, tell the person what it says, and start it with the number of that check.";
 
 /// Refusal of a plain start while [`super::state::Check::changed_since`]
 /// has lines, whoever asks, and of [`JobRunner::start_as_then`] from an
@@ -262,6 +271,10 @@ struct Entry {
     pause: bool,
     /// The start check that waits now was confirmed.
     go: bool,
+    /// The step of the last start check the worker asked.
+    asked: Option<usize>,
+    /// The check that waits now replaced another one of the same step.
+    asks_again: bool,
     /// What changed since the job this one repeats, as the person
     /// accepted it with [`JobRunner::start_as_then`], line by line.
     accepted: Vec<String>,
@@ -377,6 +390,8 @@ impl Entry {
 #[derive(Default)]
 struct Inner {
     next_id: u64,
+    /// The number of the last check ([`super::state::Check::number`]).
+    last_check: u64,
     jobs: Vec<Entry>,
     /// Machines with a live worker.
     workers: HashSet<MachineId>,
@@ -385,6 +400,10 @@ struct Inner {
     after_failure: HashMap<MachineId, String>,
     /// What each machine holds after the last step that ran on it.
     setups: HashMap<MachineId, Setup>,
+    /// The machines whose tool could not be written into `machines.toml`
+    /// when their last step began, with what the file said then (`None`:
+    /// it could not be read). While it says the same, `setups` knows best.
+    unwritten: HashMap<MachineId, Option<ToolIn>>,
     /// Machines whose last step ended without the plotter saying it was
     /// done (`SendReport::end_confirmed` false), on every kind of machine:
     /// the knife may still move, so their next check asks first
@@ -398,6 +417,12 @@ struct Inner {
 impl Inner {
     fn entry(&mut self, id: JobId) -> Option<&mut Entry> {
         self.jobs.iter_mut().find(|e| e.id == id)
+    }
+
+    /// The number of a new check.
+    fn next_check(&mut self) -> u64 {
+        self.last_check += 1;
+        self.last_check
     }
 }
 
@@ -421,6 +446,9 @@ pub struct JobRunner {
     /// where each job starts and ends. Shared with the sink of each step's
     /// byte log, which adds rows while the transport runs. Memory only.
     byte_log: Arc<Mutex<SessionLog>>,
+    /// How often a job changed the tool in a machine
+    /// ([`JobRunner::tools_put_in`]).
+    tools_put_in: std::sync::atomic::AtomicU64,
     /// The clock of the time left ([`JobRunner::set_clock`]).
     clock: Mutex<Clock>,
     me: Weak<JobRunner>,
@@ -509,6 +537,8 @@ enum Go {
     /// The machine changed while the check was open: these lines are what
     /// differs now. Nothing the check asked counts as confirmed.
     Changed(Vec<String>),
+    /// Another tool is in the machine than the check said: it asks again.
+    OtherTool,
 }
 
 /// The text of a command error without its kind.
@@ -560,6 +590,7 @@ impl JobRunner {
             folder_hook: Mutex::default(),
             config_dir,
             byte_log: Arc::default(),
+            tools_put_in: std::sync::atomic::AtomicU64::new(0),
             clock: Mutex::new(Arc::new(Instant::now)),
             me: me.clone(),
         })
@@ -669,6 +700,8 @@ impl JobRunner {
             stop: false,
             pause: false,
             go: false,
+            asked: None,
+            asks_again: false,
             accepted: Vec::new(),
             picked_folder: None,
             saved: None,
@@ -802,30 +835,49 @@ impl JobRunner {
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
-        self.start_checked(id, None, None, origin, allow_agent_cuts)
+        self.start_numbered(id, None, origin, allow_agent_cuts)
+    }
+
+    /// [`Self::start`] of the check `number` ([`super::state::Check::number`]):
+    /// another one is refused with [`OTHER_CHECK`]. Without a number an
+    /// agent's start of a job that asks again, because its machine changed
+    /// while its check was open, is refused with [`ASKS_AGAIN`]: the agent
+    /// may only know the check of before.
+    pub fn start_numbered(
+        &self,
+        id: JobId,
+        number: Option<u64>,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
+        self.start_checked(id, number, None, None, origin, allow_agent_cuts)
     }
 
     /// [`Self::start`], only while job `id` still waits at the check of
-    /// step `step` (0-based) for `reason`: the check that was shown. A job
+    /// step `step` (0-based) for `reason`, the check `number` that was
+    /// shown. A job
     /// that waits at another check is refused with [`OTHER_CHECK`], so a
     /// click on a check that is out of date never starts the next step.
     pub fn start_if(
         &self,
         id: JobId,
+        number: u64,
         step: usize,
         reason: &CheckReason,
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
-        self.start_checked(id, Some((step, reason)), None, origin, allow_agent_cuts)
+        let shown = Some((step, reason));
+        self.start_checked(id, Some(number), shown, None, origin, allow_agent_cuts)
     }
 
-    /// The person's "Run it as then" on the check that showed `lines`
+    /// The person's "Run it as then" on the check `number` that showed `lines`
     /// ([`super::state::Check::changed_since`]) for step `step` (0-based)
     /// and `reason`.
     pub fn start_as_then(
         &self,
         id: JobId,
+        number: u64,
         step: usize,
         reason: &CheckReason,
         lines: &[String],
@@ -834,7 +886,8 @@ impl JobRunner {
         if origin == Origin::Agent {
             return Err(CommandError::Refused(CHANGED_START.into()));
         }
-        self.start_checked(id, Some((step, reason)), Some(lines), origin, false)
+        let shown = Some((step, reason));
+        self.start_checked(id, Some(number), shown, Some(lines), origin, false)
     }
 
     /// The one way past a check. `as_then` are the lines the person
@@ -843,6 +896,7 @@ impl JobRunner {
     fn start_checked(
         &self,
         id: JobId,
+        number: Option<u64>,
         shown: Option<(usize, &CheckReason)>,
         as_then: Option<&[String]>,
         origin: Origin,
@@ -855,12 +909,26 @@ impl JobRunner {
         let mut held = Ok(());
         {
             let mut g = self.lock();
+            // For a check that asks again.
+            let next = g.next_check();
             let e = g
                 .entry(id)
                 .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
             let JobState::Waiting(check) = &e.state else {
                 return Err(CommandError::Refused(NOT_WAITING.into()));
             };
+            if number.is_some_and(|n| n != check.number) {
+                return Err(CommandError::Refused(OTHER_CHECK.into()));
+            }
+            // An agent may only know the check of before. The lines of a
+            // changed preset are the person's to decide, and say so below.
+            if number.is_none()
+                && origin == Origin::Agent
+                && e.asks_again
+                && check.changed_since.is_empty()
+            {
+                return Err(CommandError::Refused(ASKS_AGAIN.into()));
+            }
             if let Some((step, reason)) = shown
                 && (check.step_index != step || check.reason != *reason)
             {
@@ -903,6 +971,8 @@ impl JobRunner {
                         if now != check.changed_since && (knife || !now.is_empty()) {
                             let mut c = check.clone();
                             c.changed_since = now;
+                            c.number = next;
+                            e.asks_again = true;
                             e.state = JobState::Waiting(c);
                             held = Err(CommandError::Refused(OTHER_CHECK.into()));
                         }
@@ -1091,6 +1161,161 @@ impl JobRunner {
         }
     }
 
+    /// Notes in `machines.toml` that the tool of step `i` of `job` is in its
+    /// machine: the step begins, so the person put it in. Only on a machine
+    /// with a list of tools. An export is cut by another app.
+    fn put_tool_in(&self, job: &FrozenJob, i: usize) {
+        let Some(dir) = &self.config_dir else { return };
+        if machines::kind(&job.profile) == MachineKind::Export {
+            return;
+        }
+        let Ok(current) = Machines::read(dir) else {
+            self.lock().unwritten.insert(job.machine.clone(), None);
+            return;
+        };
+        let Some(was) = current
+            .get(&job.machine)
+            .filter(|m| m.blade_tool().is_some())
+        else {
+            self.lock().unwritten.remove(&job.machine);
+            return;
+        };
+        let setup = check::setup_after(job, i);
+        let (_, written) = Machines::update(dir, &current, |all| {
+            if let Some(m) = all.list.iter_mut().find(|m| m.id == job.machine) {
+                setup_is_in(m, &setup);
+            }
+        });
+        if let Err(e) = written {
+            eprintln!("warning: cannot note the tool in the machine: {e}");
+            let said = Some(ToolIn::of(was));
+            self.lock().unwritten.insert(job.machine.clone(), said);
+            return;
+        }
+        self.lock().unwritten.remove(&job.machine);
+        self.tools_put_in
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// What is in the machine of `job` before its step `i`. On a machine with
+    /// a list of tools `machines.toml` says the tool: other windows and the
+    /// person write it there too.
+    fn is_in(&self, job: &FrozenJob, i: usize) -> Setup {
+        // Read before the state lock.
+        let machine = self.machine(&job.machine);
+        let mut g = self.lock();
+        let before = match i.checked_sub(1) {
+            Some(last) => check::setup_after(job, last),
+            None => g
+                .setups
+                .get(&job.machine)
+                .cloned()
+                .unwrap_or_else(|| job.previous.clone()),
+        };
+        let Some(m) = machine.filter(|m| m.blade_tool().is_some()) else {
+            return before;
+        };
+        match g.unwritten.get_mut(&job.machine) {
+            Some(said) if said.as_ref().is_none_or(|said| *said == ToolIn::of(&m)) => {
+                *said = Some(ToolIn::of(&m));
+                before
+            }
+            _ => {
+                g.unwritten.remove(&job.machine);
+                freeze::with_tool_in(before, &m)
+            }
+        }
+    }
+
+    /// `job` with the blades of its machine that it was made for, when it was
+    /// frozen before the machine had a list of tools.
+    fn with_its_blades<'a>(&self, job: &'a FrozenJob) -> Cow<'a, FrozenJob> {
+        let lacks = |s: &FrozenStep| s.tool_id.is_none() && s.tool.tool() == Tool::Blade;
+        if !job.steps.iter().any(lacks) {
+            return Cow::Borrowed(job);
+        }
+        let Some(m) = self.machine(&job.machine) else {
+            return Cow::Borrowed(job);
+        };
+        if !job.steps.iter().any(|s| again::lacks_its_blade(s, &m)) {
+            return Cow::Borrowed(job);
+        }
+        let mut job = job.clone();
+        for step in &mut job.steps {
+            *step = again::with_its_blade(step.clone(), &m);
+        }
+        Cow::Owned(job)
+    }
+
+    /// `job` as the start check says it: [`Self::with_its_blades`], each tool
+    /// under the name it has now, in the notes too, and no number for a blade
+    /// that has no numbered cap any more. Only for what is said: the job and
+    /// what is noted as in the machine keep the frozen names.
+    fn as_said<'a>(&self, job: &'a FrozenJob) -> Cow<'a, FrozenJob> {
+        let mut named = self.with_its_blades(job);
+        let Some(m) = self.machine(&job.machine) else {
+            return named;
+        };
+        for i in 0..named.steps.len() {
+            let then = named.steps[i].tool.name().map(str::to_string);
+            if let Some(name) = again::name_today(&named.steps[i], &m) {
+                let step = &mut named.to_mut().steps[i];
+                step.tool = step.tool.clone().named(Some(name));
+            }
+            if named.steps[i].values_note.is_some() || named.steps[i].tool_note.is_some() {
+                again::notes_today(&mut named.to_mut().steps[i], then.as_deref(), &m);
+            }
+            // The person says that this blade has no numbered cap: nobody
+            // can turn it to the number the job was made with.
+            if again::lost_its_cap(&named.steps[i], &m) {
+                let step = &mut named.to_mut().steps[i];
+                step.tool = step.tool.clone().without_cap();
+                step.blade_depth = None;
+            }
+        }
+        named
+    }
+
+    /// How often a job of this process changed the tool in a machine: a
+    /// session reads `machines.toml` again when it grew
+    /// ([`crate::session::Session::follow_tools`]).
+    pub fn tools_put_in(&self) -> u64 {
+        self.tools_put_in.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The angles of the blades that `entry` cut with, those the log does not
+    /// have yet: once such a blade is gone, its cuts still count for one with
+    /// the same angle.
+    fn new_angles(&self, job: &FrozenJob, entry: &CutEntry) -> Vec<BladeAngle> {
+        let Some(m) = self.machine(&job.machine) else {
+            return Vec::new();
+        };
+        let mut angles: Vec<BladeAngle> = Vec::new();
+        for (s, logged) in job.steps.iter().zip(&entry.steps) {
+            if logged.state == StepState::Pending {
+                continue;
+            }
+            let tool = s.tool_id.as_deref().and_then(|id| m.tool(id));
+            let angle = tool.filter(|t| t.is_blade()).and_then(|t| t.angle_deg);
+            let (Some(angle_deg), Some(blade)) = (angle, &logged.blade) else {
+                continue;
+            };
+            let a = BladeAngle {
+                machine_id: m.id.0.clone(),
+                blade: blade.clone(),
+                angle_deg,
+            };
+            if !angles.contains(&a) {
+                angles.push(a);
+            }
+        }
+        if let (false, Some(dir)) = (angles.is_empty(), &self.config_dir) {
+            let log = cutlog::read(dir);
+            angles.retain(|a| log.blade_angle(&a.machine_id, &a.blade) != Some(a.angle_deg));
+        }
+        angles
+    }
+
     /// Whether job `id` may be paused: not a job on a USB plotter
     /// ([`PAUSE_WAITS`]). For a job that is not there it says yes; the
     /// pause then does nothing.
@@ -1134,7 +1359,7 @@ impl JobRunner {
     pub fn resume(&self, id: JobId) -> Result<(), CommandError> {
         // Whether the plotter is there is asked before the state lock: it
         // may list the USB ports. So is what changed: it reads files.
-        let (connected, step, changed) = {
+        let (connected, step, changed, said) = {
             let g = self.lock();
             let Some((job, step, paused)) = g.jobs.iter().find(|e| e.id == id).and_then(|e| {
                 let paused = matches!(e.state, JobState::Paused { .. });
@@ -1150,10 +1375,13 @@ impl JobRunner {
             let connected = machines::kind(&job.profile)
                 .moves_a_knife()
                 .then(|| self.transports.connected(&job.machine, &job.profile));
-            (connected, paused.then_some(step), changed)
+            // The names of now, for the check line.
+            let said = self.as_said(&job).into_owned();
+            (connected, paused.then_some(step), changed, said)
         };
         {
             let mut g = self.lock();
+            let number = g.next_check();
             let Some(e) = g.entry(id) else { return Ok(()) };
             if !matches!(e.state, JobState::Paused { .. }) {
                 return Ok(());
@@ -1173,7 +1401,7 @@ impl JobRunner {
                 let name = e.machine_name.clone();
                 let i = e.step;
                 let connected = connected.unwrap_or(false);
-                let mut c = check::build(CheckReason::Resume, &job, &name, connected, i, &before);
+                let mut c = check::build(CheckReason::Resume, &said, &name, connected, i, &before);
                 // A resume goes on with the same step: nothing changes,
                 // but the step's note (its first hand action) is said
                 // again, since the person may have forgotten it.
@@ -1184,7 +1412,10 @@ impl JobRunner {
                     .collect();
                 c.machine_changes.clear();
                 c.info.clear();
+                c.tool_notes = 0;
                 c.changed_since = changed;
+                c.number = number;
+                e.asks_again = false;
                 e.state = JobState::Waiting(c);
             } else {
                 e.pause = false;
@@ -1446,6 +1677,15 @@ impl JobRunner {
         })
     }
 
+    /// True while a step of a job runs on `machine` or is paused in the
+    /// middle. A job that waits at its start check does not count.
+    pub fn cutting_on(&self, machine: &MachineId) -> bool {
+        self.lock().jobs.iter().any(|e| {
+            &e.machine == machine
+                && matches!(e.state, JobState::Running { .. } | JobState::Paused { .. })
+        })
+    }
+
     /// True while a job is preparing, queued, waiting, running or paused.
     pub fn busy(&self) -> bool {
         self.lock().jobs.iter().any(|e| e.state.is_active())
@@ -1626,7 +1866,27 @@ impl JobRunner {
         };
         let step = &job.steps[i];
         let tool = step.tool.tool();
-        let lines = again::differences(&repeat.then, &now, &job.mat_id, i, tool, step.bounds)
+        // The offset its blade has now. Nobody knows that of a blade that is
+        // not in the list any more, so it is not compared.
+        let machine = self.machine(&job.machine);
+        let gone = machine.as_ref().and_then(|m| again::blade_gone(step, m));
+        let blade = (machine.as_ref())
+            .and_then(|m| m.tool(step.tool_id.as_deref()?))
+            .filter(|t| t.is_blade());
+        let mut offset_now = blade.map_or(step.offset_mm, |t| t.offset_mm);
+        let then = Then {
+            profile: repeat.then.profile.with_blade_offset(step.offset_mm),
+            media: repeat.then.media.clone(),
+        };
+        // The blade has its own words, those of the preset are for the preset.
+        let offset = (offset_now != step.offset_mm)
+            .then(|| again::blade_offset(&then.profile, &now.with_blade_offset(offset_now)))
+            .flatten();
+        if let Some((was, _)) = &offset {
+            offset_now = Some(*was);
+        }
+        let of_step = now.with_blade_offset(offset_now);
+        let lines = again::differences(&then, &of_step, &job.mat_id, i, tool, step.bounds)
             .and_then(|lines| match &step.payload {
                 Payload::Commands(c) => {
                     again::runs_on(c, &repeat.then.profile, &now, &job.mat_id).map(|()| lines)
@@ -1634,6 +1894,8 @@ impl JobRunner {
                 Payload::Export(_) | Payload::Simulate(_) => Ok(lines),
             })
             .map_err(|m| m.text(when))?;
+        let offset = offset.and_then(|(_, line)| line);
+        let lines = gone.into_iter().chain(offset).chain(lines).collect();
         // The plotter is opened for the first step and held from then on:
         // that open would refuse a preset with another id after the person
         // decided.
@@ -1703,6 +1965,11 @@ impl JobRunner {
             && i > 0
             && machines::kind(&job.profile) == MachineKind::Usb
             && self.transports.eject_mark(&job.machine).is_some();
+        // Read before the state lock too. A list of tools may be new since
+        // the click.
+        let named = self.as_said(job);
+        let before = self.is_in(&named, i);
+        let asked = check::hand_actions(&before, &named, i);
         let unconfirmed;
         let failure;
         {
@@ -1720,11 +1987,6 @@ impl JobRunner {
                 CheckReason::AfterFailure(why) => Some(why.clone()),
                 _ => None,
             };
-            let before = g
-                .setups
-                .get(&job.machine)
-                .cloned()
-                .unwrap_or_else(|| job.previous.clone());
             let Some(e) = g.entry(id) else {
                 return Ok(Go::Cancelled);
             };
@@ -1735,7 +1997,17 @@ impl JobRunner {
             if e.stop {
                 return Err(StepEnd::Stopped);
             }
-            let mut c = check::build(reason, job, &e.machine_name, plotter.connected, i, &before);
+            let mut c = check::build(
+                reason,
+                &named,
+                &e.machine_name,
+                plotter.connected,
+                i,
+                &before,
+            );
+            if i > 0 {
+                c.hand_actions.clone_from(&asked);
+            }
             c.blocked = plotter.blocked.clone();
             c.changed_since = lines.to_vec();
             e.go = false;
@@ -1771,9 +2043,14 @@ impl JobRunner {
             if job.again.is_some() && !machines::kind(&job.profile).moves_a_knife() {
                 c.hand_actions.clear();
             }
+            c.number = g.next_check();
             let Some(e) = g.entry(id) else {
                 return Ok(Go::Cancelled);
             };
+            e.asks_again = !folder && e.asked == Some(i);
+            if !folder {
+                e.asked = Some(i);
+            }
             e.state = JobState::Waiting(c);
         }
         self.changed();
@@ -1805,6 +2082,17 @@ impl JobRunner {
                     self.lock().after_failure.insert(job.machine.clone(), why);
                 }
                 return now.map(|n| n.map_or(Go::Cancelled, Go::Changed));
+            }
+            // So may the tool in the machine: another window cut, or the
+            // person said so.
+            if machines::kind(&job.profile).moves_a_knife() {
+                let named = self.as_said(job);
+                if check::hand_actions(&self.is_in(&named, i), &named, i) != asked {
+                    if let Some(why) = failure {
+                        self.lock().after_failure.insert(job.machine.clone(), why);
+                    }
+                    return Ok(Go::OtherTool);
+                }
             }
         }
         if unconfirmed {
@@ -1903,7 +2191,9 @@ impl JobRunner {
                         break 'steps;
                     }
                 };
+                let mut other_tool = false;
                 loop {
+                    let named = self.as_said(job);
                     // A repeated job on a machine that changed waits on
                     // every kind of machine, until the person accepted
                     // each line.
@@ -1920,13 +2210,17 @@ impl JobRunner {
                     let waits = !check::starts_by_itself(job, i)
                         || job.profile.is_send_only()
                         || self.lock().unconfirmed.contains(&job.machine)
-                        || self.transports.eject_mark(&job.machine).is_some();
+                        || self.transports.eject_mark(&job.machine).is_some()
+                        // Another tool went in during the step before.
+                        || other_tool
+                        || knife && !check::hand_actions(&self.is_in(&named, i), &named, i).is_empty();
                     if !(asks || (knife || (plays && i > 0)) && waits) {
                         break;
                     }
                     match self.wait_for_start(id, job, i, false, &lines) {
                         Ok(Go::Yes) => break,
                         Ok(Go::Changed(now)) => lines = now,
+                        Ok(Go::OtherTool) => other_tool = true,
                         Ok(Go::Cancelled) => {
                             self.changed();
                             return;
@@ -1968,6 +2262,7 @@ impl JobRunner {
                     g.setups
                         .insert(job.machine.clone(), check::setup_after(job, i));
                 }
+                self.put_tool_in(&self.with_its_blades(job), i);
                 self.changed();
                 ran = true;
                 last = i;
@@ -2263,6 +2558,15 @@ impl JobRunner {
             None => saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty),
         };
         let first = &job.steps[0];
+        // Nobody turned a cap that the person says is not there: its number
+        // stays in the job, and the log has none.
+        let caps: Vec<Option<u8>> = {
+            let m = self.machine(&job.machine);
+            let lost = |s| m.as_ref().is_some_and(|m| again::lost_its_cap(s, m));
+            let known = self.with_its_blades(job);
+            let caps = known.steps.iter();
+            caps.map(|s| s.blade_depth.filter(|_| !lost(s))).collect()
+        };
         let mut size = JobSize {
             bytes: 0,
             toolpaths: 0,
@@ -2321,7 +2625,8 @@ impl JobRunner {
                 .steps
                 .iter()
                 .zip(&steps)
-                .map(|(s, (_, state))| LoggedStep {
+                .zip(&caps)
+                .map(|((s, (_, state)), cap)| LoggedStep {
                     name: s.step.name.clone(),
                     tool: s.tool.tool(),
                     material_id: s.step.material_id.clone(),
@@ -2331,18 +2636,23 @@ impl JobRunner {
                     passes: s.passes,
                     state: *state,
                     blade: s.blade.clone(),
-                    blade_depth: s.blade_depth,
+                    blade_depth: *cap,
                     cut_intent: s.cut_intent,
                     ladder: s.ladder_of,
                     step_id: Some(s.step.id.0),
                     material_type: s.step.material_type.clone(),
                     bounds: s.bounds,
                     material_colour: s.step.material_colour,
+                    cut_mm: Some(s.summary.cut_mm),
+                    blade_cut_m: s.blade_cut_m,
+                    blade_name: (s.tool.tool() == Tool::Blade)
+                        .then(|| s.tool.name().map(str::to_string))
+                        .flatten(),
                 })
                 .collect(),
             thumbnail: None,
             blade: first.blade.clone(),
-            blade_depth: first.blade_depth,
+            blade_depth: caps[0],
             cut_intent: first.cut_intent,
             blade_cut_m: job.blade_cut_m,
             unsaved_changes,
@@ -2365,7 +2675,12 @@ impl JobRunner {
         // happens to its data. A crash between the two leaves an entry
         // without data ([`stored::Unusable::Missing`]).
         let kept = stored::not_kept(job).is_none();
-        let (appended, not_stored) = log_then_store(dir, &entry, kept, || store(dir, job, &entry));
+        let angles = match kind {
+            MachineKind::Test => Vec::new(),
+            _ => self.new_angles(job, &entry),
+        };
+        let (appended, not_stored) =
+            log_then_store(dir, angles, &entry, kept, || store(dir, job, &entry));
         let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
@@ -2387,20 +2702,36 @@ impl JobRunner {
             .iter()
             .rposition(|(_, s)| *s != StepState::Pending)
             .unwrap_or(0);
-        let setup = check::setup_after(job, last);
+        let setup = check::setup_after(&self.with_its_blades(job), last);
+        // On a machine with a list of tools the start of the step noted the
+        // tool, and what the person said since counts. Only when that could
+        // not be written it is done now.
+        let unwritten = self.lock().unwritten.get(&job.machine).cloned();
+        let mut noted = false;
         if let Ok(current) = Machines::read(dir) {
             let (_, written) = Machines::update(dir, &current, |m| {
                 if let Some(m) = m.list.iter_mut().find(|m| m.id == job.machine) {
+                    if m.blade_tool().is_none() {
+                        m.remembered.tool = setup.tool;
+                        m.remembered.blade.clone_from(&setup.blade);
+                    } else if let Some(said) = &unwritten
+                        && said.as_ref().is_none_or(|said| *said == ToolIn::of(m))
+                    {
+                        setup_is_in(m, &setup);
+                        noted = true;
+                    }
                     let r = &mut m.remembered;
                     r.last_used = Some(cutlog::now());
                     r.mat_id = setup.mat_id.clone();
                     r.material_id = setup.material_id.clone();
-                    r.tool = setup.tool;
-                    r.blade = setup.blade.clone();
                 }
             });
             if let Err(e) = written {
                 eprintln!("warning: cannot write {}: {e}", machines::FILE_NAME);
+            } else if noted {
+                self.lock().unwritten.remove(&job.machine);
+                self.tools_put_in
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
             }
         }
     }
@@ -2437,11 +2768,12 @@ fn not_stored(why: impl std::fmt::Display) -> String {
 /// is no data.
 fn log_then_store(
     dir: &Path,
+    angles: Vec<BladeAngle>,
     entry: &CutEntry,
     kept: bool,
     store: impl FnOnce() -> Option<String>,
 ) -> (std::io::Result<()>, Option<String>) {
-    let appended = cutlog::append(dir, entry);
+    let appended = cutlog::append_cut(dir, angles, entry);
     let why = match &appended {
         _ if !kept => None,
         Ok(()) => store(),
@@ -2649,7 +2981,7 @@ mod tests {
     fn the_entry_is_in_the_log_when_the_data_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let mut called = false;
-        let (appended, why) = log_then_store(dir.path(), &entry(), true, || {
+        let (appended, why) = log_then_store(dir.path(), Vec::new(), &entry(), true, || {
             called = true;
             assert_eq!(cutlog::read(dir.path()).entries, [entry()]);
             Some("no room".into())
@@ -2665,7 +2997,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(cutlog::path(dir.path())).unwrap();
         for kept in [true, false] {
-            let (appended, why) = log_then_store(dir.path(), &entry(), kept, || {
+            let (appended, why) = log_then_store(dir.path(), Vec::new(), &entry(), kept, || {
                 panic!("the data was written");
             });
             assert!(appended.is_err());

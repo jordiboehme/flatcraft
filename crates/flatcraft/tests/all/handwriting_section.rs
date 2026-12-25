@@ -156,6 +156,15 @@ fn pen_note() -> String {
     format!("{FOR_A_PEN} {PEN_HOW} {VINYL_NEEDS_OFFSET}")
 }
 
+/// The note and its card while the project has one step: there the Tool row
+/// of the Job card makes it a pen step.
+const ONE_STEP_NOTE: &str = "Made for a pen, but its step cuts with a blade. Click on the empty mat and set Tool to Pen in the Job card, or move it into a new step with a pen. To cut the words out of vinyl, use Offset.";
+const ONE_STEP_HOW: &str = "To write with a pen: click on the empty mat and set Tool to Pen in the Job card. That draws everything in the step. To keep other things cut, right-click the handwriting, then Move to step, New step, and set that step's Tool to Pen.";
+
+fn one_step_card() -> String {
+    format!("{FOR_A_PEN} {ONE_STEP_HOW} {VINYL_NEEDS_OFFSET}")
+}
+
 // ---------------------------------------------------------------- the draft
 
 #[test]
@@ -853,9 +862,17 @@ fn a_stopped_agent_shows_until_it_is_done() {
 fn notes_say_what_is_cut() {
     let mut d = desk();
     let id = d.card(&["ab"]);
-    assert!(d.card_says(PEN_ONLY, &pen_note()), "a knife step");
-    d.pen_step();
+    assert!(d.card_says(ONE_STEP_NOTE, &one_step_card()), "a knife step");
     assert!(!d.has(PEN_ONLY));
+    d.run("steps.add", json!({}));
+    d.select(&[id]);
+    assert!(
+        d.card_says(PEN_ONLY, &pen_note()),
+        "with two steps the way is a step with a pen"
+    );
+    assert!(!d.has(ONE_STEP_NOTE));
+    d.pen_step();
+    assert!(!d.has(PEN_ONLY) && !d.has(ONE_STEP_NOTE));
     d.run("steps.set", json!({ "id": 1, "tool": "blade" }));
     d.run("object.offset", json!({ "ids": [id], "distance_mm": 2.0 }));
     d.select(&[id]);
@@ -869,7 +886,7 @@ fn notes_say_how_it_turned_out() {
     let id = d.card(&["ab", "hard", "cd", "hard x"]);
     let hard = "Line 2 may be hard to read. Write it again for another try.";
     assert!(d.has("Lines 2 and 4 may be hard to read. Write it again for another try."));
-    assert!(d.has(PEN_ONLY));
+    assert!(d.has(ONE_STEP_NOTE));
     d.type_in(WORDS, "ab\nhard");
     // They are about the old writing.
     assert!(
@@ -879,7 +896,7 @@ fn notes_say_how_it_turned_out() {
     );
     d.click(APPLY);
     d.done();
-    assert!(d.has(hard) && d.has(PEN_ONLY));
+    assert!(d.has(hard) && d.has(ONE_STEP_NOTE));
     // Fewer and longer words keep the size, and nothing has to say so.
     d.type_in(WORDS, "ab ab ab ab ab ab ab ab ab ab");
     d.click(APPLY);
@@ -949,7 +966,15 @@ fn what_cannot_be_written_shows_without_a_hover() {
 fn the_pen_note_names_a_way_that_works() {
     let mut d = desk();
     let id = d.card(&["ab"]);
-    assert!(d.has(PEN_ONLY));
+    assert!(d.has(ONE_STEP_NOTE));
+    // The Tool row is there with one step, and Pen ends the note.
+    d.select(&[]);
+    assert!(d.has("Tool"));
+    d.pen_step();
+    d.select(&[id]);
+    assert!(!d.has(ONE_STEP_NOTE));
+    d.run("steps.set", json!({ "id": 1, "tool": "blade" }));
+    d.select(&[id]);
     // Move to step, New step.
     let action = Action::NewStepWith {
         doc_id: d.doc_id(),
@@ -966,7 +991,7 @@ fn the_pen_note_names_a_way_that_works() {
     let step = d.s.lock().unwrap().doc().document.objects[0].step.0;
     d.run("steps.set", json!({ "id": step, "tool": "pen" }));
     d.select(&[id]);
-    assert!(!d.has(PEN_ONLY));
+    assert!(!d.has(ONE_STEP_NOTE));
 }
 
 /// In a narrow panel the words under the slider never lie on each other.

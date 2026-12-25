@@ -1,5 +1,7 @@
 //! Machines: the saved things a person sends jobs to.
 
+use crate::common;
+
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::machines::{
     FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SEED_PROFILE, SaveTo, kind, save_folder,
@@ -349,22 +351,103 @@ fn blade_cut_m_sums_sends_since_the_new_blade_mark() {
     let log = cutlog::read(dir.path());
     assert_eq!(log.diagnostics, Vec::<String>::new());
     assert_eq!(
-        flatcraft_engine::machines::blade_cut_m(&log, &machine),
+        flatcraft_engine::machines::blade_cut_m(&log, &machine, None),
         None
     );
     machine.new_blade_at = Some("2026-12-02T00:00:00Z".into());
-    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, Some(8.0));
     assert_eq!(BladeAge::from_metres(m), BladeAge::Under10);
     // A mark with an offset is the same moment: compared as a time, not
     // as text (one hour east of UTC is 23:00 UTC the day before).
     machine.new_blade_at = Some("2026-12-03T10:30:00+01:00".into());
-    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, Some(8.0));
     // A mark a hand edit broke says nothing: the blade's age is not known,
     // never "new" (as text it would sort after every date).
     machine.new_blade_at = Some("new blade, yay".into());
-    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine);
+    let m = flatcraft_engine::machines::blade_cut_m(&log, &machine, None);
     assert_eq!(m, None);
     assert_eq!(BladeAge::from_metres(m), BladeAge::Unknown);
+}
+
+#[test]
+fn machines_list_names_the_tools() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let m = s
+        .machines
+        .for_profile("file-output-gpgl-cameo2")
+        .unwrap()
+        .id
+        .clone();
+    let row = |s: &mut flatcraft_engine::Session| {
+        let r = common::run(s, "machines.list", serde_json::json!({}));
+        r["machines"][0].clone()
+    };
+    assert_eq!(row(&mut s)["tools"], serde_json::json!([]), "no list");
+    use flatcraft_engine::machine_tools::NewTool;
+    let pen = NewTool::Pen {
+        name: "Gel".into(),
+        speed: 3,
+        force: 7,
+    };
+    let gel = s.add_tool(&m, pen, Some(45.0)).unwrap();
+    let new = NewTool::Blade {
+        numbered_cap: false,
+        angle_deg: 60.0,
+        offset_mm: 0.25,
+        name: "60° blade".into(),
+    };
+    let sixty = s.add_tool(&m, new, None).unwrap();
+    s.put_tool_in(&m, &gel).unwrap();
+    let tool = |id: &str,
+                kind: &str,
+                name: &str,
+                values: [serde_json::Value; 4],
+                is_in: bool,
+                takes: bool,
+                cap: bool| {
+        let [angle_deg, offset_mm, speed, force] = values;
+        serde_json::json!({
+            "id": id, "kind": kind, "name": name, "angle_deg": angle_deg,
+            "offset_mm": offset_mm, "speed": speed, "force": force,
+            "in_machine": is_in, "for_unpicked_step": takes,
+            "numbered_cap": (kind == "blade").then_some(cap),
+        })
+    };
+    use serde_json::{Value, json};
+    let none = Value::Null;
+    assert_eq!(
+        row(&mut s)["tools"],
+        json!([
+            tool(
+                "silhouette-ratchet",
+                "blade",
+                "45° blade",
+                [json!(45.0), none.clone(), none.clone(), none.clone()],
+                false,
+                true,
+                true,
+            ),
+            tool(
+                &gel,
+                "pen",
+                "Gel",
+                [none.clone(), none.clone(), json!(3), json!(7)],
+                true,
+                false,
+                false,
+            ),
+            tool(
+                &sixty,
+                "blade",
+                "60° blade",
+                [json!(60.0), json!(0.25), none.clone(), none.clone()],
+                false,
+                false,
+                false,
+            ),
+        ])
+    );
 }

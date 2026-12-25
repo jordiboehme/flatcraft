@@ -927,6 +927,9 @@ pub struct Session {
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
+    /// [`crate::jobs::JobRunner::tools_put_in`] as this session followed it
+    /// last ([`Session::follow_tools`]).
+    tools_followed: u64,
     /// The plotters connected over USB, shared with the job runner, which
     /// lists and opens through it on its own threads. Never hold it while
     /// holding the runner's state, and never during a listing or an open
@@ -1143,6 +1146,7 @@ impl Session {
             profiles,
             prefs,
             machines: Machines::load(&config_dir),
+            tools_followed: 0,
             jobs: crate::jobs::JobRunner::with_config_dir(
                 Box::new(crate::jobs::usb::PlotterTransports::new(
                     Arc::clone(&devices),
@@ -1204,6 +1208,7 @@ impl Session {
             machine_keeps: self.machine_keeps.clone(),
             goes: Default::default(),
             jobs: Arc::clone(&self.jobs),
+            tools_followed: self.tools_followed,
             devices: Arc::clone(&self.devices),
             usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
             has_ui: self.has_ui,
@@ -1287,6 +1292,7 @@ impl Session {
     /// machines in this session's config dir.
     pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
+        self.tools_followed = 0;
     }
 
     /// Lists the connected plotters now and follows the reset marks
@@ -1371,7 +1377,40 @@ impl Session {
                 .is_some_and(|mine| mine.needs_reset != m.needs_reset || mine.eject != m.eject)
         });
         if differs {
-            self.machines = saved;
+            self.take_machines(saved);
+        }
+    }
+
+    /// Takes the tools that jobs put into the machines since the last call:
+    /// the runner notes them in `machines.toml` only. A step without a tool
+    /// of its own uses the blade that was last in, so the plans may change.
+    /// Every command calls it first, and the window in every frame. Reads
+    /// the file only when a job changed something.
+    pub fn follow_tools(&mut self) {
+        let now = self.jobs.tools_put_in();
+        if now == self.tools_followed {
+            return;
+        }
+        if let Ok(saved) = Machines::read(&self.config_dir) {
+            self.tools_followed = now;
+            self.take_machines(saved);
+        }
+    }
+
+    /// Takes the machines as the file has them.
+    fn take_machines(&mut self, saved: Machines) {
+        let differs = saved.list.iter().any(|m| {
+            self.machines.get(&m.id).is_some_and(|mine| {
+                (&mine.blade, &mine.pen_in, &mine.tools) != (&m.blade, &m.pen_in, &m.tools)
+            })
+        });
+        if differs {
+            // The values were in use with the tools of before.
+            self.note_in_use();
+        }
+        self.machines = saved;
+        if differs {
+            self.materials.revision += 1;
         }
     }
 
@@ -2142,6 +2181,7 @@ impl Session {
         {
             return Err(CommandError::InvalidParams(why));
         }
+        self.follow_tools();
         if command.mutates_document() || command.changes_session() {
             self.note_in_use();
         }

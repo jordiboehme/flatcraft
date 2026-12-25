@@ -120,6 +120,12 @@ impl Session {
             if passes {
                 step.passes = was.passes;
             }
+            // They are those of the blade of the force, or without one of
+            // the blade of all that is left.
+            if force && (was.force.is_some() || speed && passes) {
+                step.values_for.clone_from(&was.values_for);
+            }
+            step.settle_values_for();
         }
         if *job != document.job {
             // With the plotter in one step, when that changed.

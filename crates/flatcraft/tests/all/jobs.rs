@@ -431,6 +431,7 @@ fn waits_at(id: u64, step: usize) -> JobView {
 /// A start check at step `step` of two, made by hand.
 fn start_check_of(step: usize) -> flatcraft_engine::jobs::state::Check {
     flatcraft_engine::jobs::state::Check {
+        number: 0,
         reason: CheckReason::Start,
         job: "Rocket tags".into(),
         machine: "Workbench test".into(),
@@ -452,12 +453,13 @@ fn start_check_of(step: usize) -> flatcraft_engine::jobs::state::Check {
         speed: 3,
         force: 18,
         passes: 1,
-        tool: flatcraft_engine::jobs::state::ToolLine::Pen,
+        tool: flatcraft_engine::jobs::state::ToolLine::Pen { name: None },
         hand_actions: Vec::new(),
         machine_changes: Vec::new(),
         note: String::new(),
         hidden: false,
         info: Vec::new(),
+        tool_notes: 0,
         mirror: None,
         changed_since: Vec::new(),
     }
@@ -761,6 +763,9 @@ fn file_entry(id: &str, target: Target) -> CutEntry {
             material_type: "adhesive-vinyl-permanent".into(),
             bounds: None,
             material_colour: None,
+            cut_mm: None,
+            blade_cut_m: None,
+            blade_name: None,
         }],
         thumbnail: None,
         blade: None,
@@ -5561,7 +5566,14 @@ impl Bench {
         let c = self.check(id);
         self.calibrate(mm);
         runner(&self.s)
-            .start_as_then(id, c.step_index, &c.reason, &c.changed_since, Origin::User)
+            .start_as_then(
+                id,
+                c.number,
+                c.step_index,
+                &c.reason,
+                &c.changed_since,
+                Origin::User,
+            )
             .unwrap();
         self.until(
             "the new lines",
@@ -6453,4 +6465,128 @@ fn a_file_that_contradicts_itself_dims_run_it_again() {
     assert!(bar_dimmed(&h, ra::RUN_AGAIN));
     let why = again::whats_wrong(Unusable::Damaged);
     assert!(card_says(&mut h, ra::RUN_AGAIN, why));
+}
+
+// -------------------------------------------- another tool, another check
+
+impl Bench {
+    /// Another blade goes into the machine while the card of job `id`
+    /// shows, and the runner finds out by a start from elsewhere: it asks
+    /// again, which no frame showed.
+    fn new_tool_behind_the_window(&self, id: JobId, tool: &str) {
+        let c = self.check(id);
+        let machine = runner(&self.s).get(id).unwrap().machine;
+        self.s.lock().unwrap().put_tool_in(&machine, tool).unwrap();
+        runner(&self.s).start(id, Origin::User, false).unwrap();
+        self.until(
+            "the new check",
+            id,
+            |s| matches!(s, JobState::Waiting(now) if now.hand_actions != c.hand_actions),
+        );
+    }
+}
+
+/// Whatever was meant for the card of before starts nothing once another
+/// tool is in the machine: the new card asks to take it out.
+#[test]
+fn another_tool_makes_a_new_card() {
+    use flatcraft_engine::machine_tools::NewTool;
+    const SWAP: &str = "Take out the Wide";
+    let focused = |h: &AppHarness| {
+        h.query_by_role_and_label(Role::Button, "Start cutting")
+            .is_some_and(|b| b.accesskit_node().is_focused())
+    };
+    let mut wrong = Vec::new();
+    for what in ["a click", "a press held over", "a focus", "a folded card"] {
+        let mut wide = String::new();
+        let mut b = Bench::with(
+            On::Plotter,
+            |s| {
+                let mut s = s.lock().unwrap();
+                let m = s.machines.for_profile("test-machine").unwrap().id.clone();
+                let new = NewTool::Blade {
+                    numbered_cap: false,
+                    angle_deg: 60.0,
+                    offset_mm: 0.38,
+                    name: "Wide".into(),
+                };
+                wide = s.add_tool(&m, new, Some(45.0)).unwrap();
+            },
+            |a| a,
+        );
+        b.s.lock().unwrap().prefs.keyboard_start = true;
+        let id = b.again(Some(0));
+        past_quiet(&mut b.h, &b.clock);
+        b.button("Start cutting");
+        let tick = b.h.get_by_role_and_label(Role::CheckBox, "Machine");
+        tick.scroll_to_me();
+        b.h.run_plan();
+        b.h.get_by_role_and_label(Role::CheckBox, "Machine").click();
+        b.h.run_plan();
+        assert!(app(&b.h).ui.start_check.card(id).unwrap().ticked[0]);
+        let at = b.button("Start cutting");
+        match what {
+            "a click" => {
+                b.new_tool_behind_the_window(id, &wide);
+                click_in_one_frame(&mut b.h, at);
+            }
+            "a press held over" => {
+                b.h.drag_at(at);
+                b.h.step();
+                b.new_tool_behind_the_window(id, &wide);
+                b.h.step();
+                *b.clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+                b.h.drop_at(at);
+                b.h.step();
+            }
+            "a focus" => {
+                for _ in 0..80 {
+                    if !focused(&b.h) {
+                        keys_in_one_frame(&mut b.h, &[egui::Key::Tab]);
+                        b.h.run_plan();
+                    }
+                }
+                assert!(focused(&b.h));
+                b.new_tool_behind_the_window(id, &wide);
+                keys_in_one_frame(&mut b.h, &[egui::Key::Enter]);
+                if focused(&b.h) {
+                    wrong.push(format!("{what}: it stays"));
+                }
+            }
+            _ => {
+                let fold = b.button(start_check::NOT_NOW);
+                common::click_at(&mut b.h, fold);
+                assert!(app(&b.h).ui.start_check.folded(id));
+                b.new_tool_behind_the_window(id, &wide);
+            }
+        }
+        if !b.waits_on(id) {
+            wrong.push(format!("{what}: it started"));
+            continue;
+        }
+        b.h.run_plan();
+        let sc = &app(&b.h).ui.start_check;
+        let card = sc.card(id).unwrap();
+        if !card.check.hand_actions.iter().any(|a| a.contains(SWAP)) {
+            wrong.push(format!("{what}: it shows {:?}", card.check.hand_actions));
+        }
+        if card.ticked != [false; 4] {
+            wrong.push(format!("{what}: the ticks stay"));
+        }
+        if sc.folded(id) {
+            wrong.push(format!("{what}: it stays folded"));
+            continue;
+        }
+        if what != "a press held over" && !sc.quiet(id, *b.clock.lock().unwrap()) {
+            wrong.push(format!("{what}: it is not quiet"));
+        }
+        // Past its quiet moment the new card starts the job.
+        past_quiet(&mut b.h, &b.clock);
+        let at = b.button("Start cutting");
+        common::click_at(&mut b.h, at);
+        step_patiently(&mut b.h, "the new card starts it", |_| {
+            runner(&b.s).get(id).unwrap().state == JobState::Done
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

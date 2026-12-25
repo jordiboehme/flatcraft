@@ -51,7 +51,7 @@
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -170,6 +170,33 @@ pub struct LoggedStep {
         with = "flatcraft_core::colour::hex_opt"
     )]
     pub material_colour: Option<[u8; 3]>,
+    /// The cut length of the step, mm: the metres of a machine's blades
+    /// count by it ([`crate::machines::blade_cut_m`]). It is the whole step,
+    /// also when it did not end. Missing on lines before 0.5.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_mm: Option<f64>,
+    /// Metres the step's blade had cut since it was new, before this job.
+    /// Missing on lines before 0.5.0 ([`CutEntry::blade_cut_m`] says it for
+    /// the job), for a pen and for a blade nobody marked as new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_cut_m: Option<f64>,
+    /// The name the step's blade had then: once that blade is gone, one of
+    /// the same name takes over its cuts ([`CutLog::blade_that_worked`]). Its
+    /// angle is in a line of its own ([`CutLog::blade_angle`]). Missing on
+    /// lines before 0.5.0, for a pen, and on a machine without a list of
+    /// tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_name: Option<String>,
+}
+
+impl LoggedStep {
+    /// How far the blade of this step of the job `e` had cut before it.
+    pub(crate) fn age_of_blade(&self, e: &CutEntry) -> Option<f64> {
+        match self.cut_mm {
+            Some(_) => self.blade_cut_m,
+            None => e.blade_cut_m,
+        }
+    }
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -284,7 +311,8 @@ pub struct CutEntry {
     pub blade_depth: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_intent: Option<CutIntent>,
-    /// Metres the machine had cut since its new-blade mark, before this cut.
+    /// Metres the blade of the first step (or the one in the machine) had cut
+    /// since its new-blade mark, before this cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_cut_m: Option<f64>,
     /// The document had a file and changes that were not saved when it
@@ -346,6 +374,14 @@ pub struct JournalNote {
     pub text: String,
 }
 
+/// The angle of a blade ([`CutLog::blade_angle`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BladeAngle {
+    pub machine_id: String,
+    pub blade: String,
+    pub angle_deg: f64,
+}
+
 /// One line of the log file.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -356,6 +392,12 @@ enum Line {
         record: Box<ResultRecord>,
         local: Box<Local>,
     },
+    /// The angle of the blade `blade` (the id its cuts have) of a machine,
+    /// for when that blade is gone: its cuts still count for one with the
+    /// same angle. New in 0.5.0, and a line of its own: 0.4.0 refuses a
+    /// result with a field it does not know. The first blade has the same
+    /// id on every machine of a model, so the machine is in it.
+    BladeAngle(BladeAngle),
     /// The person removed the result with this `local.id`.
     ResultRemoved {
         id: String,
@@ -406,9 +448,10 @@ impl Line {
 
 /// The `kind` of every line this version reads, the old thumbs too. A line
 /// of another kind comes from a newer FlatCraft ([`newer_lines`]).
-const KNOWN_KINDS: [&str; 10] = [
+const KNOWN_KINDS: [&str; 11] = [
     "cut",
     "result",
+    "blade_angle",
     "result_removed",
     "entry_removed",
     "entry_restored",
@@ -443,6 +486,9 @@ pub struct CutLog {
     /// ended yet (or one that never wrote its entry), by entry id, oldest
     /// first. Notes of a removed entry are not here.
     pub loose_notes: std::collections::HashMap<String, Vec<JournalNote>>,
+    /// The angle of each blade that has one, by machine id and blade id:
+    /// that of the last line for it.
+    pub blade_angles: std::collections::HashMap<(String, String), f64>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -562,6 +608,21 @@ pub struct Here {
     pub passes: [u32; 2],
 }
 
+/// The blade a material was last cut well with
+/// ([`CutLog::blade_that_worked`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkedBlade {
+    /// The id its cuts have. An entry without one is of the blade that was
+    /// there first ([`crate::machine_tools::FIRST_BLADE`]).
+    pub blade: String,
+    /// Its name and its angle then, as far as the log knows them.
+    pub name: Option<String>,
+    pub angle_deg: Option<f64>,
+    /// When the cut ended, RFC 3339 UTC.
+    pub date: String,
+    pub whose: Whose,
+}
+
 /// Whose a cut is, seen from one machine ([`Here::whose`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
@@ -612,6 +673,14 @@ impl Here {
 }
 
 impl CutLog {
+    /// The angle the blade `blade` (a blade id of a cut) of the machine
+    /// `machine_id` had when it last cut or was rated, when it was known. A blade
+    /// that is still there has the one in the machine's list.
+    pub fn blade_angle(&self, machine_id: &str, blade: &str) -> Option<f64> {
+        let key = (machine_id.to_string(), blade.to_string());
+        self.blade_angles.get(&key).copied()
+    }
+
     /// The own results, oldest first.
     pub fn records(&self) -> &[OwnRecord] {
         &self.records
@@ -708,6 +777,61 @@ impl CutLog {
         })
     }
 
+    /// The blade of the newest cut of this material on the machine `here`
+    /// that the person rated "Worked", a force ladder with such a square too:
+    /// what a step without a picked blade takes. Every step of a job counts,
+    /// of several the last one. Other ratings and cuts nobody rated change
+    /// nothing, and neither do results that were typed in: nothing was cut
+    /// from here. As for [`CutLog::last_good_here`] the machine's own cuts come
+    /// first, else those of a machine that is gone. A linked own product and
+    /// its shipped product count as one ([`Materials::canonical`]).
+    pub fn blade_that_worked(
+        &self,
+        materials: &Materials,
+        material_id: &str,
+        here: &Here,
+    ) -> Option<WorkedBlade> {
+        let id = materials.canonical(material_id);
+        // By entry: its last step that worked, with the machine model.
+        let mut worked: HashMap<&str, (u32, &str)> = HashMap::new();
+        for r in &self.records {
+            let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
+                continue;
+            };
+            let cut_here = matches!(r.record.origin, RecordOrigin::Send | RecordOrigin::Ladder);
+            if cut_here
+                && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
+                && materials.canonical(&r.local.material) == id
+            {
+                let last = worked.entry(entry).or_insert((step, &r.record.machine));
+                last.0 = last.0.max(step);
+            }
+        }
+        if worked.is_empty() {
+            return None;
+        }
+        let newest = |whose: Whose| {
+            self.entries.iter().rev().find_map(|e| {
+                let (step, model) = worked.get(e.id.as_str())?;
+                if !e.is_design_cut() || here.whose(e, model) != Some(whose) {
+                    return None;
+                }
+                let step = e.steps.get(*step as usize)?;
+                let first = || crate::machine_tools::FIRST_BLADE.to_string();
+                let blade = step.blade.clone().unwrap_or_else(first);
+                let machine = e.machine_id.as_ref().map_or("", |m| m.0.as_str());
+                Some(WorkedBlade {
+                    angle_deg: self.blade_angle(machine, &blade),
+                    blade,
+                    name: step.blade_name.clone(),
+                    date: e.date.clone(),
+                    whose,
+                })
+            })
+        };
+        newest(Whose::Own).or_else(|| newest(Whose::Unclaimed))
+    }
+
     /// True when the log has a cut with this material, a calibration cut
     /// too (a test machine job is none): the material picker suggests a
     /// test cut for one that was never cut. A linked own product and its
@@ -749,6 +873,18 @@ pub fn day_at(date: &str, offset_secs: i32) -> String {
     let local = secs + i64::from(offset_secs);
     let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The local day of an RFC 3339 time for a sentence: "12 Dec", and "12 Dec
+/// 2025" when that is not the year of `now`. A text that is not a time stays.
+pub fn day_in_words(date: &str, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    let Ok(at) = date.parse::<jiff::Timestamp>() else {
+        return date.to_string();
+    };
+    let at = tz.to_datetime(at);
+    let this_year = at.year() == tz.to_datetime(now).year();
+    let words = if this_year { "%-d %b" } else { "%-d %b %Y" };
+    at.strftime(words).to_string()
 }
 
 /// Seconds since 1970 of an RFC 3339 UTC time as the log writes them;
@@ -1012,6 +1148,11 @@ impl Reader {
                         });
                     }
                 }
+                // In line order over every file, so a corrected angle wins.
+                Ok(Line::BladeAngle(a)) => {
+                    log.blade_angles
+                        .insert((a.machine_id, a.blade), a.angle_deg);
+                }
                 Ok(Line::ResultRemoved { id }) => {
                     self.removed_results.insert(id);
                 }
@@ -1249,7 +1390,7 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 /// logged) stay.
 ///
 /// What stays: result lines that `read` counts (also when their cut goes),
-/// the last removal or restore line of each entry (superseded ones go
+/// the angles of the blades, the last removal or restore line of each entry (superseded ones go
 /// nowhere: `read` must know every removed entry, archived or not), and a
 /// line this version cannot read. Lines of the old thumbs
 /// (`"kind":"outcome"`) go nowhere. The kept lines stay in their order and
@@ -1494,7 +1635,8 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
             // Moved with their dropped cut above.
             Some(l) if l.journal_entry().is_some_and(|id| drop.contains(id)) => Fate::Nowhere,
             Some(
-                Line::Recipe { .. }
+                Line::BladeAngle(_)
+                | Line::Recipe { .. }
                 | Line::RecipeRemoved { .. }
                 | Line::Note { .. }
                 | Line::NoteRemoved { .. },
@@ -1712,20 +1854,36 @@ fn append_lines(config_dir: &Path, lines: &[Line]) -> std::io::Result<()> {
 
 /// Appends a completed send.
 pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
-    append_line(config_dir, &Line::Cut(Box::new(entry.clone())))
+    append_cut(config_dir, Vec::new(), entry)
 }
 
-/// Appends own result lines, all in one write. Not reachable from the
+/// [`append`], with the `angles` of its blades that the log does not have
+/// yet in front, all in one write.
+pub(crate) fn append_cut(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    entry: &CutEntry,
+) -> std::io::Result<()> {
+    let mut lines: Vec<Line> = angles.into_iter().map(Line::BladeAngle).collect();
+    lines.push(Line::Cut(Box::new(entry.clone())));
+    append_lines(config_dir, &lines)
+}
+
+/// Appends own result lines, with the `angles` of their blades that the log
+/// does not have yet in front, all in one write. Not reachable from the
 /// command registry: only the person rates cuts and records results, in
 /// the window ([`crate::session::Session::record_rating`] and its kin).
-pub(crate) fn append_results(config_dir: &Path, recs: &[OwnRecord]) -> std::io::Result<()> {
-    let lines: Vec<Line> = recs
-        .iter()
-        .map(|rec| Line::Result {
-            record: Box::new(rec.record.clone()),
-            local: Box::new(rec.local.clone()),
-        })
-        .collect();
+pub(crate) fn append_results(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    recs: &[OwnRecord],
+) -> std::io::Result<()> {
+    let results = recs.iter().map(|rec| Line::Result {
+        record: Box::new(rec.record.clone()),
+        local: Box::new(rec.local.clone()),
+    });
+    let angles = angles.into_iter().map(Line::BladeAngle);
+    let lines: Vec<Line> = angles.chain(results).collect();
     append_lines(config_dir, &lines)
 }
 
@@ -2398,6 +2556,46 @@ mod tests {
         }
     }
 
+    /// The angles stay in the log, in their order, and one that an archive
+    /// has counts too, before those of the log.
+    #[test]
+    fn compaction_and_archives_keep_the_angles_of_blades() {
+        let angle = |blade: &str, angle_deg: f64| {
+            line(Line::BladeAngle(BladeAngle {
+                machine_id: "m".into(),
+                blade: blade.into(),
+                angle_deg,
+            }))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = vec![
+            angle("b", 60.0),
+            result_json("a", Some(("u1", 0)), 1),
+            angle("b", 45.0),
+        ];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2025));
+        let angles = [old[0].clone(), old[2].clone()];
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let mut archive = archived(dir.path(), 2025);
+        assert!(!archive.is_empty(), "it compacted");
+        let mut kept = log_lines(dir.path());
+        kept.retain(|l| angles.contains(l));
+        assert_eq!(kept, angles);
+        for log in [read(dir.path()), read_all(dir.path())] {
+            assert_eq!(log.blade_angle("m", "b"), Some(45.0));
+            assert_eq!(log.blade_angle("m2", "b"), None);
+            assert!(log.diagnostics.is_empty());
+        }
+        archive.extend([angle("b", 30.0), angle("gone", 70.0)]);
+        let file = archive_path(dir.path(), 2025);
+        std::fs::write(file, archive.join("\n") + "\n").unwrap();
+        let log = read_all(dir.path());
+        assert_eq!(log.blade_angle("m", "gone"), Some(70.0));
+        assert_eq!(log.blade_angle("m", "b"), Some(45.0));
+        assert!(log.diagnostics.is_empty());
+    }
+
     #[test]
     fn a_line_of_unknown_shape_survives_compaction_byte_for_byte() {
         let odd = r#"{"kind":"result","record":{"schema":7,"shape":"new"},"extra":[1,2]}"#;
@@ -2992,6 +3190,11 @@ mod tests {
         let lines = [
             Line::Cut(Box::new(entry("a", "felt", 10))),
             result,
+            Line::BladeAngle(BladeAngle {
+                machine_id: "m".into(),
+                blade: "b".into(),
+                angle_deg: 60.0,
+            }),
             Line::ResultRemoved { id: "a".into() },
             Line::EntryRemoved { id: "a".into() },
             Line::EntryRestored { id: "a".into() },
@@ -3017,6 +3220,7 @@ mod tests {
             let expected = match l {
                 Line::Cut(_) => "cut",
                 Line::Result { .. } => "result",
+                Line::BladeAngle(_) => "blade_angle",
                 Line::ResultRemoved { .. } => "result_removed",
                 Line::EntryRemoved { .. } => "entry_removed",
                 Line::EntryRestored { .. } => "entry_restored",

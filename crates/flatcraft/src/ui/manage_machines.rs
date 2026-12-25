@@ -2,9 +2,8 @@
 //! machines as a list (status dot, name, kind line) and the picked one:
 //! its name, its kind as text, where a file or export machine saves
 //! ("Always ask" or "In this folder" with Choose...), the import hint of
-//! an export preset, and for a plotter FlatCraft drives its blade (a
-//! choice when the machine file lists more than one) with "I put in a new
-//! blade" and the metres since. A machine over USB has a Plotter choice:
+//! an export preset, and for a plotter FlatCraft drives its blade or its
+//! tools ([`super::machines::tools`]). A machine over USB has a Plotter choice:
 //! the plotter it is, by serial, from the ones of its model plugged in now
 //! (the person's pick only, dimmed with why while its job is being sent or
 //! it needs a reset).
@@ -39,6 +38,7 @@ use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
+use flatcraft_engine::machine_tools::{JOB_RUNS, ToolChange, ToolField};
 use flatcraft_engine::machines::{
     self, EjectReason, MachineId, MachineKind, Machines, MarkKind, SaveTo,
 };
@@ -49,6 +49,7 @@ use super::dialog::{Answer, Dialog, Kind};
 use super::files::FileRequest;
 use super::groups::card;
 use super::machines::roll::{self, Roll};
+use super::machines::tools;
 use super::machines::uses;
 use super::machines_panel::{self, Status};
 use super::metrics;
@@ -63,7 +64,7 @@ pub const OPEN: &str = "Manage machines...";
 /// The button in Settings that goes there.
 pub const SETTINGS_OPEN: &str = "Go to Machines";
 /// The card of both.
-pub const OPEN_HINT: &str = "Goes to Machines: your machines with their plotter presets and mats. Rename one, pick its plotter and blade, choose where a file machine saves, add one or remove one.";
+pub const OPEN_HINT: &str = "Goes to Machines: your machines with their plotter presets and mats. Rename one, pick its plotter, its blades and pens, choose where a file machine saves, add one or remove one.";
 /// The name field.
 pub const NAME: &str = "Name";
 const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Prepare bar and in the Machines panel. Press Enter to keep a new name. Two machines cannot share a name.";
@@ -127,6 +128,9 @@ const REMOVE_PLAIN_HINT: &str = "Takes the machine out of your list.";
 /// What the question says of a machine with neither: what is lost.
 pub const REMOVE_LOSES: &str =
     "Its name, its blade and its folder are gone then. Your plotter presets and your journal stay.";
+/// The same about a machine with a list of tools.
+pub const REMOVE_LOSES_TOOLS: &str =
+    "Its name, its tools and its folder are gone then. Your plotter presets and your journal stay.";
 /// What the question says of a machine that needs a reset.
 pub const REMOVE_RESET: &str = "A write to its plotter broke off, so the plotter may hold half a command. Switch it off and on before its next job.";
 /// The last line of the question about a machine with a mark.
@@ -278,6 +282,12 @@ pub struct ManageState {
     offers_at: u64,
     /// The picked machine.
     pub selected: Option<MachineId>,
+    /// The picked tool of a machine's list.
+    pub(crate) tool: Option<(MachineId, String)>,
+    /// What is typed into the fields of the picked tool.
+    pub(crate) edit: tools::Edit,
+    /// The open "Add a tool" dialog.
+    pub(crate) add_tool: Option<tools::AddTool>,
     /// The name field's text, and the machine it belongs to.
     name: String,
     pub(crate) name_of: Option<MachineId>,
@@ -328,27 +338,41 @@ impl ManageState {
         self.refocus = false;
         self.exists.clear();
         self.metres = None;
+        self.edit = tools::Edit::default();
     }
 
-    /// The metres machine `m` cut since its new-blade mark, by `log`.
-    fn metres_of(&mut self, log: &Arc<CutLog>, m: &machines::Machine) -> Option<f64> {
-        let mark = m.new_blade_at.as_deref()?;
+    /// The metres the blade `blade` of machine `m` cut since it was new, by
+    /// `log`; `None` for the one blade of a machine without a list.
+    fn metres_of(
+        &mut self,
+        log: &Arc<CutLog>,
+        m: &machines::Machine,
+        blade: Option<&str>,
+    ) -> Option<(f64, String)> {
+        let mark = match blade {
+            Some(id) => m.tool(id)?.new_blade_at.as_deref()?,
+            None => m.new_blade_mark()?,
+        };
+        let day = super::outcome::day(mark);
+        let blade = blade.map(str::to_string);
         if let Some(x) = &self.metres
             && Arc::ptr_eq(&x.log, log)
             && x.machine == m.id
+            && x.blade == blade
             && x.mark == mark
         {
-            return x.metres;
+            return x.metres.map(|m| (m, day));
         }
         self.walks += 1;
-        let metres = machines::blade_cut_m(log, m);
+        let metres = machines::blade_cut_m(log, m, blade.as_deref());
         self.metres = Some(Metres {
             log: Arc::clone(log),
             machine: m.id.clone(),
+            blade,
             mark: mark.to_string(),
             metres,
         });
-        metres
+        metres.map(|m| (m, day))
     }
 }
 
@@ -357,6 +381,8 @@ impl ManageState {
 struct Metres {
     log: Arc<CutLog>,
     machine: MachineId,
+    /// The blade of a machine with a list of tools.
+    blade: Option<String>,
     mark: String,
     metres: Option<f64>,
 }
@@ -401,8 +427,17 @@ pub(crate) enum Do {
     /// The Format choice of a File Output machine: the File preset it
     /// writes with.
     Format(MachineId, String),
-    NewBlade(MachineId),
+    /// "I put in a new blade", or "This blade is new" for a tool.
+    NewBlade(MachineId, Option<String>),
+    /// The blade choice, or "It is in the machine" for a tool.
     PickBlade(MachineId, String),
+    OpenAddTool(MachineId),
+    SelectTool(MachineId, String),
+    /// What was typed for a value of a tool, and whether Enter stored it.
+    ChangeTool(MachineId, String, ToolField, String, bool),
+    /// Whether a blade has a cap with numbers.
+    SetCap(MachineId, String, bool),
+    RemoveTool(MachineId, String),
     /// Opens a web page (the plotter form of the issue tracker).
     OpenUrl(String),
 }
@@ -420,8 +455,8 @@ pub(crate) struct Row {
     import_hint: Option<String>,
     save_to: SaveTo,
     status: Status,
-    /// The blade, for a machine FlatCraft drives.
-    blade: Option<BladeRow>,
+    /// The blade or the tools, for a machine FlatCraft drives.
+    tools: Option<tools::ToolsRow>,
     /// A job runs on it, is paused, or ran a step: Remove waits.
     busy: bool,
     /// Another FlatCraft sends a job to it: Remove waits too.
@@ -487,18 +522,6 @@ pub(crate) struct PlotterRow {
     choices: Vec<String>,
     /// Why the choice waits: a job is being sent, or a reset mark.
     why: Option<&'static str>,
-}
-
-/// The Blade row of a machine.
-#[derive(Debug)]
-pub(crate) struct BladeRow {
-    /// The blade ids and names the machine file lists; the first one is
-    /// the default.
-    options: Vec<(String, String)>,
-    /// The blade in the machine.
-    current: String,
-    /// The metres since the new-blade mark and the day of the mark.
-    since: Option<(f64, String)>,
 }
 
 /// A kind the Add machine menu offers.
@@ -704,7 +727,15 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
             import_hint: info.and_then(|i| i.import_hint.clone()),
             save_to: m.saving(),
             status: machines_panel::status_of(&active, idle),
-            blade: blade_row(&s, m),
+            tools: profile
+                .as_ref()
+                .filter(|p| machines::kind(p) != MachineKind::Export)
+                .map(|p| {
+                    // As the engine decides, not by the window's copy of
+                    // the jobs.
+                    let why = (s.jobs.cutting_on(&m.id) || elsewhere).then_some(JOB_RUNS);
+                    tools::read(&s, m, p, why)
+                }),
             busy: sending || mine.iter().any(|j| started(j)),
             elsewhere,
             untested: profile
@@ -767,17 +798,23 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
     // The metres since its new blade, for that machine only too.
     if let Some(id) = &shown
         && let Some(m) = s.machines.get(id)
-        && let Some(blade) = rows
+        && let Some(tools) = rows
             .iter_mut()
             .find(|r| &r.id == id)
-            .and_then(|r| r.blade.as_mut())
+            .and_then(|r| r.tools.as_mut())
     {
-        blade.since = app
-            .ui
-            .manage
-            .metres_of(&log, m)
-            .zip(m.new_blade_at.as_deref())
-            .map(|(metres, at)| (metres, super::outcome::day(at)));
+        let manage = &mut app.ui.manage;
+        let picked = manage.tool.as_ref().filter(|(of, _)| of == id);
+        let picked = picked.map(|(_, tool)| tool.clone());
+        if let Some(blade) = &mut tools.one {
+            blade.since = manage.metres_of(&log, m, None);
+        } else if let Some(line) = tools
+            .list
+            .iter_mut()
+            .find(|l| l.kind == tools::LineKind::Blade && Some(&l.id) == picked.as_ref())
+        {
+            line.since = manage.metres_of(&log, m, Some(&line.id));
+        }
     }
     // The Plotter choices: the plotters of each machine's model plugged in
     // now, with a serial that no other machine has.
@@ -964,24 +1001,6 @@ fn offers(
             })
         })
         .collect()
-}
-
-/// The blade row of `m`, without the metres: `None` for a machine whose
-/// plotter has no material machine (an export).
-fn blade_row(s: &flatcraft_engine::session::Session, m: &machines::Machine) -> Option<BladeRow> {
-    let model = flatcraft_engine::materials::material_machine_of(&s.profiles, &m.profile_id)?;
-    let file = s.materials.data.machine(&model)?;
-    let name = |id: &str| {
-        s.materials
-            .data
-            .blade(id)
-            .map_or_else(|| id.to_string(), |b| b.name.clone())
-    };
-    Some(BladeRow {
-        options: file.blades.iter().map(|b| (b.clone(), name(b))).collect(),
-        current: m.blade_of(file),
-        since: None,
-    })
 }
 
 // ---------------------------------------------------------------- sizes
@@ -1196,8 +1215,8 @@ pub(crate) fn details_ui(
     if let Some(r) = &row.roll {
         roll::row(ui, t, r, out);
     }
-    if let Some(b) = &row.blade {
-        blade_ui(ui, t, row, b, out);
+    if let Some(tools) = &row.tools {
+        tools::ui(ui, t, st, &row.id, tools, out);
     }
     match row.kind {
         Some(MachineKind::File | MachineKind::Export) => where_to_save(ui, t, st, row, out),
@@ -1346,53 +1365,6 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
         if r.clicked() {
             out.push(Do::ShowPreset(p.current.clone()));
         }
-    });
-}
-
-/// The Blade row: the blade (a combo with two or more, else its name),
-/// "I put in a new blade" and the metres since.
-fn blade_ui(ui: &mut Ui, t: &Tokens, row: &Row, b: &BladeRow, out: &mut Vec<Do>) {
-    ui.horizontal_top(|ui| {
-        label(ui, t, BLADE);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
-            let shown = b
-                .options
-                .iter()
-                .find(|(id, _)| *id == b.current)
-                .map_or(b.current.as_str(), |(_, n)| n.as_str());
-            if b.options.len() > 1 {
-                let r = egui::ComboBox::from_id_salt(("flatcraft-manage-blade", &row.id.0))
-                    .selected_text(shown)
-                    .width(metrics::SETTINGS_COMBO_WIDTH)
-                    .show_ui(ui, |ui| {
-                        for (id, name) in &b.options {
-                            if ui.selectable_label(*id == b.current, name).clicked()
-                                && *id != b.current
-                            {
-                                out.push(Do::PickBlade(row.id.clone(), id.clone()));
-                            }
-                        }
-                    });
-                set_name(ui, &r.response, BLADE);
-                card(&r.response, BLADE, BLADE_PICK_HINT, None, false);
-            } else {
-                let text =
-                    egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover());
-                let r = text_value(ui, |ui| ui.add(text));
-                card(&r, BLADE, BLADE_HINT, None, false);
-            }
-            let r = ui.button(NEW_BLADE);
-            card(&r, NEW_BLADE, NEW_BLADE_HINT, None, false);
-            if r.clicked() {
-                out.push(Do::NewBlade(row.id.clone()));
-            }
-            let line = match &b.since {
-                Some((m, day)) => blade_line(*m, day),
-                None => NO_NEW_BLADE.to_string(),
-            };
-            ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
-        });
     });
 }
 
@@ -1734,14 +1706,27 @@ impl FlatCraftApp {
                 }
                 Do::SaveFor(id) => self.save_for(&id),
                 Do::Format(id, preset) => self.pick_format(&id, &preset),
-                Do::NewBlade(id) => {
-                    let done = lock(&self.session).mark_new_blade(&id);
+                Do::OpenAddTool(id) => self.open_add_tool(&id),
+                Do::SelectTool(id, tool) => self.ui.manage.tool = Some((id, tool)),
+                Do::ChangeTool(id, tool, field, text, enter) => {
+                    self.change_tool(&id, &tool, field, &text, enter);
+                }
+                Do::SetCap(id, tool, on) => {
+                    let change = ToolChange::NumberedCap(on);
+                    let done = lock(&self.session).change_tool(&id, &tool, change);
+                    if let Err(e) = done {
+                        self.toast(Toast::error(e));
+                    }
+                }
+                Do::RemoveTool(id, tool) => self.remove_tool(&id, &tool),
+                Do::NewBlade(id, tool) => {
+                    let done = lock(&self.session).mark_new_blade(&id, tool.as_deref());
                     if let Err(e) = done {
                         self.toast(Toast::error(e));
                     }
                 }
                 Do::PickBlade(id, blade) => {
-                    let done = lock(&self.session).set_machine_blade(&id, &blade);
+                    let done = lock(&self.session).put_tool_in(&id, &blade);
                     if let Err(e) = done {
                         self.toast(Toast::error(e));
                     }
@@ -2129,7 +2114,15 @@ impl FlatCraftApp {
             (false, _) => REMOVE_CONFIRM_HINT,
             (true, Some(_)) => REMOVE_MARKED_HINT,
             (true, None) => {
-                d = d.body(REMOVE_LOSES);
+                let s = lock(&self.session);
+                let listed = s.machines.get(&ask.machine);
+                let listed = listed.is_some_and(|m| !m.tools.is_empty());
+                drop(s);
+                d = d.body(if listed {
+                    REMOVE_LOSES_TOOLS
+                } else {
+                    REMOVE_LOSES
+                });
                 REMOVE_PLAIN_HINT
             }
         };

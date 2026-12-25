@@ -1649,6 +1649,9 @@ fn make_it_again_says_why_the_settings_do_not_fit() {
         material_type: e.material_id.clone(),
         bounds: None,
         material_colour: None,
+        cut_mm: None,
+        blade_cut_m: None,
+        blade_name: None,
     };
     e.steps = vec![step.clone(), step];
     pinned(&dir, &e, "Fox");

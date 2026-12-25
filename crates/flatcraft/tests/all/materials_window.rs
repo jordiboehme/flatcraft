@@ -369,6 +369,7 @@ fn filters_narrow_the_rows() {
         g.add_result(AddedResult {
             material: "vellum".into(),
             machine: machine.clone(),
+            blade: None,
             blade_depth: None,
             speed: 5,
             force: 8,
@@ -583,7 +584,7 @@ fn a_blade_change_builds_the_rows_again() {
     let builds = st(&h).builds();
     // Another blade in the machine (no revision of the material data):
     // the setting was made with the other one, so it does not count.
-    s.lock().unwrap().machines.list[0].blade = Some("another-blade".into());
+    common::blade_in(&mut s.lock().unwrap().machines.list[0], "another-blade");
     h.run_plan();
     assert!(st(&h).builds() > builds);
     assert_eq!(
@@ -895,6 +896,7 @@ fn add_paper(s: &SharedSession, force: u8, through: Through) {
         .add_result(AddedResult {
             material: "copy-paper".into(),
             machine,
+            blade: None,
             blade_depth: None,
             speed: 5,
             force,
@@ -1563,6 +1565,7 @@ fn every_detail_action_has_its_card() {
     for c in [
         text::other_material("Vellum"),
         text::other_machine("My Cameo", "File Output"),
+        text::other_blade("45° blade", "60° blade"),
         text::cut_elsewhere("My Cameo"),
         text::heading_hint("My Cameo"),
         text::setting_from(&text::day_words("2026-12-03")),
@@ -1932,7 +1935,7 @@ fn a_ladder_square_of_another_blade_cannot_become_my_setting() {
     {
         let mut g = s.lock().unwrap();
         g.machines.list[0].new_blade_at = None;
-        g.machines.list[0].blade = Some("another-blade".into());
+        common::blade_in(&mut g.machines.list[0], "another-blade");
     }
     h.run_plan();
     let name = seven(&h);
@@ -3126,6 +3129,7 @@ fn two_blades(s: &SharedSession) {
             id: "silhouette-premium".into(),
             name: "Premium blade".into(),
             depth_range: None,
+            ..Default::default()
         },
     );
     let own = g.materials.data.own.clone();
@@ -5600,4 +5604,214 @@ fn a_wide_list_shows_the_type_names_whole() {
         .filter(|t| names.contains(t))
         .collect();
     assert!(cut.is_empty(), "{cut:?}");
+}
+
+/// The values of a blade without cuts of its own say whose they are, here
+/// as on the Job card.
+#[test]
+fn a_suggestion_from_another_blade_has_its_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let m = file_output(&s);
+    save_setting(&s, "copy-paper", 14);
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let note = flatcraft_engine::materials::OTHER_BLADE_GUESS;
+    assert!(!shows(&h, note), "from the blade's own cut");
+    {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60".into(),
+        };
+        let sixty = g.add_tool(&m, new, None).unwrap();
+        g.put_tool_in(&m, &sixty).unwrap();
+    }
+    h.run_plan();
+    assert!(shows(&h, note));
+    let hint = flatcraft::ui::inspector::job::QUIET_NOTE_HINT;
+    assert!(card_says(&mut h, Role::Label, note, hint));
+    assert!(hint.contains("a blade without cuts of its own"), "{hint}");
+}
+
+/// The numbers shown are those of the blade in the machine: they do not go
+/// on a step that cuts with another one.
+#[test]
+fn use_this_never_puts_the_force_of_another_blade_on_a_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = file_output(&s);
+    let sixty = {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60° blade".into(),
+        };
+        g.add_tool(&m, new, None).unwrap()
+    };
+    let run = |id: &str, params: serde_json::Value| {
+        let mut g = s.lock().unwrap();
+        g.execute(id, params, Origin::User).unwrap();
+    };
+    run(
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    run("job.set_material", json!({ "id": "copy-paper" }));
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_layout(&mut h);
+    h.run_plan();
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    assert!(
+        !disabled_button(&h, text::HIGHER),
+        "the blade in the machine"
+    );
+    run("steps.set", json!({ "id": 1, "tool_id": sixty }));
+    h.run_plan();
+    assert!(disabled_button(&h, text::HIGHER));
+    assert!(disabled_button(&h, text::LOWER));
+    quick_cards(&mut h);
+    let why = text::other_blade("Ratchet blade", "60° blade");
+    assert!(card_says(&mut h, Role::Button, text::HIGHER, &why));
+    run("steps.set", json!({ "id": 1, "tool_id": null }));
+    h.run_plan();
+    assert!(!disabled_button(&h, text::HIGHER));
+}
+
+/// Values typed for one blade are no setting of another: "Save as my
+/// setting" rests, in the window and on the Job card, and says what to do.
+#[test]
+fn values_of_another_blade_are_not_saved_as_my_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = file_output(&s);
+    let sixty = {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60° blade".into(),
+        };
+        g.add_tool(&m, new, None).unwrap()
+    };
+    run_cmd(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 12 }));
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_layout(&mut h);
+    h.run_plan();
+    quick_cards(&mut h);
+    press(&mut h, "Advanced");
+    assert!(!disabled_button(&h, text::SAVE_SETTING), "Job card");
+    run_cmd(&s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    h.run_plan();
+    let why =
+        flatcraft_engine::materials::save_other_blade_why("the Ratchet blade", "the 60° blade");
+    assert!(disabled_button(&h, text::SAVE_SETTING), "Job card");
+    assert!(card_says(&mut h, Role::Button, text::SAVE_SETTING, &why));
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    assert!(disabled_button(&h, text::SAVE_SETTING), "Materials");
+    assert!(card_says(&mut h, Role::Button, text::SAVE_SETTING, &why));
+    // Typed with the blade: they are its values.
+    run_cmd(&s, "job.set_overrides", json!({ "force": 14 }));
+    h.run_plan();
+    assert!(!disabled_button(&h, text::SAVE_SETTING), "Materials");
+}
+
+/// Values that name no blade are no setting either while the machine has
+/// several: the person says which blade they are for.
+#[test]
+fn values_of_no_blade_are_saved_once_the_person_says_the_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = file_output(&s);
+    run_cmd(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    set_material(&s, "copy-paper");
+    run_cmd(&s, "job.set_overrides", json!({ "force": 12 }));
+    {
+        let mut g = s.lock().unwrap();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "60° blade".into(),
+        };
+        g.add_tool(&m, new, None).unwrap();
+    }
+    let mut h = tall(&dir, &s);
+    select_none(&s);
+    to_layout(&mut h);
+    h.run_plan();
+    quick_cards(&mut h);
+    press(&mut h, "Advanced");
+    let why = flatcraft_engine::materials::save_unknown_blade_why("Ratchet blade");
+    assert!(disabled_button(&h, text::SAVE_SETTING));
+    assert!(card_says(&mut h, Role::Button, text::SAVE_SETTING, &why));
+    let button = "These are for the Ratchet blade";
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        button,
+        "FlatCraft then knows which blade this speed and force are for and can keep them as your setting."
+    ));
+    let undo = s.lock().unwrap().doc().undo.undo_len();
+    press(&mut h, button);
+    assert_eq!(s.lock().unwrap().doc().undo.undo_len(), undo + 1);
+    let step = active_step(&s);
+    assert_eq!((step.force, step.values_for.is_some()), (Some(12), true));
+    assert!(!disabled_button(&h, text::SAVE_SETTING));
+    assert!(h.query_by_label(button).is_none());
+}
+
+/// A cell that is cut short shows in full in a card with what a click does:
+/// egui's own hover text has only the text, and hides the card of the row.
+#[test]
+fn a_cut_short_cell_shows_in_full_in_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let brand = "The Remarkable Vinyl Company";
+    let kind = "Holographic card of the workshop next door, extra thick and shiny on both sides";
+    let type_id = new_kind(&s, kind);
+    let own = engine_materials::NewMaterial {
+        name: "Sheet".into(),
+        brand: Some(brand.into()),
+        type_id,
+        ..Default::default()
+    };
+    s.lock().unwrap().new_material(own).unwrap();
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    quick_cards(&mut h);
+    for cell in [brand, kind] {
+        assert!(
+            card_says(&mut h, Role::Label, cell, text::ROW_HINT_HOME),
+            "{cell}"
+        );
+        in_window(&h, Role::Label, cell).hover();
+        h.run_plan();
+        h.run_plan();
+        let shown = h.query_all_by_label(cell).count();
+        assert!(shown > 1, "the cell and its card: {cell}");
+    }
 }

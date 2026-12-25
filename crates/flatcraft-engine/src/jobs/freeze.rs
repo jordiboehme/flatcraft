@@ -114,7 +114,8 @@ pub fn freeze(
     let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
     let export = matches!(profile.protocol, Protocol::Export { .. });
     let gap = s.prefs.roll_start_gap();
-    let place = crate::start::cut_place(&doc, &facts, &profile, knife, gap);
+    let placing = s.plotter_of_job(&doc, &profile, Some(&machine.id));
+    let place = crate::start::cut_place(&doc, &facts, &placing, knife, gap);
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where
@@ -134,7 +135,8 @@ pub fn freeze(
     };
     // Only a part of a job that is too large as a whole starts on its own.
     let (place, on_its_own) = if only.is_some() {
-        crate::start::part_place(place, &st.document, &doc, &profile, knife, gap)
+        let placing = s.plotter_of_job(&doc, &profile, Some(&machine.id));
+        crate::start::part_place(place, &st.document, &doc, &placing, knife, gap)
     } else {
         (place, false)
     };
@@ -202,7 +204,6 @@ pub fn freeze(
     };
     let step_seed = whole.clone().or_else(|| seed.clone());
     let run = with_ladder(&doc, run, profile.force_range)?;
-    let blade = s.blade_for(&profile, Some(&machine.id));
     // Every step shares one sheet. A selection, or a run of a force ladder,
     // cuts something else than the document has: the rest of the document
     // lies on the sheet all the same, and may be cut already. A blade the
@@ -222,6 +223,7 @@ pub fn freeze(
         let around = if on_its_own { &doc } else { &st.document };
         Sheet::of(around).with_runs(runs)
     });
+    let offsets = s.offsets_of_steps(&st.document, &profile, Some(&machine.id));
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -252,11 +254,16 @@ pub fn freeze(
         // Nothing is known about this material and the step sets no force:
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
-        let plain = JobInput::for_step_on(doc, step.id, profile.clone(), &material, sheet.as_ref())
+        let plotter = s.plotter_of_step(step, &profile, Some(&machine.id));
+        // The seed fits every blade: the limits, and with them the cut lines,
+        // do not follow the offset.
+        let plain = JobInput::for_step_on(doc, step.id, plotter, &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
             .with_mirror(facts.clone())
-            .ending(end);
+            .ending(end)
+            .with_offsets_of(&offsets)
+            .in_job_on(&placing);
         // The start check's drawing shows the design the right way round,
         // at its place on the roll.
         let drawing = thumbnail.is_none().then(|| plain.clone());
@@ -280,7 +287,10 @@ pub fn freeze(
             Some(&machine.id),
         )?;
         let source = crate::materials::source_against(step, &material, &plain);
-        let tool = ToolLine::of(step.tool, step.blade_setting, material.blade_depth);
+        let tool = StepsTool::of(s, step, &profile, machine);
+        let notes = ToolNotes::of(s, step, &profile, machine, r.ladder.is_some());
+        let depth = crate::materials::step_depth(step, &material);
+        let line = ToolLine::of(step.tool, None, depth);
         let blade_on = step.tool == Tool::Blade;
         let mut built = None;
         let mut sim = None;
@@ -407,10 +417,18 @@ pub fn freeze(
             force: summary.force,
             passes: summary.passes,
             source,
-            blade: blade.clone().filter(|_| blade_on),
+            blade: s
+                .blade_of_cut(step, &profile, Some(&machine.id))
+                .filter(|_| blade_on),
             blade_depth: crate::materials::step_depth(step, &material),
             cut_intent: blade_on.then_some(material.cut_intent),
-            tool,
+            tool: line.named(tool.name),
+            tool_id: tool.id,
+            offset_mm: tool.offset_mm,
+            values_note: notes.values,
+            tool_note: notes.tool,
+            pen_values: notes.pen_values,
+            blade_cut_m: None,
             payload,
             summary,
             estimate_s,
@@ -438,6 +456,11 @@ pub fn freeze(
         .and_then(|p| p.file_stem())
         .map(|n| n.to_string_lossy().into_owned());
     let name = job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME));
+    let log = s.cut_log();
+    for step in &mut steps {
+        step.blade_cut_m = age_of_blade(&log, machine, step);
+    }
+    let blade_cut_m = age_for_the_job(&log, machine, &steps);
     let previous = previous_setup(s, machine, &profile);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
@@ -467,7 +490,7 @@ pub fn freeze(
         } else {
             crate::mirror::mirrored_twice(&doc, &facts).len()
         },
-        blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
+        blade_cut_m,
         at_click: Some(at_click(st)),
         roll_width_mm: doc.job.roll_width_mm,
         again: None,
@@ -672,10 +695,129 @@ pub(crate) fn selection_name(name: &str) -> String {
     job::display_name(&format!("{name}-selection"))
 }
 
+/// The tool of a frozen step ([`Session::tool_of`]).
+struct StepsTool {
+    id: Option<String>,
+    name: Option<String>,
+    /// The offset of its blade, when it is not the preset's.
+    offset_mm: Option<f64>,
+}
+
+impl StepsTool {
+    fn of(s: &Session, step: &Step, profile: &PlotterProfile, machine: &Machine) -> Self {
+        if matches!(profile.protocol, Protocol::Export { .. }) {
+            // The other app cuts, with a blade of its own.
+            return Self {
+                id: None,
+                name: None,
+                offset_mm: None,
+            };
+        }
+        let tool = s.tool_of(step, profile, Some(&machine.id));
+        Self {
+            offset_mm: tool
+                .offset_mm
+                .filter(|mm| profile.with_blade_offset(Some(*mm)) != *profile),
+            id: tool.id,
+            name: tool.name,
+        }
+    }
+}
+
+/// What the start check has to say of the tool of a step, frozen with it.
+#[derive(Default)]
+struct ToolNotes {
+    values: Option<String>,
+    tool: Option<String>,
+    pen_values: bool,
+}
+
+impl ToolNotes {
+    /// Of `step`; `ladder` for a run of a force ladder, which sets its
+    /// force itself. Nothing on an export: the other app cuts.
+    fn of(
+        s: &Session,
+        step: &Step,
+        profile: &PlotterProfile,
+        machine: &Machine,
+        ladder: bool,
+    ) -> Self {
+        if matches!(profile.protocol, Protocol::Export { .. }) {
+            return Self::default();
+        }
+        let id = Some(&machine.id);
+        let mut typed = step.clone();
+        if ladder {
+            typed.force = None;
+        }
+        // Every value the picked pen has is the step's.
+        let pen = (step.tool == Tool::Pen)
+            .then(|| machine.tool(step.tool_id.as_deref()?))
+            .flatten();
+        let pen_values = pen.is_some_and(|pen| {
+            let (speed, force) = pen.pen_values(profile);
+            step.speed.is_none_or(|v| Some(v) == speed)
+                && step.force.is_none_or(|v| Some(v) == force)
+        });
+        Self {
+            values: s.values_note(&typed, profile, id).1,
+            tool: (step.tool_id.is_some())
+                .then(|| s.tool_note(step, profile, id))
+                .flatten(),
+            pen_values,
+        }
+    }
+}
+
+/// Metres the blade of `step` had cut on `machine` since it was new; `None`
+/// for a pen.
+pub(super) fn age_of_blade(
+    log: &crate::cutlog::CutLog,
+    machine: &Machine,
+    step: &FrozenStep,
+) -> Option<f64> {
+    if step.tool.tool() == Tool::Pen {
+        return None;
+    }
+    let blade = step.tool_id.as_deref().or(step.blade.as_deref());
+    let blade = blade.unwrap_or(crate::machine_tools::FIRST_BLADE);
+    crate::machines::blade_cut_m(log, machine, Some(blade))
+}
+
+/// The same for a job as a whole: that of its first step, and of a pen that
+/// of the blade in the machine.
+pub(super) fn age_for_the_job(
+    log: &crate::cutlog::CutLog,
+    machine: &Machine,
+    steps: &[FrozenStep],
+) -> Option<f64> {
+    match steps.first() {
+        Some(first) if first.tool.tool() == Tool::Blade => age_of_blade(log, machine, first),
+        _ => crate::machines::blade_cut_m(log, machine, None),
+    }
+}
+
+/// `setup` with the tool that `machine` says is in it, and the cap setting
+/// of that one. Without a list of tools nothing changes: the last job says
+/// it.
+pub(super) fn with_tool_in(setup: Setup, machine: &Machine) -> Setup {
+    let Some(is_in) = machine.holds() else {
+        return setup;
+    };
+    let cap = machine.remembered.blade.clone();
+    Setup {
+        tool: Some(is_in.tool),
+        blade: cap.filter(|_| is_in.tool == Tool::Blade),
+        tool_id: is_in.id,
+        tool_name: is_in.name,
+        ..setup
+    }
+}
+
 /// What `machine` remembers having in it, with names.
 pub(super) fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> Setup {
     let r = &machine.remembered;
-    Setup {
+    let setup = Setup {
         tool: r.tool,
         blade: r.blade.clone(),
         material_id: r.material_id.clone(),
@@ -695,7 +837,8 @@ pub(super) fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterPr
         }),
         // A machine remembers no settings: they are not compared.
         ..Setup::default()
-    }
+    };
+    with_tool_in(setup, machine)
 }
 
 /// A job already built (`result`: an offset series, or the job the
@@ -720,7 +863,8 @@ pub fn freeze_built(
     if result.simulation_only {
         return Err(CommandError::Failed(job::SIMULATION_ONLY.into()));
     }
-    if result.built_for != profile {
+    let of_step = s.plotter_of_step(st.document.job.primary(), &profile, Some(&machine.id));
+    if result.built_for != of_step {
         return Err(CommandError::Failed(job::BUILT_FOR_OTHER_PLOTTER.into()));
     }
     let mut doc = st.document.clone();
@@ -744,7 +888,7 @@ pub fn freeze_built(
     let shapes = if result.calibration.is_some() || step.material_colour.is_none() {
         Vec::new()
     } else {
-        let input = JobInput::from_parts(&doc, profile.clone(), &material);
+        let input = JobInput::from_parts(&doc, of_step, &material);
         let place = crate::start::CutPlace {
             flip: result.cut_mirror.and_then(|_| {
                 let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
@@ -786,6 +930,51 @@ pub fn freeze_built(
         .map(|n| n.to_string_lossy().into_owned());
     let name =
         name.unwrap_or_else(|| job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME)));
+    let tool = StepsTool::of(s, &step, &profile, machine);
+    let notes = ToolNotes::of(s, &step, &profile, machine, false);
+    let mut frozen = FrozenStep {
+        tool: ToolLine::of(
+            step.tool,
+            None,
+            crate::materials::step_depth(&step, &material),
+        )
+        .named(tool.name),
+        tool_id: tool.id,
+        offset_mm: tool.offset_mm,
+        values_note: notes.values,
+        tool_note: notes.tool,
+        pen_values: notes.pen_values,
+        blade_cut_m: None,
+        source,
+        blade: s
+            .blade_of_cut(&step, &profile, Some(&machine.id))
+            .filter(|_| blade_on),
+        blade_depth: crate::materials::step_depth(&step, &material),
+        cut_intent: blade_on.then_some(material.cut_intent),
+        ladder_of: None,
+        material: material.name.clone(),
+        speed: summary.speed,
+        force: summary.force,
+        passes: summary.passes,
+        step,
+        payload,
+        estimate_s: estimate(&result),
+        summary,
+        bounds: Bounds::of_plan(&result.plan),
+        result: Some(result),
+        stored: None,
+        hidden,
+        ladder: None,
+        sim: None,
+        sim_error: None,
+        // A job built already (an offset series, a played simulation) was
+        // built with its own flip.
+        mirror,
+        shapes,
+    };
+    let log = s.cut_log();
+    frozen.blade_cut_m = age_of_blade(&log, machine, &frozen);
+    let steps = vec![frozen];
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
         name,
@@ -794,35 +983,6 @@ pub fn freeze_built(
         thumbnail: Arc::default(),
         mat_id: media.id.clone(),
         mat: media.name.clone(),
-        steps: vec![FrozenStep {
-            tool: ToolLine::of(step.tool, step.blade_setting, material.blade_depth),
-            source,
-            blade: s
-                .blade_for(&profile, Some(&machine.id))
-                .filter(|_| blade_on),
-            blade_depth: crate::materials::step_depth(&step, &material),
-            cut_intent: blade_on.then_some(material.cut_intent),
-            ladder_of: None,
-            material: material.name.clone(),
-            speed: summary.speed,
-            force: summary.force,
-            passes: summary.passes,
-            step,
-            payload,
-            estimate_s: estimate(&result),
-            summary,
-            bounds: Bounds::of_plan(&result.plan),
-            result: Some(result),
-            stored: None,
-            hidden,
-            ladder: None,
-            sim: None,
-            sim_error: None,
-            // A job built already (an offset series, a played
-            // simulation) was built with its own flip.
-            mirror,
-            shapes,
-        }],
         origin: Origin::User,
         folder: match &machine.saving() {
             SaveTo::Remember(p) => p.clone(),
@@ -834,7 +994,8 @@ pub fn freeze_built(
         tests_alone: Vec::new(),
         left_out: Vec::new(),
         mirrored_twice: 0,
-        blade_cut_m: crate::machines::blade_cut_m(&s.cut_log(), machine),
+        blade_cut_m: age_for_the_job(&log, machine, &steps),
+        steps,
         at_click: Some(at_click(st)),
         roll_width_mm: doc.job.roll_width_mm,
         again: None,

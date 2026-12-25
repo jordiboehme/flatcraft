@@ -668,7 +668,7 @@ fn the_command_returns_what_the_window_shows() {
         );
         let input = JobInput::of(&s).unwrap();
         assert_eq!(got["settings"]["step"], input.job.primary().id.0);
-        let good = s.last_good_cut(s.doc().id());
+        let good = s.last_good(s.doc().id());
         let want = troubleshoot::checklist(&input, symptom, good.as_ref());
         // The command adds what the material database knows; the rest is
         // the window's list.

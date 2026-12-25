@@ -3,7 +3,7 @@
 //! one object (see [`flatcraft_core::line_style`] and
 //! [`crate::line_styles`]).
 
-use flatcraft_core::document::{Document, MAX_STEPS, Object, ObjectId, StepId, Tool};
+use flatcraft_core::document::{Document, MAX_STEPS, Object, ObjectId, Step, StepId, Tool};
 use flatcraft_core::line_style::{LineStyle, RingId};
 use flatcraft_core::shapes::{ShapeIndex, ShapeRef};
 use serde::Deserialize;
@@ -450,10 +450,13 @@ fn run_move_to_step(
             .ok_or_else(|| CommandError::Refused(out_of_range(&view.name, r, &view.index)))?;
         rings.push(ring);
     }
+    // For a new step after a pen step without a picked pen.
+    let mut new_pen = s.doc().document.job.primary().clone();
+    super::steps::start_new_pen(s, &mut new_pen);
     let document = &mut s.doc_mut().document;
     let target = match p.step {
         Some(step) => StepId(step),
-        None => new_step_after(document, id)?,
+        None => new_step_after(document, id, &new_pen)?,
     };
     let moved = move_to_step(document, id, &rings, target)?;
     let st = s.doc_mut();
@@ -472,16 +475,28 @@ fn run_move_to_step(
 /// Adds a step right after the step of object `id`, with that step's
 /// material, speed, force, passes, blade setting and tool (a pen step
 /// starts as steps.add starts one). The active step stays as it is.
-fn new_step_after(doc: &mut Document, id: ObjectId) -> Result<StepId, CommandError> {
+fn new_step_after(
+    doc: &mut Document,
+    id: ObjectId,
+    new_pen: &Step,
+) -> Result<StepId, CommandError> {
     if doc.job.steps.len() >= MAX_STEPS {
         return Err(CommandError::Refused(crate::steps::TOO_MANY.into()));
     }
     let after = super::object_mut(doc, id)?.step;
     let mut step = doc.job.new_step(after);
     if let Some(from) = doc.job.step(after) {
-        step.tool = from.tool;
-        if step.tool == Tool::Pen {
-            super::steps::start_pen(&mut step);
+        if from.tool == Tool::Pen && from.tool_id.is_some() {
+            // The same pen, with the speed and force it draws with.
+            step.take_tool(from);
+            (step.speed, step.force) = (from.speed, from.force);
+            step.passes = None;
+            step.blade_setting = None;
+            step.values_for = None;
+        } else if from.tool == Tool::Pen {
+            step.take_tool(new_pen);
+            (step.speed, step.force) = (new_pen.speed, new_pen.force);
+            (step.passes, step.blade_setting, step.values_for) = (None, None, None);
         }
     }
     let new = step.id;

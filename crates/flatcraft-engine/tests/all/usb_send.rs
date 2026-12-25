@@ -1471,7 +1471,7 @@ fn a_broken_machines_file_is_not_written_over() {
     let mut r = rig();
     let path = r.config.path().join("machines.toml");
     std::fs::write(&path, "this is [not toml").unwrap();
-    let e = r.s.mark_new_blade(&r.machine).unwrap_err();
+    let e = r.s.mark_new_blade(&r.machine, None).unwrap_err();
     assert!(e.contains("machines.toml"), "{e}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "this is [not toml");
     assert!(!r.config.path().join("machines.toml.bak").exists());
