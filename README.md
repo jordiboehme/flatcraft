@@ -332,7 +332,7 @@ Super massive stability stuff, as Felix Schelhasse would say. Here's FlatCraft's
 - [SolidCraft](https://github.com/tangency-labs/solidcraft)
 - [ZigZag](https://github.com/simpsoka/zigzag)
 
-Handwriting stands on the amazing work of Daniel Yordanov ([Ductus](https://github.com/milar111/Ductus)) and the researchers of the [IAM On-Line Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database). Thank you! The engine that holds the pen is [Gargot](https://github.com/jordiboehme/gargot), a small Rust crate of mine.
+Handwriting stands on the amazing work of Daniel Yordanov ([Ductus](https://github.com/milar111/Ductus)) and the researchers of the [IAM On-Line Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database). Thank you! The engine that holds the pen is [Gargot](https://github.com/jordiboehme/gargot), a small Rust crate of mine. The handwriting model comes from Ductus under the MIT License of its author, and it learned from the IAM On-Line Handwriting Database, which its authors offer for non-commercial research.
 
 ## Broken, missing or your plotter?
 

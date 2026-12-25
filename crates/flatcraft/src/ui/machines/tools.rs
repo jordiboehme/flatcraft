@@ -88,7 +88,10 @@ const KIND_HINT: &str = "A blade cuts. A pen draws. Each tool keeps its own valu
 const ANGLE_HINT: &str = "The angle of the blade's tip. It is printed on the blade or its packet. 45 degrees suits vinyl and paper, 60 degrees suits thick or fine work. Pick Other for any other.";
 const ANGLE_FIELD_HINT: &str = "The angle of the tip in degrees, above 0 and up to 90.";
 /// Under a field for an angle: which of the two ways of counting is meant.
-pub const COUNT_ANGLE: &str = "Count from the material, not from the shaft. If the maker counts from the shaft, a 30° blade there is a 60° blade here.";
+/// Sellers mostly count from the material (Sollex: "in relation to the cutting
+/// surface"). Graphtec's CB15U-K30 is the steep blade for thick material, and
+/// Roland draws the angle between the shaft and the edge.
+pub const COUNT_ANGLE: &str = "How steep the tip stands, counted from the material: 60° is the steep one, for thick material. Some makers count from the shaft and call that blade 30°.";
 /// Under the offset when no manual names one.
 pub const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
 

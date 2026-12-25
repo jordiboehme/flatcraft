@@ -14,7 +14,7 @@ Nothing is guessed. A fact that is not known stays out of the file.
 
 ## Raw numbers and grams
 
-We store what you set, and translate when we read. A cut is saved with the force and speed numbers of the machine, plus the id of the mapping that was valid at that time. When FlatCraft reads it, the mapping turns the number into grams (force) or mm/s (speed). When a mapping is measured better, the numbers in the files stay as they are, and every cut is translated again with the new mapping on the next read.
+FlatCraft stores what you set, and translates when it reads. A cut is saved with the force and speed numbers of the machine, plus the id of the mapping that was valid at that time. When FlatCraft reads it, the mapping turns the number into grams (force) or mm/s (speed). When a mapping is measured better, the numbers in the files stay as they are, and every cut is translated again with the new mapping on the next read.
 
 ## The two edges and the suggestion
 

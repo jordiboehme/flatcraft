@@ -33,7 +33,7 @@ const FIRST_ROW: &str = "The blade in the machine now";
 const XL_PRO: &str = "From the manual of the Jinka XL Pro.";
 const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
-const COUNT_ANGLE: &str = "Count from the material, not from the shaft. If the maker counts from the shaft, a 30° blade there is a 60° blade here.";
+const COUNT_ANGLE: &str = "How steep the tip stands, counted from the material: 60° is the steep one, for thick material. Some makers count from the shaft and call that blade 30°.";
 const RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
 const LAST_STAYS: &str = "A machine needs a blade, so its last one stays.";
 const UNUSED: &str = "Your blades have their own offset. Change it on the Machine tab.";
@@ -1241,8 +1241,8 @@ fn a_plotter_that_sets_the_depth_dims_the_cap() {
     );
 }
 
-/// Makers count the angle of a blade in two ways: the field says which one
-/// FlatCraft means, and only while there is a field.
+/// The field for an angle says which number is meant, and only while there is
+/// a field.
 #[test]
 fn an_angle_says_how_it_is_counted() {
     let dir = tempfile::tempdir().unwrap();

@@ -406,7 +406,7 @@ fn an_unknown_silhouette_is_listed_but_dimmed() {
     let ask = usb_ui::unknown_report(0x0b4d, 0x11ff);
     assert_eq!(
         ask,
-        "Tell us about it with its id 0b4d:11ff, so a later FlatCraft can learn it."
+        "Tell me about it with its id 0b4d:11ff, so a later FlatCraft can learn it."
     );
     assert!(h.query_by_label(&ask).is_some(), "the line shows");
     assert_eq!(usb_ui::REPORT_MODEL, "Report this model");
@@ -1918,7 +1918,7 @@ fn worked_in_the_note_records_the_rating_and_says_thanks() {
     ));
     assert_eq!(
         outcome::CHANGE_TAP_CARD,
-        "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to the best of us."
+        "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone."
     );
 }
 
