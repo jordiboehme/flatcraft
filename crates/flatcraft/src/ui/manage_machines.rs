@@ -338,6 +338,7 @@ impl ManageState {
         self.refocus = false;
         self.exists.clear();
         self.metres = None;
+        self.edit = tools::Edit::default();
     }
 
     /// The metres the blade `blade` of machine `m` cut since it was new, by

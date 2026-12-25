@@ -914,3 +914,40 @@ fn a_preset_offset_is_unused_only_when_every_blade_has_its_own() {
         "no machine on it"
     );
 }
+
+/// Once the blade that was there is on the list, only the first added
+/// blade asks for its angle: one that comes with a pen is ignored.
+#[test]
+fn a_later_pen_takes_no_angle_of_the_blade_there() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    s.add_tool(&m, pen("Fineliner"), None).unwrap();
+    s.add_tool(&m, pen("Brush"), Some(60.0)).unwrap();
+    let there = &stored(&d, &m).tools[0];
+    assert_eq!(
+        (there.name.as_str(), there.angle_deg),
+        ("Ratchet blade", None)
+    );
+}
+
+/// A change that could not be written is not in the session either.
+#[test]
+fn a_change_that_is_not_saved_leaves_no_trace() {
+    let d = dirs();
+    let mut s = ready(&d);
+    let m = cameo();
+    let sixty = s.add_tool(&m, blade_60(), None).unwrap();
+    let before = s.machines.clone();
+    std::fs::write(d.config.path().join(FILE_NAME), "garbage [").unwrap();
+    let unsaved =
+        |why: String| assert!(why.starts_with("The machines could not be saved"), "{why}");
+    unsaved(s.add_tool(&m, pen("Fineliner"), None).unwrap_err());
+    unsaved(s.remove_tool(&m, &sixty).unwrap_err());
+    unsaved(s.put_tool_in(&m, &sixty).unwrap_err());
+    unsaved(
+        s.change_tool(&m, &sixty, ToolChange::Offset(0.3))
+            .unwrap_err(),
+    );
+    assert_eq!(s.machines, before);
+}

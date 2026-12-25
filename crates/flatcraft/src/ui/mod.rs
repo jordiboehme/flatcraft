@@ -4374,6 +4374,7 @@ impl FlatCraftApp {
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
         self.store_typed_name();
+        self.store_typed_tool();
         self.ui.closing = true;
         self.ui.unsaved = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -6329,9 +6330,10 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let busy = app.long.busy();
     let jobs = app.unfinished_jobs() > 0;
     if dirty.is_empty() && !busy && !jobs {
-        // The window closes now: a machine's name typed and not left yet
-        // counts, as it does when Machines is left.
+        // The window closes now: a machine's name or a tool's value typed
+        // and not left yet counts, as it does when Machines is left.
         app.store_typed_name();
+        app.store_typed_tool();
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

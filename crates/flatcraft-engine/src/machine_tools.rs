@@ -24,7 +24,7 @@ const FIRST_BLADE_NAME: &str = "First blade";
 const BLADE: &str = "blade";
 const PEN: &str = "pen";
 
-const MACHINE_GONE: &str = "That machine is gone.";
+pub const MACHINE_GONE: &str = "That machine is gone.";
 /// Refusal of a change of the list while a job cuts. The window dims the
 /// tools with it.
 pub const JOB_RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
@@ -270,7 +270,9 @@ pub struct RemovedTool {
 
 /// The name of a blade by its angle: "60° blade".
 pub fn blade_name(angle_deg: f64) -> String {
-    format!("{angle_deg}° blade")
+    // A typed 100/3 makes no long name.
+    let short = (angle_deg * 10.0).round() / 10.0;
+    format!("{short}° blade")
 }
 
 fn checked_angle(deg: f64) -> Result<f64, String> {
@@ -574,7 +576,9 @@ impl Session {
     /// Changes the person's `machine` in the machines file. `change` works
     /// on the machine as the file has it now, so two windows lose nothing.
     /// When it refuses, nothing is written, and the session takes what the
-    /// file has: another window may have changed it, which is often why.
+    /// file has: another window may have changed it, which is often why. A
+    /// change that cannot be written is not made: the session stays with the
+    /// machines as they were.
     fn update_machine<T>(
         &mut self,
         machine: &MachineId,
@@ -584,7 +588,9 @@ impl Session {
             return Err(MACHINE_GONE.into());
         }
         self.note_in_use();
+        let mut before = None;
         let changed = Machines::try_update(&self.config_dir, &self.machines, |ms| {
+            before = Some(ms.clone());
             let m = ms.list.iter_mut().find(|m| &m.id == machine);
             change(self, m.ok_or(MACHINE_GONE)?)
         });
@@ -598,7 +604,10 @@ impl Session {
                 return Err(reason);
             }
         };
-        self.machines = fresh;
+        self.machines = match &written {
+            Ok(()) => fresh,
+            Err(_) => before.unwrap_or(fresh),
+        };
         self.materials.revision += 1;
         written.map_err(|e| format!("The machines could not be saved: {e}"))?;
         Ok(done)

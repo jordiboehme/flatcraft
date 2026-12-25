@@ -10,10 +10,11 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::{Action, Workspace};
+use flatcraft_core::document::Tool;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machine_tools::{MachineTool, NewTool, ToolChange};
-use flatcraft_engine::machines::{Machine, MachineId, Machines};
+use flatcraft_engine::machines::{GoneTool, Machine, MachineId, Machines};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 
@@ -523,6 +524,8 @@ fn remove_has_an_undo() {
     undo.click();
     run(h);
     assert_eq!(names(&s, &id), ["45° blade", "60° blade"]);
+    // The tool that is back is the picked one again.
+    assert_eq!(value(h, "Tool name"), "60° blade");
     assert!(!disabled(h, Role::Button, REMOVE));
 }
 
@@ -730,4 +733,408 @@ fn the_dialog_works_with_the_keyboard() {
     run(h);
     assert!(!dialog_open(h), "Enter adds");
     assert_eq!(names(&s, &id).last().map(String::as_str), Some("Pen"));
+}
+
+// ---------------------------------------------------------------- leaving
+
+fn go(h: &mut AppHarness, w: Workspace) {
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![Action::SetWorkspace(w)]);
+    run(h);
+}
+
+fn toasts(h: &AppHarness) -> Vec<String> {
+    common::app(h)
+        .ui
+        .toasts
+        .iter()
+        .map(|t| t.text.clone())
+        .collect()
+}
+
+fn stored(dir: &tempfile::TempDir, id: &MachineId, name: &str) -> Option<MachineTool> {
+    let all = Machines::read(dir.path()).unwrap();
+    let m = all.get(id).unwrap().clone();
+    m.tools.into_iter().find(|t| t.name == name)
+}
+
+/// The 45 degree blade that was there, which follows the preset, a 60
+/// degree one and a pen.
+fn three_tools(s: &SharedSession) -> MachineId {
+    let id = add_machine(s, CAMEO, "Cameo");
+    blade(s, &id, 60.0, 0.23);
+    pen(s, &id, "Fineliner 0.4");
+    id
+}
+
+#[test]
+fn leaving_machines_keeps_a_typed_tool_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    let leave = |h: &mut AppHarness, tool: &str, field: &str, text: &str| {
+        go(h, Workspace::Machines);
+        pick_tool(h, tool);
+        type_only(h, field, text);
+        go(h, Workspace::Layout);
+    };
+    leave(h, "60° blade", "Offset (mm)", "0.31");
+    assert_eq!(tool(&s, &id, "60° blade").offset_mm, Some(0.31));
+    leave(h, "Fineliner 0.4", "Speed", "7");
+    leave(h, "Fineliner 0.4", "Force", "12");
+    leave(h, "Fineliner 0.4", "Tool name", "Sharpie");
+    let pen = stored(&dir, &id, "Sharpie").expect("stored in the file");
+    assert_eq!((pen.speed, pen.force), (Some(7), Some(12)));
+    assert_eq!(toasts(h), Vec::<String>::new());
+    // A field that was only visited stores nothing.
+    go(h, Workspace::Machines);
+    pick_tool(h, "45° blade");
+    h.get_by_role_and_label(Role::TextInput, "Offset (mm)")
+        .click();
+    run(h);
+    go(h, Workspace::Layout);
+    assert_eq!(tool(&s, &id, "45° blade").offset_mm, None);
+    // A refused one is said once.
+    leave(h, "Sharpie", "Speed", "40");
+    assert_eq!(tool(&s, &id, "Sharpie").speed, Some(7));
+    assert_eq!(
+        toasts(h),
+        ["The speed goes from 1 to 10 here. The value stays as it was."]
+    );
+    go(h, Workspace::Machines);
+    assert_eq!(value(h, "Speed"), "7");
+}
+
+#[test]
+fn quitting_keeps_a_typed_tool_value() {
+    for by_window in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let id = three_tools(&s);
+        let h = &mut window(&dir, &s, &id);
+        pick_tool(h, "60° blade");
+        type_only(h, "Offset (mm)", "0.31");
+        if by_window {
+            let viewports = &mut h.input_mut().viewports;
+            let root = viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            root.events.push(egui::ViewportEvent::Close);
+            h.step();
+        } else {
+            let ctx = h.ctx.clone();
+            app_mut(h).apply(&ctx, vec![Action::Quit]);
+        }
+        let t = stored(&dir, &id, "60° blade").unwrap();
+        assert_eq!(t.offset_mm, Some(0.31), "{by_window}");
+    }
+}
+
+/// A click into a field further down takes the keys in the same frame.
+#[test]
+fn a_value_is_kept_on_a_click_into_a_later_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "Fineliner 0.4");
+    for (field, text, next) in [("Tool name", "Sharpie", "Speed"), ("Speed", "7", "Force")] {
+        type_only(h, field, text);
+        h.get_by_role_and_label(Role::TextInput, next).click();
+        run(h);
+        assert_eq!(value(h, field), text);
+    }
+    assert_eq!(tool(&s, &id, "Sharpie").speed, Some(7));
+}
+
+#[test]
+fn a_refused_value_is_said_on_leaving_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "Fineliner 0.4");
+    type_only(h, "Speed", "40");
+    h.get_by_role_and_label(Role::TextInput, "Force").click();
+    run(h);
+    assert_eq!(
+        toasts(h),
+        ["The speed goes from 1 to 10 here. The value stays as it was."]
+    );
+    assert_eq!(value(h, "Speed"), "5");
+    assert_eq!(tool(&s, &id, "Fineliner 0.4").speed, Some(5));
+}
+
+#[test]
+fn a_value_half_typed_when_a_job_starts_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = held::test_machine(&s);
+    let hold = Hold::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let _go = LetGo(hold);
+    blade(&s, &id, 60.0, 0.23);
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "60° blade");
+    let job = held::send(&s, &id);
+    type_only(h, "Offset (mm)", "0.31");
+    held::runner(&s).start(job, Origin::User, false).unwrap();
+    held::step_until(h, "the job runs", |_| {
+        matches!(held::job(&s, job).state, JobState::Running { .. })
+    });
+    go(h, Workspace::Layout);
+    assert_eq!(tool(&s, &id, "60° blade").offset_mm, Some(0.23));
+}
+
+// ---------------------------------------------------------------- refused
+
+/// Another FlatCraft adds a tool: the file has it, the session's copy not.
+fn added_elsewhere(s: &SharedSession, id: &MachineId, name: &str) {
+    let g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (_, written) = Machines::update(&dir, &g.machines, |m| {
+        let m = m.list.iter_mut().find(|m| &m.id == id).unwrap();
+        let mut t = toml::Table::new();
+        t.insert("id".into(), "pen-other".into());
+        t.insert("kind".into(), "pen".into());
+        t.insert("name".into(), name.into());
+        m.tools.push(t.into());
+    });
+    written.unwrap();
+}
+
+#[test]
+fn a_refused_add_keeps_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    type_only(h, "Tool name", "Flock blade");
+    added_elsewhere(&s, &id, "Flock blade");
+    add_button(h).click();
+    run(h);
+    assert!(dialog_open(h), "still open");
+    h.get_by_label("Another tool is already called Flock blade.");
+    assert_eq!(value(h, "Tool name"), "Flock blade");
+    // A file that cannot be read is not written over.
+    type_only(h, "Tool name", "Glitter blade");
+    std::fs::write(dir.path().join("machines.toml"), "garbage [").unwrap();
+    add_button(h).click();
+    run(h);
+    assert!(dialog_open(h), "still open");
+    assert!(shows(h, "The machines could not be saved"));
+    assert_eq!(value(h, "Tool name"), "Glitter blade");
+    assert!(!names(&s, &id).contains(&"Glitter blade".to_string()));
+    // It goes with what it was about.
+    type_only(h, "Tool name", "Felt blade");
+    assert!(!shows(h, "The machines could not be saved"));
+}
+
+#[test]
+fn a_dialog_of_a_removed_machine_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    {
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&config, &g.machines, |m| {
+            m.list.retain(|m| m.id != id);
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    run(h);
+    assert!(!dialog_open(h));
+    assert_eq!(toasts(h), ["That machine is gone."]);
+}
+
+// ---------------------------------------------------------------- texts
+
+#[test]
+fn the_preset_sentence_is_only_for_a_blade_without_an_offset() {
+    const UNTIL: &str = "Until you type one";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let bare = add_machine(&s, CAMEO, "Bare Cameo");
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "45° blade");
+    assert!(card_says(h, Role::TextInput, "Offset (mm)", UNTIL));
+    pick_tool(h, "60° blade");
+    assert!(!card_says(h, Role::TextInput, "Offset (mm)", UNTIL));
+    assert!(card_says(
+        h,
+        Role::TextInput,
+        "Offset (mm)",
+        "how far the tip"
+    ));
+    // A machine without a list: only the field of the dialog is there.
+    app_mut(h).ui.manage.selected = Some(bare);
+    run(h);
+    open_dialog(h);
+    assert!(card_says(
+        h,
+        Role::TextInput,
+        "Offset (mm)",
+        "how far the tip"
+    ));
+    assert!(!card_says(h, Role::TextInput, "Offset (mm)", UNTIL));
+}
+
+#[test]
+fn an_angle_takes_its_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    segment(h, &format!("{FIRST_ROW}: Other"));
+    type_only(h, "Angle of that blade (degrees)", "30 deg");
+    segment(h, "Angle: Other");
+    type_only(h, "Angle (degrees)", "60°");
+    assert_eq!(value(h, "Tool name"), "60° blade");
+    press_add(h);
+    assert_eq!(tool(&s, &id, "30° blade").angle_deg, Some(30.0));
+    assert_eq!(tool(&s, &id, "60° blade").angle_deg, Some(60.0));
+}
+
+#[test]
+fn a_proposed_name_has_a_short_angle() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    segment(h, "Angle: Other");
+    type_only(h, "Angle (degrees)", "100/3");
+    assert_eq!(value(h, "Tool name"), "33.3° blade");
+    press_add(h);
+    assert_eq!(tool(&s, &id, "33.3° blade").angle_deg, Some(100.0 / 3.0));
+}
+
+#[test]
+fn an_offset_typed_in_the_dialog_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    h.get_by_label(XL_PRO);
+    type_only(h, "Offset (mm)", "0.3");
+    segment(h, "Angle: 45°");
+    assert_eq!(value(h, "Offset (mm)"), "0.3");
+    for source in [XL_PRO, OLDER, LOOK_UP] {
+        assert!(h.query_by_label(source).is_none(), "{source}");
+    }
+}
+
+// ---------------------------------------------------------------- the picked
+
+#[test]
+fn a_new_blade_is_the_picked_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let sixty = blade(&s, &id, 60.0, 0.23);
+    s.lock().unwrap().put_tool_in(&id, &sixty).unwrap();
+    let was = tool(&s, &id, "60° blade").new_blade_at;
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "60° blade");
+    assert!(shows(h, "cut since"));
+    // The one that is not in.
+    pick_tool(h, "45° blade");
+    h.get_by_label("No new blade marked yet");
+    click_button(h, NEW_HERE);
+    assert!(tool(&s, &id, "45° blade").new_blade_at.is_some());
+    assert_eq!(tool(&s, &id, "60° blade").new_blade_at, was);
+    assert!(shows(h, "About 0.0 m cut since"));
+    assert_eq!(machine(&s, &id).blade.as_deref(), Some(sixty.as_str()));
+}
+
+#[test]
+fn a_tool_off_the_list_in_the_machine_is_said() {
+    const NOT_LISTED: &str = "What is in the machine now is not on this list.";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = three_tools(&s);
+    let h = &mut window(&dir, &s, &id);
+    assert!(h.query_by_label(NOT_LISTED).is_none());
+    {
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&config, &g.machines, |m| {
+            let m = m.list.iter_mut().find(|m| m.id == id).unwrap();
+            m.remembered.gone = Some(GoneTool {
+                id: Some("pen-gone".into()),
+                name: Some("Gone pen".into()),
+            });
+            m.remembered.tool = Some(Tool::Pen);
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    run(h);
+    h.get_by_label(NOT_LISTED);
+}
+
+// ---------------------------------------------------------------- jobs
+
+/// The Add of the open dialog is dimmed and says why.
+fn add_waits(h: &mut AppHarness) {
+    assert!(add_button(h).accesskit_node().is_disabled());
+    h.hover_at(egui::pos2(1.0, 1.0));
+    run(h);
+    assert!(!shows(h, RUNS));
+    let at = add_button(h).rect().center();
+    h.hover_at(at);
+    run(h);
+    assert!(shows(h, RUNS));
+}
+
+#[test]
+fn a_job_dims_the_add_of_the_open_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = held::test_machine(&s);
+    let hold = Hold::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let _go = LetGo(hold);
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    let job = held::send(&s, &id);
+    run(h);
+    assert!(!add_button(h).accesskit_node().is_disabled());
+    held::runner(&s).start(job, Origin::User, false).unwrap();
+    held::step_until(h, "the job runs", |_| {
+        matches!(held::job(&s, job).state, JobState::Running { .. })
+    });
+    run(h);
+    add_waits(h);
+}
+
+#[test]
+fn a_job_of_another_window_dims_the_add_of_the_open_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = held::test_machine(&s);
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    assert!(!add_button(h).accesskit_node().is_disabled());
+    // A lock of a handle of its own counts as another process.
+    let path = flatcraft_engine::locks::sending_lock_path(dir.path(), &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(&path).unwrap();
+    lock.lock().unwrap();
+    {
+        let mut g = s.lock().unwrap();
+        let config = g.config_dir.clone();
+        g.machines.mark_needs_reset(&config, &id).unwrap();
+    }
+    run(h);
+    add_waits(h);
 }

@@ -11,7 +11,7 @@ use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::commands::steps::{PEN_FORCE, PEN_SPEED};
 use flatcraft_engine::machine_tools::{
-    MachineTool, NewTool, RemovedTool, ToolChange, ToolField, blade_name,
+    MACHINE_GONE, MachineTool, NewTool, RemovedTool, ToolChange, ToolField, blade_name,
 };
 use flatcraft_engine::machines::{Machine, MachineId};
 use flatcraft_engine::session::Session;
@@ -50,7 +50,9 @@ const NAME: &str = "Name";
 pub const TOOL_NAME: &str = "Tool name";
 const NAME_HINT: &str = "What FlatCraft calls this tool, for example on the start check. Press Enter to keep a new name. Two tools of a machine cannot share a name.";
 pub const OFFSET: &str = "Offset (mm)";
-const OFFSET_HINT: &str = "The offset is how far the tip of the blade trails behind its middle. A wrong one leaves corners rounded or with little tails. Until you type one, this blade takes the offset of the plotter preset.";
+const OFFSET_HINT: &str = "The offset is how far the tip of the blade trails behind its middle. A wrong one leaves corners rounded or with little tails.";
+/// More of it for a blade without an offset of its own.
+const PRESET_HINT: &str = "Until you type one, this blade takes the offset of the plotter preset.";
 pub const FIRMWARE_OFFSET: &str =
     "Your plotter corrects the corners itself, so this only changes the simulation.";
 pub const SPEED: &str = "Speed";
@@ -139,6 +141,7 @@ pub(crate) struct Line {
     pub(crate) kind: LineKind,
     /// Of a blade: its own offset, else the preset's.
     offset: f64,
+    own_offset: bool,
     speed: Option<u8>,
     force: Option<u8>,
     in_machine: bool,
@@ -185,6 +188,7 @@ pub(crate) fn read(
             },
             kind,
             offset: t.offset_mm.unwrap_or_else(|| preset_offset(preset)),
+            own_offset: t.offset_mm.is_some(),
             speed,
             force,
             in_machine: t.is_known() && holds.as_deref() == Some(t.id.as_str()),
@@ -252,6 +256,8 @@ pub(crate) struct Edit {
     pub(crate) error: Option<(ToolField, String)>,
     /// Give that field the keys again in the next frame.
     pub(crate) refocus: Option<ToolField>,
+    /// The field typed into and not stored yet, and what it showed then.
+    typed: Option<(ToolField, String)>,
 }
 
 fn field_id(field: ToolField) -> egui::Id {
@@ -266,6 +272,15 @@ fn millimetres(v: f64) -> String {
 }
 
 impl Edit {
+    fn text(&mut self, field: ToolField) -> &mut String {
+        match field {
+            ToolField::Offset => &mut self.offset,
+            ToolField::Speed => &mut self.speed,
+            ToolField::Force => &mut self.force,
+            _ => &mut self.name,
+        }
+    }
+
     /// Takes over what the tool `line` of `machine` has, for every field
     /// that is not being typed into.
     fn settle(&mut self, ctx: &egui::Context, machine: &MachineId, line: &Line) {
@@ -281,7 +296,9 @@ impl Edit {
             ctx.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id))
         };
         let refused = self.error.as_ref().map(|(f, _)| *f);
-        let free = |f: ToolField| !typing(f) && refused != Some(f);
+        // A field left by a click into a later one has not stored yet.
+        let typed = self.typed.as_ref().map(|(f, _)| *f);
+        let free = |f: ToolField| !typing(f) && refused != Some(f) && typed != Some(f);
         if free(ToolField::Name) {
             self.name.clone_from(&line.name);
         }
@@ -524,12 +541,7 @@ fn value_row(
                 edit.refocus = None;
                 ui.memory_mut(|m| m.request_focus(id));
             }
-            let text = match field {
-                ToolField::Offset => &mut edit.offset,
-                ToolField::Speed => &mut edit.speed,
-                ToolField::Force => &mut edit.force,
-                _ => &mut edit.name,
-            };
+            let text = edit.text(field);
             let r = ui.add_enabled(
                 why.is_none(),
                 egui::TextEdit::singleline(text)
@@ -538,17 +550,30 @@ fn value_row(
             );
             set_name(ui, &r, name);
             card(&r, label, hint, why, false);
-            // A field that a job just dimmed stores nothing half typed.
-            if why.is_none() && r.lost_focus() {
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    // Escape puts the stored value back.
-                    text.clear();
-                    text.push_str(stored);
-                    edit.error = None;
-                } else if text != stored {
-                    send(text.clone(), ui.input(|i| i.key_pressed(Key::Enter)));
-                } else {
-                    edit.error = None;
+            let mine = edit.typed.as_ref().is_some_and(|(f, _)| *f == field);
+            if why.is_some() {
+                // A field that a job just dimmed stores nothing half typed.
+                if mine {
+                    edit.typed = None;
+                }
+            } else {
+                if r.changed() {
+                    edit.typed = Some((field, stored.to_string()));
+                }
+                if r.lost_focus() {
+                    let text = edit.text(field);
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        // Escape puts the stored value back.
+                        text.clear();
+                        text.push_str(stored);
+                        edit.error = None;
+                        edit.typed = None;
+                    } else if text != stored {
+                        send(text.clone(), ui.input(|i| i.key_pressed(Key::Enter)));
+                    } else {
+                        edit.error = None;
+                        edit.typed = None;
+                    }
                 }
             }
             if let Some((_, e)) = edit.error.as_ref().filter(|(f, _)| *f == field) {
@@ -598,11 +623,12 @@ fn details(
     field(ui, ToolField::Name, name, line.name.clone(), out);
     let is_blade = line.kind == LineKind::Blade;
     if is_blade {
-        let hint = if row.firmware {
-            format!("{OFFSET_HINT} {FIRMWARE_OFFSET}")
-        } else {
-            OFFSET_HINT.to_string()
-        };
+        let mut hint = OFFSET_HINT.to_string();
+        let preset = (!line.own_offset).then_some(PRESET_HINT);
+        let firmware = row.firmware.then_some(FIRMWARE_OFFSET);
+        for more in preset.into_iter().chain(firmware) {
+            hint = format!("{hint} {more}");
+        }
         let offset = (OFFSET, OFFSET, hint.as_str());
         let stored = millimetres(line.offset);
         field(ui, ToolField::Offset, offset, stored, out);
@@ -672,7 +698,7 @@ impl Angle {
         match self {
             Angle::A45 => Some(45.0),
             Angle::A60 => Some(60.0),
-            Angle::Other => Field::plain().eval(other, None).ok(),
+            Angle::Other => Field::new(NumKind::Angle).eval(other, None).ok(),
             Angle::Unknown => None,
         }
     }
@@ -694,6 +720,8 @@ pub(crate) struct AddTool {
     /// The blade that is there, asked with the first added blade.
     first: Angle,
     first_other: String,
+    /// Why the last Add was refused, until something is changed.
+    refused: Option<String>,
 }
 
 impl AddTool {
@@ -712,6 +740,7 @@ impl AddTool {
             force: within(PEN_FORCE, preset.force_range),
             first: Angle::Unknown,
             first_other: String::new(),
+            refused: None,
         }
     }
 
@@ -733,7 +762,7 @@ impl AddTool {
         };
         let angle_of = |angle: Angle, other: &str, field| match angle {
             Angle::Other => number(
-                Field::plain(),
+                Field::new(NumKind::Angle),
                 other,
                 field,
                 "Type the angle of the blade, in degrees.",
@@ -849,6 +878,7 @@ fn dialog_content(
     ui.spacing_mut().item_spacing = vec2(metrics::SPACE_8, metrics::ROW_GAP);
     ui.add_space(metrics::SPACE_4);
     let before = d.problem(session, asks);
+    let asked = d.tool(asks);
     let kinds = [(NewKind::Blade, "Blade"), (NewKind::Pen, "Pen")];
     let angles = [
         (Angle::A45, "45°"),
@@ -973,6 +1003,14 @@ fn dialog_content(
         );
     }
     let now = d.problem(session, asks);
+    if d.tool(asks) != asked {
+        d.refused = None;
+    }
+    // Not twice when a field says it already.
+    let said = now.as_ref().map(|(_, why)| why);
+    if let Some(why) = d.refused.as_ref().filter(|w| Some(*w) != said) {
+        ui.add(egui::Label::new(RichText::new(why).color(t.warn_text)).wrap());
+    }
     if now != before {
         // The line under its field shows in the next frame.
         ui.ctx().request_repaint();
@@ -1005,6 +1043,8 @@ impl FlatCraftApp {
         let (asks, why) = {
             let s = lock(&session);
             let Some(m) = s.machines.get(&d.machine) else {
+                drop(s);
+                self.toast(Toast::warning(MACHINE_GONE));
                 return;
             };
             let runs = s.jobs.cutting_on(&d.machine) || elsewhere;
@@ -1033,7 +1073,11 @@ impl FlatCraftApp {
                     .and_then(|new| lock(&session).add_tool(&d.machine, new, d.first_angle(asks)));
                 match done {
                     Ok(id) => self.ui.manage.tool = Some((d.machine, id)),
-                    Err(e) => self.toast(Toast::error(e)),
+                    Err(e) => {
+                        // Nothing typed is lost: the dialog stays.
+                        d.refused = Some(e);
+                        self.ui.manage.add_tool = Some(d);
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -1056,7 +1100,10 @@ impl FlatCraftApp {
         let edit = &mut self.ui.manage.edit;
         let shown = edit.of.as_ref() == Some(&(machine.clone(), tool.to_string()));
         match done {
-            Ok(()) if shown => edit.error = None,
+            Ok(()) if shown => {
+                edit.error = None;
+                edit.typed = None;
+            }
             Ok(()) => {}
             Err(why) if enter && shown => {
                 edit.error = Some((field, why));
@@ -1065,9 +1112,30 @@ impl FlatCraftApp {
             Err(why) => {
                 if shown {
                     edit.error = None;
+                    edit.typed = None;
                 }
                 self.toast(Toast::warning(format!("{why} The value stays as it was.")));
             }
+        }
+    }
+
+    /// Stores the value typed for a tool and not left yet: Machines is
+    /// left, or the window closes. A job that cuts meanwhile has dimmed the
+    /// field, so it stores nothing half typed.
+    pub(crate) fn store_typed_tool(&mut self) {
+        let edit = &mut self.ui.manage.edit;
+        let (Some((field, shown)), Some((machine, tool))) = (edit.typed.take(), edit.of.clone())
+        else {
+            return;
+        };
+        let text = edit.text(field).clone();
+        if text == shown {
+            return;
+        }
+        let cuts = self.devices.elsewhere.contains(&machine)
+            || lock(&self.session).jobs.cutting_on(&machine);
+        if !cuts {
+            self.change_tool(&machine, &tool, field, &text, false);
         }
     }
 

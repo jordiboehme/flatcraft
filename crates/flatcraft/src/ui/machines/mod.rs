@@ -79,6 +79,7 @@ impl FlatCraftApp {
             if self.ui.manage.name_of.is_some() {
                 self.store_typed_name();
             }
+            self.store_typed_tool();
             if self.ui.manage.shown.is_some() {
                 self.ui.manage.leave();
             }
