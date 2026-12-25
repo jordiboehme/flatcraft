@@ -407,6 +407,9 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         payload: Payload::Export(Vec::new()),
         tool_id: None,
         offset_mm: None,
+        values_note: None,
+        tool_note: None,
+        pen_values: false,
         blade_cut_m: None,
         summary: JobSummary {
             toolpaths: 1,

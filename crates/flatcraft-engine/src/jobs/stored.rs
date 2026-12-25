@@ -295,6 +295,14 @@ struct StepFile {
     /// The offset of the step's blade, when it was not the preset's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     offset_mm: Option<f64>,
+    /// What the start check says of the step's tool. These and
+    /// `pen_values` are not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    values_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_note: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pen_values: bool,
     summary: SummaryFile,
     estimate_s: f64,
     hidden: bool,
@@ -627,6 +635,10 @@ impl JobFile {
             s.blade.iter_mut().for_each(cut_name);
             s.media.iter_mut().for_each(|m| cut_name(&mut m.name));
             cut_name(&mut s.step.tool_name);
+            let notes = [&mut s.values_note, &mut s.tool_note];
+            for note in notes.into_iter().flatten() {
+                cut_text(note, MAX_NOTE_CHARS);
+            }
             let ids = [&mut s.step.tool_id, &mut s.tool_id];
             ids.into_iter().flatten().for_each(cut_name);
             let (setting, name) = match &mut s.tool {
@@ -868,6 +880,9 @@ fn step_file(s: &FrozenStep, media: Option<&Media>) -> StepFile {
         },
         tool_id: s.tool_id.clone(),
         offset_mm: s.offset_mm,
+        values_note: s.values_note.clone(),
+        tool_note: s.tool_note.clone(),
+        pen_values: s.pen_values,
         summary: SummaryFile {
             toolpaths: s.summary.toolpaths,
             cut_mm: s.summary.cut_mm,
@@ -1367,6 +1382,9 @@ fn frozen_step(
         },
         tool_id: s.tool_id,
         offset_mm: s.offset_mm,
+        values_note: s.values_note,
+        tool_note: s.tool_note,
+        pen_values: s.pen_values,
         blade_cut_m: None,
         payload,
         summary: JobSummary {

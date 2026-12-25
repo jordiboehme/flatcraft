@@ -407,6 +407,15 @@ pub struct FrozenStep {
     /// The offset of the step's blade, when it is another one than the
     /// preset's: what the bytes were made with.
     pub offset_mm: Option<f64>,
+    /// What the start check says of values typed for another blade than
+    /// the step cuts with ([`crate::session::Session::values_note`]).
+    pub values_note: Option<String>,
+    /// What it says of a picked tool that is not the one that cuts or
+    /// draws ([`crate::session::Session::tool_note`]).
+    pub tool_note: Option<String>,
+    /// The speed and force of the step are those of its picked pen: the
+    /// check does not call them set by hand.
+    pub pen_values: bool,
     /// Metres the step's blade had cut since it was new, at the click;
     /// `None` for a pen and for a blade without a new-blade mark.
     pub blade_cut_m: Option<f64>,

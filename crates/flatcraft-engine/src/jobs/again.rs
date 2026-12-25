@@ -736,6 +736,22 @@ pub(super) fn with_its_blade(mut step: FrozenStep, machine: &Machine) -> FrozenS
     step
 }
 
+/// What the start check calls the tool of `step` today: the name `machine`
+/// has for it now. A tool that is gone keeps its name, and says that it is
+/// gone when another tool has that name, so nobody takes that one. `None`
+/// when the frozen name still counts.
+pub(super) fn name_today(step: &FrozenStep, machine: &Machine) -> Option<String> {
+    let id = step.tool_id.as_deref()?;
+    let was = step.tool.name()?;
+    let now = match machine.tool(id) {
+        Some(tool) => tool.name.clone(),
+        None => (machine.tools.iter())
+            .any(|t| crate::step_tools::plain(&t.name) == crate::step_tools::plain(was))
+            .then(|| format!("{was} that is no longer in the list of this machine"))?,
+    };
+    (now != was).then_some(now)
+}
+
 /// Whether [`with_its_blade`] has something to say of `step`.
 pub(super) fn lacks_its_blade(step: &FrozenStep, machine: &Machine) -> bool {
     step.tool_id.is_none() && step.tool.tool() == Tool::Blade && machine.blade_tool().is_some()

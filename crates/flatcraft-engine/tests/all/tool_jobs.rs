@@ -13,11 +13,13 @@ use flatcraft_core::document::{StepId, Tool, ToolLike};
 use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{Checkpoint, PlotterProfile, RunControl, SendReport, Transport};
-use flatcraft_device::{ProfileStore, TransportError};
+use flatcraft_device::{PresetInfo, ProfileStore, TransportError};
 use flatcraft_engine::Preferences;
 use flatcraft_engine::cutlog::{self, CutEntry, LoggedStep};
 use flatcraft_engine::jobs::again as repeat;
-use flatcraft_engine::jobs::check::{hand_actions, setup_after, starts_by_itself};
+use flatcraft_engine::jobs::check::{
+    STARTS_AT_ORIGIN, hand_actions, setup_after, starts_by_itself,
+};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::stored::{self, Logged, Unusable};
 use flatcraft_engine::jobs::{
@@ -126,7 +128,16 @@ fn bench(id: &str) -> Bench {
         s.machines.for_profile(GPGL).unwrap().id.clone()
     } else {
         let preset = s.profiles.plotters().into_iter().find(|p| p.id == id);
-        s.machines.add(&preset.unwrap(), false)
+        let preset = preset.unwrap_or_else(|| PresetInfo {
+            id: id.into(),
+            name: "Bench".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: true,
+            import_hint: None,
+        });
+        s.machines.add(&preset, false)
     };
     s.machines.save(d.config.path()).unwrap();
     window(Rc::new(d), s, m)
@@ -682,14 +693,14 @@ fn a_job_with_two_offsets_runs_again() {
             (b.offset_mm, &b.tool_id, &b.tool)
         );
     }
-    // Its name of now changes nothing of it.
+    // Its name of now changes nothing of what it sends.
     let m = b.m.clone();
     b.s.change_tool(&m, &sixty, ToolChange::Name("Sharp one".into()))
         .unwrap();
     let checks = run_again(&b);
     assert_eq!(b.sent(), bytes(&job));
     assert!(checks.iter().all(|c| c.changed_since.is_empty()));
-    assert_eq!(checks[1].tool.name(), Some("60° blade"));
+    assert_eq!(checks[1].tool.name(), Some("Sharp one"));
     assert!(swap(&checks[1].hand_actions).is_some());
 }
 
@@ -798,6 +809,245 @@ fn a_job_without_tools_is_kept_as_0_4_0_kept_it() {
         assert_eq!(keys(&old["tool"]), keys(&new["tool"]), "step {i}");
         assert_eq!(keys(&old["step"]), keys(&new["step"]), "step {i}");
     }
+}
+
+// ------------------------------------- what the start check says of tools
+
+/// The check's notes: without the line about the start of the roll.
+fn notes(c: Check) -> Vec<String> {
+    let mut info = c.info;
+    info.retain(|l| l != STARTS_AT_ORIGIN);
+    info
+}
+
+/// The line of `lines` that holds `part`.
+fn line_with<'a>(lines: &'a [String], part: &str) -> Option<&'a str> {
+    lines.iter().find(|l| l.contains(part)).map(String::as_str)
+}
+
+/// Two blade steps, the first with values typed for the 45° blade and the
+/// 60° one picked, the second with a blade this machine has nothing like.
+fn noted() -> (Bench, u32, String) {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    let two = b.step("blade");
+    // Typed while the 45° blade is in.
+    b.values(1);
+    b.pick(1, &sixty);
+    let step = b.step_mut(two);
+    step.tool_id = Some("elsewhere".into());
+    step.tool_name = "Old blade".into();
+    (step.speed, step.force, step.passes, step.values_for) = (None, None, None, None);
+    (b, two, sixty)
+}
+
+const TYPED: &str = "The speed, force and passes of this step were set for the 45° blade, and the step cuts with the 60° blade.";
+const NOTHING_ALIKE: &str = "This project used Old blade. This machine has no blade like it, so the step cuts with the 45° blade.";
+
+#[test]
+fn the_first_check_says_what_every_step_has_to_say_of_its_tool() {
+    let (b, _, _) = noted();
+    let job = b.frozen();
+    let names: Vec<String> = job.steps.iter().map(|s| s.step.name.clone()).collect();
+    let id = b.s.jobs.submit(job);
+    let first = b.check(id, 0).info;
+    let typed = format!("{}: {TYPED}", names[0]);
+    let alike = format!("{}: {NOTHING_ALIKE}", names[1]);
+    assert_eq!(line_with(&first, "set for"), Some(&*typed), "{first:?}");
+    assert_eq!(line_with(&first, "Old blade"), Some(&*alike), "{first:?}");
+    b.start(id);
+    // A later check says its own step's alone.
+    let second = b.check(id, 1).info;
+    assert_eq!(line_with(&second, "Old blade"), Some(&*alike), "{second:?}");
+    assert_eq!(line_with(&second, "set for"), None, "{second:?}");
+    b.s.jobs.stop(id);
+    b.ended(id);
+}
+
+/// A job of one step names none, and nothing is said without a pick or
+/// about values that fit.
+#[test]
+fn a_job_of_one_step_does_not_name_it() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    // Typed while the 45° blade is in.
+    b.values(1);
+    let id = b.s.jobs.submit(b.frozen());
+    assert_eq!(
+        notes(b.check(id, 0)),
+        Vec::<String>::new(),
+        "nothing picked"
+    );
+    b.s.jobs.cancel(id);
+    b.pick(1, &sixty);
+    let job = b.frozen();
+    write(&b, &job);
+    let id = b.s.jobs.submit(job);
+    assert_eq!(notes(b.check(id, 0)), [TYPED]);
+    b.s.jobs.cancel(id);
+    // Kept, it says it again when it runs again: it sends the old values.
+    let back = repeat::read(b.d.config.path(), ID).unwrap();
+    assert_eq!(back.frozen.steps[0].values_note.as_deref(), Some(TYPED));
+    assert_eq!(notes(run_again(&b).remove(0)), [TYPED]);
+    // As 0.4.0 wrote it, without the field.
+    change(&b, |v| {
+        v["steps"][0].as_object_mut().unwrap().remove("values_note");
+    });
+    let back = repeat::read(b.d.config.path(), ID).unwrap();
+    assert_eq!(back.frozen.steps[0].values_note, None);
+    assert_eq!(back.frozen.steps[0].tool_note, None);
+}
+
+#[test]
+fn the_note_of_a_tool_is_kept_with_the_job() {
+    let (b, _, _) = noted();
+    write(&b, &b.frozen());
+    let back = repeat::read(b.d.config.path(), ID).unwrap();
+    let kept = back.frozen.steps[1].tool_note.as_deref();
+    assert_eq!(kept, Some(NOTHING_ALIKE));
+    assert!(!back.frozen.steps[1].pen_values);
+}
+
+/// The speed and force of a picked pen are its own, nobody typed them.
+#[test]
+fn a_picked_pens_own_values_are_not_set_by_hand() {
+    let mut b = bench(CAMEO);
+    let fine = b.pen("Fineliner 0.4");
+    run(&mut b.s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    run(&mut b.s, "steps.set", json!({ "id": 1, "tool_id": fine }));
+    let values = |b: &Bench| {
+        write(b, &b.frozen());
+        let now = b.s.jobs.submit(b.frozen());
+        let line = b.check(now, 0).values;
+        b.s.jobs.cancel(now);
+        assert_eq!(run_again(b)[0].values, line, "and so when it runs again");
+        line
+    };
+    let own = values(&b);
+    assert!(own.contains("speed 5, force 10"), "{own}");
+    assert!(!own.contains("set by hand"), "{own}");
+    run(&mut b.s, "steps.set", json!({ "id": 1, "force": 14 }));
+    let typed = values(&b);
+    assert!(typed.ends_with("(set by hand)"), "{typed}");
+}
+
+/// The runs of a force ladder set their force: values typed for another
+/// blade are said once, without it.
+#[test]
+fn a_force_ladder_says_a_note_once() {
+    let mut b = bench(CAMEO);
+    let sixty = b.blade(60.0, 0.38);
+    run(
+        &mut b.s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper" }),
+    );
+    let ladder = b.s.doc().document.job.steps.last().unwrap().id.0;
+    // Typed while the 45° blade is in.
+    b.values(ladder);
+    b.pick(ladder, &sixty);
+    let job = b.frozen();
+    assert!(job.steps.len() > 2, "a run for every force");
+    let id = b.s.jobs.submit(job);
+    let info = b.check(id, 0).info;
+    let said: Vec<&String> = info.iter().filter(|l| l.contains("set for")).collect();
+    assert_eq!(said.len(), 1, "{info:?}");
+    let want = "The speed and passes of this step were set for the 45° blade, and the step cuts with the 60° blade.";
+    assert!(said[0].ends_with(want), "{}", said[0]);
+    b.s.jobs.cancel(id);
+}
+
+/// The other app cuts an export with a blade of its own.
+#[test]
+fn an_export_says_nothing_of_a_tool() {
+    let mut b = bench("cricut-design-space-svg");
+    let step = b.step_mut(1);
+    (step.speed, step.values_for) = (Some(5), Some("45-blade".into()));
+    (step.tool_id, step.tool_name) = (Some("gone".into()), "Old blade".into());
+    let job = b.frozen();
+    let notes = (&job.steps[0].values_note, &job.steps[0].tool_note);
+    assert_eq!(notes, (&None, &None));
+}
+
+// ------------------------------------------------- the name a tool has now
+
+const PUT_IN_SHARP: &str = "Take out the 45° blade and put in the Sharp one.";
+
+fn rename(b: &mut Bench, id: &str, name: &str) {
+    let m = b.m.clone();
+    b.s.change_tool(&m, id, ToolChange::Name(name.into()))
+        .unwrap();
+}
+
+#[test]
+fn a_job_run_again_calls_a_tool_by_its_name_of_now() {
+    let (mut b, _, sixty) = kept();
+    rename(&mut b, &sixty, "Sharp one");
+    // Another blade has the old name now.
+    let other = b.blade(30.0, 0.2);
+    rename(&mut b, &other, "60° blade");
+    let checks = run_again(&b);
+    assert_eq!(swap(&checks[1].hand_actions), Some(PUT_IN_SHARP));
+    assert_eq!(checks[1].tool.name(), Some("Sharp one"));
+}
+
+#[test]
+fn a_tool_renamed_while_the_check_is_open_is_asked_for_again() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    b.pick(1, &sixty);
+    let id = b.s.jobs.submit(b.frozen());
+    let open = b.check(id, 0);
+    rename(&mut b, &sixty, "Sharp one");
+    b.start(id);
+    let again = |s: &JobState| matches!(s, JobState::Waiting(c) if c.number > open.number);
+    b.until("the check again", id, again);
+    assert_eq!(swap(&b.check(id, 0).hand_actions), Some(PUT_IN_SHARP));
+    assert!(b.sent().is_empty());
+    b.start(id);
+    assert_eq!(b.ended(id), JobState::Done);
+    assert_eq!(b.saved().blade.as_deref(), Some(&*sixty));
+}
+
+/// The check after a pause says the name of now too.
+#[test]
+fn a_resume_calls_the_tool_by_its_name_of_now() {
+    let mut b = bench("test-machine");
+    let sixty = b.blade(60.0, 0.38);
+    b.pick(1, &sixty);
+    let job = b.frozen();
+    rename(&mut b, &sixty, "Sharp one");
+    b.fake.with(|s| s.hold = true);
+    let id = b.s.jobs.submit(job);
+    b.check(id, 0);
+    b.start(id);
+    b.until("running", id, |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.pause(id);
+    b.s.jobs.resume(id).unwrap();
+    assert_eq!(b.check(id, 0).tool.name(), Some("Sharp one"));
+    b.fake.with(|s| s.hold = false);
+    b.s.jobs.stop(id);
+    b.ended(id);
+}
+
+/// A blade that is gone keeps the name it had, and says so when another one
+/// has that name now.
+#[test]
+fn a_tool_that_is_gone_is_not_taken_for_one_of_its_name() {
+    let (mut b, _, sixty) = kept();
+    let m = b.m.clone();
+    b.s.remove_tool(&m, &sixty).unwrap();
+    let ask = |b: &Bench| {
+        let line = swap(&run_again(b)[1].hand_actions).unwrap().to_string();
+        line.split_once(" and put in ").unwrap().1.to_string()
+    };
+    assert_eq!(ask(&b), "the 60° blade.");
+    b.blade(60.0, 0.38);
+    let new = ask(&b);
+    assert_eq!(
+        new,
+        "the 60° blade that is no longer in the list of this machine."
+    );
 }
 
 // -------------------------------------------------------------- the log

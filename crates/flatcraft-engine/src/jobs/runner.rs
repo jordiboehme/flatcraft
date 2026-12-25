@@ -1247,6 +1247,23 @@ impl JobRunner {
         Cow::Owned(job)
     }
 
+    /// `job` as the start check says it: [`Self::with_its_blades`], each
+    /// tool under the name it has now. Only for what is said: the job and
+    /// what is noted as in the machine keep the frozen names.
+    fn as_said<'a>(&self, job: &'a FrozenJob) -> Cow<'a, FrozenJob> {
+        let mut named = self.with_its_blades(job);
+        let Some(m) = self.machine(&job.machine) else {
+            return named;
+        };
+        for i in 0..named.steps.len() {
+            if let Some(name) = again::name_today(&named.steps[i], &m) {
+                let step = &mut named.to_mut().steps[i];
+                step.tool = step.tool.clone().named(Some(name));
+            }
+        }
+        named
+    }
+
     /// How often a job of this process changed the tool in a machine: a
     /// session reads `machines.toml` again when it grew
     /// ([`crate::session::Session::follow_tools`]).
@@ -1330,7 +1347,7 @@ impl JobRunner {
     pub fn resume(&self, id: JobId) -> Result<(), CommandError> {
         // Whether the plotter is there is asked before the state lock: it
         // may list the USB ports. So is what changed: it reads files.
-        let (connected, step, changed) = {
+        let (connected, step, changed, said) = {
             let g = self.lock();
             let Some((job, step, paused)) = g.jobs.iter().find(|e| e.id == id).and_then(|e| {
                 let paused = matches!(e.state, JobState::Paused { .. });
@@ -1346,7 +1363,9 @@ impl JobRunner {
             let connected = machines::kind(&job.profile)
                 .moves_a_knife()
                 .then(|| self.transports.connected(&job.machine, &job.profile));
-            (connected, paused.then_some(step), changed)
+            // The names of now, for the check line.
+            let said = self.as_said(&job).into_owned();
+            (connected, paused.then_some(step), changed, said)
         };
         {
             let mut g = self.lock();
@@ -1370,7 +1389,7 @@ impl JobRunner {
                 let name = e.machine_name.clone();
                 let i = e.step;
                 let connected = connected.unwrap_or(false);
-                let mut c = check::build(CheckReason::Resume, &job, &name, connected, i, &before);
+                let mut c = check::build(CheckReason::Resume, &said, &name, connected, i, &before);
                 // A resume goes on with the same step: nothing changes,
                 // but the step's note (its first hand action) is said
                 // again, since the person may have forgotten it.
@@ -1935,7 +1954,7 @@ impl JobRunner {
             && self.transports.eject_mark(&job.machine).is_some();
         // Read before the state lock too. A list of tools may be new since
         // the click.
-        let named = self.with_its_blades(job);
+        let named = self.as_said(job);
         let before = self.is_in(&named, i);
         let asked = check::hand_actions(&before, &named, i);
         let unconfirmed;
@@ -2054,7 +2073,7 @@ impl JobRunner {
             // So may the tool in the machine: another window cut, or the
             // person said so.
             if machines::kind(&job.profile).moves_a_knife() {
-                let named = self.with_its_blades(job);
+                let named = self.as_said(job);
                 if check::hand_actions(&self.is_in(&named, i), &named, i) != asked {
                     if let Some(why) = failure {
                         self.lock().after_failure.insert(job.machine.clone(), why);
@@ -2161,7 +2180,7 @@ impl JobRunner {
                 };
                 let mut other_tool = false;
                 loop {
-                    let named = self.with_its_blades(job);
+                    let named = self.as_said(job);
                     // A repeated job on a machine that changed waits on
                     // every kind of machine, until the person accepted
                     // each line.

@@ -1346,6 +1346,9 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
         },
         tool_id: None,
         offset_mm: None,
+        values_note: None,
+        tool_note: None,
+        pen_values: false,
         blade_cut_m: None,
         payload: Payload::Commands(payload),
         summary: JobSummary {

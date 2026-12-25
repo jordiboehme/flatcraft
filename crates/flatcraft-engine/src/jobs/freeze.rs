@@ -276,6 +276,7 @@ pub fn freeze(
         )?;
         let source = crate::materials::source_against(step, &material, &plain);
         let tool = StepsTool::of(s, step, &profile, machine);
+        let notes = ToolNotes::of(s, step, &profile, machine, r.ladder.is_some());
         let depth = crate::materials::step_depth(step, &material);
         let line = ToolLine::of(step.tool, None, depth);
         let blade_on = step.tool == Tool::Blade;
@@ -412,6 +413,9 @@ pub fn freeze(
             tool: line.named(tool.name),
             tool_id: tool.id,
             offset_mm: tool.offset_mm,
+            values_note: notes.values,
+            tool_note: notes.tool,
+            pen_values: notes.pen_values,
             blade_cut_m: None,
             payload,
             summary,
@@ -708,6 +712,51 @@ impl StepsTool {
     }
 }
 
+/// What the start check has to say of the tool of a step, frozen with it.
+#[derive(Default)]
+struct ToolNotes {
+    values: Option<String>,
+    tool: Option<String>,
+    pen_values: bool,
+}
+
+impl ToolNotes {
+    /// Of `step`; `ladder` for a run of a force ladder, which sets its
+    /// force itself. Nothing on an export: the other app cuts.
+    fn of(
+        s: &Session,
+        step: &Step,
+        profile: &PlotterProfile,
+        machine: &Machine,
+        ladder: bool,
+    ) -> Self {
+        if matches!(profile.protocol, Protocol::Export { .. }) {
+            return Self::default();
+        }
+        let id = Some(&machine.id);
+        let mut typed = step.clone();
+        if ladder {
+            typed.force = None;
+        }
+        // Every value the picked pen has is the step's.
+        let pen = (step.tool == Tool::Pen)
+            .then(|| machine.tool(step.tool_id.as_deref()?))
+            .flatten();
+        let pen_values = pen.is_some_and(|pen| {
+            let (speed, force) = pen.pen_values(profile);
+            step.speed.is_none_or(|v| Some(v) == speed)
+                && step.force.is_none_or(|v| Some(v) == force)
+        });
+        Self {
+            values: s.values_note(&typed, profile, id).1,
+            tool: (step.tool_id.is_some())
+                .then(|| s.tool_note(step, profile, id))
+                .flatten(),
+            pen_values,
+        }
+    }
+}
+
 /// Metres the blade of `step` had cut on `machine` since it was new; `None`
 /// for a pen.
 pub(super) fn age_of_blade(
@@ -870,6 +919,7 @@ pub fn freeze_built(
     let name =
         name.unwrap_or_else(|| job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME)));
     let tool = StepsTool::of(s, &step, &profile, machine);
+    let notes = ToolNotes::of(s, &step, &profile, machine, false);
     let mut frozen = FrozenStep {
         tool: ToolLine::of(
             step.tool,
@@ -879,6 +929,9 @@ pub fn freeze_built(
         .named(tool.name),
         tool_id: tool.id,
         offset_mm: tool.offset_mm,
+        values_note: notes.values,
+        tool_note: notes.tool,
+        pen_values: notes.pen_values,
         blade_cut_m: None,
         source,
         blade: s

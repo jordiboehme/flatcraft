@@ -518,7 +518,9 @@ pub fn values_line(step: &FrozenStep) -> String {
     }
     // A run of a force ladder sets its square's force: that is the
     // ladder's doing, not the person's hand.
+    // The speed and force of a picked pen are its own: nobody typed them.
     let word = match step.source {
+        ValueSource::Override if step.pen_values => "",
         ValueSource::Override if step.ladder.is_some() => FORCE_LADDER_WORD,
         other => other.word(),
     };
@@ -573,6 +575,28 @@ fn start_line(job: &FrozenJob) -> Option<&'static str> {
     }
 }
 
+/// What the start check says of the tool of step `i` of `job`, named when
+/// the job has several steps. In a list of `all` steps the runs of a force
+/// ladder do not say again what a step before them said.
+fn tool_lines(job: &FrozenJob, i: usize, all: bool) -> Vec<String> {
+    let step = &job.steps[i];
+    let said = |note: &String| {
+        all && step.ladder.is_some()
+            && job.steps[..i]
+                .iter()
+                .any(|s| [&s.values_note, &s.tool_note].contains(&&Some(note.clone())))
+    };
+    [&step.values_note, &step.tool_note]
+        .into_iter()
+        .flatten()
+        .filter(|note| !said(note))
+        .map(|note| match job.steps.len() {
+            1 => note.clone(),
+            _ => format!("{}: {note}", step.step.name),
+        })
+        .collect()
+}
+
 /// The check before step `i` of `job` on the machine `machine` (its name),
 /// with `before` what the machine held before the job (for step 0).
 pub fn build(
@@ -601,10 +625,13 @@ pub fn build(
     // The start check names every hidden step and every step left out;
     // a later check its own step when it is hidden.
     let info = if i == 0 {
-        job.steps
-            .iter()
-            .filter(|s| s.hidden)
-            .map(|s| hidden_line(&s.step.name))
+        (0..job.steps.len())
+            .flat_map(|i| tool_lines(job, i, true))
+            .chain(
+                (job.steps.iter())
+                    .filter(|s| s.hidden)
+                    .map(|s| hidden_line(&s.step.name)),
+            )
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
             .chain(start_line(job).map(str::to_string))
             .chain(
@@ -627,9 +654,9 @@ pub fn build(
             flatcraft_device::TransportSpec::Usb { .. }
         );
         // A USB job holds its connection across the steps.
-        (step.hidden)
-            .then(|| hidden_line(&step.step.name))
+        tool_lines(job, i, false)
             .into_iter()
+            .chain((step.hidden).then(|| hidden_line(&step.step.name)))
             .chain(usb.then(|| STAY_ON.to_string()))
             .collect()
     };
