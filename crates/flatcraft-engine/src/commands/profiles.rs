@@ -488,7 +488,8 @@ impl Overrides {
     /// Puts the values into step `id` of the active document. What the
     /// person types is for the blade the step has now. The force decides:
     /// speed or passes typed next to a force leave it to the blade that force
-    /// was typed for.
+    /// was typed for. Without a force the values stay those of the blade of
+    /// before while a speed or passes typed for it stays.
     pub(crate) fn apply(&self, s: &mut Session, id: StepId) -> Result<(), CommandError> {
         let typed = self.speed.flatten().is_some()
             || self.force.flatten().is_some()
@@ -506,7 +507,13 @@ impl Overrides {
         if let Some(v) = self.passes {
             step.passes = v;
         }
-        if typed && (self.force.is_some() || step.force.is_none()) {
+        let stays = (self.speed.is_none() && step.speed.is_some())
+            || (self.passes.is_none() && step.passes.is_some());
+        let whose = match step.force {
+            Some(_) => self.force.is_some(),
+            None => !stays,
+        };
+        if typed && whose {
             step.values_for = blade;
         }
         step.settle_values_for();
@@ -548,7 +555,7 @@ command!(
     mutates: true,
     params: OverridesParams,
     run: run_set_overrides,
-    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a value given again, the same number too, is said for the blade the step cuts with now (values_for); a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
+    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a value given again, the same number too, is said for the blade the step cuts with now (values_for; when others typed for another blade stay, give the force or all of them again); a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
