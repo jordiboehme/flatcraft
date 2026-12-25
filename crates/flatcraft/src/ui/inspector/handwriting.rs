@@ -29,7 +29,7 @@ use super::super::prepare::{ObjView, PrepareState, Snapshot};
 use super::super::settings::set_name;
 use super::super::theme::Tokens;
 use super::super::{Action, groups, metrics, tools};
-use super::{blocks, text};
+use super::{blocks, job, text};
 
 /// The section's id (its open state is remembered under it).
 pub const SECTION: &str = "object.handwriting_section";
@@ -129,6 +129,11 @@ pub const OUTLINE_ONLY: &str =
 pub const PEN_ONLY: &str = "Made for a pen, but its step cuts with a blade. Move it into a step with a pen, or use Offset to cut the words out of vinyl.";
 /// The way to a pen, in the card of [`PEN_ONLY`].
 pub const PEN_HOW: &str = "To write with a pen: right-click the handwriting, then Move to step, New step. Click on the empty mat and set Tool to Pen in the panel.";
+/// [`PEN_ONLY`] while the project has one step: the Tool row of the Job
+/// card makes it a pen step.
+pub const PEN_ONLY_ONE_STEP: &str = "Made for a pen, but its step cuts with a blade. Click on the empty mat and set Tool to Pen in the Job card, or move it into a new step with a pen. To cut the words out of vinyl, use Offset.";
+/// The way to a pen with one step, in the card of [`PEN_ONLY_ONE_STEP`].
+pub const PEN_HOW_ONE_STEP: &str = "To write with a pen: click on the empty mat and set Tool to Pen in the Job card. That draws everything in the step. To keep other things cut, right-click the handwriting, then Move to step, New step, and set that step's Tool to Pen.";
 /// More was typed or pasted than the field takes.
 pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
@@ -208,7 +213,12 @@ pub fn notes(snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<String> {
     }
     let outline = o.greyed_by.and_then(|id| snap.object(id));
     if cut_by_knife(o, snap) {
-        out.push(PEN_ONLY.into());
+        let note = if job::several(snap) {
+            PEN_ONLY
+        } else {
+            PEN_ONLY_ONE_STEP
+        };
+        out.push(note.into());
     } else if outline.is_some_and(|line| cut_by_knife(line, snap)) {
         out.push(OUTLINE_ONLY.into());
     }
@@ -432,8 +442,13 @@ fn body(
             ui.add_space(metrics::SPACE_4);
         }
         let r = blocks::note(ui, text, *colour);
-        if text == PEN_ONLY {
-            let all = format!("{FOR_A_PEN} {PEN_HOW} {VINYL_NEEDS_OFFSET}");
+        let how = match text.as_str() {
+            PEN_ONLY => Some(PEN_HOW),
+            PEN_ONLY_ONE_STEP => Some(PEN_HOW_ONE_STEP),
+            _ => None,
+        };
+        if let Some(how) = how {
+            let all = format!("{FOR_A_PEN} {how} {VINYL_NEEDS_OFFSET}");
             groups::card(&r, TITLE, &all, None, false);
         }
     }

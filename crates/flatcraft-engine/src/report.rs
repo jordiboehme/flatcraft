@@ -1043,6 +1043,10 @@ fn check_light_until(
 /// a blade cuts itself, one issue for each step. Not one that is skipped,
 /// hidden or left to its outline, and not one without a line to cut.
 fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let needs = match input.job.steps.len() {
+        1 => crate::handwriting::NEEDS_A_PEN_ONE_STEP,
+        _ => crate::handwriting::NEEDS_A_PEN_STEP,
+    };
     let blades = input.job.steps.iter().filter(|s| s.tool == Tool::Blade);
     blades
         .filter_map(|step| {
@@ -1060,11 +1064,7 @@ fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<
                 object_ids,
                 paths: 0,
                 message: crate::handwriting::FOR_A_PEN.into(),
-                hint: format!(
-                    "{} {}",
-                    crate::handwriting::NEEDS_A_PEN_STEP,
-                    crate::handwriting::VINYL_NEEDS_OFFSET
-                ),
+                hint: format!("{needs} {}", crate::handwriting::VINYL_NEEDS_OFFSET),
                 fixes: Vec::new(),
             })
         })
