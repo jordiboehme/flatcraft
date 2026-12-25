@@ -1247,9 +1247,9 @@ impl JobRunner {
         Cow::Owned(job)
     }
 
-    /// `job` as the start check says it: [`Self::with_its_blades`], each
-    /// tool under the name it has now, and no number for a blade that has no
-    /// numbered cap any more. Only for what is said: the job and
+    /// `job` as the start check says it: [`Self::with_its_blades`], each tool
+    /// under the name it has now, in the notes too, and no number for a blade
+    /// that has no numbered cap any more. Only for what is said: the job and
     /// what is noted as in the machine keep the frozen names.
     fn as_said<'a>(&self, job: &'a FrozenJob) -> Cow<'a, FrozenJob> {
         let mut named = self.with_its_blades(job);
@@ -1257,9 +1257,13 @@ impl JobRunner {
             return named;
         };
         for i in 0..named.steps.len() {
+            let then = named.steps[i].tool.name().map(str::to_string);
             if let Some(name) = again::name_today(&named.steps[i], &m) {
                 let step = &mut named.to_mut().steps[i];
                 step.tool = step.tool.clone().named(Some(name));
+            }
+            if named.steps[i].values_note.is_some() || named.steps[i].tool_note.is_some() {
+                again::notes_today(&mut named.to_mut().steps[i], then.as_deref(), &m);
             }
             // The person says that this blade has no numbered cap: nobody
             // can turn it to the number the job was made with.
@@ -1408,6 +1412,7 @@ impl JobRunner {
                     .collect();
                 c.machine_changes.clear();
                 c.info.clear();
+                c.tool_notes = 0;
                 c.changed_since = changed;
                 c.number = number;
                 e.asks_again = false;

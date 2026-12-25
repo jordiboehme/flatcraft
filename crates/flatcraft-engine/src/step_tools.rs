@@ -220,6 +220,86 @@ fn nothing_like(wanted: &str, name: &str) -> String {
     )
 }
 
+/// The line of a step that takes the tool closest to its own.
+fn closest_here(wanted: &str, name: &str) -> String {
+    format!("This project used {wanted}. {name} is the closest one here.")
+}
+
+/// Which of speed, force and passes are typed for `step`.
+fn typed_words(step: &Step) -> Vec<&'static str> {
+    [
+        step.speed.map(|_| "speed"),
+        step.force.map(|_| "force"),
+        step.passes.map(|_| "passes"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// "The speed and force of this step were", for the values `set` (not
+/// empty).
+fn typed_lead(set: &[&str]) -> String {
+    let what = match set {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let many = set.len() > 1 || set == ["passes"];
+    let verb = if many { "were" } else { "was" };
+    format!("The {what} of this step {verb}")
+}
+
+/// The line of values typed for the blade `was` (with its article) in a
+/// step that cuts with another one.
+fn typed_for_another(set: &[&str], was: &str, cuts: &str) -> String {
+    format!("{} set for {was}, and {cuts}.", typed_lead(set))
+}
+
+/// The line of typed values FlatCraft knows no blade of.
+fn typed_for_none(set: &[&str], now: &str) -> String {
+    format!(
+        "{} set by hand, and FlatCraft does not know for which blade. The step cuts with the {now}.",
+        typed_lead(set)
+    )
+}
+
+/// `note`, a line of [`Session::values_note`] about `step`, with the names
+/// the blades have now: `was`, the blade the values were typed for, and
+/// `now`, the one that cuts. The same facts, so a line it does not know
+/// stays as it is.
+pub(crate) fn values_note_today(
+    note: &str,
+    step: &Step,
+    was: Option<&str>,
+    now: &str,
+) -> Option<String> {
+    let set = typed_words(step);
+    let lead = typed_lead(&set);
+    let rest = note.strip_prefix(lead.as_str())?;
+    if rest.starts_with(" set by hand,") {
+        Some(typed_for_none(&set, now))
+    } else if rest.starts_with(" set for the ") && rest.contains(", and the step cuts with the ") {
+        let was = format!("the {}", was?);
+        Some(typed_for_another(
+            &set,
+            &was,
+            &format!("the step cuts with the {now}"),
+        ))
+    } else {
+        None
+    }
+}
+
+/// `note`, a line of [`Session::tool_note`] about a step that wanted the
+/// tool `wanted`, with the name `now` in the place of `then`.
+pub(crate) fn tool_note_today(note: &str, wanted: &str, then: &str, now: &str) -> Option<String> {
+    [nothing_like, closest_here]
+        .into_iter()
+        .find(|line| line(wanted, then) == note)
+        .map(|line| line(wanted, now))
+}
+
 /// "a 45° blade".
 fn a_blade(angle_deg: f64) -> String {
     let name = crate::machine_tools::blade_name(angle_deg);
@@ -387,9 +467,8 @@ impl Session {
                         a_blade(was),
                         a_blade(is)
                     )),
-                    None => (plain(wanted) != plain(name) || other_angle).then(|| {
-                        format!("This project used {wanted}. {name} is the closest one here.")
-                    }),
+                    None => (plain(wanted) != plain(name) || other_angle)
+                        .then(|| closest_here(wanted, name)),
                 }
             }
             ToolWhy::NotHere => Some(format!(
@@ -428,35 +507,11 @@ impl Session {
         plotter: &PlotterProfile,
         machine: Option<&MachineId>,
     ) -> (Option<String>, Option<String>) {
-        let set: Vec<&str> = [
-            step.speed.map(|_| "speed"),
-            step.force.map(|_| "force"),
-            step.passes.map(|_| "passes"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let what = match set.as_slice() {
-            [] => String::new(),
-            [one] => (*one).to_string(),
-            [first @ .., last] => format!("{} and {last}", first.join(", ")),
-        };
-        let verb = |one: &'static str, many: &'static str| {
-            if set.len() > 1 || set == ["passes"] {
-                many
-            } else {
-                one
-            }
-        };
+        let set = typed_words(step);
         match self.typed_blade(step, plotter, machine) {
             TypedBlade::Nothing => (None, None),
             TypedBlade::Unknown { now } => {
-                let note = (!set.is_empty()).then(|| {
-                    format!(
-                        "The {what} of this step {} set by hand, and FlatCraft does not know for which blade. The step cuts with the {now}.",
-                        verb("was", "were")
-                    )
-                });
+                let note = (!set.is_empty()).then(|| typed_for_none(&set, &now));
                 (None, note)
             }
             TypedBlade::Fits { was } => (Some(was), None),
@@ -465,12 +520,8 @@ impl Session {
                     Some(now) => format!("the step cuts with the {now}"),
                     None => "this machine cuts with another blade".into(),
                 };
-                let note = (!set.is_empty()).then(|| {
-                    format!(
-                        "The {what} of this step {} set for {article}{was}, and {cuts}.",
-                        verb("was", "were")
-                    )
-                });
+                let note = (!set.is_empty())
+                    .then(|| typed_for_another(&set, &format!("{article}{was}"), &cuts));
                 (Some(was), note)
             }
         }

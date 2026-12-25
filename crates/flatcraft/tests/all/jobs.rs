@@ -459,6 +459,7 @@ fn start_check_of(step: usize) -> flatcraft_engine::jobs::state::Check {
         note: String::new(),
         hidden: false,
         info: Vec::new(),
+        tool_notes: 0,
         mirror: None,
         changed_since: Vec::new(),
     }

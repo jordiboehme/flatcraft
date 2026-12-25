@@ -1232,9 +1232,17 @@ pub(crate) fn body(
             egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text)).wrap(),
         );
     }
-    for line in &c.info {
+    // The lines about the blade or pen first, easy to notice: values set
+    // for another blade can spoil the cut. No frame, so "Do this now" stays
+    // the loudest.
+    for (i, line) in c.info.iter().enumerate() {
         space(ui);
-        ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
+        let ink = if i < c.tool_notes {
+            t.warn_text
+        } else {
+            t.text_dim
+        };
+        ui.add(egui::Label::new(RichText::new(line).color(ink)).wrap());
     }
     space(ui);
     ui.vertical(|ui| {

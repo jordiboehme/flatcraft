@@ -42,6 +42,7 @@ use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
 use crate::sheet::{OnSheet, on_the_sheet_of};
+use crate::step_tools::{tool_note_today, values_note_today};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in Jobs and press Use these settings to make it again for the plotter you have.";
@@ -750,6 +751,29 @@ pub(super) fn name_today(step: &FrozenStep, machine: &Machine) -> Option<String>
             .then(|| format!("{was} that is no longer in the list of this machine"))?,
     };
     (now != was).then_some(now)
+}
+
+/// The notes of `step` with the names its tools have on `machine` now. `then`
+/// is the name its tool was frozen with; `step` has the one of today.
+pub(super) fn notes_today(step: &mut FrozenStep, then: Option<&str>, machine: &Machine) {
+    let (Some(then), Some(now)) = (then, step.tool.name().map(str::to_string)) else {
+        return;
+    };
+    let mut typed = step.step.clone();
+    if step.ladder.is_some() {
+        // The ladder sets the force, so the note says nothing of it.
+        typed.force = None;
+    }
+    let was = typed.values_for.as_deref().and_then(|id| machine.tool(id));
+    let was = was.map(|t| t.name.as_str());
+    let today = |note: &String| values_note_today(note, &typed, was, &now);
+    if let Some(note) = step.values_note.as_ref().and_then(today) {
+        step.values_note = Some(note);
+    }
+    let today = |note: &String| tool_note_today(note, &typed.tool_name, then, &now);
+    if let Some(note) = step.tool_note.as_ref().and_then(today) {
+        step.tool_note = Some(note);
+    }
 }
 
 /// Whether the person took the numbered cap from the blade of `step` since it

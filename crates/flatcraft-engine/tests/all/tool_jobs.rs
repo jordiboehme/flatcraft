@@ -883,7 +883,9 @@ fn the_first_check_says_what_every_step_has_to_say_of_its_tool() {
     let job = b.frozen();
     let names: Vec<String> = job.steps.iter().map(|s| s.step.name.clone()).collect();
     let id = b.s.jobs.submit(job);
-    let first = b.check(id, 0).info;
+    let first = b.check(id, 0);
+    assert_eq!(first.tool_notes, 2, "both stand first: {:?}", first.info);
+    let first = first.info;
     let typed = format!("{}: {TYPED}", names[0]);
     let alike = format!("{}: {NOTHING_ALIKE}", names[1]);
     assert_eq!(line_with(&first, "set for"), Some(&*typed), "{first:?}");
@@ -1022,6 +1024,26 @@ fn a_job_run_again_calls_a_tool_by_its_name_of_now() {
     let checks = run_again(&b);
     assert_eq!(swap(&checks[1].hand_actions), Some(PUT_IN_SHARP));
     assert_eq!(checks[1].tool.name(), Some("Sharp one"));
+}
+
+/// The notes of the check use the names of now as well: the blade the
+/// values were set for, and the one that cuts.
+#[test]
+fn the_notes_of_a_check_call_the_tools_by_their_names_of_now() {
+    let (mut b, _, sixty) = noted();
+    let job = b.frozen();
+    let names: Vec<String> = job.steps.iter().map(|s| s.step.name.clone()).collect();
+    let first = b.s.machines.get(&b.m).unwrap().tools[0].id.clone();
+    rename(&mut b, &first, "Vinyl one");
+    rename(&mut b, &sixty, "Sharp one");
+    let id = b.s.jobs.submit(job);
+    let said = b.check(id, 0).info;
+    let typed = "The speed, force and passes of this step were set for the Vinyl one, and the step cuts with the Sharp one.";
+    let alike = "This project used Old blade. This machine has no blade like it, so the step cuts with the Vinyl one.";
+    let typed = format!("{}: {typed}", names[0]);
+    let alike = format!("{}: {alike}", names[1]);
+    assert_eq!(line_with(&said, "set for"), Some(&*typed), "{said:?}");
+    assert_eq!(line_with(&said, "Old blade"), Some(&*alike), "{said:?}");
 }
 
 #[test]

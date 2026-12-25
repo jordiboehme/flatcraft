@@ -624,9 +624,16 @@ pub fn build(
     );
     // The start check names every hidden step and every step left out;
     // a later check its own step when it is hidden.
-    let info = if i == 0 {
+    let tools: Vec<String> = if i == 0 {
         (0..job.steps.len())
             .flat_map(|i| tool_lines(job, i, true))
+            .collect()
+    } else {
+        tool_lines(job, i, false)
+    };
+    let tool_notes = tools.len();
+    let info = if i == 0 {
+        (tools.into_iter())
             .chain(
                 (job.steps.iter())
                     .filter(|s| s.hidden)
@@ -654,8 +661,7 @@ pub fn build(
             flatcraft_device::TransportSpec::Usb { .. }
         );
         // A USB job holds its connection across the steps.
-        tool_lines(job, i, false)
-            .into_iter()
+        (tools.into_iter())
             .chain((step.hidden).then(|| hidden_line(&step.step.name)))
             .chain(usb.then(|| STAY_ON.to_string()))
             .collect()
@@ -693,6 +699,7 @@ pub fn build(
         note: step.step.note.clone(),
         hidden: step.hidden,
         info,
+        tool_notes,
         // An export is written the right way round: its line says how to
         // mirror it in the other app instead.
         mirror: step.mirror.filter(|m| m.flips() && !export),

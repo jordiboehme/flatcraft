@@ -180,6 +180,11 @@ pub struct Check {
     /// cut, a step left out because it has nothing to cut, objects
     /// mirrored by hand in a cut that mirrors them again.
     pub info: Vec<String>,
+    /// How many lines of `info`, from the first on, are about the tool of a
+    /// step: values set for another blade, another tool than the project's.
+    /// The window makes them easy to notice.
+    #[serde(skip)]
+    pub tool_notes: usize,
     /// How the step is cut mirrored: layout or each_group; `None` (null)
     /// for the right way round. The material line says it
     /// ([`crate::mirror::line`]).

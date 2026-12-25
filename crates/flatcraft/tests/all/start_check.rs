@@ -251,6 +251,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         note: String::new(),
         hidden: false,
         info: Vec::new(),
+        tool_notes: 0,
         mirror: None,
         changed_since: Vec::new(),
     }
@@ -3572,4 +3573,38 @@ fn the_check_line_names_the_tool() {
     assert!(h.query_by_label(start_check::PEN_LINE).is_none());
     let h = dialog(check(CheckReason::Start, ToolLine::Pen { name: None }));
     h.get_by_label(start_check::PEN_LINE);
+}
+
+/// What there is to say of the blade is easy to notice, in the warning
+/// colour; the other lines stay quiet. It has no frame of its own and
+/// stands under "Do this now", which stays the loudest.
+#[test]
+fn a_line_about_the_tool_is_easy_to_notice() {
+    let blade = ToolLine::Blade {
+        setting: None,
+        name: Some("60° blade".into()),
+    };
+    let mut c = check(CheckReason::Start, blade);
+    c.hand_actions = vec!["Take out the 45° blade and put in the 60° blade.".into()];
+    let note =
+        "The force of this step was set for the 45° blade, and the step cuts with the 60° blade.";
+    let hidden = flatcraft_engine::jobs::check::hidden_line("Cut");
+    c.info = vec![note.into(), hidden.clone()];
+    c.tool_notes = 1;
+    let h = dialog(c);
+    // output: what the last frame painted is the state to read
+    let shapes = &h.output().shapes;
+    let ink = |text: &str| {
+        shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.galley.job.sections[0].format.color)
+            }
+            _ => None,
+        })
+    };
+    let t = Tokens::dark();
+    assert_eq!(ink(note), Some(t.warn_text));
+    assert_eq!(ink(&hidden), Some(t.text_dim));
+    let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
+    assert!(todo.bottom() <= h.get_by_label(note).rect().top());
 }
