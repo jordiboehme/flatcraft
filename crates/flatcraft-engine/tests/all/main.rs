@@ -68,6 +68,7 @@ mod offset_cut;
 mod offset_follow;
 mod offset_geometry;
 mod offset_project;
+mod one_pen_step;
 mod own_materials;
 mod panel_prefs;
 mod paste;

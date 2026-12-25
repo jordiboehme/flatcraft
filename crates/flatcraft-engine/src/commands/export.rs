@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{ObjectId, Tool};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -39,12 +39,13 @@ fn design(s: &Session) -> Result<JobInput, CommandError> {
 }
 
 /// What an export of the active document reads: the whole document for
-/// one step, else one input per step in cut order, so each object is
-/// exported with its own step's cut modes and weeding. Never flipped:
+/// one blade step, else one input per step in cut order, so each object is
+/// exported with its own step's cut modes and weeding, and the lines of a pen
+/// as they are. Never flipped:
 /// an export is the design the right way round.
 fn step_inputs(s: &Session) -> Result<Vec<JobInput>, CommandError> {
     let doc = &s.doc().document;
-    if doc.job.steps.len() == 1 {
+    if doc.job.steps.len() == 1 && doc.job.primary().tool == Tool::Blade {
         return Ok(vec![design(s)?]);
     }
     let plotter = s

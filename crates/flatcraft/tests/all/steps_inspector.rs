@@ -384,13 +384,14 @@ fn one_step_job_panel_looks_as_before() {
         job::STEP_TITLE,
         job::STEP_NAME,
         job::STEP_NOTE,
-        job::TOOL,
         job::BLADE_SETTING,
         job::PAUSE_BEFORE,
         job::MAT_STAYS,
     ] {
         assert!(!has(&h, label), "{label} with one step");
     }
+    // The one row of a step that is there too.
+    assert!(has(&h, job::TOOL));
     for (_, title) in job::SECTIONS {
         assert!(has(&h, title), "{title}");
     }
@@ -1060,4 +1061,32 @@ fn a_cap_without_a_number_says_so() {
     exec(&s, "steps.set", json!({ "id": 2, "tool_id": sixty }));
     h.run_plan();
     assert_eq!(shown(&h), (false, NONE.to_string()));
+}
+
+/// The Tool choice is there with one step too, and nothing else of a step.
+#[test]
+fn one_step_can_be_drawn_with_a_pen() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
+    import_square(&s);
+    exec(&s, "object.select", json!({ "ids": [] }));
+    let mut h = prepare(&dir, &s);
+    let shown = |h: &AppHarness| {
+        let n = h.get_by_label(job::TOOL);
+        n.accesskit_node().value().unwrap_or_default().to_string()
+    };
+    assert_eq!(shown(&h), "Blade");
+    let undo = undo_len(&s);
+    h.get_by_label(job::TOOL).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Pen").click();
+    h.run_plan();
+    assert_eq!(step(&s, 1).tool, Tool::Pen);
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    assert_eq!(shown(&h), "Pen");
+    assert!(!has(&h, job::STEP_TITLE) && !has(&h, job::PAUSE_BEFORE));
+    exec(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert_eq!((step(&s, 1).tool, shown(&h)), (Tool::Blade, "Blade".into()));
 }

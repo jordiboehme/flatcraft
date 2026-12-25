@@ -321,6 +321,13 @@ pub fn panel(
 ) {
     if several(snap) {
         step_section(ui, snap, t, actions);
+    } else {
+        // One step has no section of its own, only the choice of its tool.
+        ui.scope(|ui| {
+            blocks::panel_spacing(ui);
+            blocks::labels(ui, &[TOOL]);
+            tool_row(ui, snap, actions);
+        });
     }
     machine(ui, snap, t, actions);
     values(ui, st, snap, t, actions);
@@ -1958,6 +1965,39 @@ pub fn tool_name(t: Tool) -> &'static str {
     }
 }
 
+/// The Tool row of the active step: Blade or Pen. A pick is one `steps.set`,
+/// so one undo step.
+fn tool_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let step = snap.step();
+    let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
+    let mut picked = None;
+    blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {
+        let (r, p) = combo(
+            ui,
+            TOOL,
+            tool_name(step.tool),
+            &tools,
+            &TOOL_CARDS,
+            Some(&step.tool),
+            Some(&step.tool),
+            true,
+        );
+        picked = p;
+        r
+    });
+    if let Some(k) = picked {
+        let key = match k {
+            Tool::Blade => "blade",
+            Tool::Pen => "pen",
+        };
+        actions.push(Action::run(
+            snap.doc_id,
+            "steps.set",
+            json!({ "id": step.id.0, "tool": key }),
+        ));
+    }
+}
+
 /// The step section: name, colour, tool, note, the pause before the step
 /// (not on the first step; dimmed and on while the step needs a hand
 /// action) and the mat after it. Only with two or more steps; its title
@@ -2031,29 +2071,7 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
                 }
             });
             material_colour_row(ui, snap, t, actions);
-            let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
-            let mut picked = None;
-            blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {
-                let (r, p) = combo(
-                    ui,
-                    TOOL,
-                    tool_name(step.tool),
-                    &tools,
-                    &TOOL_CARDS,
-                    Some(&step.tool),
-                    Some(&step.tool),
-                    true,
-                );
-                picked = p;
-                r
-            });
-            if let Some(k) = picked {
-                let key = match k {
-                    Tool::Blade => "blade",
-                    Tool::Pen => "pen",
-                };
-                actions.push(set(json!({ "tool": key })));
-            }
+            tool_row(ui, snap, actions);
             ui.add_space(metrics::SPACE_4);
             // Painted, so only the field reads as "Note".
             let galley =
