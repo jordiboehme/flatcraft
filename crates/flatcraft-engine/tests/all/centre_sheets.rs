@@ -292,6 +292,42 @@ fn fonts_are_picked_by_the_beginning_of_their_name() {
     assert!(!is_asked(Some(""), "Georgia Regular"));
 }
 
+/// Three letters whose new line is worse than the one of 0.4.0: a bent leg,
+/// a kinked stem and a corner in a round foot. Only where the fonts are; the
+/// shapes with these faults are tested with the checks.
+#[test]
+fn letters_the_new_rules_spoil_keep_their_line() {
+    let system = Path::new("/System/Library/Fonts");
+    for (file, family, style, kept, new) in [
+        ("Supplemental/Arial.ttf", "Arial", "Regular", 'W', "VMNXw"),
+        (
+            "ヒラギノ角ゴシック W4.ttc",
+            "Hiragino Sans",
+            "W4",
+            'M',
+            "VEHT",
+        ),
+        ("Menlo.ttc", "Menlo", "Bold Italic", 'l', "LEHT"),
+    ] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let copied = std::fs::copy(system.join(file), dir.path().join("font.ttc"));
+        let lib = FontLibrary::fixed_dirs(vec![dir.path().to_path_buf()]);
+        let face = copied.ok().and_then(|_| face_of(&lib, family, style));
+        let Some(face) = face else {
+            eprintln!("{family} {style}: not on this computer, skipped");
+            continue;
+        };
+        let keeps = |c: char| {
+            let gid = face.font.charmap().map_unicode(c).expect("the letter");
+            kept_old(&face, gid.to_u32(), Trim::Auto, cap_units(&face))
+        };
+        assert!(keeps(kept), "{kept} of {family} {style}");
+        for c in new.chars() {
+            assert!(!keeps(c), "{c} of {family} {style}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "draws inspection sheets from this computer's fonts; run by hand"]
 fn centre_line_sheets() {

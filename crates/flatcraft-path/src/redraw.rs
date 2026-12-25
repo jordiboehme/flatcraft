@@ -140,7 +140,7 @@ fn draw_again<R: AsRef<[[f64; 2]]>>(
         let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
         new.junctions.iter().all(finite)
             && new.branches.iter().all(|b| b.points.iter().all(finite))
-            && check::fault(s, new, &edges.grid, w, ends).is_none()
+            && check::fault(s, new, &edges, w, ends).is_none()
     };
     curved_or_straight(draw, good).map(|(new, _)| new)
 }
