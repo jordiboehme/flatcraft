@@ -65,7 +65,8 @@ fn shape(n: usize) -> ShapeRef {
 /// Prepare on the Layout tab, 1 mm = 2 points, the donkey's middle at
 /// the canvas centre.
 fn rig(dir: &tempfile::TempDir, s: &SharedSession, donkey: u64) -> AppHarness {
-    let mut h = harness(dir, s.clone(), false);
+    // Wide enough for the Snap switch.
+    let mut h = harness_sized(dir, s.clone(), [1440.0, 900.0], 4, |a| a);
     to_layout(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();

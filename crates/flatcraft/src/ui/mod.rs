@@ -28,6 +28,7 @@ pub mod files;
 pub mod fonts;
 pub mod frame;
 pub mod groups;
+pub mod handwriting;
 pub mod help;
 pub mod home;
 pub mod icons;
@@ -70,6 +71,7 @@ pub mod rng;
 pub mod save_offer;
 pub mod sends;
 pub mod settings;
+pub mod settings_handwriting;
 pub mod settings_window;
 pub mod shape_tool;
 pub mod simulate;
@@ -420,6 +422,12 @@ pub enum Unsaved {
     },
     /// Closing this document with unsaved changes.
     Close(u64),
+    /// Closing this document, which is saved, with words for handwriting
+    /// that are not written yet.
+    CloseWords(u64),
+    /// Quitting with such words in documents that nothing else asked
+    /// about, with the ones this Quit round answered already.
+    QuitWords { answered: Vec<(u64, u64)> },
     /// Quitting while a long command of the window (an import, a trace,
     /// an export) still runs, with the documents this Quit round answered
     /// already (as in `Quit`).
@@ -485,6 +493,15 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
+    /// Write by hand what the Handwriting section asks for, on the worker.
+    WriteByHand {
+        doc_id: u64,
+        ask: flatcraft_engine::handwriting::Ask,
+    },
+    /// Stop the handwriting the window writes.
+    StopWriting,
+    /// Stop the handwriting an agent writes.
+    StopAgentWriting,
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -843,6 +860,8 @@ pub enum Action {
     ShowShortcuts,
     /// Open a link in the browser.
     OpenUrl(String),
+    /// Pick a file for the Handwriting page of Settings.
+    PickHandwritingModel,
     /// A macOS menu item that needs the snapshot or the keyboard focus.
     Menu(menu_model::Cmd),
     /// Quit; asks first when a document has unsaved changes.
@@ -1015,7 +1034,7 @@ pub(crate) fn sweep_recent_jobs(config_dir: PathBuf) {
 impl FlatCraftApp {
     /// Installs the fonts and the theme of the preferences on `ctx`, and
     /// lets go of the data of jobs Recent does not show any more
-    /// ([`sweep_recent_jobs`]).
+    /// ([`sweep_recent_jobs`]) and of handwriting models nobody uses.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
         let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
@@ -1032,6 +1051,7 @@ impl FlatCraftApp {
             )
         };
         sweep_recent_jobs(config_dir.clone());
+        settings_handwriting::sweep(config_dir.clone(), Vec::new());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips);
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -1255,6 +1275,7 @@ impl FlatCraftApp {
             && (self.long.busy()
                 || self.unfinished_jobs() > 0
                 || !self.dirty_docs().is_empty()
+                || !self.docs_with_words(&[]).is_empty()
                 || self.notes_hold_a_quit());
         q.set_ask_first(ask);
         q.save_first(self.typed_notes_saver());
@@ -2709,6 +2730,23 @@ impl FlatCraftApp {
             .unwrap_or_else(|| Instant::now() + long::LONG_WAIT)
     }
 
+    /// Takes the finished lines of the handwriting, says why it did not
+    /// work where the Handwriting section does not, and looks whether an
+    /// agent writes. Every frame calls it before its snapshot, so the frame
+    /// that hears of the end already has the new writing. Never waits for
+    /// the session.
+    pub fn pump_handwriting(&mut self, ctx: &egui::Context) {
+        let st = &mut self.ui.prepare.handwriting;
+        let why = st.poll();
+        let lost = st.look_at_agent(ctx, &self.session);
+        if lost && why.is_none() {
+            self.toast(Toast::warning(WORDS_CLOSED));
+        }
+        if let Some(why) = why {
+            self.toast(Toast::warning(why));
+        }
+    }
+
     /// Queues a long command and runs what is ready (see [`long`]).
     fn run_long(&mut self, job: long::LongJob) {
         self.long.push(job);
@@ -3945,10 +3983,12 @@ impl FlatCraftApp {
                 }
             }
             Action::Close(doc_id) => {
+                let words = self.words_left(doc_id) > 0;
                 let result = {
                     let mut s = lock(&self.session);
                     match s.doc_index(doc_id) {
                         Ok(i) if s.docs[i].dirty => None,
+                        Ok(_) if words => None,
                         _ => Some(s.execute(
                             "document.close",
                             json!({ "doc_id": doc_id }),
@@ -3957,9 +3997,20 @@ impl FlatCraftApp {
                     }
                 };
                 match result {
-                    None => self.ui.unsaved = Some(Unsaved::Close(doc_id)),
-                    Some(Ok(_)) => {}
+                    None => self.ui.unsaved = Some(self.close_question(doc_id)),
+                    Some(Ok(_)) => self.ui.prepare.handwriting.person_closed(doc_id),
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
+                }
+            }
+            Action::WriteByHand { doc_id, ask } => {
+                let session = self.session.clone();
+                let st = &mut self.ui.prepare.handwriting;
+                st.write(ctx, &session, doc_id, ask);
+            }
+            Action::StopWriting => self.ui.prepare.handwriting.worker.stop(),
+            Action::StopAgentWriting => {
+                if let Some(agent) = &self.ui.prepare.handwriting.agent {
+                    agent.stop();
                 }
             }
             // Where the design does not show (Home, Jobs, the Journal) the key and a
@@ -4252,6 +4303,7 @@ impl FlatCraftApp {
                 }
                 self.ui.troubleshoot.open();
             }
+            Action::PickHandwritingModel => settings_handwriting::pick(self, ctx),
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             // The jobs are stopping for a quit: it goes on by itself.
             Action::Quit if self.ui.quit_after_stop.is_some() => {}
@@ -4260,6 +4312,10 @@ impl FlatCraftApp {
                 if !dirty.is_empty() {
                     self.ui.unsaved = Some(Unsaved::Quit {
                         asking: dirty[0],
+                        answered: Vec::new(),
+                    });
+                } else if !self.docs_with_words(&[]).is_empty() {
+                    self.ui.unsaved = Some(Unsaved::QuitWords {
                         answered: Vec::new(),
                     });
                 } else if self.long.busy() {
@@ -4284,7 +4340,7 @@ impl FlatCraftApp {
         // Checked and acted on under one lock.
         let result = {
             let mut s = lock(&self.session);
-            if s.doc().is_pristine() {
+            if s.may_be_replaced() {
                 Ok(s.doc().id())
             } else {
                 s.execute("document.new", json!({}), Origin::User)
@@ -4338,12 +4394,86 @@ impl FlatCraftApp {
                     Err(_) => continue,
                 }
             };
-            if dirty {
-                self.ui.unsaved = Some(Unsaved::Close(doc_id));
+            if dirty || self.words_left(doc_id) > 0 {
+                self.ui.unsaved = Some(self.close_question(doc_id));
                 return;
             }
-            self.execute("document.close", json!({ "doc_id": doc_id }));
+            self.close_document(doc_id, false);
         }
+    }
+
+    /// Closes a document because the person said so.
+    fn close_document(&mut self, doc_id: u64, discard: bool) {
+        let mut params = json!({ "doc_id": doc_id });
+        if discard {
+            params["discard_changes"] = json!(true);
+        }
+        if self.execute("document.close", params).is_some() {
+            self.ui.prepare.handwriting.person_closed(doc_id);
+        }
+    }
+
+    /// What to ask before this document closes: about its unsaved changes,
+    /// else about the words that are not written.
+    fn close_question(&self, doc_id: u64) -> Unsaved {
+        if self.dirty_docs().contains(&doc_id) {
+            Unsaved::Close(doc_id)
+        } else {
+            Unsaved::CloseWords(doc_id)
+        }
+    }
+
+    /// How many handwritings of a document have words that are not written
+    /// yet: no save keeps them.
+    fn words_left(&self, doc_id: u64) -> usize {
+        self.ui.prepare.handwriting.drafts.with_words(doc_id).len()
+    }
+
+    /// The open documents with such words, but the `answered` ones.
+    fn docs_with_words(&self, answered: &[(u64, u64)]) -> Vec<u64> {
+        let open: Vec<u64> = lock(&self.session).docs.iter().map(|d| d.id()).collect();
+        let left = |doc: &u64| {
+            self.words_left(*doc) > 0 && !answered.iter().any(|(answered, _)| answered == doc)
+        };
+        open.into_iter().filter(left).collect()
+    }
+
+    /// The question about such words in the documents `docs`.
+    fn words_dialog(&self, docs: &[u64], quits: bool) -> dialog::Dialog {
+        let written = &self.ui.prepare.handwriting.drafts;
+        let of: Vec<(u64, handwriting::Of)> = (docs.iter())
+            .flat_map(|doc| written.with_words(*doc).into_iter().map(|of| (*doc, of)))
+            .collect();
+        let words = match of.as_slice() {
+            [(doc, handwriting::Of::Object(id))] => {
+                let s = lock(&self.session);
+                let doc = s.doc_index(*doc).ok().map(|i| &s.docs[i].document);
+                let o = doc.and_then(|d| d.get(flatcraft_core::document::ObjectId(*id)));
+                let name = o.map(|o| o.name.clone()).unwrap_or_default();
+                format!("The new words of \"{name}\"")
+            }
+            [_] => "The words of the new handwriting".into(),
+            all => format!("The new words of {} handwritings", all.len()),
+        };
+        let end = if quits {
+            "FlatCraft quits"
+        } else {
+            "the project closes"
+        };
+        let title = match docs {
+            [doc] => CLOSE_WORDS.replace("{name}", &self.doc_name(*doc)),
+            _ => QUIT_WORDS.into(),
+        };
+        dialog::Dialog::new("unsaved", dialog::Kind::Warning, title)
+            .about(docs.first().copied().unwrap_or_default())
+            .body(format!(
+                "{words} are not written yet. They are lost when {end}."
+            ))
+            .primary(CLOSE_ANYWAY)
+            .primary_hint(CLOSE_ANYWAY_HINT)
+            .cancel(KEEP_OPEN)
+            .cancel_hint(KEEP_OPEN_WORDS_HINT)
+            .safe_default()
     }
 
     /// Stable ids of the documents with unsaved changes.
@@ -4367,7 +4497,7 @@ impl FlatCraftApp {
             return;
         }
         self.ui.unsaved = None;
-        let closing = matches!(asked, Unsaved::Close(_));
+        let closing = matches!(asked, Unsaved::Close(_) | Unsaved::CloseWords(_));
         match (asked, choice) {
             (_, UnsavedChoice::Cancel) => self.ui.close_queue.clear(),
             // Quitting loses the long work; jobs that are not finished are
@@ -4379,17 +4509,23 @@ impl FlatCraftApp {
                     self.close_window(ctx);
                 }
             }
+            (Unsaved::CloseWords(doc_id), _) => self.close_document(doc_id, false),
+            (Unsaved::QuitWords { mut answered }, _) => {
+                for doc in self.docs_with_words(&answered) {
+                    if let Some(rev) = self.doc_revision(doc) {
+                        answered.push((doc, rev));
+                    }
+                }
+                self.ask_next_or_quit(ctx, answered);
+            }
             // "Quit anyway": the jobs stop, then the window closes.
             (Unsaved::Jobs { .. }, _) => self.stop_jobs_and_quit(),
             (Unsaved::Close(doc_id), UnsavedChoice::Discard) => {
-                self.execute(
-                    "document.close",
-                    json!({ "doc_id": doc_id, "discard_changes": true }),
-                );
+                self.close_document(doc_id, true);
             }
             (Unsaved::Close(doc_id), UnsavedChoice::Save) => {
                 if self.save_for_close(doc_id) {
-                    self.execute("document.close", json!({ "doc_id": doc_id }));
+                    self.close_document(doc_id, false);
                 } else {
                     // Not saved: "Close other tabs" stops here, as Quit does.
                     self.ui.close_queue.clear();
@@ -4443,6 +4579,10 @@ impl FlatCraftApp {
             .find(|d| !self.still_answered(&answered, *d));
         match next {
             Some(asking) => self.ui.unsaved = Some(Unsaved::Quit { asking, answered }),
+            // The save question told about the words of the others.
+            None if !self.docs_with_words(&answered).is_empty() => {
+                self.ui.unsaved = Some(Unsaved::QuitWords { answered });
+            }
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
             None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
@@ -4549,12 +4689,25 @@ impl FlatCraftApp {
     /// While Quit asks about a document that was saved or closed meanwhile
     /// (by an agent), it moves on to the next one, or quits.
     fn skip_settled_quit_question(&mut self, ctx: &egui::Context) {
-        let Some(Unsaved::Quit { asking, answered }) = &self.ui.unsaved else {
-            return;
+        let answered = match &self.ui.unsaved {
+            Some(Unsaved::Quit { asking, answered }) if !self.dirty_docs().contains(asking) => {
+                answered
+            }
+            Some(Unsaved::QuitWords { answered }) if self.docs_with_words(answered).is_empty() => {
+                answered
+            }
+            // Its project is gone, or the words are.
+            Some(Unsaved::CloseWords(doc)) if self.words_left(*doc) == 0 => {
+                // The click on Close still counts: it asks what holds now
+                // (the writing may have ended meanwhile), or closes.
+                let doc = *doc;
+                self.ui.unsaved = None;
+                self.ui.close_queue.insert(0, doc);
+                self.close_next_queued();
+                return;
+            }
+            _ => return,
         };
-        if self.dirty_docs().contains(asking) {
-            return;
-        }
         let answered = answered.clone();
         self.ask_next_or_quit(ctx, answered);
     }
@@ -5629,6 +5782,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.workspace == Workspace::Jobs {
         app.follow_sim_pick();
     }
+    app.pump_handwriting(&ctx);
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -5773,7 +5927,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         || rail_dot
         || report_check;
     let snap = document.then(|| prepare::snapshot_with(app, &ctx, wants_job));
-    // The workers' results are taken on every frame, whatever shows: a
+    // The workers' results are taken on every frame, whatever shows (that
+    // of the handwriting before the snapshot, see `pump_handwriting`): a
     // check, plan or simulation that runs when the person goes Home or to
     // Jobs ends there (and Home's pictures behind the other workspaces),
     // so no worker stays busy until its workspace shows again.
@@ -6275,7 +6430,8 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || profiles_window::asking(&ui.profiles)
 }
 
-/// Keeps the window open while documents have unsaved changes, a long
+/// Keeps the window open while documents have unsaved changes or words for
+/// handwriting that are not written, a long
 /// command runs or jobs are not finished: a close request (the window's
 /// close button, Alt+F4) is cancelled
 /// and the window asks. Once the person chose to quit
@@ -6303,7 +6459,8 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let dirty = app.dirty_docs();
     let busy = app.long.busy();
     let jobs = app.unfinished_jobs() > 0;
-    if dirty.is_empty() && !busy && !jobs {
+    let words = !app.docs_with_words(&[]).is_empty();
+    if dirty.is_empty() && !words && !busy && !jobs {
         // The window closes now: a machine's name typed and not left yet
         // counts, as it does when Machines is left.
         app.store_typed_name();
@@ -6312,7 +6469,11 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if dirty.is_empty() {
         if app.ui.unsaved.is_none() {
-            if busy {
+            if words {
+                app.ui.unsaved = Some(Unsaved::QuitWords {
+                    answered: Vec::new(),
+                });
+            } else if busy {
                 app.ui.unsaved = Some(Unsaved::Busy {
                     answered: Vec::new(),
                 });
@@ -6333,6 +6494,22 @@ pub const SAVE_HINT: &str = "Save the changes to the project file, then go on.";
 pub const DONT_SAVE_HINT: &str =
     "Throw away the changes since the last save and go on. This cannot be undone.";
 pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its changes.";
+/// One more line in the save question: words that no save keeps.
+pub const WORDS_NOT_SAVED: &str =
+    "New words for handwriting are not written yet. Saving does not keep them.";
+/// The question about such words in a project that is saved.
+pub const CLOSE_WORDS: &str = "Close {name} without your new words?";
+/// The same for quitting with several projects.
+pub const QUIT_WORDS: &str = "Quit without your new words?";
+/// Its buttons and their cards.
+pub const CLOSE_ANYWAY: &str = "Close anyway";
+pub const KEEP_OPEN: &str = "Keep open";
+pub const CLOSE_ANYWAY_HINT: &str = "Close and forget the words. This cannot be undone.";
+pub const KEEP_OPEN_WORDS_HINT: &str =
+    "Stop here. Click Apply in the Handwriting section to write the words.";
+/// Somebody else closed a project with such words.
+pub const WORDS_CLOSED: &str =
+    "A project was closed, and its new words for handwriting are gone. They were not written yet.";
 /// The cards of "Quit while FlatCraft is still working?".
 pub const QUIT_BUSY_HINT: &str =
     "Quit FlatCraft now. The import, trace or export that runs is lost.";
@@ -6464,6 +6641,10 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
                 .cancel_hint(KEEP_WORKING_HINT)
                 .safe_default();
         }
+        Unsaved::CloseWords(doc) => return app.words_dialog(&[*doc], false),
+        Unsaved::QuitWords { answered } => {
+            return app.words_dialog(&app.docs_with_words(answered), true);
+        }
         Unsaved::Close(doc_id) => *doc_id,
         Unsaved::Quit { asking, .. } => *asking,
     };
@@ -6478,6 +6659,9 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
         .primary("Save")
         .primary_hint(SAVE_HINT)
         .cancel_hint(KEEP_OPEN_HINT);
+    if app.words_left(doc) > 0 {
+        d = d.body(WORDS_NOT_SAVED);
+    }
     if let Unsaved::Quit { asking, answered } = asked {
         // One more line at most: how many follow.
         let more = app
@@ -6600,6 +6784,11 @@ fn prepare_keys(
         text_edit::end_tool(st);
         return;
     }
+    // So it does with the Handwriting tool.
+    if st.handwriting_tool && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        handwriting::tool::leave(st);
+        return;
+    }
     // Escape with the Bridge tool on drops the line being drawn, and a
     // second one leaves the tool; the selection stays. Enter ends the
     // line and makes its bridge.
@@ -6665,11 +6854,21 @@ fn prepare_keys(
         st.inspector = inspector::InspectorView::Selection;
         return;
     }
+    // A new handwriting waits at its marker: Escape takes it off the mat
+    // when nothing was typed.
+    if st.select_tool == prepare::SelectTool::Select
+        && st.handwriting.waiting(snap).is_some()
+        && help::pressed(ctx, help::PrepareKey::ClearSelection)
+    {
+        handwriting::tool::escape(st, snap, actions);
+        return;
+    }
     // The Select/Lasso toggle; Escape takes the Lasso tool back to Select.
-    // Either key also leaves the Text, Bridge and shape tools.
+    // Either key also leaves the Text, Handwriting, Bridge and shape tools.
     if help::pressed(ctx, help::PrepareKey::LassoTool) {
         st.select_tool = prepare::SelectTool::Lasso;
         text_edit::end_tool(st);
+        handwriting::tool::leave(st);
         bridge_tool::end(st);
         shape_tool::end(st);
         return;
@@ -6680,6 +6879,7 @@ fn prepare_keys(
     {
         st.select_tool = prepare::SelectTool::Select;
         text_edit::end_tool(st);
+        handwriting::tool::leave(st);
         bridge_tool::end(st);
         shape_tool::end(st);
         return;
@@ -6760,8 +6960,9 @@ fn prepare_keys(
     // A whole Auto-arrange group of one object is named by its id.
     let named = auto_group::named_ids(snap, &ids);
     // Enter goes inside the one selected object (Edit shapes), or types
-    // in the one selected text with the caret at the end. Not while a
-    // text field had the keys last frame: its Enter only commits it.
+    // in the one selected text or handwriting with the caret at the end.
+    // Not while a text field had the keys last frame: its Enter only
+    // commits it.
     if st.inside.is_none()
         && st.panel.is_none()
         && !st.text_focus_elsewhere
@@ -6770,6 +6971,8 @@ fn prepare_keys(
     {
         if snap.object(ids[0]).is_some_and(|o| o.text.is_some()) {
             text_edit::start_at_end(st, snap, ids[0], actions);
+        } else if snap.object(ids[0]).is_some_and(|o| o.handwriting.is_some()) {
+            handwriting::open_words(st, ids[0]);
         } else if let Ok(id) = inside::can_enter(snap, &ids) {
             inside::enter(st, snap.doc_id, id, Vec::new());
         }
@@ -6884,6 +7087,9 @@ impl eframe::App for FlatCraftApp {
     /// A normal exit: every document was saved or thrown away, so this
     /// window's recovery folder goes.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Nothing is stored after this; its thread is not waited for.
+        self.ui.prepare.handwriting.worker.stop();
+        self.ui.settings.handwriting.close(&self.config_dir);
         // The system may end FlatCraft without a close request.
         self.save_typed_notes(&mut Vec::new());
         self.autosave.exit();

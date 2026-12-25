@@ -154,6 +154,7 @@ fn the_create_group_has_the_bridge_split_button() {
         ids,
         [
             "text",
+            "handwriting",
             "shapes",
             "shapes.menu",
             "shape.line",

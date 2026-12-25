@@ -40,6 +40,7 @@ pdf-writer.workspace = true
 jiff.workspace = true
 unicode-normalization.workspace = true
 zip.workspace = true
+gargot.workspace = true
 
 [dev-dependencies]
 # The crate's own tests read the build counters and run the benchmarks.

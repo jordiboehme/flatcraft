@@ -17,29 +17,24 @@ Button	Import	123 69 155 115
 Button	Trace	159 69 191 115
 Button	Reload	195 69 227 115
 Button	Files	123 115 227 129
-Button	Text	241 69 281 115
-Button	Shapes: Rectangle	285 69 317 115
-Button	Shapes	317 69 331 115
-Button	Test pattern	335 69 403 115
-Button	Bridge	407 69 447 115
-Button	Auto bridges	447 69 461 115
-Button	Create	241 115 461 129
-Button	Edit	475 69 515 129
-TextInput	X (mm)	541 69 608 90
-TextInput	Y (mm)	541 94 608 115
-TextInput	Width (mm)	642 69 704 90
-TextInput	Height (mm)	642 94 704 115
-TextInput	Scale (%)	724 69 779 90
-TextInput	Angle (degrees)	724 94 779 115
-CheckBox	Keep aspect	608 74 622 111
-Button	Move / Copy	793 69 825 115
-Button	Rotate -90	829 70 849 90
-Button	Rotate +90	853 70 873 90
-Button	Mirror horizontally	829 94 849 114
-Button	Mirror vertically	853 94 873 114
-CheckBox	Each object	877 81 897 103
-Button	Transform	793 115 897 129
-Button	Arrange	911 69 958 129
+Button	Text	241 69 273 115
+Button	Handwriting	277 69 309 115
+Button	Shapes: Rectangle	313 69 345 115
+Button	Shapes	345 69 359 115
+Button	Test pattern	363 69 395 115
+Button	Bridge	399 69 431 115
+Button	Auto bridges	431 69 445 115
+Button	Create	241 115 445 129
+Button	Edit	459 69 499 129
+TextInput	X (mm)	525 69 593 90
+TextInput	Y (mm)	525 94 593 115
+TextInput	Width (mm)	626 69 688 90
+TextInput	Height (mm)	626 94 688 115
+TextInput	Scale (%)	709 69 763 90
+TextInput	Angle (degrees)	709 94 763 115
+CheckBox	Keep aspect	593 74 607 111
+Button	Transform	777 69 836 129
+Button	Arrange	850 69 897 129
 Button	Open the Objects panel. 1 object · 1 selected	8 136 35 892
 Button	Open the Object and Job panel. square: Object outlines · File · Copy paper · Mat 12x12 · Quality · Ready to send	965 136 992 892
 Button	Open the Machines panel. Machines	937 136 964 892

@@ -155,11 +155,11 @@ fn every_pinned_action_of_the_files_create_and_edit_groups_is_a_big_button() {
             }
         }
         // At 900 pt groups may be tiles; at 1400 pt and wider every pin
-        // shows: Import, Trace and Reload, Text, the Shapes chevron, Test
+        // shows: Import, Trace and Reload, Text, Handwriting, the Shapes chevron, Test
         // pattern and the Bridge split button (its two parts), and the
         // five Edit pins.
         if width >= 1400.0 {
-            assert_eq!(seen, 13, "{width}");
+            assert_eq!(seen, 14, "{width}");
         }
     }
 }
@@ -456,7 +456,7 @@ fn long_titles_have_short_ribbon_labels() {
         .unwrap()
         .update_prefs(|p| p.ribbon_pins = RIBBON_PIN_IDS.iter().map(|s| s.to_string()).collect())
         .unwrap();
-    let mut h = rig(&dir, s, 2400.0);
+    let mut h = rig(&dir, s, 2600.0);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     for tab in RibbonTab::ALL {
