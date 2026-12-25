@@ -47,7 +47,7 @@ fn rect(h: &AppHarness, label: &str) -> egui::Rect {
     let c = app(h).ui.prepare.canvas_rect;
     let found: Vec<_> = h
         .query_all_by_label(label)
-        .filter(|n| n.rect().left() >= c.right())
+        .filter(|n| n.rect().left() >= c.right() && n.rect().top() >= c.top())
         .map(|n| n.rect())
         .collect();
     assert_eq!(found.len(), 1, "{label} in the inspector");
@@ -147,6 +147,16 @@ fn value_widgets_fill_the_value_column() {
     assert!(near(open.left() - material.right(), metrics::SPACE_4));
     check(&h, &["Speed", "Force", "Passes"]);
     check(&h, &["Strategy"]);
+    // The exception: a Words box goes over the whole width, below its label.
+    let doc = app(&h).session.lock().unwrap().doc().id();
+    let drafts = &mut app_mut(&mut h).ui.prepare.handwriting.drafts;
+    drafts.place(doc, [50.0, 50.0]);
+    settle(&mut h);
+    let words = rect(&h, "Words");
+    let all = rect(&h, "Handwriting section");
+    assert!(words.left() - all.left() < metrics::SPACE_4, "{words:?}");
+    assert!(all.right() - words.right() < metrics::SPACE_4, "{words:?}");
+    check(&h, &["Line spacing", "Align"]);
     // The label column fits the section's longest label.
     let col = rect(&h, "Machine").left() - header.left() - metrics::DOT_SLOT;
     assert!(

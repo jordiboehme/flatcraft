@@ -850,6 +850,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
                 && x.offset == y.offset
                 && x.test_pattern == y.test_pattern
                 && x.text == y.text
+                && x.handwriting == y.handwriting
                 && x.bridge == y.bridge
                 && x.basic_shape == y.basic_shape
                 && x.shapes == y.shapes
@@ -991,6 +992,15 @@ pub struct Session {
     /// The settings of the last text made or changed in this session, for
     /// the next new text. Not part of any document: never saved or undone.
     pub(crate) last_text: Option<crate::text::TextDefaults>,
+    /// The settings of the last handwriting made or changed in this
+    /// session, for the next new one, like `last_text`.
+    pub(crate) last_handwriting: Option<crate::handwriting::HandwritingDefaults>,
+    /// Who writes by hand: the model and whose turn it is. A new session
+    /// has no model; the app gives it one ([`Session::set_handwriter`]).
+    pub handwriter: Arc<crate::handwriting::Handwriter>,
+    /// The documents the window has words for handwriting for that are not
+    /// written yet.
+    pub unwritten: BTreeSet<u64>,
     /// Tests only: runs in the write step of every save, without the
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
@@ -1167,6 +1177,9 @@ impl Session {
             fonts: Fonts(FontLibrary::shipped()),
             font_scan: None,
             last_text: None,
+            last_handwriting: None,
+            handwriter: Arc::new(crate::handwriting::Handwriter::none()),
+            unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: JournalReader::default(),
             unlocked_hook: None,
@@ -1213,6 +1226,9 @@ impl Session {
             fonts: self.fonts.clone(),
             font_scan: self.font_scan.clone(),
             last_text: self.last_text.clone(),
+            last_handwriting: self.last_handwriting,
+            handwriter: Arc::clone(&self.handwriter),
+            unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
             unlocked_hook: None,
@@ -1410,6 +1426,16 @@ impl Session {
             .map(crate::clipboard::Clipboard::info)
     }
 
+    /// Whether an open or a new project may take the place of the active
+    /// document: nobody has touched it, nobody writes in it, and the window
+    /// has no words for it that are not written.
+    pub fn may_be_replaced(&self) -> bool {
+        let doc = self.doc();
+        let writes = self.handwriter.at_work();
+        let writes = writes.is_some_and(|(_, pace)| pace.document() == Some(doc.id()));
+        doc.is_pristine() && !writes && !self.unwritten.contains(&doc.id())
+    }
+
     pub fn doc(&self) -> &DocState {
         &self.docs[self.active]
     }
@@ -1592,6 +1618,12 @@ impl Session {
             return false;
         }
         w.last_check = Some(now);
+        if self.handwriter.may_be_back() {
+            self.follow_hand();
+        }
+        let Some(w) = &mut self.prefs_watch else {
+            return false;
+        };
         let stamp = Preferences::stamp(&self.config_dir);
         // After a failed read the file is read again even when it looks
         // like the last good one: an exact restore (`cp -p`) has the same
@@ -1606,6 +1638,7 @@ impl Session {
                 w.stamp = stamp;
                 w.warned = None;
                 self.prefs = prefs;
+                self.follow_hand();
                 true
             }
             Err(e) => {
@@ -1623,6 +1656,20 @@ impl Session {
         }
     }
 
+    /// Gives the session its hand. When the person chose their own model,
+    /// that one writes.
+    pub fn set_handwriter(&mut self, handwriter: crate::handwriting::Handwriter) {
+        self.handwriter = Arc::new(handwriter);
+        self.follow_hand();
+    }
+
+    /// The next line is written with the model the preferences name. A lost
+    /// one that was picked again counts from here on.
+    pub fn follow_hand(&self) {
+        let own = self.prefs.handwriting.chosen();
+        self.handwriter.use_own(&self.config_dir, own);
+    }
+
     /// Changes the preferences and stores them: re-reads the file, applies
     /// `change` to the fresh copy and writes it (see
     /// [`Preferences::update`]), so a change another FlatCraft process
@@ -1631,6 +1678,7 @@ impl Session {
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
         let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
         self.prefs = fresh;
+        self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.
             w.stamp = Preferences::stamp(&self.config_dir);
@@ -2120,12 +2168,15 @@ impl Session {
         // it was (and the settings of the next text): `object.cut` fills it before the checks after it.
         // Cheap: the shapes and sources are shared `Arc`s.
         let clipboard = self.clipboard.clone();
-        // The next text's settings, too: a refused text leaves them.
+        // The next text's settings, too: a refused text leaves them. The
+        // same for handwriting.
         let last_text = self.last_text.clone();
+        let last_handwriting = self.last_handwriting;
         let result = self.run_mutating(command, params, origin);
         if result.is_err() {
             self.clipboard = clipboard;
             self.last_text = last_text;
+            self.last_handwriting = last_handwriting;
         }
         result
     }
@@ -3161,6 +3212,38 @@ mod tests {
             crossing: vec![],
         }));
         assert!(same_except_links(&a, &c), "the basis is not a change");
+    }
+
+    #[test]
+    fn a_change_of_the_handwriting_alone_is_a_change() {
+        use flatcraft_core::handwriting::{Handwriting, Line};
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
+        a.add(
+            "a".into(),
+            Source::Svg {
+                name: "handwriting.svg".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        a.objects[0].handwriting = Some(Handwriting {
+            lines: vec![Line {
+                words: "Hi".into(),
+                strokes: 0,
+                model: "m".into(),
+                hard_to_read: false,
+            }],
+            size_mm: 8.0,
+            line_spacing: 1.0,
+            align: flatcraft_core::text::Align::Left,
+            neatness: 0.5,
+            baseline: [0.0, 8.0],
+        });
+        let mut b = a.clone();
+        b.objects[0].handwriting.as_mut().unwrap().neatness = 0.6;
+        assert!(!same_document(&a, &b));
+        assert!(!same_except_links(&a, &b));
+        assert!(!same_document_but_next_id(&a, &b));
     }
 
     #[test]

@@ -137,11 +137,14 @@ pub enum Code {
     LineStylesUnused,
     /// Lines that are None in every step, so they are never cut.
     LinesCutNowhere,
+    /// Handwriting that is cut itself in a step with a blade: it is made
+    /// for a pen. One for all of them in a step. Information only.
+    HandwritingBlade,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 40] = [
+    pub const ALL: [Code; 41] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -182,6 +185,7 @@ impl Code {
         Code::DashTooShort,
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
+        Code::HandwritingBlade,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -227,6 +231,7 @@ impl Code {
             Code::DashTooShort => "dash_too_short",
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
+            Code::HandwritingBlade => "handwriting_blade",
         }
     }
 
@@ -273,6 +278,7 @@ impl Code {
             Code::DashTooShort => "Dashes too short",
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
+            Code::HandwritingBlade => "Handwriting under a blade",
         }
     }
 
@@ -836,8 +842,11 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
         // has area: a filled straight line is a line.
         let filled = p.paint.fill.is_some() && with_area.contains(&i);
         let (open, gaps) = open_count(cut.clone(), filled, gap_limit);
-        m.open += open + gaps;
-        m.gaps += gaps;
+        // A pen stroke that ends near its start is no open shape.
+        if !o.handwriting {
+            m.open += open + gaps;
+            m.gaps += gaps;
+        }
         for s in cut.flat_map(subs) {
             m.total += 1;
             if s.closed {
@@ -1024,7 +1033,40 @@ fn check_light_until(
         .issues
         .extend(pair_issues(input, ids, &limits, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
+    report.issues.extend(handwriting_under_a_blade(input, ids));
     Some(report)
+}
+
+/// `handwriting_blade`: the handwriting among `ids` (all when `None`) that
+/// a blade cuts itself, one issue for each step. Not one that is skipped,
+/// hidden or left to its outline, and not one without a line to cut.
+fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let blades = input.job.steps.iter().filter(|s| s.tool == Tool::Blade);
+    blades
+        .filter_map(|step| {
+            let object_ids: Vec<u64> = input
+                .objects
+                .iter()
+                .filter(|o| o.handwriting && o.cut_enabled && o.step == step.id)
+                .filter(|o| ids.is_none_or(|ids| ids.contains(&o.id)))
+                .filter(|o| !input.cut_geometry().pieces(o.id).is_empty())
+                .map(|o| o.id.0)
+                .collect();
+            (!object_ids.is_empty()).then(|| Issue {
+                code: Code::HandwritingBlade,
+                severity: Severity::Info,
+                object_ids,
+                paths: 0,
+                message: crate::handwriting::FOR_A_PEN.into(),
+                hint: format!(
+                    "{} {}",
+                    crate::handwriting::NEEDS_A_PEN_STEP,
+                    crate::handwriting::VINYL_NEEDS_OFFSET
+                ),
+                fixes: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 /// [`check`] of the objects `ids` that builds the cut geometry only of the
@@ -1672,7 +1714,9 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
         let whole = family.iter().all(|&m| {
             fam.get(doc, m).is_none_or(|x| {
                 x.line_style == LineStyle::None
-                    && (x.text.is_some() || x.line_styles.list.is_empty())
+                    && (x.text.is_some()
+                        || x.handwriting.is_some()
+                        || x.line_styles.list.is_empty())
             })
         });
         let name = quoted(&o.name);
@@ -1688,7 +1732,11 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
                 command: "object.set_line_style".into(),
                 args: json!({ "ids": [o.id.0], "style": "cut" }),
             })
-        } else if o.text.is_none() && o.offset.is_none() && o.test_pattern.is_none() {
+        } else if o.text.is_none()
+            && o.handwriting.is_none()
+            && o.offset.is_none()
+            && o.test_pattern.is_none()
+        {
             let index = crate::shapes::view::index_now(o);
             let shapes: Vec<_> = rings.iter().map(|&r| index.ref_of(r)).collect();
             let style = if o.line_style == LineStyle::None {
@@ -1915,9 +1963,9 @@ pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but
 
 /// Whether the window can go inside `o` to edit its shapes, as
 /// `commands::shapes::target` allows: not a test pattern, not a linked
-/// outline, not a text, not a basic shape.
+/// outline, not a text or handwriting, not a basic shape.
 fn can_edit_shapes(o: &JobObject) -> bool {
-    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.basic_shape
+    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.handwriting && !o.basic_shape
 }
 
 /// The thin strips between two shapes of `o` ([`thin_strips`]), on the

@@ -4262,7 +4262,7 @@ fn cut_canvas(
     // The steps' material colours, where the cut puts the shapes. Not in
     // the simulation: a fill would hide which part is kept.
     if show_material_colours && !sim_view {
-        let fills = canvas::material_fills_of(snap, &strengths, None, &mut st.fills, |id| {
+        let fills = canvas::material_fills_of(snap, &strengths, &[], &mut st.fills, |id| {
             placed_at(snap, id)
         });
         canvas::draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
@@ -4308,7 +4308,7 @@ fn cut_canvas(
         faded,
         layer,
         &strengths,
-        None,
+        &[],
         |id| placed_at(snap, id),
         None,
     );

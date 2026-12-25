@@ -8,7 +8,7 @@ use flatcraft_engine::gate::{GateDecision, check_send};
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::{Machines, SaveTo};
-use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
@@ -827,10 +827,26 @@ fn no_command_changes_preferences() {
     let d = dirs();
     for origin in [Origin::Agent, Origin::User] {
         for ui in [false, true] {
-            let before = prefs(&d);
+            let before = Preferences {
+                handwriting: HandwritingPrefs {
+                    own: true,
+                    model: Some(OwnModel {
+                        file: "0123456789ab.fchw".into(),
+                        name: "mine".into(),
+                        passed: 1,
+                        tries: 2,
+                    }),
+                },
+                ..prefs(&d)
+            };
             let mut s = session_with(&d, before.clone(), ui);
             import_square(&mut s, "square");
             for c in registry::all() {
+                // Nobody but the person picks the hand that writes.
+                let words = format!("{} {:?}", c.id(), c.params_schema()).to_lowercase();
+                for field in ["handwriting_model", "own_model", "\"model\""] {
+                    assert!(!words.contains(field), "{} names {field}", c.id());
+                }
                 let _ = s.execute(c.id(), json!({}), origin);
             }
             assert_eq!(s.prefs, before);

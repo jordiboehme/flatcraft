@@ -914,3 +914,56 @@ fn a_projection_follows_new_settings() {
     assert_eq!(points(obj(&s, p)), 7);
     assert!(Arc::ptr_eq(&obj(&s, p).geometry, &obj(&s, star).geometry));
 }
+
+/// Handwriting with these words, each line one stroke.
+fn written(words: &[&str]) -> flatcraft_core::handwriting::Handwriting {
+    flatcraft_core::handwriting::Handwriting {
+        lines: words
+            .iter()
+            .map(|w| flatcraft_core::handwriting::Line {
+                words: (*w).into(),
+                strokes: 1,
+                model: "made-up".into(),
+                hard_to_read: false,
+            })
+            .collect(),
+        size_mm: 8.0,
+        line_spacing: 1.0,
+        align: flatcraft_core::text::Align::Left,
+        neatness: 0.5,
+        baseline: [0.0, 8.0],
+    }
+}
+
+#[test]
+fn a_projection_takes_new_handwriting() {
+    use flatcraft_engine::projection::follow;
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, two) = two_steps(&mut s);
+    let other = rect(&mut s, "Other", 0.0, 0.0, 70.0, 10.0);
+    let doc = &mut s.doc_mut().document;
+    doc.get_mut(ObjectId(a)).unwrap().handwriting = Some(written(&["Liebe Marta"]));
+    let p = project(&mut s, &[a], two)[0];
+    assert_eq!(obj(&s, p).handwriting, obj(&s, a).handwriting);
+
+    // New words with new strokes.
+    let shape = obj(&s, other).clone();
+    let doc = &mut s.doc_mut().document;
+    let o = doc.get_mut(ObjectId(a)).unwrap();
+    o.source = shape.source.clone();
+    o.share_geometry_anchored(shape.geometry.clone(), shape.local_bounds, shape.frame);
+    o.handwriting = Some(written(&["Liebe Marta", "alles Gute"]));
+    assert!(follow(doc).changed);
+    let (src, own) = (obj(&s, a), obj(&s, p));
+    assert_eq!(own.handwriting, src.handwriting);
+    assert!(Arc::ptr_eq(&own.geometry, &src.geometry));
+    assert!(close(placed_box(&s, p), placed_box(&s, a)));
+
+    // New words alone are a change too, and the same words are none.
+    let doc = &mut s.doc_mut().document;
+    doc.get_mut(ObjectId(a)).unwrap().handwriting = Some(written(&["Liebe Marta", "Grüße"]));
+    assert!(follow(doc).changed, "only the words changed");
+    assert_eq!(obj(&s, p).handwriting, obj(&s, a).handwriting);
+    assert!(!follow(&mut s.doc_mut().document).changed);
+}

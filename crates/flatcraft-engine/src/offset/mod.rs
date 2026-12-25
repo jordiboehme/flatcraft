@@ -201,6 +201,11 @@ fn is_open(path: &kurbo::BezPath) -> bool {
 pub fn only_lines(sources: &[&Object]) -> bool {
     let mut lines = false;
     for o in sources {
+        // Pen strokes are lines, also a ring such as an "o".
+        if o.handwriting.is_some() {
+            lines = true;
+            continue;
+        }
         let placement = o.transform.affine(o.local_bounds);
         for path in o.geometry.iter() {
             let painted =
@@ -219,6 +224,9 @@ pub fn only_lines(sources: &[&Object]) -> bool {
 /// sliver, and finding those takes long.
 pub fn has_lines(sources: &[&Object]) -> bool {
     sources.iter().any(|o| {
+        if o.handwriting.is_some() {
+            return true;
+        }
         let placement = o.transform.affine(o.local_bounds);
         o.geometry
             .iter()

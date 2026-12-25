@@ -99,8 +99,9 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
 /// session lock, and the debug reports (`debug.report` and
 /// `debug.report_inline`), built off the lock, `journal.list`, which
-/// reads the whole journal off the lock, and `journal.note`, which reads
-/// the archives off it. A caller that does not hold the
+/// reads the whole journal off the lock, `journal.note`, which reads
+/// the archives off it, and `object.handwriting` and
+/// `object.set_handwriting`, which write off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
@@ -108,6 +109,7 @@ pub fn may_run_unlocked(id: &str) -> bool {
         || crate::commands::jobs::controls(id)
         || crate::commands::debug::is_report(id)
         || crate::commands::journal::reads_off_the_lock(id)
+        || crate::commands::handwriting::writes(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -192,7 +194,20 @@ pub fn execute(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    execute_on(session, None, id, params, origin)
+    execute_on(session, None, id, params, origin, None)
+}
+
+/// [`execute`], and `pace` stops a command that writes by hand
+/// (`object.handwriting`, `object.set_handwriting`), also before it starts.
+/// Every other command runs to its end.
+pub fn execute_stoppable(
+    session: &Mutex<Session>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: std::sync::Arc<crate::handwriting::Pace>,
+) -> Result<Value, CommandError> {
+    execute_on(session, None, id, params, origin, Some(pace))
 }
 
 /// What [`execute_in`] says when the document is no longer the active one.
@@ -221,6 +236,7 @@ pub fn closed(id: &str) -> CommandError {
             "object.relink" => "The file was not linked: its document was closed.",
             SPLIT => "The design was not split: its document was closed.",
             "document.export" => "The export was not written: its document was closed.",
+            _ if crate::commands::handwriting::writes(id) => crate::handwriting::CLOSED,
             _ => "Nothing was changed: the document was closed.",
         }
         .into(),
@@ -240,7 +256,7 @@ pub fn execute_in(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    execute_on(session, Some(doc_id), id, params, origin)
+    execute_on(session, Some(doc_id), id, params, origin, None)
 }
 
 /// The index of the document a command runs in: `doc` while it is open,
@@ -258,6 +274,7 @@ fn execute_on(
     id: &str,
     params: Value,
     origin: Origin,
+    pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
 ) -> Result<Value, CommandError> {
     if id == "job.send" {
         return send(session, doc, params, origin, None);
@@ -329,6 +346,9 @@ fn execute_on(
         };
         return compute(id, hook, || prepared.finish());
     }
+    if crate::commands::handwriting::writes(id) {
+        return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());
+    }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
     };
@@ -364,6 +384,41 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// Writes by hand ([`crate::handwriting`]): checked and planned under the
+/// lock, written off it, stored under it again in the document it was
+/// asked for, unless the words changed meanwhile or `pace` stopped it. The
+/// turn is held to the end, so nobody else starts from words that are about
+/// to change.
+fn by_hand(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: std::sync::Arc<crate::handwriting::Pace>,
+) -> Result<Value, CommandError> {
+    use crate::handwriting as hand;
+    let ask = crate::commands::handwriting::ask(id, params)?;
+    let (job, turn, hook) = {
+        let mut s = lock(session);
+        begin(&mut s, origin);
+        let index = target(&s, doc, id)?;
+        let doc_id = s.docs[index].id();
+        let job = hand::begin(&s, doc_id, ask)?;
+        pace.set_document(doc_id);
+        let turn = match job.new_lines().is_empty() {
+            true => None,
+            false => Some(s.handwriter.take_with(origin, pace)?),
+        };
+        (job, turn, s.unlocked_hook.clone())
+    };
+    let still = || job.still_fits(&lock(session));
+    let written = compute(id, hook, || {
+        hand::write(&job, turn.as_ref(), &|_, _| (), &still)
+    })?;
+    hand::store(&mut lock(session), job, written, origin)
 }
 
 /// `id` under the lock, as [`Session::execute`] runs it: in `doc` only while

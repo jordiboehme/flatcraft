@@ -365,6 +365,10 @@ pub struct Object {
         skip_serializing_if = "crate::line_style::LineStyles::is_empty"
     )]
     pub line_styles: crate::line_style::LineStyles,
+    /// The words and settings when this object is handwriting; linked
+    /// copies share it. Its source holds the strokes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handwriting: Option<crate::handwriting::Handwriting>,
 }
 
 /// Two bridges agree on the shared fields; two plain objects agree; a
@@ -416,6 +420,7 @@ impl Object {
             basic_shape: None,
             line_style: Default::default(),
             line_styles: Default::default(),
+            handwriting: None,
         }
     }
 
@@ -466,7 +471,8 @@ impl Object {
     /// True if `self` and `other` agree on every field linked copies share:
     /// the same geometry and source bytes (one `Arc` each), the same source
     /// with its trace settings, cut options, keep mode, file link, test
-    /// pattern, text, local bounds, frame, scale and shape edits.
+    /// pattern, text, handwriting, local bounds, frame, scale and shape
+    /// edits.
     pub fn shares_with(&self, other: &Object) -> bool {
         let bytes = |o: &Object| match &o.source {
             Source::Svg { bytes, .. }
@@ -481,6 +487,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
             && self.line_style == other.line_style
             && self.line_styles == other.line_styles
@@ -508,6 +515,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
             && self.line_style == other.line_style
             && self.line_styles == other.line_styles
@@ -538,6 +546,7 @@ impl Object {
         self.link = from.link.clone();
         self.test_pattern = from.test_pattern.clone();
         self.text = from.text.clone();
+        self.handwriting = from.handwriting.clone();
         self.basic_shape = from.basic_shape.clone();
         self.line_style = from.line_style.clone();
         self.line_styles = from.line_styles.clone();
@@ -1119,6 +1128,7 @@ impl Document {
             basic_shape: None,
             line_style: Default::default(),
             line_styles: Default::default(),
+            handwriting: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;

@@ -27,6 +27,7 @@ pub mod destination;
 pub mod devices;
 pub mod export;
 pub mod gate;
+pub mod handwriting;
 pub mod in_use;
 pub mod job;
 pub mod job_picture;

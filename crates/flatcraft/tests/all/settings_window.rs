@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 31] = [
+const REACHABLE: [(&str, &[&str]); 34] = [
     ("hidden_tips", &["Show hidden tips again"]),
     (
         "snap_distance_px",
@@ -114,6 +114,12 @@ const REACHABLE: [(&str, &[&str]); 31] = [
         ],
     ),
     ("offer_save", &[settings_window::OFFER_SAVE]),
+    ("handwriting", &["Model: Built-in", "Model: My own model"]),
+    (
+        "handwriting_file",
+        &["Pick file...", "How to make your own"],
+    ),
+    ("handwriting_sample", &["About Sample"]),
     ("allow_agent_cuts", &["Allow agents to start jobs"]),
     (
         "mcp",
@@ -184,6 +190,7 @@ fn settings_has_no_preset_pages() {
         "Appearance",
         "Panels",
         "Jobs",
+        "Handwriting",
         "Agents",
         "Shortcuts",
     ];

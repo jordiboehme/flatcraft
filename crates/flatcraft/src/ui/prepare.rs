@@ -566,6 +566,8 @@ pub struct PrepareState {
     pub stencil_check: super::stencil_check::StencilCheck,
     /// The Offset card's preview, and its worker.
     pub offset_preview: super::offset_preview::OffsetPreview,
+    /// The handwriting that is written now, and its worker.
+    pub handwriting: super::handwriting::HandwritingState,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
     /// "All steps" (Alt+0): the steps other than the active one are drawn
@@ -581,6 +583,9 @@ pub struct PrepareState {
     /// canvas shows its hint and the text cursor
     /// (`super::text_edit::TEXT_HINT`).
     pub text_tool: bool,
+    /// The Handwriting tool is on: a click on the mat sets where the first
+    /// line starts (`super::handwriting::tool`).
+    pub handwriting_tool: bool,
     /// The Bridge tool and the line it draws; `None` while it is off
     /// (`super::bridge_tool`).
     pub bridge_tool: Option<super::bridge_tool::Drawing>,
@@ -826,11 +831,13 @@ impl Default for PrepareState {
             cut_view: Default::default(),
             stencil_check: Default::default(),
             offset_preview: Default::default(),
+            handwriting: Default::default(),
             canvas_drawn: Default::default(),
             all_steps_shown: false,
             related_outlined: Vec::new(),
             frame_tool: None,
             text_tool: false,
+            handwriting_tool: false,
             bridge_tool: None,
             shape_tool: None,
             keep_regular: None,
@@ -1521,6 +1528,8 @@ pub struct ObjView {
     pub shape_edits: bool,
     /// The words and their settings when it is a text.
     pub text: Option<flatcraft_core::text::Text>,
+    /// The words and their settings when it is handwriting.
+    pub handwriting: Option<flatcraft_core::handwriting::Handwriting>,
     /// The bridge when it is one: it cuts nothing of its own, and
     /// Arrange once never packs it.
     pub bridge: Option<flatcraft_core::bridge::Bridge>,
@@ -1909,6 +1918,18 @@ pub struct Snapshot {
     pub fonts: flatcraft_import::text::library::FontLibrary,
     /// The settings a new text starts with (`Session::text_defaults`).
     pub text_defaults: flatcraft_engine::text::TextDefaults,
+    /// The settings a new handwriting starts with
+    /// (`Session::handwriting_defaults`).
+    pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
+    /// Whether FlatCraft can write by hand now.
+    pub handwriter: flatcraft_engine::handwriting::Ready,
+    /// The objects with changed words or settings that are not written.
+    pub unwritten: Vec<u64>,
+    /// The object the person has written by hand right now.
+    pub written_now: Option<u64>,
+    /// Who writes by hand right now, in any document: the window or an
+    /// agent. A stopped writing counts until its last line gave up.
+    pub busy_by: Option<flatcraft_engine::session::Origin>,
     /// The session's single-line scan once something started it, with
     /// how many styles it checked, of how many. The open font picker
     /// starts it.
@@ -2772,6 +2793,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     if !ask_cut {
         app.ui.prepare.frame_tool = None;
         app.ui.prepare.text_tool = false;
+        app.ui.prepare.handwriting_tool = false;
+        app.ui.prepare.handwriting.forget_unused(None);
         app.ui.prepare.shape_tool = None;
     }
     let cut_view = &mut app.ui.prepare.cut_view;
@@ -2981,6 +3004,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shapes_pending,
                 shape_edits: o.shapes.is_some(),
                 text: o.text.clone(),
+                handwriting: o.handwriting.clone(),
                 bridge: o.bridge.clone(),
                 basic_shape: o.basic_shape.clone(),
                 step: o.step.0,
@@ -3462,6 +3486,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             copy_badge,
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
+            handwriting_defaults: s.handwriting_defaults(),
+            handwriter: s.handwriter.ready(),
+            unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
+            written_now: app.ui.prepare.handwriting.written_now(st.id()),
+            busy_by: s.handwriter.busy(),
             scan: if want_scan {
                 Some(s.font_scan())
             } else {

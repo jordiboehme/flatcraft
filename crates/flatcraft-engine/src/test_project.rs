@@ -169,7 +169,7 @@ pub fn open_from_home(s: &mut Session, test: &MatTest) -> Result<TestProject, Co
             "only a force ladder starts a project from Home".into(),
         ));
     };
-    let new = (!s.doc().is_pristine()).then(|| s.new_doc_state());
+    let new = (!s.may_be_replaced()).then(|| s.new_doc_state());
     in_project(s, new, |s| {
         let now = &s.doc().document.job.plotter_id;
         let plotter = machine

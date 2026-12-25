@@ -17,12 +17,13 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// showed (Rectangular pattern now in Edit; Move / Copy, the quarter
 /// turns and both mirrors in Transform), Offset in Edit, Arrange once and
 /// Group for Arrange. The Files group shows Import, Trace and Reload; the
-/// Create group Text, Shapes, Test pattern and Bridge.
-const NEW_INSTALL: [&str; 27] = [
+/// Create group Text, Handwriting, Shapes, Test pattern and Bridge.
+const NEW_INSTALL: [&str; 28] = [
     "import",
     "trace",
     "reload",
     "text",
+    "handwriting",
     "shapes",
     "test_pattern",
     "bridge",
@@ -163,6 +164,31 @@ fn pins_of_moved_actions_stay_pinned() {
 }
 
 #[test]
+fn handwriting_is_pinned_once_for_old_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    // The pins of 0.1.0 to 0.4.0, untouched and changed.
+    let old: Vec<&str> = (NEW_INSTALL.iter().copied())
+        .filter(|id| *id != "handwriting")
+        .collect();
+    write(&dir, &format!("ribbon_pins = {old:?}\n"));
+    assert_eq!(
+        Preferences::load(dir.path()).ribbon_pins,
+        strings(&NEW_INSTALL)
+    );
+    write(&dir, "ribbon_pins = [\"zoom.fit\", \"text\"]\n");
+    let p = Preferences::load(dir.path());
+    assert_eq!(p.ribbon_pins, ["zoom.fit", "text", "handwriting"]);
+    // Who does not have Text has a ribbon of their own.
+    write(&dir, "ribbon_pins = [\"zoom.fit\"]\n");
+    assert_eq!(Preferences::load(dir.path()).ribbon_pins, ["zoom.fit"]);
+    // Taken off, it stays off.
+    let mut p = Preferences::default();
+    p.ribbon_pins.retain(|id| id != "handwriting");
+    p.save(dir.path()).unwrap();
+    assert_eq!(Preferences::load(dir.path()).ribbon_pins, p.ribbon_pins);
+}
+
+#[test]
 fn a_file_with_old_keys_loads_with_defaults_and_ignores_them() {
     let dir = tempfile::tempdir().unwrap();
     write(
@@ -192,7 +218,7 @@ fn the_auto_copy_and_normal_group_rows_follow_auto_arrange_and_are_not_pinned() 
 #[test]
 fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
-    assert_eq!(RIBBON_PIN_IDS.len(), 70);
+    assert_eq!(RIBBON_PIN_IDS.len(), 71);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
     assert_eq!(at("split_by_colour"), at("convert_to_paths") + 1);
     assert!(
@@ -206,9 +232,10 @@ fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
 
 #[test]
 fn pin_ids_follow_the_table() {
-    assert_eq!(RIBBON_PIN_IDS.len(), 70);
+    assert_eq!(RIBBON_PIN_IDS.len(), 71);
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
-    // The Shapes split button and its six shapes come right after Text.
+    // The Shapes split button and its six shapes come right after Text and
+    // Handwriting.
     let shapes = [
         "shapes",
         "shapes.menu",
@@ -219,8 +246,9 @@ fn pin_ids_follow_the_table() {
         "shape.star",
         "shape.heart",
     ];
+    assert_eq!(at("handwriting"), at("text") + 1);
     for (i, id) in shapes.iter().enumerate() {
-        assert_eq!(at(id), at("text") + 1 + i, "{id}");
+        assert_eq!(at(id), at("handwriting") + 1 + i, "{id}");
     }
     assert_eq!(at("test_pattern"), at("shape.heart") + 1);
 }
@@ -229,7 +257,8 @@ fn pin_ids_follow_the_table() {
 fn new_installs_pin_shapes() {
     let pins = default_ribbon_pins();
     let at = |id: &str| pins.iter().position(|p| p == id).unwrap();
-    assert_eq!(at("shapes"), at("text") + 1);
+    assert_eq!(at("handwriting"), at("text") + 1);
+    assert_eq!(at("shapes"), at("handwriting") + 1);
     // Only the split button: the chevron and the six shapes wait in the
     // list.
     for id in [

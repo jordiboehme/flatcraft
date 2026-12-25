@@ -863,3 +863,111 @@ fn instructions_name_journal_note() {
     );
     assert!(!text.contains('\u{2014}'));
 }
+
+/// Writing by hand takes seconds: the server answers other calls
+/// meanwhile, and refuses a second handwriting.
+#[tokio::test]
+async fn agents_write_off_the_lock() {
+    use flatcraft_engine::handwriting::{BUSY_AGENT, Handwriter, LineWriter, Strokes};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const WAIT: Duration = Duration::from_secs(60);
+    let f = connect().await;
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let ends = Mutex::new((entered_tx, release_rx));
+    let pen: LineWriter = Arc::new(move |_, _, _, _| {
+        let ends = ends.lock().unwrap();
+        ends.0.send(()).unwrap();
+        let _ = ends.1.recv_timeout(WAIT);
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
+            hard_to_read: false,
+        })
+    });
+    f.session.lock().unwrap().handwriter = Arc::new(Handwriter::made_up("pen", pen));
+    let args = json!({
+        "command": "object.handwriting",
+        "params": { "lines": ["Liebe Marta"], "at": { "x": 50.0, "y": 60.0 } },
+    });
+    let other = async {
+        tokio::task::spawn_blocking(move || entered.recv_timeout(WAIT))
+            .await
+            .unwrap()
+            .expect("it writes");
+        let version = call(&f, "version", json!({})).await;
+        assert_ne!(version.is_error, Some(true), "{}", text(&version));
+        let second = call(&f, "execute", args.clone()).await;
+        assert_eq!(second.is_error, Some(true));
+        assert!(text(&second).contains(BUSY_AGENT), "{}", text(&second));
+        release.send(()).unwrap();
+    };
+    let (written, ()) = tokio::join!(call(&f, "execute", args.clone()), other);
+    assert_ne!(written.is_error, Some(true), "{}", text(&written));
+    let reply: Value = serde_json::from_str(&text(&written)).unwrap();
+    assert_eq!(reply["written"], json!([1]));
+}
+
+/// A client that cancels its call stops the writing: nobody waits for it
+/// any more, and the next one can write.
+#[tokio::test]
+async fn a_cancelled_call_stops_the_writing() {
+    use flatcraft_engine::handwriting::{Handwriter, LineWriter, Strokes};
+    use rmcp::model::{CallToolRequest, ClientRequest};
+    use rmcp::service::PeerRequestOptions;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_secs(20);
+    let f = connect().await;
+    let (events_tx, events) = mpsc::channel();
+    let events_tx = Mutex::new(events_tx);
+    let pen: LineWriter = Arc::new(move |_, _, _, control| {
+        let events = events_tx.lock().unwrap();
+        events.send("writes").unwrap();
+        // The network looks at its control between two steps, too.
+        let end = Instant::now() + WAIT;
+        while !control.is_cancelled() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let cancelled = control.is_cancelled();
+        events
+            .send(if cancelled { "stopped" } else { "went on" })
+            .unwrap();
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
+            hard_to_read: false,
+        })
+    });
+    let handwriter = Arc::new(Handwriter::made_up("pen", pen));
+    f.session.lock().unwrap().handwriter = handwriter.clone();
+    let args = json!({
+        "command": "object.handwriting",
+        "params": { "lines": ["one", "two"], "at": { "x": 50.0, "y": 60.0 } },
+    });
+    let params =
+        CallToolRequestParams::new("execute").with_arguments(args.as_object().unwrap().clone());
+    let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+    let running = f
+        .client
+        .send_cancellable_request(request, PeerRequestOptions::default())
+        .await
+        .unwrap();
+    let next = async |events: mpsc::Receiver<&'static str>| {
+        tokio::task::spawn_blocking(move || (events.recv_timeout(2 * WAIT), events))
+            .await
+            .unwrap()
+    };
+    let (first, events) = next(events).await;
+    assert_eq!(first, Ok("writes"));
+    running.cancel(None).await.unwrap();
+    let (then, _events) = next(events).await;
+    assert_eq!(then, Ok("stopped"));
+    // The second line is not started, and nothing is stored.
+    let end = Instant::now() + WAIT;
+    while handwriter.busy().is_some() {
+        assert!(Instant::now() < end, "the turn is free again");
+        tokio::task::yield_now().await;
+    }
+    let s = f.session.lock().unwrap();
+    assert!(s.doc().document.objects.is_empty());
+}

@@ -125,6 +125,7 @@ except the files below.
 | Copy to the clipboard | clipboard-copy |
 | Paste, Paste in place, Paste here | clipboard-paste |
 | Text | type |
+| Handwriting | signature |
 | Create group | square-plus |
 | Convert to paths | type-outline |
 | Bridge, Bridge layers row | bridge |
