@@ -1768,6 +1768,9 @@ fn copies_each_keep_their_own_start() {
     );
     let mirror = json!({ "ids": [b], "axis": "horizontal" });
     run(&mut s, "object.mirror", mirror);
+    let larger = json!({ "ids": [b], "factor": 1.5 });
+    run(&mut s, "object.scale", larger);
+    assert_eq!(size_now(obj(&s, b)), 12.0);
     let was = [a, b].map(|id| {
         (
             obj(&s, id).transform,
@@ -1843,8 +1846,25 @@ fn a_project_with_a_kept_box_still_loads() {
     let r = change_words(&mut s, id, &["hi", "Marta"]);
     assert_eq!(r["written"], json!([2]));
     assert_eq!(r["size_mm"], json!(size));
-    let o = obj(&s, id);
-    assert!(start(o).distance(from) < UNMOVED);
+    let new = obj(&s, id);
+    assert!(start(new).distance(from) < UNMOVED);
     unmoved(&on_the_mat(&s, id)[0], &was[0]);
-    near(o.frame.width(), o.local_bounds.width(), 1e-4);
+    near(new.frame.width(), new.local_bounds.width(), 1e-4);
+
+    // Back to what the old one wrote, and through a file once more.
+    run(&mut s, "edit.undo", json!({}));
+    let as_it_was = |s: &Session, id: u64| {
+        let now = obj(s, id);
+        assert_eq!(words(s, id), "hi");
+        assert_eq!(now.transform, o.transform);
+        assert_eq!(now.frame, o.frame);
+        assert_eq!(now.geometry, o.geometry);
+        assert_eq!(now.handwriting, o.handwriting);
+    };
+    as_it_was(&s, id);
+    let again = d.out.path().join("again.flatcraft");
+    run(&mut s, "project.save", json!({ "path": again }));
+    run(&mut s, "project.open", json!({ "path": again }));
+    let id = s.doc().document.objects[0].id.0;
+    as_it_was(&s, id);
 }

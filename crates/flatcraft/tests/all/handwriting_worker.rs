@@ -600,9 +600,27 @@ fn nothing_moves_when_apply_ends() {
         ..Ask::new(Target::New { at: [120.0, 90.0] })
     };
     let changed = words_for(id, &["ab", "xyz", "long long long"]);
+    // Mirrored and stretched before, and with a typed size.
+    let sized = Ask {
+        size_mm: Some(9.0),
+        ..words_for(id, &["ab", "other", "long long"])
+    };
     d.pen.hold();
-    for (ask, first) in [(changed, "xyz"), (new, "xyz")] {
+    for (ask, first) in [(changed, "xyz"), (new, "xyz"), (sized, "other")] {
         let changes = ask.align.is_none();
+        let keeps = changes && ask.size_mm.is_none();
+        if ask.size_mm.is_some() {
+            let mirror = json!({ "ids": [id], "axis": "horizontal" });
+            d.run("object.mirror", mirror);
+            // Only an upright one can be stretched.
+            let turn = json!({ "ids": [id], "degrees": 20.0 });
+            d.run("object.rotate", turn.clone());
+            let wide =
+                json!({ "ids": [id], "width_mm": 90.0, "height_mm": 30.0, "keep_aspect": false });
+            d.run("object.scale", wide);
+            d.run("object.rotate", turn);
+            d.show();
+        }
         d.start(ask).unwrap();
         d.pen.begins(first);
         d.pen.finish();
@@ -610,11 +628,15 @@ fn nothing_moves_when_apply_ends() {
             d.pen.begins("v");
             d.pen.finish();
         }
-        d.pen.begins("long long long");
+        d.pen.begins(if first == "other" {
+            "long long"
+        } else {
+            "long long long"
+        });
         d.lines_show(2);
         let p = d.preview().unwrap();
         let shown: Vec<Vec<Point>> = (0..2).flat_map(|i| p.strokes(&p.spots[0], i)).collect();
-        if changes {
+        if keeps {
             still(&shown[..2], &kept);
         }
         d.pen.finish();

@@ -74,7 +74,7 @@ pub const STOP_OWN: &str = "Stop writing";
 pub const WORDS_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you click Apply.";
 pub const SIZE_CARD: &str = "The height of a capital letter. New words keep it, so the writing gets longer or shorter. A new Size makes all letters larger or smaller, and the point where the first line starts stays in place.";
 pub const LINE_SPACING_CARD: &str = "How far the lines are apart. 1.0 is two letter heights. The letters stay the same, they only move.";
-pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the point where you clicked. That side stays in place when the words get longer or shorter.";
+pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the starting point. That side stays in place when the words get longer or shorter.";
 pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and harder to read, neat is calm and even. A new value writes all lines again.";
 
 /// The buttons' cards.
