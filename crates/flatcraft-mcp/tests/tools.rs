@@ -882,7 +882,6 @@ async fn agents_write_off_the_lock() {
         let _ = ends.1.recv_timeout(WAIT);
         Ok(Strokes {
             paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
-            width: 2.0,
             hard_to_read: false,
         })
     });
@@ -936,7 +935,6 @@ async fn a_cancelled_call_stops_the_writing() {
             .unwrap();
         Ok(Strokes {
             paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
-            width: 2.0,
             hard_to_read: false,
         })
     });

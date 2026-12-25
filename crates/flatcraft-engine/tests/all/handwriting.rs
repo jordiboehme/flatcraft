@@ -16,13 +16,12 @@ use flatcraft_core::document::{GroupId, Object, ObjectId, Source};
 use flatcraft_core::text::Align;
 use flatcraft_engine::commands::project::save_unlocked;
 use flatcraft_engine::handwriting::{
-    self as hand, Ask, Handwriter, LineWriter, Pace, Ready, Strokes, Target, kept_box, size_now,
-    strokes_of,
+    self as hand, Ask, Handwriter, LineWriter, Pace, Ready, Strokes, Target, size_now, strokes_of,
 };
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_engine::unlocked;
 use gargot::WriteError;
-use kurbo::Point;
+use kurbo::{PathEl, Point};
 use serde_json::{Value, json};
 
 /// How long a test waits for another thread before it fails.
@@ -44,7 +43,6 @@ fn scribble(words: &str, n: usize) -> Strokes {
         })
         .collect();
     Strokes {
-        width: words.chars().count() as f64 * 0.7 - 0.2,
         paths: Arc::new(paths),
         hard_to_read: words.contains("hard"),
     }
@@ -317,29 +315,19 @@ fn size_align_and_spacing_write_nothing() {
 }
 
 #[test]
-fn new_words_go_into_the_box_and_a_size_changes_it() {
+fn words_and_a_size_together() {
     let d = dirs();
     let (mut s, _) = with_pen(&d);
     let id = make(&mut s, &["one"]);
-    let was = kept_box(obj(&s, id));
     let r = run(
         &mut s,
         "object.set_handwriting",
-        json!({ "id": id, "lines": ["one", "two"] }),
+        json!({ "id": id, "lines": ["one", "six"], "size_mm": 12.0 }),
     );
-    let now = kept_box(obj(&s, id));
-    near(now.0, was.0, 1e-4);
-    near(now.1, was.1, 1e-4);
-    // Two lines of 2 letter heights in the box of one.
-    near(r["size_mm"].as_f64().unwrap(), 8.0 / 3.0, 0.05);
-    // Words and a size together: the size wins.
-    let r = run(
-        &mut s,
-        "object.set_handwriting",
-        json!({ "id": id, "lines": ["one", "six"], "size_mm": 8.0 }),
-    );
-    assert_eq!(r["size_mm"], 8.0);
-    near(kept_box(obj(&s, id)).1, 24.0, 1e-4);
+    assert_eq!(r["size_mm"], 12.0);
+    // From the top of the first line to the second baseline.
+    near(obj(&s, id).frame.height(), 3.0 * 12.0, 1e-4);
+    assert!(start(obj(&s, id)).distance(Point::new(50.0, 60.0)) < UNMOVED);
 }
 
 #[test]
@@ -347,36 +335,32 @@ fn the_size_it_has_is_no_new_size() {
     let d = dirs();
     let (mut s, _) = with_pen(&d);
     let id = make(&mut s, &["Liebe Marta"]);
-    // Fitted into the box, so the size is no round number.
-    let fitted = json!({ "id": id, "lines": ["Liebe Marta", "alles Gute"] });
-    run(&mut s, "object.set_handwriting", fitted);
+    // 9.92 mm, shown as 9.9.
     run(
         &mut s,
         "object.scale",
-        json!({ "ids": [id], "factor": 1.7 }),
+        json!({ "ids": [id], "factor": 1.24 }),
     );
     let last = s.handwriting_defaults();
-    let was = kept_box(obj(&s, id));
+    let was = on_the_mat(&s, id);
     let state = run(&mut s, "document.state", json!({}));
     let block = &state["objects"][0]["handwriting"];
-    // All settings back as they were read, with a third line.
+    // All settings back as they were read, with a second line.
     let r = run(
         &mut s,
         "object.set_handwriting",
         json!({
             "id": id,
-            "lines": ["Liebe Marta", "alles Gute", "bis bald"],
+            "lines": ["Liebe Marta", "bis bald"],
             "size_mm": block["size_mm"],
             "line_spacing": block["line_spacing"],
             "align": block["align"],
             "neatness": block["neatness"],
         }),
     );
-    assert_eq!(r["written"], json!([3]));
-    let now = kept_box(obj(&s, id));
-    near(now.0, was.0, 1e-4);
-    near(now.1, was.1, 1e-4);
-    assert!(r["size_mm"].as_f64() < block["size_mm"].as_f64());
+    assert_eq!(r["written"], json!([2]));
+    unmoved(&on_the_mat(&s, id)[0], &was[0]);
+    assert_eq!(r["size_mm"], block["size_mm"]);
     assert_eq!(s.handwriting_defaults(), last);
 }
 
@@ -662,7 +646,7 @@ fn the_next_one_starts_at_the_last_settings() {
     let id = make(&mut s, &["two"]);
     let h = obj(&s, id).handwriting.clone().unwrap();
     assert_eq!((h.size_mm, h.align), (12.0, Align::Centre));
-    // A change counts for what it names, not for a size that was fitted.
+    // A change counts for what it names, not for the size it kept.
     run(
         &mut s,
         "object.set_handwriting",
@@ -675,7 +659,6 @@ fn the_next_one_starts_at_the_last_settings() {
     let wide: LineWriter = Arc::new(|_, _, _, _| {
         Ok(Strokes {
             paths: Arc::new(vec![vec![[0.0, 0.0], [5000.0, -1.0]]]),
-            width: 5000.0,
             hard_to_read: false,
         })
     });
@@ -1086,17 +1069,15 @@ fn moved_and_resized_meanwhile_is_fine() {
             json!({ "id": id, "align": "right" }),
         );
         let o = obj(s, id);
-        let centre = o.transform.affine(o.local_bounds) * o.frame.center();
-        placed = Some((kept_box(o), centre));
+        placed = Some((size_now(o), start(o), on_the_mat(s, id)));
     });
     assert_eq!(r.unwrap()["written"], json!([2]));
     let s = s.lock().unwrap();
     let o = obj(&s, id);
-    let ((w, h), centre) = placed.unwrap();
-    near(kept_box(o).0, w, 1e-4);
-    near(kept_box(o).1, h, 1e-4);
-    let now = o.transform.affine(o.local_bounds) * o.frame.center();
-    assert!((now - centre).hypot() < 1e-4, "{now:?} {centre:?}");
+    let (size, from, lines) = placed.unwrap();
+    assert_eq!(size_now(o), size);
+    assert!(start(o).distance(from) < UNMOVED);
+    unmoved(&on_the_mat(&s, id)[0], &lines[0]);
     assert_eq!(o.transform.rotation_deg, 30.0);
     assert_eq!(words(&s, id), "Liebe Marta,\nbis bald");
     // What the ask left out is as the other command set it.
@@ -1576,4 +1557,294 @@ fn the_tiny_model_writes() {
         "These characters cannot be written by hand yet: x y"
     );
     assert_eq!(undo_len(&s), steps);
+}
+
+// ------------------------------------------------- new words keep the size
+
+/// Changes the words of `id`.
+fn change_words(s: &mut Session, id: u64, lines: &[&str]) -> Value {
+    let params = json!({ "id": id, "lines": lines });
+    run(s, "object.set_handwriting", params)
+}
+
+/// The starting point on the mat.
+fn start(o: &Object) -> Point {
+    let [x, y] = o.handwriting.as_ref().unwrap().baseline;
+    o.transform.affine(o.local_bounds) * Point::new(x, y)
+}
+
+/// The points of each line on the mat.
+fn on_the_mat(s: &Session, id: u64) -> Vec<Vec<Point>> {
+    let o = obj(s, id);
+    let a = o.transform.affine(o.local_bounds);
+    let mut paths = o.geometry.iter();
+    let lines = o.handwriting.as_ref().unwrap().lines.iter();
+    lines
+        .map(|l| {
+            let of_line = paths.by_ref().take(l.strokes);
+            let points = of_line
+                .flat_map(|c| c.path.elements())
+                .filter_map(|e| match e {
+                    PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(a * *p),
+                    _ => None,
+                });
+            points.collect()
+        })
+        .collect()
+}
+
+/// The left and the right edge of one line.
+fn edges(line: &[Point]) -> (f64, f64) {
+    let xs = || line.iter().map(|p| p.x);
+    (
+        xs().fold(f64::INFINITY, f64::min),
+        xs().fold(f64::NEG_INFINITY, f64::max),
+    )
+}
+
+/// A thousandth of what the machine can do: 20 steps are 1 mm.
+const UNMOVED: f64 = 5e-5;
+
+#[track_caller]
+fn unmoved(a: &[Point], b: &[Point]) {
+    assert_eq!(a.len(), b.len());
+    assert!(!a.is_empty());
+    let far = a.iter().zip(b).map(|(a, b)| a.distance(*b));
+    let far = far.fold(0.0, f64::max);
+    assert!(far < UNMOVED, "a point moved by {far} mm");
+}
+
+#[test]
+fn new_words_keep_the_size() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["1"]);
+    let was = obj(&s, id).clone();
+    let steps = undo_len(&s);
+    let r = change_words(&mut s, id, &["Congratulations"]);
+    assert_eq!(r["size_mm"], 8.0);
+    let o = obj(&s, id);
+    assert_eq!(o.handwriting.as_ref().unwrap().size_mm, 8.0);
+    assert!(start(o).distance(Point::new(50.0, 60.0)) < UNMOVED);
+    let (left, right) = edges(&on_the_mat(&s, id)[0]);
+    near(left, 50.0, UNMOVED);
+    // 14 letters further, each 0.7 letter heights, and the last one.
+    near(right, 50.0 + 8.0 * (14.0 * 0.7 + 0.5), 1e-4);
+    // The box is that of the writing.
+    near(o.frame.width(), o.local_bounds.width(), 1e-4);
+    near(o.frame.height(), o.local_bounds.height(), 1e-4);
+    assert_eq!(undo_len(&s), steps + 1);
+    // The same once more is no change.
+    let (long, steps) = (o.clone(), undo_len(&s));
+    change_words(&mut s, id, &["Congratulations"]);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(obj(&s, id).transform, long.transform);
+    assert!(obj(&s, id).shares_with(&long));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(obj(&s, id).transform, was.transform);
+    assert_eq!(words(&s, id), "1");
+}
+
+#[test]
+fn a_third_line_moves_none_of_the_others() {
+    for align in ["left", "centre", "right"] {
+        let d = dirs();
+        let (mut s, _) = with_pen(&d);
+        let id = make(&mut s, &["Liebe Marta", "alles Gute"]);
+        run(
+            &mut s,
+            "object.set_handwriting",
+            json!({ "id": id, "align": align }),
+        );
+        let was = on_the_mat(&s, id);
+        let box_of = |s: &Session| obj(s, id).frame.size();
+        let two = box_of(&s);
+        change_words(
+            &mut s,
+            id,
+            &["Liebe Marta", "alles Gute", "bis bald und auf Wiedersehen"],
+        );
+        let now = on_the_mat(&s, id);
+        unmoved(&now[0], &was[0]);
+        unmoved(&now[1], &was[1]);
+        let three = box_of(&s);
+        assert!(three.width > two.width && three.height > two.height);
+        // Fewer words: the box shrinks, the first line stays.
+        change_words(&mut s, id, &["Liebe Marta"]);
+        unmoved(&on_the_mat(&s, id)[0], &was[0]);
+        assert!(box_of(&s).height < two.height, "{align}");
+    }
+}
+
+#[test]
+fn a_resized_one_keeps_its_letters() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["Liebe Marta"]);
+    // To 12 mm, and to a size that is no round number.
+    for (factor, size, shown) in [(1.5, 12.0, 12.0), (0.84, 10.08, 10.1)] {
+        let scale = json!({ "ids": [id], "factor": factor });
+        run(&mut s, "object.scale", scale);
+        let (was, from) = (on_the_mat(&s, id), start(obj(&s, id)));
+        let r = change_words(&mut s, id, &["Liebe Marta", &format!("mit {size}")]);
+        assert_eq!(r["size_mm"], shown);
+        unmoved(&on_the_mat(&s, id)[0], &was[0]);
+        let o = obj(&s, id);
+        near(o.handwriting.as_ref().unwrap().size_mm, size, 1e-9);
+        assert_eq!((o.transform.scale_x, o.transform.scale_y), (1.0, 1.0));
+        assert!(start(o).distance(from) < UNMOVED);
+    }
+}
+
+#[test]
+fn a_stretched_one_is_written_undistorted() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let id = make(&mut s, &["Anna"]);
+    let was = obj(&s, id).clone();
+    let (left, right) = edges(&on_the_mat(&s, id)[0]);
+    let size = was.local_bounds.size();
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "width_mm": 3.0 * size.width, "height_mm": 1.5 * size.height, "keep_aspect": false }),
+    );
+    let from = start(obj(&s, id));
+    let r = change_words(&mut s, id, &["Anna", "Marta"]);
+    assert_eq!(r["size_mm"], 12.0, "the height decides");
+    let o = obj(&s, id);
+    assert_eq!((o.transform.scale_x, o.transform.scale_y), (1.0, 1.0));
+    assert!(start(o).distance(from) < UNMOVED);
+    let now = edges(&on_the_mat(&s, id)[0]);
+    near(now.1 - now.0, 1.5 * (right - left), 1e-3);
+}
+
+#[test]
+fn each_align_keeps_its_edge() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    // Where the first line touches the starting point.
+    let edge = |s: &Session, id: u64, align: &str| {
+        let (left, right) = edges(&on_the_mat(s, id)[0]);
+        match align {
+            "left" => left,
+            "centre" => (left + right) / 2.0,
+            _ => right,
+        }
+    };
+    for align in ["left", "centre", "right"] {
+        let id = make(&mut s, &["Anna", "Marta"]);
+        // Only another Align: the starting point stays, the lines move.
+        let params = json!({ "id": id, "align": align });
+        run(&mut s, "object.set_handwriting", params);
+        near(edge(&s, id, align), 50.0, 1e-4);
+        near(start(obj(&s, id)).y, 60.0, 1e-4);
+        for lines in [&["Congratulations", "Marta"][..], &["x"], &["", "Nuria"]] {
+            change_words(&mut s, id, lines);
+            assert!(start(obj(&s, id)).distance(Point::new(50.0, 60.0)) < UNMOVED);
+            if !lines[0].is_empty() {
+                near(edge(&s, id, align), 50.0, 1e-4);
+            }
+        }
+    }
+}
+
+#[test]
+fn copies_each_keep_their_own_start() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let a = make(&mut s, &["Anna", "Marta"]);
+    run(
+        &mut s,
+        "object.copies",
+        json!({ "id": a, "count": 1, "linked": true }),
+    );
+    let b = s.doc().document.objects.last().unwrap().id.0;
+    // Turned, mirrored and larger.
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [b], "degrees": 30.0 }),
+    );
+    let mirror = json!({ "ids": [b], "axis": "horizontal" });
+    run(&mut s, "object.mirror", mirror);
+    let was = [a, b].map(|id| {
+        (
+            obj(&s, id).transform,
+            start(obj(&s, id)),
+            on_the_mat(&s, id),
+        )
+    });
+    assert!(was[1].0.mirror && was[0].1.distance(was[1].1) > 1.0);
+    let steps = undo_len(&s);
+    change_words(&mut s, b, &["Anna", "Marta", "Congratulations"]);
+    assert_eq!(undo_len(&s), steps + 1);
+    for (id, (transform, from, lines)) in [a, b].into_iter().zip(&was) {
+        let o = obj(&s, id);
+        assert!(start(o).distance(*from) < UNMOVED);
+        assert_eq!(o.transform.rotation_deg, transform.rotation_deg);
+        assert_eq!(o.transform.mirror, transform.mirror);
+        let now = on_the_mat(&s, id);
+        unmoved(&now[0], &lines[0]);
+        unmoved(&now[1], &lines[1]);
+    }
+    run(&mut s, "edit.undo", json!({}));
+    for (id, (transform, _, _)) in [a, b].into_iter().zip(&was) {
+        assert_eq!(obj(&s, id).transform, *transform);
+    }
+}
+
+#[test]
+fn a_kept_line_does_not_drift() {
+    let d = dirs();
+    let (mut s, calls) = with_pen(&d);
+    let id = make(&mut s, &["Liebe Marta", "x"]);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 1.26 }),
+    );
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [id], "degrees": 17.0 }),
+    );
+    let was = on_the_mat(&s, id);
+    let from = start(obj(&s, id));
+    let names = ["a", "Hanna", "Annabel und Marta", ""];
+    taken(&calls);
+    for i in 0..20 {
+        let below = format!("{} {i}", names[i % 4]);
+        change_words(&mut s, id, &["Liebe Marta", &below]);
+        unmoved(&on_the_mat(&s, id)[0], &was[0]);
+    }
+    assert_eq!(taken(&calls).len(), 20, "the first line was never written");
+    let to = start(obj(&s, id));
+    assert!(to.distance(from) < 1e-9, "{to:?} is not {from:?}");
+    assert_eq!(size_now(obj(&s, id)), 10.1);
+}
+
+/// Written before the words kept their size: the page is larger than its
+/// ink, which stands at its right.
+#[test]
+fn a_project_with_a_kept_box_still_loads() {
+    let d = dirs();
+    let (mut s, _) = with_pen(&d);
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handwriting-kept-box.flatcraft");
+    let path = d.out.path().join("old.flatcraft");
+    std::fs::copy(file, &path).unwrap();
+    run(&mut s, "project.open", json!({ "path": path }));
+    let o = s.doc().document.objects[0].clone();
+    let id = o.id.0;
+    assert_eq!(words(&s, id), "hi");
+    assert!(o.frame.width() > 2.0 * o.local_bounds.width());
+    let (was, from, size) = (on_the_mat(&s, id), start(&o), size_now(&o));
+    let r = change_words(&mut s, id, &["hi", "Marta"]);
+    assert_eq!(r["written"], json!([2]));
+    assert_eq!(r["size_mm"], json!(size));
+    let o = obj(&s, id);
+    assert!(start(o).distance(from) < UNMOVED);
+    unmoved(&on_the_mat(&s, id)[0], &was[0]);
+    near(o.frame.width(), o.local_bounds.width(), 1e-4);
 }

@@ -1996,12 +1996,6 @@ pub fn show(
         rgb(selection_colour(mat_rgb)),
         &hidden,
     );
-    // The box handwriting is fitted into, where its ink leaves it free.
-    if !picking && writing.is_none() {
-        super::handwriting::preview::draw_kept_box(&painter, snap, &view, t, mat_rgb, |id| {
-            drag_preview(st.drag.as_ref(), snap, id)
-        });
-    }
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {

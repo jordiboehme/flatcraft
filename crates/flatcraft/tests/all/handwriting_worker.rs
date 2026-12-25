@@ -14,6 +14,7 @@ use common::*;
 use flatcraft::ui::handwriting::{Ended, Preview};
 use flatcraft::ui::{Action, Workspace, canvas, prepare};
 use flatcraft_core::document::{Object, ObjectId};
+use flatcraft_core::text::Align;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::handwriting::{
     Ask, BUSY_AGENT, BUSY_WINDOW, CHANGED, CLOSED, GONE, Handwriter, LineWriter, STOPPED, Strokes,
@@ -88,7 +89,6 @@ pub(crate) fn zigzags(words: &str, nth: usize, points: usize) -> Strokes {
     };
     Strokes {
         paths: Arc::new((0..n).map(letter).collect()),
-        width: n as f64 * 0.7 - 0.2,
         hard_to_read: words.contains("hard"),
     }
 }
@@ -402,12 +402,14 @@ fn copies_and_projections_show_the_new_lines_too() {
     for spot in &p.spots {
         assert_eq!(d.painted(&p.strokes(spot, 0)), 3, "{:?}", spot.object);
     }
-    // The page centre of each stays, so the copy is turned about its own.
+    // The starting point of each stays, so the copy is turned about its own.
     for spot in &p.spots {
         let o = d.object(spot.object.unwrap());
-        let centre = o.transform.affine(o.local_bounds) * o.anchor_frame().center();
-        let now = spot.place * p.placed.page.center();
-        assert!(centre.distance(now) < 1e-6, "{:?}", spot.object);
+        let [x, y] = o.handwriting.as_ref().unwrap().baseline;
+        let start = o.transform.affine(o.local_bounds) * Point::new(x, y);
+        let [x, y] = p.placed.baseline;
+        let now = spot.place * Point::new(x, y);
+        assert!(start.distance(now) < 1e-6, "{:?}", spot.object);
     }
     d.stop();
     d.pen.finish();
@@ -492,7 +494,7 @@ fn a_moved_object_takes_the_preview_along() {
     assert!((now.x0 - then.x0).abs() < 1e-3, "{now:?} is not {then:?}");
     let same = app(&d.h).ui.prepare.handwriting.placed();
     assert_eq!(same, placed, "a move places no line anew");
-    // Another box does.
+    // Another size does.
     d.run(
         "object.scale",
         json!({ "ids": [id], "factor": 2.0, "keep_aspect": true }),
@@ -549,7 +551,7 @@ fn the_end_is_one_undo_step() {
     d.pen.finish();
     d.pen.begins("vw");
     d.lines_show(1);
-    // Line 1 over the estimate of line 2, and as it is in the end.
+    // Line 1 before line 2 is there, and as it is in the end.
     let first = {
         let p = d.preview().unwrap();
         p.strokes(&p.spots[0], 0)
@@ -574,6 +576,52 @@ fn the_end_is_one_undo_step() {
     assert_eq!(d.turn(), None);
     d.run("edit.undo", json!({}));
     assert_eq!(d.words(id), "ab\ncd");
+}
+
+/// The last lines the preview shows are those of the object: nothing on the
+/// mat moves when Apply ends.
+#[test]
+fn nothing_moves_when_apply_ends() {
+    let mut d = desk();
+    let id = d.card(&["ab", "cd"]);
+    d.run("object.scale", json!({ "ids": [id], "factor": 1.26 }));
+    d.run("object.rotate", json!({ "ids": [id], "degrees": 20.0 }));
+    d.show();
+    let kept = d.strokes(id)[..2].to_vec();
+    let still = |a: &[Vec<Point>], b: &[Vec<Point>]| {
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert!(a.distance(*b) < 1e-4, "{a:?} is not {b:?}");
+        }
+    };
+    let new = Ask {
+        lines: Some(vec!["xyz".into(), "v".into(), "long long long".into()]),
+        align: Some(Align::Centre),
+        ..Ask::new(Target::New { at: [120.0, 90.0] })
+    };
+    let changed = words_for(id, &["ab", "xyz", "long long long"]);
+    d.pen.hold();
+    for (ask, first) in [(changed, "xyz"), (new, "xyz")] {
+        let changes = ask.align.is_none();
+        d.start(ask).unwrap();
+        d.pen.begins(first);
+        d.pen.finish();
+        if !changes {
+            d.pen.begins("v");
+            d.pen.finish();
+        }
+        d.pen.begins("long long long");
+        d.lines_show(2);
+        let p = d.preview().unwrap();
+        let shown: Vec<Vec<Point>> = (0..2).flat_map(|i| p.strokes(&p.spots[0], i)).collect();
+        if changes {
+            still(&shown[..2], &kept);
+        }
+        d.pen.finish();
+        let id = d.end().unwrap()["id"].as_u64().unwrap();
+        still(&shown, &d.strokes(id)[..shown.len()]);
+        d.show();
+    }
 }
 
 /// Big shapes are not built until the sender is dropped.
@@ -617,7 +665,7 @@ fn a_change_right_after_it_is_stored_keeps_the_lines() {
     let id = d.card(&["ab"]);
     let old = d.strokes(id);
     let go = hold_shapes(&mut d);
-    // Asked for a size: after it is stored the box says how large it is.
+    // Asked for a size: after it is stored the object says how large it is.
     d.pen.hold();
     let ask = Ask {
         size_mm: Some(20.0),

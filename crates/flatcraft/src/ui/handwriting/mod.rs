@@ -12,7 +12,6 @@ pub mod worker;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
-use flatcraft_core::geometry::CutPath;
 use flatcraft_engine::handwriting::{Ask, BROKEN, MISSING, OWN_BROKEN, Pace, Ready, Target, plan};
 use flatcraft_engine::session::Origin;
 use flatcraft_engine::{CommandError, Session};
@@ -51,8 +50,8 @@ pub struct HandwritingState {
     /// Whose fields the section shows in this frame, and in the last one.
     shows: Option<(u64, Of)>,
     showed: Option<(u64, Of)>,
-    /// What the worker writes for the section.
-    sent: Option<Sent>,
+    /// The draft the worker writes: the fields show it until the end.
+    sent: Option<Draft>,
     /// The projects the person closed.
     closed: Vec<u64>,
     /// Where the canvas drew the marker of a new handwriting in the last
@@ -60,29 +59,8 @@ pub struct HandwritingState {
     pub marker: Option<[f64; 2]>,
     /// When it began, in the time of the window.
     began: f64,
-    /// The size a writing got from its box.
-    fitted: Option<Fitted>,
     checked: Vec<Checked>,
     placed: preview::Cache,
-}
-
-/// A draft the worker writes: the fields show it until the end.
-#[derive(Debug)]
-struct Sent {
-    draft: Draft,
-    /// The size of the object before, when no size was asked for.
-    size_before: Option<f64>,
-}
-
-/// The letters got another size to fit into their box.
-#[derive(Debug)]
-struct Fitted {
-    doc_id: u64,
-    object: u64,
-    bigger: bool,
-    /// The size and the strokes it is about, once the window has them. Any
-    /// change of them ends the note.
-    of: Option<(f64, Arc<Vec<CutPath>>)>,
 }
 
 /// Whether an ask can be written: worked out once for each.
@@ -94,9 +72,6 @@ struct Checked {
     /// Whether it has lines for the network, or why it is refused.
     result: Result<bool, String>,
 }
-
-/// A size that changed by more than this is worth a note.
-const FITTED: f64 = 1.1;
 
 /// A copy has neither the worker nor what it writes.
 impl Clone for HandwritingState {
@@ -159,7 +134,7 @@ impl HandwritingState {
     /// written, that is what the worker got.
     pub fn draft_of(&self, snap: &Snapshot, of: Of) -> Draft {
         let is = |d: &&Draft| d.doc_id == snap.doc_id && same(snap, d.of, of);
-        let sent = self.sent.as_ref().map(|s| &s.draft);
+        let sent = self.sent.as_ref();
         let sent = sent.filter(|d| self.writes(snap, of) && is(d));
         match sent.or_else(|| self.drafts.get(snap.doc_id, of)) {
             Some(d) => Draft { of, ..d.clone() },
@@ -181,9 +156,8 @@ impl HandwritingState {
 
     /// The writing of `of` was stopped and still has to give up its line.
     pub fn stops(&self, snap: &Snapshot, of: Of) -> bool {
-        let sent = self.sent.as_ref().map(|s| &s.draft);
         self.worker.stopping()
-            && sent.is_some_and(|d| d.doc_id == snap.doc_id && same(snap, d.of, of))
+            && (self.sent.as_ref()).is_some_and(|d| d.doc_id == snap.doc_id && same(snap, d.of, of))
     }
 
     /// The object of this document that is written now, on the person's
@@ -196,7 +170,7 @@ impl HandwritingState {
     /// The section shows its fields for `of` in this frame: it is where a
     /// failure of its writing is told.
     pub fn shows_fields(&mut self, snap: &Snapshot, of: Of) {
-        let sent = self.sent.as_ref().map(|s| &s.draft);
+        let sent = self.sent.as_ref();
         let sent = sent.filter(|d| d.doc_id == snap.doc_id && same(snap, d.of, of));
         self.shows = Some((snap.doc_id, sent.map_or(of, |d| d.of)));
     }
@@ -209,7 +183,7 @@ impl HandwritingState {
 
     /// The section showed what is written now in the last frame.
     fn section_has_it(&self) -> bool {
-        let sent = self.sent.as_ref().map(|s| (s.draft.doc_id, s.draft.of));
+        let sent = self.sent.as_ref().map(|d| (d.doc_id, d.of));
         sent.is_some() && sent == self.showed
     }
 
@@ -261,13 +235,6 @@ impl HandwritingState {
         result
     }
 
-    /// Whether the letters of `o` got bigger (true) or smaller to fit into
-    /// their box; `None` when they did not or something changed since.
-    pub fn fitted(&self, snap: &Snapshot, o: &ObjView) -> Option<bool> {
-        let f = self.fitted.as_ref()?;
-        (f.doc_id == snap.doc_id && f.object == o.id).then_some(f.bigger)
-    }
-
     /// Compares the shown draft with its object: what the object has by now
     /// is no change any more. Layout calls it once per frame, before the
     /// section.
@@ -284,24 +251,6 @@ impl HandwritingState {
             Of::Object(_) => now != Some(of),
         }) {
             self.to_words = None;
-        }
-        if let Some(f) = &mut self.fitted
-            && f.doc_id == snap.doc_id
-        {
-            let is = snap.object(f.object).and_then(|o| {
-                let h = o.handwriting.as_ref()?;
-                let size = flatcraft_engine::handwriting::size_of(h, &o.transform);
-                Some((size, Arc::clone(&o.geometry)))
-            });
-            let same = match (&f.of, &is) {
-                (None, Some(_)) => true,
-                (Some((a, x)), Some((b, y))) => a == b && Arc::ptr_eq(x, y),
-                _ => false,
-            };
-            match same {
-                true => f.of = is,
-                false => self.fitted = None,
-            }
         }
     }
 
@@ -322,20 +271,10 @@ impl HandwritingState {
             draft = Draft { of, ..d.clone() };
         }
         draft.failed = None;
-        let size_before = match (ask.target, ask.size_mm) {
-            (Target::Change(id), None) => {
-                let s = super::lock(session);
-                let doc = s.doc_index(doc_id).ok().map(|i| &s.docs[i].document);
-                doc.and_then(|d| d.get(id))
-                    .map(flatcraft_engine::handwriting::size_now)
-            }
-            _ => None,
-        };
         match self.worker.start(ctx, Arc::clone(session), doc_id, ask) {
             Ok(()) => {
                 self.drafts.change(doc_id, of, |d| d.failed = None);
-                self.fitted = None;
-                self.sent = Some(Sent { draft, size_before });
+                self.sent = Some(draft);
                 self.began = ctx.input(|i| i.time);
             }
             Err(e) => {
@@ -363,11 +302,11 @@ impl HandwritingState {
         let shown = self.section_has_it();
         let sent = self.sent.take();
         match &ended.result {
-            Ok(reply) => {
+            Ok(_) => {
                 let sent = sent?;
                 // What was typed while it was stored stays.
-                let (doc_id, of) = (sent.draft.doc_id, sent.draft.of);
-                self.drafts.change(doc_id, of, |d| d.written(&sent.draft));
+                let (doc_id, of) = (sent.doc_id, sent.of);
+                self.drafts.change(doc_id, of, |d| d.written(&sent));
                 if matches!(of, Of::New { .. })
                     && self
                         .drafts
@@ -375,19 +314,6 @@ impl HandwritingState {
                         .is_some_and(|d| !d.has_changes())
                 {
                     self.drafts.discard(doc_id, of);
-                }
-                if let (Some(before), Some(now), Some(object)) = (
-                    sent.size_before,
-                    reply["size_mm"].as_f64(),
-                    reply["id"].as_u64(),
-                ) && (now > before * FITTED || before > now * FITTED)
-                {
-                    self.fitted = Some(Fitted {
-                        doc_id: ended.doc_id,
-                        object,
-                        bigger: now > before,
-                        of: None,
-                    });
                 }
                 None
             }
@@ -397,7 +323,7 @@ impl HandwritingState {
                 let closed = why == CLOSED && self.closed.contains(&ended.doc_id);
                 let known = was_stopped(&why) || closed;
                 let mut seen = false;
-                if let Some(Sent { draft, .. }) = sent {
+                if let Some(draft) = sent {
                     seen = shown;
                     self.drafts.fail(draft.doc_id, draft.of, why.clone());
                 }

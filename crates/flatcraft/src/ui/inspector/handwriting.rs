@@ -72,10 +72,9 @@ pub const STOP_OWN: &str = "Stop writing";
 
 /// The rows' cards.
 pub const WORDS_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you click Apply.";
-pub const SIZE_CARD: &str = "The height of a capital letter. A new Size gives the letters exactly that height and keeps the starting point in place. All other changes fit the writing into the box it has, so this number can change by itself.";
+pub const SIZE_CARD: &str = "The height of a capital letter. New words keep it, so the writing gets longer or shorter. A new Size makes all letters larger or smaller, and the point where the first line starts stays in place.";
 pub const LINE_SPACING_CARD: &str = "How far the lines are apart. 1.0 is two letter heights. The letters stay the same, they only move.";
-pub const ALIGN_CARD: &str =
-    "Left, Centre or Right: how the lines sit in their box, and at the point you clicked.";
+pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the point where you clicked. That side stays in place when the words get longer or shorter.";
 pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and harder to read, neat is calm and even. A new value writes all lines again.";
 
 /// The buttons' cards.
@@ -122,8 +121,6 @@ pub const CONVERT_WAITS: &str = "Wait until the writing is done, or click Stop."
 pub const STOPPED_NEW: &str = "Stopped. Your words are still here.";
 pub const LOADING: &str = "Getting the pen ready...";
 pub const NOT_WRITTEN: &str = "Not written yet";
-pub const SMALLER: &str = "The letters got smaller to fit the box. Set Size to make them bigger.";
-pub const BIGGER: &str = "The letters got bigger to fit the box. Set Size to make them smaller.";
 pub const TWO_HANDS: &str = "These lines come from different handwriting models. Write it again gives them all the same hand.";
 pub const OUTLINE_ONLY: &str =
     "Only its outline is cut. The outline follows when you change the words.";
@@ -198,7 +195,7 @@ const NOTES: usize = 2;
 
 /// The notes on `o`, in their order. Those about the writing it has are no
 /// help while something `differs`.
-pub fn notes(state: &State, snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<String> {
+pub fn notes(snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<String> {
     let Some(h) = &o.handwriting else {
         return Vec::new();
     };
@@ -207,9 +204,6 @@ pub fn notes(state: &State, snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<
         let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
         let first = models.next();
         out.extend(hard_note(h, models.any(|m| Some(m) != first)));
-        if let Some(bigger) = state.fitted(snap, o) {
-            out.push(if bigger { BIGGER } else { SMALLER }.into());
-        }
     }
     let outline = o.greyed_by.and_then(|id| snap.object(id));
     if cut_by_knife(o, snap) {
@@ -429,7 +423,7 @@ fn body(
         shown.push((CUT_SHORT.into(), dim));
     }
     if let Some(o) = o.filter(|_| !writes) {
-        let notes = notes(state, snap, o, differs);
+        let notes = notes(snap, o, differs);
         shown.extend(notes.into_iter().map(|n| (n, dim)));
     }
     for (i, (text, colour)) in shown.iter().take(NOTES).enumerate() {

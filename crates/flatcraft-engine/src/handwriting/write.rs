@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 
 use super::build::{name_of, set};
 use super::{
-    CHANGED, CLOSED, EMPTY, Fit, GONE, NOT_HANDWRITING, SIZE_RANGE, STOPPED, STOPPED_FIRST,
-    Strokes, TOO_LONG, TOO_MANY_LINES, Turn, UNSUPPORTED, kept_box, place, size_now, strokes_of,
+    CHANGED, CLOSED, EMPTY, GONE, NOT_HANDWRITING, SIZE_RANGE, STOPPED, STOPPED_FIRST, Strokes,
+    TOO_LONG, TOO_MANY_LINES, Turn, UNSUPPORTED, letter_mm, place, size_now, strokes_of,
 };
 use crate::commands::check_exists;
 use crate::commands::text::empty_object;
@@ -223,9 +223,9 @@ impl Job {
         &self.words
     }
 
-    /// The letter size that was asked for. `None` for an object whose
-    /// writing is fitted into its box, also when the size asked for is the
-    /// one it has.
+    /// The letter size that was asked for. `None` for an object that keeps
+    /// the size of its letters, also when the size asked for is the one it
+    /// has.
     pub fn size_mm(&self) -> Option<f64> {
         self.ask.size_mm
     }
@@ -330,7 +330,7 @@ fn matched<'a>(old: &[Option<&'a str>], new: &[Option<&'a str>]) -> Vec<Option<u
 /// written: those without the same words in the object as it is; all with
 /// `again`, with another neatness, or when its strokes cannot be told apart.
 /// For a projection its original is changed. The size an object has already
-/// ([`size_now`]) is no new size: its box stays. Changes nothing.
+/// ([`size_now`]) is no new size: its letters stay. Changes nothing.
 ///
 /// # Errors
 ///
@@ -406,7 +406,7 @@ pub fn plan(
     }
     let planned = Handwriting {
         lines: words.iter().map(|w| line(w, 0)).collect(),
-        // A size fitted into a box may lie outside the range.
+        // The size after a resize may lie outside the range.
         size_mm: 1.0,
         line_spacing: wanted.line_spacing,
         align: wanted.align,
@@ -704,7 +704,7 @@ impl Job {
         let was = old.and_then(|o| o.handwriting.as_ref());
         let defaults = s.handwriting_defaults();
         let now = was.map_or(defaults, |h| HandwritingDefaults {
-            size_mm: defaults.size_mm,
+            size_mm: old.map_or(defaults.size_mm, |o| letter_mm(h, &o.transform)),
             line_spacing: h.line_spacing,
             align: h.align,
             neatness: h.neatness,
@@ -733,15 +733,7 @@ impl Job {
             lines.push(line);
             strokes.push(of_line);
         }
-        let fit = match (self.ask.size_mm, old) {
-            (Some(size), _) => Fit::Size(size),
-            (None, None) => Fit::Size(wanted.size_mm),
-            (None, Some(o)) => {
-                let (width, height) = kept_box(o);
-                Fit::Box { width, height }
-            }
-        };
-        let placed = place(&strokes, wanted.line_spacing, wanted.align, fit);
+        let placed = place(&strokes, wanted.line_spacing, wanted.align, wanted.size_mm);
         let h = Handwriting {
             lines,
             size_mm: placed.size_mm,
@@ -765,9 +757,9 @@ impl Job {
                 id
             }
         };
-        set(&mut st.document, id, h, &placed, &fit).map_err(CommandError::Failed)?;
+        set(&mut st.document, id, h, &placed).map_err(CommandError::Failed)?;
         let reply = st.document.get(id).map(|o| self.reply(o));
-        // What was fitted into a box is no size anybody chose.
+        // Only what was asked for: nobody typed the size after a resize.
         s.last_handwriting = Some(settings(&self.ask, defaults));
         reply.ok_or_else(|| internal_error(self.command()))
     }
@@ -793,8 +785,8 @@ pub(crate) fn hard_lines(h: &Handwriting) -> Vec<usize> {
 }
 
 /// Puts what was `written` into the document of `job`, active or not, as
-/// one undo step. The object may have moved meanwhile: its box and its
-/// other settings are those of now.
+/// one undo step. The object may have moved meanwhile: its place, its
+/// size and its other settings are those of now.
 ///
 /// # Errors
 ///

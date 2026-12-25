@@ -3,9 +3,9 @@
 
 use flatcraft_core::text::Align;
 use flatcraft_core::transform::Transform;
-use kurbo::{Affine, Point, Rect, Vec2};
+use kurbo::{Point, Rect, Vec2};
 
-use super::{Fit, LINE_PITCH, Strokes};
+use super::{LINE_PITCH, Strokes};
 
 /// The shortest side of a page made around the ink, mm: a lone "-" has no
 /// height, but its object needs one.
@@ -32,9 +32,8 @@ pub struct Placed {
 }
 
 impl Placed {
-    /// The box of the strokes, `Rect::ZERO` without any. These are the
-    /// local bounds of the object, so [`on_mat`]'s transform places the
-    /// page with `transform.affine(placed.ink())`.
+    /// The box of the strokes, `Rect::ZERO` without any. The local bounds of
+    /// the object are the same but for the last decimals.
     pub fn ink(&self) -> Rect {
         ink_box(self.lines.iter().flatten()).unwrap_or(Rect::ZERO)
     }
@@ -66,18 +65,16 @@ fn pen_stroke(stroke: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Places `lines` below each other, lined up by `align`, in the size `fit`
-/// gives. A line without strokes but with a width (see
-/// [`estimate`](super::estimate)) takes the room of capital letters.
-pub fn place(lines: &[Strokes], line_spacing: f64, align: Align, fit: Fit) -> Placed {
+/// Places `lines` below each other, lined up by `align`, with capital
+/// letters `size_mm` high. The page is the box of the ink. Where a line lies
+/// from the starting point does not depend on the other lines.
+pub fn place(lines: &[Strokes], line_spacing: f64, align: Align, size_mm: f64) -> Placed {
     // First at size 1 with the starting point at 0,0.
     let mut ink: Option<Rect> = None;
     let mut placed: Vec<Vec<Vec<[f64; 2]>>> = Vec::with_capacity(lines.len());
     for (i, line) in lines.iter().enumerate() {
         let mut strokes: Vec<_> = line.paths.iter().filter_map(|s| pen_stroke(s)).collect();
-        let room = ink_box(strokes.iter())
-            .or_else(|| (line.width > 0.0).then(|| Rect::new(0.0, -1.0, line.width, 0.0)));
-        if let Some(b) = room {
+        if let Some(b) = ink_box(strokes.iter()) {
             let by = Vec2::new(
                 match align {
                     Align::Left => -b.x0,
@@ -95,15 +92,6 @@ pub fn place(lines: &[Strokes], line_spacing: f64, align: Align, fit: Fit) -> Pl
         placed.push(strokes);
     }
     let ink = ink.unwrap_or(Rect::ZERO);
-
-    let size_mm = match fit {
-        Fit::Size(size) => size,
-        Fit::Box { width, height } => {
-            // A side without ink gives no limit.
-            let size = (width / ink.width()).min(height / ink.height());
-            if size.is_finite() { size } else { height }
-        }
-    };
     let ink = Rect::new(
         ink.x0 * size_mm,
         ink.y0 * size_mm,
@@ -111,21 +99,9 @@ pub fn place(lines: &[Strokes], line_spacing: f64, align: Align, fit: Fit) -> Pl
         ink.y1 * size_mm,
     );
     // The page and where its corner is, seen from the starting point.
-    let (width, height, x) = match fit {
-        Fit::Size(_) => {
-            let width = ink.width().max(MIN_PAGE_MM);
-            let height = ink.height().max(MIN_PAGE_MM);
-            (width, height, ink.center().x - width / 2.0)
-        }
-        Fit::Box { width, height } => {
-            let x = match align {
-                Align::Left => ink.x0,
-                Align::Centre => ink.center().x - width / 2.0,
-                Align::Right => ink.x1 - width,
-            };
-            (width, height, x)
-        }
-    };
+    let width = ink.width().max(MIN_PAGE_MM);
+    let height = ink.height().max(MIN_PAGE_MM);
+    let x = ink.center().x - width / 2.0;
     let y = ink.center().y - height / 2.0;
     for p in placed.iter_mut().flatten().flatten() {
         *p = [p[0] * size_mm - x, p[1] * size_mm - y];
@@ -138,41 +114,29 @@ pub fn place(lines: &[Strokes], line_spacing: f64, align: Align, fit: Fit) -> Pl
     }
 }
 
-/// Where an object is before its handwriting is placed (again).
+/// Where a handwriting stays when it is placed (again).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Seat {
+    /// Its rotation and mirror stay.
     pub transform: Transform,
-    pub local_bounds: Rect,
-    /// The page in local mm.
-    pub frame: Rect,
-    /// The starting point in local mm.
-    pub baseline: Option<[f64; 2]>,
-    /// The starting point on the mat of a new object.
-    pub at: Option<[f64; 2]>,
+    /// The starting point on the mat, mm.
+    pub start: Point,
 }
 
-/// The transform that puts `placed` on the mat in place of what `o` holds
-/// now. A new object gets its starting point at `o.at`. Else the page
-/// centre stays with [`Fit::Box`] and the starting point with
-/// [`Fit::Size`]. The scale becomes 1, rotation and mirror stay. It
-/// belongs to the local bounds [`Placed::ink`].
-pub fn on_mat(o: Seat, placed: &Placed, fit: &Fit) -> Transform {
-    let old = o.transform.affine(o.local_bounds);
-    let start = Point::new(placed.baseline[0], placed.baseline[1]);
-    let (local, target) = match (o.at, o.baseline, fit) {
-        (Some([x, y]), _, _) => (start, Point::new(x, y)),
-        (None, Some([x, y]), Fit::Size(_)) => (start, old * Point::new(x, y)),
-        _ => (placed.page.center(), old * o.frame.center()),
-    };
+/// The transform that puts strokes with the box `ink` on the mat, their
+/// starting point `baseline` at that of `seat`. The scale becomes 1,
+/// rotation and mirror stay. It belongs to the local bounds `ink`.
+pub fn on_mat(seat: Seat, baseline: [f64; 2], ink: Rect) -> Transform {
     let new = Transform {
         center_mm: Point::ZERO,
         scale_x: 1.0,
         scale_y: 1.0,
-        ..o.transform
+        ..seat.transform
     };
-    let turned: Affine = new.affine(placed.ink());
+    let [x, y] = baseline;
+    let start = new.affine(ink) * Point::new(x, y);
     Transform {
-        center_mm: target - (turned * local).to_vec2(),
+        center_mm: seat.start - start.to_vec2(),
         ..new
     }
 }

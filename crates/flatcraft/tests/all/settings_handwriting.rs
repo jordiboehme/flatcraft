@@ -617,7 +617,6 @@ fn pen() -> (Arc<Mutex<Vec<String>>>, LineWriter) {
         noted.lock().unwrap().push(words.to_owned());
         Ok(Strokes {
             paths: Arc::new(vec![vec![[0.0, -1.0], [9.0, 0.3]], vec![[9.5, 0.0]]]),
-            width: 9.5,
             hard_to_read: false,
         })
     });
@@ -693,7 +692,6 @@ fn slow_pen() -> (Receiver<()>, Receiver<()>, LineWriter) {
         }
         Ok(Strokes {
             paths: Arc::new(vec![vec![[0.0, -1.0], [9.0, 0.3]]]),
-            width: 9.0,
             hard_to_read: false,
         })
     });

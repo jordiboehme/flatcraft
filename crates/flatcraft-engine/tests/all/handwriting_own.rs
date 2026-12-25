@@ -817,7 +817,6 @@ fn a_made_up_hand_comes_back_too() {
             noted.store(true, Ordering::SeqCst);
             Ok(hand::Strokes {
                 paths: Arc::new(vec![vec![[0.0, -1.0], [0.5, 0.0]]]),
-                width: 0.5,
                 hard_to_read: false,
             })
         }),

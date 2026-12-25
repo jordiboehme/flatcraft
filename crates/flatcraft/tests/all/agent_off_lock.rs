@@ -1250,7 +1250,6 @@ fn the_window_draws_while_an_agent_writes_by_hand() {
         let _ = ends.1.recv_timeout(WORKER_TIMEOUT);
         Ok(Strokes {
             paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
-            width: 2.0,
             hard_to_read: false,
         })
     });

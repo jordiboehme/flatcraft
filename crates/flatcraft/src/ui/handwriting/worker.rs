@@ -105,7 +105,6 @@ impl Writing {
             new_line: self.new_lines.iter().filter(|i| **i < line).count(),
             new_count: self.new_lines.len(),
             done: &self.done,
-            words: &self.words,
             size_mm: self.size_mm,
             line_spacing: self.line_spacing,
             align: self.align,
@@ -169,9 +168,7 @@ pub struct Running<'a> {
     /// The lines there are, by index: the kept ones at once, each new one
     /// when it is finished. An empty line never is.
     pub done: &'a [Option<Strokes>],
-    /// The words of all lines.
-    pub words: &'a [String],
-    /// The letter size asked for; `None` when it is fitted into its box.
+    /// The letter size asked for; `None` when the letters keep theirs.
     pub size_mm: Option<f64>,
     /// The other settings that decide the places; `None` stays as it is.
     pub line_spacing: Option<f64>,

@@ -50,7 +50,6 @@ fn scribble(words: &str) -> Strokes {
         }
     }
     Strokes {
-        width: words.chars().count() as f64 * 0.7 - 0.2,
         paths: Arc::new(paths),
         hard_to_read: false,
     }
@@ -600,7 +599,6 @@ fn a_stroke_that_nearly_closes_is_no_open_shape() {
         let mut almost = ring(0.0);
         almost.pop();
         Ok(Strokes {
-            width: 0.5,
             paths: Arc::new(vec![almost]),
             hard_to_read: false,
         })
@@ -693,6 +691,23 @@ fn flag(s: &mut Session, id: u64, key: &str, on: bool) {
     }
 }
 
+/// New words keep the size, so they may reach over the mat.
+#[test]
+fn longer_words_off_the_mat_get_the_usual_warning() {
+    let d = dirs();
+    let mut s = with_pen(&d);
+    let id = write_at(&mut s, &["Anna"], 100.0, 60.0, 20.0);
+    let off = |s: &Session| {
+        let report = report::check(&JobInput::of(s).unwrap(), None);
+        let mut issues = report.issues.iter();
+        issues.any(|i| i.code == Code::OutsideArea && i.object_ids == [id])
+    };
+    assert!(!off(&s));
+    new_words(&mut s, id, &["Congratulations, Anna"]);
+    assert_eq!(size_now(obj(&s, id)), 20.0);
+    assert!(off(&s));
+}
+
 #[test]
 fn the_descriptions_name_handwriting() {
     for id in [
@@ -759,9 +774,9 @@ fn copies_are_placed_again_when_the_words_change() {
         .unwrap();
     let count = |s: &Session| s.doc().document.tree().leaves_of(ObjectId(g)).len();
     let was = count(&s);
-    // Three lines in the box of one: the ink is narrower, so more fit.
+    // Three lines take more room than one, so fewer fit.
     new_words(&mut s, id, &["ab", "ab", "ab"]);
-    assert_ne!(count(&s), was);
+    assert!(count(&s) < was);
 }
 
 #[test]

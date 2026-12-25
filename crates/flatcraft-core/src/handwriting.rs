@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::text::Align;
 
-/// The letter sizes a person may ask for, in mm. A size fitted into a box
-/// may lie outside.
+/// The letter sizes a person may ask for, in mm. A resize may
+/// lead outside.
 pub const SIZE_MM: RangeInclusive<f64> = 1.0..=500.0;
 
 /// The line spacings, 1.0 is the normal one.
@@ -77,7 +77,7 @@ impl Handwriting {
         if self.lines.iter().all(|l| l.words.trim().is_empty()) {
             return Err("has no words.".into());
         }
-        // A size fitted into a box may lie outside `SIZE_MM`.
+        // The size after a resize may lie outside `SIZE_MM`.
         if self.size_mm <= 0.0 {
             return Err(format!(
                 "has a size of {} mm. It must be more than 0.",

@@ -623,12 +623,9 @@ fn the_same_words_again_do_not_jump() {
     d.note(&writing_note(2, 3));
     let p = d.preview().unwrap();
     let lines: Vec<usize> = p.placed.lines.iter().map(Vec::len).collect();
-    assert_eq!(lines, [2, 0, 0], "the old strokes only keep the room");
+    assert_eq!(lines, [2, 0, 0], "only what is written");
     let first = p.placed.size_mm;
-    assert!(
-        (first - 10.0).abs() < 0.01,
-        "{first}: the long line decides"
-    );
+    assert!((first - 10.0).abs() < 0.01, "{first}: the size stays");
     d.pen.finish();
     d.pen.begins("cd");
     d.pen.finish();
@@ -878,25 +875,13 @@ fn notes_say_how_it_turned_out() {
     );
     d.click(APPLY);
     d.done();
-    // Two lines fill the box of four: they got bigger. Two notes at most.
-    assert!(d.has(hard) && d.has(BIGGER) && !d.has(PEN_ONLY));
-    // Until the next change of the letters.
-    d.run(
-        "object.move",
-        json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
-    );
-    d.show();
-    assert!(d.has(BIGGER), "a move is none of the letters");
+    assert!(d.has(hard) && d.has(PEN_ONLY));
+    // Fewer and longer words keep the size, and nothing has to say so.
     d.type_in(WORDS, "ab ab ab ab ab ab ab ab ab ab");
-    assert!(!d.has(BIGGER));
     d.click(APPLY);
     d.done();
-    assert!(d.has(SMALLER) && !d.has(BIGGER));
-    assert!(d.has(PEN_ONLY), "the next one comes");
-    d.set("Size", "10");
-    d.click(APPLY);
-    d.done();
-    assert!(!d.has(SMALLER));
+    assert_eq!(d.text("Size"), "10");
+    assert_eq!(flatcraft_engine::handwriting::size_now(&d.object(id)), 10.0);
 }
 
 #[test]
@@ -909,7 +894,6 @@ fn a_line_of_another_model_is_named_with_the_hard_ones() {
             Arc::new(|_, _, _, _| {
                 Ok(flatcraft_engine::handwriting::Strokes {
                     paths: Arc::new(vec![vec![[0.0, -1.0], [0.5, 0.0]]]),
-                    width: 0.5,
                     hard_to_read: false,
                 })
             }),
@@ -1027,78 +1011,6 @@ fn a_double_click_goes_to_the_words() {
     d.h.key_press(Key::Enter);
     d.h.step();
     ends(&mut d, "Enter");
-}
-
-#[test]
-fn the_kept_box_shows() {
-    let mut d = desk();
-    let id = d.card(&["ab ab ab ab", "cd"]);
-    let frame = |d: &Desk| {
-        let view = app(&d.h).ui.prepare.view;
-        let o = d.object(id);
-        let at = o.transform.affine(o.local_bounds);
-        let b = at.transform_rect_bbox(o.anchor_frame());
-        // Dashes on the right edge of the box.
-        painted(&d.h).iter().any(|s| {
-            matches!(s, egui::Shape::LineSegment { points, stroke }
-            if stroke.width == 1.0
-            && points.iter().all(|p| {
-                let p = view.screen_to_mm(*p);
-                (p.x - b.x1).abs() < 0.05 && p.y > b.y0 - 0.1 && p.y < b.y1 + 0.1
-            }))
-        })
-    };
-    assert!(!frame(&d), "the ink fills it");
-    d.type_in(WORDS, "a\nb");
-    d.click(APPLY);
-    d.done();
-    assert!(frame(&d), "short lines in a wide box");
-    d.select(&[]);
-    assert!(!frame(&d), "only while it is selected");
-}
-
-/// The dashes of the kept box: none when the ink almost fills it, where
-/// they would only double the selection, and they read on the light mat in
-/// the dark theme too.
-#[test]
-fn the_kept_box_is_clear_or_not_there() {
-    let mut d = desk();
-    d.s.lock().unwrap().prefs.theme = flatcraft_engine::prefs::Theme::Dark;
-    d.card(&[&"a".repeat(30)]);
-    let dashes = |d: &Desk| -> Vec<egui::Color32> {
-        let canvas = app(&d.h).ui.prepare.canvas_rect;
-        // Not the ticks of the rulers.
-        let mut mat = canvas;
-        mat.min += egui::Vec2::splat(flatcraft::ui::canvas::RULER + 1.0);
-        let found = painted_in(&d.h, canvas)
-            .into_iter()
-            .filter_map(|s| match s {
-                egui::Shape::LineSegment { points, stroke }
-                    if stroke.width == 1.0
-                        && (points[0] - points[1]).length() < 5.1
-                        && points.iter().all(|p| mat.contains(*p)) =>
-                {
-                    Some(stroke.color)
-                }
-                _ => None,
-            });
-        found.collect()
-    };
-    let before = dashes(&d).len();
-    let apply = |d: &mut Desk, n: usize| {
-        d.type_in(WORDS, &"a".repeat(n));
-        d.click(APPLY);
-        d.done();
-        dashes(d)
-    };
-    assert_eq!(apply(&mut d, 28).len(), before, "7 % are not worth a frame");
-    let shown = apply(&mut d, 10);
-    assert!(shown.len() > before + 10);
-    let ctx = d.h.ctx.clone();
-    let mat = flatcraft::ui::canvas::mat_rgb(&prepare::snapshot(app_mut(&mut d.h), &ctx));
-    let c = shown.last().unwrap();
-    let ratio = flatcraft_core::colour::contrast_ratio([c.r(), c.g(), c.b()], mat);
-    assert!(ratio >= 3.0, "{c:?} on {mat:?}: {ratio}");
 }
 
 // ---------------------------------------------------------------- the rest

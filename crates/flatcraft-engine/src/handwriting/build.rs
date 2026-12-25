@@ -9,7 +9,7 @@ use flatcraft_core::text::auto_name;
 use flatcraft_core::transform::Transform;
 use kurbo::{BezPath, PathEl, Point, Rect};
 
-use super::{Fit, LINE_PITCH, Placed, SOURCE_NAME, Seat, Strokes, on_mat};
+use super::{LINE_PITCH, Placed, SOURCE_NAME, Seat, Strokes, on_mat};
 use crate::offset::num;
 use crate::text::{SVG_END, svg_header};
 
@@ -20,30 +20,22 @@ impl Seat {
     /// The seat of `o`. An object without handwriting is a new one: its
     /// local 0,0 is the starting point.
     pub fn of(o: &Object) -> Self {
-        let at = o.transform.affine(o.local_bounds) * Point::ZERO;
-        let baseline = o.handwriting.as_ref().map(|h| h.baseline);
+        let [x, y] = o.handwriting.as_ref().map_or([0.0, 0.0], |h| h.baseline);
         Self {
             transform: o.transform,
-            local_bounds: o.local_bounds,
-            frame: o.anchor_frame(),
-            baseline,
-            at: baseline.is_none().then_some([at.x, at.y]),
+            start: o.transform.affine(o.local_bounds) * Point::new(x, y),
         }
     }
 }
 
-/// The page of `o` as it is on the mat, width and height in mm, before its
-/// rotation.
-pub fn kept_box(o: &Object) -> (f64, f64) {
-    let frame = o.anchor_frame();
-    (
-        frame.width() * o.transform.scale_x.abs(),
-        frame.height() * o.transform.scale_y.abs(),
-    )
+/// The height of a capital letter of `h` placed with `transform`, in mm and
+/// not rounded: with it lines that are kept do not change at all.
+pub fn letter_mm(h: &Handwriting, transform: &Transform) -> f64 {
+    h.size_mm * transform.scale_y.abs()
 }
 
-/// The height of a capital letter of `o` on the mat, rounded to 0.1 mm and
-/// at least that; 0.1 for an object without handwriting.
+/// The size a person sees: [`letter_mm`] of `o`, rounded to 0.1 mm and at
+/// least that; 0.1 for an object without handwriting.
 pub fn size_now(o: &Object) -> f64 {
     let size = o.handwriting.as_ref().map(|h| size_of(h, &o.transform));
     size.unwrap_or(0.1)
@@ -51,7 +43,7 @@ pub fn size_now(o: &Object) -> f64 {
 
 /// [`size_now`] of the handwriting `h` placed with `transform`.
 pub fn size_of(h: &Handwriting, transform: &Transform) -> f64 {
-    let tenths = (h.size_mm * transform.scale_y.abs() * 10.0).round();
+    let tenths = (letter_mm(h, transform) * 10.0).round();
     tenths.max(1.0) / 10.0
 }
 
@@ -80,15 +72,13 @@ pub fn strokes_of(o: &Object) -> Option<Vec<Strokes>> {
             }
             paths.push(stroke);
         }
-        let xs = || paths.iter().flatten().map(|p| p[0]);
-        let left = xs().reduce(f64::min).unwrap_or(0.0);
-        let width = xs().reduce(f64::max).unwrap_or(0.0) - left;
+        let xs = paths.iter().flatten().map(|p| p[0]);
+        let left = xs.reduce(f64::min).unwrap_or(0.0);
         for p in paths.iter_mut().flatten() {
             p[0] -= left;
         }
         out.push(Strokes {
             paths: Arc::new(paths),
-            width,
             hard_to_read: line.hard_to_read,
         });
     }
@@ -144,7 +134,7 @@ pub(super) fn name_of(h: &Handwriting) -> String {
 /// geometry, page, cut options, name and place ([`on_mat`]). The size, the
 /// starting point and the number of strokes of each line in `h` are taken
 /// from `placed`. Its linked copies are not touched: [`set`] does that.
-fn set_one(o: &mut Object, mut h: Handwriting, placed: &Placed, fit: &Fit) -> Result<(), String> {
+fn set_one(o: &mut Object, mut h: Handwriting, placed: &Placed) -> Result<(), String> {
     if h.lines.len() != placed.lines.len() {
         return Err(format!(
             "the handwriting has {} lines of words and {} lines of strokes",
@@ -175,11 +165,14 @@ fn set_one(o: &mut Object, mut h: Handwriting, placed: &Placed, fit: &Fit) -> Re
         return Err(UNREADABLE.into());
     }
 
-    o.transform = on_mat(Seat::of(o), placed, fit);
     let old = o.handwriting.as_ref().map(name_of);
     follow_name(o, old.as_deref(), &name_of(&h));
     o.source = source;
-    o.local_bounds = bounds(&read.paths).unwrap_or(Rect::ZERO);
+    // With the bounds as they were read: those of `placed` differ in the
+    // last decimals, and the starting point would wander with each write.
+    let ink = bounds(&read.paths).unwrap_or(Rect::ZERO);
+    o.transform = on_mat(Seat::of(o), placed.baseline, ink);
+    o.local_bounds = ink;
     o.geometry = read.paths;
     o.frame = read.frame;
     o.cut.mode = CutMode::AllLines;
@@ -190,9 +183,9 @@ fn set_one(o: &mut Object, mut h: Handwriting, placed: &Placed, fit: &Fit) -> Re
 }
 
 /// Makes the object `id` and its linked copies the handwriting `h` with the
-/// strokes `placed`: all share them, and each keeps its own place, rotation
-/// and mirror ([`on_mat`]). An object without handwriting is a new one, its
-/// centre is the starting point. `hard_to_read` and `model` of each line
+/// strokes `placed`: all share them, and each keeps its own starting point,
+/// rotation and mirror ([`on_mat`]). An object without handwriting is a new
+/// one, its centre is the starting point. `hard_to_read` and `model` of each line
 /// are taken from `h` as they are.
 ///
 /// # Errors
@@ -205,7 +198,6 @@ pub fn set(
     id: ObjectId,
     h: Handwriting,
     placed: &Placed,
-    fit: &Fit,
 ) -> Result<(), String> {
     let lead = doc
         .get(id)
@@ -217,15 +209,17 @@ pub fn set(
         .objects
         .iter()
         .filter(|o| o.id != id && group.is_some() && o.link_group == group)
-        .map(|o| (o.id, on_mat(Seat::of(o), placed, fit)))
+        .map(|o| (o.id, Seat::of(o)))
         .collect();
+    let mut ink = Rect::ZERO;
     if let Some(o) = doc.get_mut(id) {
-        set_one(o, h, placed, fit)?;
+        set_one(o, h, placed)?;
+        ink = o.local_bounds;
     }
     doc.spread_shared(id);
-    for (id, transform) in copies {
+    for (id, seat) in copies {
         if let Some(o) = doc.get_mut(id) {
-            o.transform = transform;
+            o.transform = on_mat(seat, placed.baseline, ink);
             follow_name(o, old.as_deref(), &new);
         }
     }

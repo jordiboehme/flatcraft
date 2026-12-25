@@ -417,9 +417,7 @@ fn writer_of(model: Model) -> LineWriter {
     Arc::new(move |words, neatness, seed, control| {
         let options = Options::default().neatness(neatness).seed(seed);
         let line = model.write(words, &options, control)?;
-        let xs = line.strokes.iter().flatten().map(|p| p[0]);
         Ok(Strokes {
-            width: xs.fold(0.0, f64::max),
             hard_to_read: line.hard_to_read,
             paths: Arc::new(line.strokes),
         })

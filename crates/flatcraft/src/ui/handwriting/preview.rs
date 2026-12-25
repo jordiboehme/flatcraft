@@ -1,17 +1,15 @@
 //! The finished lines of a handwriting that is written now, where they will
-//! be: placed as the engine places them. Lines that are still to come keep
-//! the room their old strokes take, or an estimate for new words. Only drawn, in Layout; the document has the old
-//! writing until the whole new one is stored.
+//! be: placed as the engine places them, so none moves when the others come.
+//! Only drawn, in Layout; the document has the old writing until the whole
+//! new one is stored.
 
 use std::sync::Arc;
 
 use egui::{Color32, Pos2, Stroke};
 use flatcraft_core::text::Align;
 use flatcraft_core::transform::Transform;
-use flatcraft_engine::handwriting::{
-    Fit, Placed, Seat, Strokes, estimate, kept_box, on_mat, place, strokes_of,
-};
-use kurbo::{Affine, Point, Rect};
+use flatcraft_engine::handwriting::{Placed, Seat, Strokes, letter_mm, on_mat, place};
+use kurbo::{Affine, Point};
 
 use super::Running;
 use crate::ui::canvas::{self, CanvasView};
@@ -55,13 +53,13 @@ impl Preview {
 struct Key {
     writing: u64,
     done: usize,
-    fit: Fit,
+    size_mm: f64,
     line_spacing: f64,
     align: Align,
 }
 
 /// The strokes as placed last: placed again only when a line is finished
-/// or the box or a setting changed.
+/// or the size or a setting changed.
 #[derive(Debug, Default)]
 pub struct Cache {
     placed: Option<(Key, Arc<Placed>)>,
@@ -70,35 +68,18 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// `old` gives the lines the object has, their words and strokes: the
-    /// same words take about the same room again.
-    fn placed(
-        &mut self,
-        key: Key,
-        run: &Running<'_>,
-        old: impl FnOnce() -> Vec<(String, Strokes)>,
-    ) -> Arc<Placed> {
+    fn placed(&mut self, key: Key, run: &Running<'_>) -> Arc<Placed> {
         if let Some((k, placed)) = &self.placed
             && *k == key
         {
             return Arc::clone(placed);
         }
-        let old = old();
-        let room = |words: &String| {
-            let same = old.iter().find(|(w, _)| w == words);
-            same.map_or_else(|| estimate(words), |(_, strokes)| strokes.clone())
-        };
-        let lines = run.done.iter().zip(run.words);
-        let lines: Vec<Strokes> = lines
-            .map(|(done, words)| done.clone().unwrap_or_else(|| room(words)))
+        let lines: Vec<Strokes> = run
+            .done
+            .iter()
+            .map(|l| l.clone().unwrap_or_default())
             .collect();
-        let mut placed = place(&lines, key.line_spacing, key.align, key.fit);
-        // Those still to come only keep their room.
-        for (strokes, done) in placed.lines.iter_mut().zip(run.done) {
-            if done.is_none() {
-                strokes.clear();
-            }
-        }
+        let placed = place(&lines, key.line_spacing, key.align, key.size_mm);
         let placed = Arc::new(placed);
         self.made += 1;
         self.placed = Some((key, Arc::clone(&placed)));
@@ -158,63 +139,42 @@ pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<
     }
 
     let object = run.object.or(stored.map(|l| l.object));
-    let (seats, fit, line_spacing, align) = match (object, run.at) {
+    let (seats, size_mm, line_spacing, align) = match (object, run.at) {
         (Some(id), _) => {
             let o = object_of(snap.object(id)?);
             let h = o.handwriting.as_ref()?;
-            let fit = match run.size_mm {
-                Some(size) if stored.is_none() => Fit::Size(size),
-                // Once it is stored, its box says how large it is.
-                _ => {
-                    let (width, height) = kept_box(&o);
-                    Fit::Box { width, height }
-                }
-            };
+            // Once it is stored, the object says how large it is.
+            let asked = run.size_mm.filter(|_| stored.is_none());
+            let size_mm = asked.unwrap_or_else(|| letter_mm(h, &o.transform));
             let shown = views.iter().filter(|o| o.shown());
             let seats = shown.map(|o| (Some(o.id), Seat::of(&object_of(o))));
-            (seats.collect(), fit, h.line_spacing, h.align)
+            (seats.collect(), size_mm, h.line_spacing, h.align)
         }
         (None, Some(at)) => {
             let seat = Seat {
                 transform: Transform::default(),
-                local_bounds: Rect::ZERO,
-                frame: Rect::ZERO,
-                baseline: None,
-                at: Some(at),
+                start: Point::new(at[0], at[1]),
             };
             let d = snap.handwriting_defaults;
-            let fit = Fit::Size(run.size_mm.unwrap_or(d.size_mm));
-            (vec![(None, seat)], fit, d.line_spacing, d.align)
+            let size_mm = run.size_mm.unwrap_or(d.size_mm);
+            (vec![(None, seat)], size_mm, d.line_spacing, d.align)
         }
         (None, None) => return None,
     };
     let key = Key {
         writing: run.number,
         done: run.done.iter().flatten().count(),
-        fit,
+        size_mm,
         line_spacing: run.line_spacing.unwrap_or(line_spacing),
         align: run.align.unwrap_or(align),
     };
-    let old = || {
-        let o = object.and_then(|id| snap.object(id)).map(object_of);
-        let lines = o.and_then(|o| {
-            let words = o
-                .handwriting
-                .as_ref()?
-                .lines
-                .iter()
-                .map(|l| l.words.clone());
-            Some(words.zip(strokes_of(&o)?).collect())
-        });
-        lines.unwrap_or_default()
-    };
-    let placed = cache.placed(key, run, old);
+    let placed = cache.placed(key, run);
     let ink = placed.ink();
     let spots = seats
         .into_iter()
         .map(|(object, seat)| Spot {
             object,
-            place: on_mat(seat, &placed, &fit).affine(ink),
+            place: on_mat(seat, placed.baseline, ink).affine(ink),
         })
         .collect();
     Some(Preview {
@@ -287,53 +247,6 @@ pub(crate) fn draw(
             } else {
                 painter.extend(canvas::uncut_line(&pts, line));
             }
-        }
-    }
-}
-
-/// The kept box is shown when it is larger than the ink by more than this,
-/// in mm and as a share of the ink. With less its dashes would lie right
-/// beside the selection.
-const ROOM_MM: f64 = 1.0;
-const ROOM_SHARE: f64 = 1.1;
-
-/// Draws the box the selected handwriting is fitted into, dashed, where its
-/// ink does not fill it: the next words get that room. Nothing to grab.
-/// `drag` is where a running drag has an object.
-pub fn draw_kept_box(
-    painter: &egui::Painter,
-    snap: &Snapshot,
-    view: &CanvasView,
-    t: &Tokens,
-    mat_rgb: [u8; 3],
-    drag: impl Fn(u64) -> Option<Affine>,
-) {
-    let tints = canvas::Tints::default();
-    let [red, green, blue, _] = t.text_dim.to_array();
-    for o in snap
-        .selected()
-        .filter(|o| o.shown() && o.handwriting.is_some())
-    {
-        let object = object_of(o);
-        let (width, height) = kept_box(&object);
-        let ink = o.local_bounds;
-        let more = |kept: f64, ink: f64| kept > ink + ROOM_MM && kept > ink * ROOM_SHARE;
-        if !more(width, ink.width() * o.transform.scale_x.abs())
-            && !more(height, ink.height() * o.transform.scale_y.abs())
-        {
-            continue;
-        }
-        // The mat stays light in the dark theme.
-        let ground = canvas::Ground::of(snap, o, drag(o.id), t, mat_rgb);
-        let dim = Some([red, green, blue]);
-        let stroke = Stroke::new(1.0, ground.line_colour(snap, o, t, &tints, false, dim));
-        let place = drag(o.id).unwrap_or_default() * o.transform.affine(o.local_bounds);
-        let b = object.anchor_frame();
-        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
-            .map(|p| view.mm_to_screen(place * Point::from(p)));
-        for i in 0..4 {
-            let side = [corners[i], corners[(i + 1) % 4]];
-            painter.extend(canvas::uncut_line(&side, stroke));
         }
     }
 }

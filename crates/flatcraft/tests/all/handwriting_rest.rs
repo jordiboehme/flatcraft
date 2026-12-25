@@ -29,7 +29,6 @@ fn the_window_says_why_and_takes_a_ring_for_a_line() {
         ring.push(ring[0]);
         Ok(Strokes {
             paths: Arc::new(vec![ring]),
-            width: 1.0,
             hard_to_read: false,
         })
     });

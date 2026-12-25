@@ -147,7 +147,7 @@ impl HandwritingState {
     /// The first writing of a new handwriting in this document is made, or
     /// was stopped a moment ago.
     pub fn writes_new(&self, doc_id: u64) -> bool {
-        let sent = self.sent.as_ref().map(|s| &s.draft);
+        let sent = self.sent.as_ref();
         sent.is_some_and(|d| d.doc_id == doc_id && matches!(d.of, Of::New { .. }))
     }
 
