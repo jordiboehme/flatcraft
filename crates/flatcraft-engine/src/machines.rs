@@ -374,7 +374,8 @@ pub(crate) fn blade_of_cuts<'m>(
 /// Metres the blade `blade` of `machine` (its id in the list, or the one its
 /// cuts have; `None` is the blade that was last in) has cut since it was new.
 /// Counted are the sends of the machine that are not test runs and not older
-/// than the mark, and jobs removed from the journal too
+/// than the mark (never a job saved as a file, rated or not: nobody knows on
+/// which blade it was cut, or how often), and jobs removed from the journal too
 /// ([`crate::cutlog::CutLog::removed_entries`]): the knife cut them.
 ///
 /// Each step counts for its own blade with the length the log has of it. A
@@ -413,6 +414,7 @@ pub fn blade_cut_m(
             .filter(|e| {
                 e.machine_id.as_ref() == Some(&machine.id)
                     && !e.is_test()
+                    && !e.is_saved_file()
                     && e.date.parse::<Timestamp>().is_ok_and(|at| at >= since)
             })
             .map(|e| cut_mm_of(e, own.is_some(), &of_it) / 1000.0)

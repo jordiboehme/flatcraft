@@ -89,6 +89,7 @@ mod roll;
 mod roll_end;
 mod run_again;
 mod save;
+mod save_file;
 mod save_offer;
 mod save_offer_prefs;
 mod send_selected;

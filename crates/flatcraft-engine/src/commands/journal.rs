@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cutlog::{CutEntry, CutLanguage, NoteBy};
+use crate::cutlog::{CutEntry, CutLanguage, NoteBy, Target};
 use crate::journal::{self, EndKind, Filter, Sort, When};
 use crate::registry::Command;
 use crate::session::{CommandError, JournalReader, NoteTarget, Origin, Session};
@@ -203,7 +203,7 @@ fn entry_json(e: &CutEntry) -> Value {
         })
         .collect();
     let path = e.path.as_deref();
-    json!({
+    let mut v = json!({
         "id": e.id,
         "date": e.date,
         "document": e.document,
@@ -231,7 +231,12 @@ fn entry_json(e: &CutEntry) -> Value {
             "by": n.by,
             "text": n.text,
         })).collect::<Vec<_>>(),
-    })
+    });
+    // Its end is "done" like that of a cut, so this says that it is none.
+    if let Target::Saved { files } = &e.target {
+        v["saved_files"] = files.iter().map(|f| f.display().to_string()).collect();
+    }
+    v
 }
 
 /// `journal.list`. [`Session::execute`] runs it under the lock (tests,
@@ -260,7 +265,7 @@ impl Command for JournalList {
     }
 }
 
-const LIST_DESCRIPTION: &str = "Finds the jobs of the past in the whole journal (the cut log and its yearly archives), recipes first, then newest first, so you can answer how something was made and open its file to make it again. Read-only: agents never remove or restore journal entries; only the person does, in the Journal. Removed entries are left out, and jobs on the developer test machine are listed only while the developer setting is on. Params: from and to (YYYY-MM-DD, days in local time, both count), machine (a machine id or name, in any case; a renamed machine is found by its name now too), material (a material id or name, in any case, the job's or a step's), text (every word must be found in the document name, a material name, the machine name, the rating note, the recipe name or a note), offset (default 0), limit (1 to 200, default 50). Returns {total (matching entries, before offset and limit), entries: [{id, date (when the send finished, RFC 3339 UTC), document (the document's name), path (the full path of the project file as logged, or null when the design had no file; the file may have changed since, see unsaved_changes), file_name (the project file's name, or null), machine (the machine's name then, else the plotter's), plotter, language (gpgl or hpgl), material, steps: [{name, tool (blade or pen), material, blade (the blade id), blade_depth, speed, force, passes, state}] (every run of the job; a force ladder has one run per square, and that run's force is the square; for an hpgl job speed is the VS it sent or null, and force is null: the cutter's panel set them), end (done, failed, stopped or cancelled_at_plotter), rating: {steps: [{step (0-based index in steps), result (too_shallow, worked, too_deep or other)}], note} or null (null until the person rated it), recipe (the name the person keeps the job under as a recipe to make again, or null), notes: [{at (RFC 3339 UTC), by (you: the person, or agent), text}] (notes on the job, oldest first; add one with journal.note), unsaved_changes (true when the design had changes that were not saved when it was sent, so the file may differ)}], diagnostics: [text] (journal lines or files that could not be read and were skipped)}.";
+const LIST_DESCRIPTION: &str = "Finds the jobs of the past in the whole journal (the cut log and its yearly archives), recipes first, then newest first, so you can answer how something was made and open its file to make it again. Read-only: agents never remove or restore journal entries; only the person does, in the Journal. Removed entries are left out, and jobs on the developer test machine are listed only while the developer setting is on. Params: from and to (YYYY-MM-DD, days in local time, both count), machine (a machine id or name, in any case; a renamed machine is found by its name now too), material (a material id or name, in any case, the job's or a step's), text (every word must be found in the document name, a material name, the machine name, the rating note, the recipe name or a note), offset (default 0), limit (1 to 200, default 50). Returns {total (matching entries, before offset and limit), entries: [{id, date (when the send finished, RFC 3339 UTC), document (the document's name), path (the full path of the project file as logged, or null when the design had no file; the file may have changed since, see unsaved_changes), file_name (the project file's name, or null), machine (the machine's name then, else the plotter's), plotter, language (gpgl or hpgl), material, steps: [{name, tool (blade or pen), material, blade (the blade id), blade_depth, speed, force, passes, state}] (every run of the job; a force ladder has one run per square, and that run's force is the square; for an hpgl job speed is the VS it sent or null, and force is null: the cutter's panel set them), end (done, failed, stopped or cancelled_at_plotter), rating: {steps: [{step (0-based index in steps), result (too_shallow, worked, too_deep or other)}], note} or null (null until the person rated it), recipe (the name the person keeps the job under as a recipe to make again, or null), notes: [{at (RFC 3339 UTC), by (you: the person, or agent), text}] (notes on the job, oldest first; add one with journal.note), unsaved_changes (true when the design had changes that were not saved when it was sent, so the file may differ), saved_files (only on a job that was saved as a file, for example for a USB stick: the full paths of these files; FlatCraft cut nothing, so it is no cut until rating is set)}], diagnostics: [text] (journal lines or files that could not be read and were skipped)}.";
 
 // ------------------------------------------------------- journal.note
 
