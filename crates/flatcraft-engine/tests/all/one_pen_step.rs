@@ -26,11 +26,11 @@ fn frozen(s: &Session) -> flatcraft_engine::jobs::FrozenJob {
     freeze(s, s.doc().id(), m, None, None).unwrap()
 }
 
-fn exported(s: &mut Session, dir: &std::path::Path, name: &str) -> String {
-    let path = dir.join(name);
-    let all = json!({ "path": path, "format": "svg", "scope": "all" });
+fn exported(s: &mut Session, dir: &std::path::Path, format: &str) -> Vec<u8> {
+    let path = dir.join(format!("two.{format}"));
+    let all = json!({ "path": path, "format": format, "scope": "all" });
     run(s, "document.export", all);
-    std::fs::read_to_string(path).unwrap()
+    std::fs::read(path).unwrap()
 }
 
 #[test]
@@ -70,28 +70,45 @@ fn one_pen_step_draws_as_one_of_several() {
         v
     };
     assert_eq!(preview(&mut one)["cut_mm"], preview(&mut two)["cut_mm"]);
-    // The file for another app has both squares too.
-    let x = exported(&mut one, out.path(), "one.svg");
-    let y = exported(&mut two, out.path(), "two.svg");
-    assert_eq!(x, y);
+    // The files for other apps have both squares too, not the one outline
+    // of a blade.
+    let mut cut = session(&d);
+    design(&mut cut);
+    for format in ["svg", "dxf", "pdf"] {
+        let x = exported(&mut one, out.path(), format);
+        assert!(x == exported(&mut two, out.path(), format), "{format}");
+        assert!(x != exported(&mut cut, out.path(), format), "{format}");
+    }
     assert_eq!(StepId(1), one.doc().document.job.primary().id);
 }
 
-/// One undo step, and back to the blade.
+/// One undo step, and back to the blade with the values of before.
 #[test]
 fn an_agent_turns_the_only_step_into_a_pen_step_and_back() {
     let d = dirs();
     let mut s = session(&d);
     design(&mut s);
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "cardstock-light" }),
+    );
     let set = |s: &mut Session, tool: &str| {
         let what = json!({ "id": 1, "tool": tool });
         s.execute("steps.set", what, flatcraft_engine::session::Origin::Agent)
             .unwrap()
     };
+    let cuts_with = |s: &Session| {
+        let step = &frozen(s).steps[0];
+        (step.speed, step.force, step.passes, step.blade_depth)
+    };
+    let before = cuts_with(&s);
+    assert_ne!((before.0, before.1), (5, 10), "not those of a pen");
     assert_eq!(set(&mut s, "pen")["tool"], "pen");
     assert_eq!(s.doc().document.job.primary().tool, Tool::Pen);
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc().document.job.primary().tool, Tool::Blade);
     set(&mut s, "pen");
     assert_eq!(set(&mut s, "blade")["tool"], "blade");
+    assert_eq!(cuts_with(&s), before);
 }

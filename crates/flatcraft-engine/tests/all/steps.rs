@@ -1742,18 +1742,46 @@ fn leaving_a_pen_step_clears_its_values_on_a_machine_with_a_list() {
     assert_eq!(values(&r), (Value::Null, Value::Null), "{r}");
 }
 
+/// A change of the kind of tool never takes values along, also on a machine
+/// without a list of tools.
 #[test]
-fn a_machine_without_a_list_leaves_a_pen_step_as_before() {
+fn a_change_between_blade_and_pen_keeps_no_values_without_a_list() {
     let d = dirs();
     let (mut s, _) = file_output(&d);
-    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
-    let r = run(&mut s, "steps.add", json!({ "after": 1 }));
-    assert_eq!(values(&r), (json!(5), json!(10)), "{r}");
-    let r = run(&mut s, "steps.set", json!({ "id": 1, "tool": "blade" }));
-    assert_eq!(values(&r), (json!(5), json!(10)), "{r}");
-    run(&mut s, "steps.set", json!({ "id": 1, "force": 20 }));
+    let all = |s: &Session, i: usize| {
+        let x = &s.doc().document.job.steps[i];
+        (
+            x.speed,
+            x.force,
+            x.passes,
+            x.blade_setting,
+            x.values_for.clone(),
+        )
+    };
+    let none = (None, None, None, None, None);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "speed": 2, "force": 25, "passes": 2, "blade_setting": 4 }),
+    );
     let r = run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
-    assert_eq!(values(&r), (json!(5), json!(20)), "typed values stay: {r}");
+    assert_eq!(values(&r), (json!(5), json!(10)), "{r}");
+    assert_eq!(all(&s, 0), (Some(5), Some(10), None, None, None));
+    // A blade step after it takes the values of the material.
+    run(&mut s, "steps.set", json!({ "id": 1, "passes": 3 }));
+    let r = run(&mut s, "steps.add", json!({ "after": 1 }));
+    assert_eq!(values(&r), (Value::Null, Value::Null), "{r}");
+    assert_eq!(all(&s, 1), none);
+    let r = run(&mut s, "steps.set", json!({ "id": 1, "tool": "blade" }));
+    assert_eq!(values(&r), (Value::Null, Value::Null), "{r}");
+    assert_eq!(all(&s, 0), none);
+    // What the same call gives counts, and the same tool again changes
+    // nothing.
+    let both = json!({ "id": 1, "tool": "pen", "force": 12 });
+    let r = run(&mut s, "steps.set", both);
+    assert_eq!(values(&r), (json!(5), json!(12)), "{r}");
+    let r = run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    assert_eq!(values(&r), (json!(5), json!(12)), "{r}");
 }
 
 #[test]

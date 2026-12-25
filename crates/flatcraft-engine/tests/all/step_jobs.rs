@@ -476,11 +476,15 @@ fn new_pen_step_starts_at_force_10_speed_5() {
         "{row}"
     );
 
-    // A step with its own force keeps it.
+    // So does one with a force typed for the blade.
     let own = add_step(&mut s, "blade");
     run(&mut s, "steps.set", json!({ "id": own, "force": 20 }));
     let row = run(&mut s, "steps.set", json!({ "id": own, "tool": "pen" }));
-    assert_eq!(row["force"], 20, "{row}");
+    assert_eq!(
+        (row["force"].clone(), row["speed"].clone()),
+        (json!(10), json!(5)),
+        "{row}"
+    );
 }
 
 #[test]

@@ -223,8 +223,9 @@ fn new_step_copies_the_current_steps_settings_and_tool() {
     assert_eq!(s.doc().document.active_step(), StepId(1), "not made active");
     assert_eq!(obj(&s, member(&r)).step, StepId(new));
 
-    // From a pen step: a pen step with the pen's force.
-    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    // From a pen step: a pen step with the pen's force, not a typed one.
+    let pen = json!({ "id": 1, "tool": "pen", "force": 20 });
+    run(&mut s, "steps.set", pen);
     assert_eq!(
         s.doc().document.job.step(StepId(1)).unwrap().force,
         Some(20)
