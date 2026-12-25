@@ -11,9 +11,10 @@
 //!    The five PA forms:
 //!
 //!    ```text
-//!    job  = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } [ "VS" v ";" ] "PU0,0;" [ "SP0;" ] trailer
+//!    job  = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } [ "VS" v ";" ] end [ "SP0;" ] trailer
 //!    path = [ "VS" v ";" ] "PU;" "PA" point ";" "PD;" draw { [ "VS" v ";" ] draw }
 //!    draw = "PA" point { "," point } ";"
+//!    end  = "PU" point ";"
 //!    ```
 //!
 //!    `SP1;` and `SP0;` belong to the pen select form only, and there both must be. A `PA` of
@@ -27,8 +28,12 @@
 //!    The Jinka page form:
 //!
 //!    ```text
-//!    job  = "IN;" { "PU" point ";" "PD" point ";" { "PD" point ";" } } "PU" point ";" "PG;" CR LF
+//!    job  = "IN;" { "PU" point ";" "PD" point ";" { "PD" point ";" } } end "PG;" CR LF
 //!    ```
+//!
+//!    The point of the end, in every form, is `0,0`, or one of its numbers is 0 and the other one
+//!    is not below the smallest and not above the largest number at the same place in the points
+//!    of the paths (the end behind the last cut of a roll). Any other end is refused.
 //! 3. [`SafetyError::HpglNotTerminated`] when the file is a clean prefix of a valid job: it
 //!    ends right after a complete command and its line end, or inside the trailer after the
 //!    last command, or is empty, and everything so far fits.
@@ -43,8 +48,6 @@ const LF: u8 = b'\n';
 const CR: u8 = b'\r';
 /// The mnemonics of hpgl.md section 4, looked for at the start and after `;` or LF.
 const FORBIDDEN: [&[u8]; 5] = [b"FS", b"FC", b"ZO", b"TO", b"PR"];
-/// The end command and its LF in the padded form: the padding comes right after them.
-const PADDED_END: &[u8] = b"PU0,0;\n";
 /// At most this many bytes of a token are shown in an error.
 const SHOW_MAX: usize = 40;
 
@@ -64,9 +67,9 @@ fn show(bytes: &[u8]) -> String {
 }
 
 /// The places of the two `@` of `@ @` at the padding place of the padded form: right after
-/// the line end of the last command, when that command is the end command `PU0,0;` (hpgl.md
-/// section 8). Only these two `@` are left to the grammar (step 1); every other `@` is
-/// forbidden, also one after an earlier `PU0,0;`.
+/// the line end of the last command, when that command is a `PU` with a point, the end command
+/// (hpgl.md section 8). Whether the point is a good one is for the grammar. Only these two `@` are left to the grammar (step 1); every other `@` is
+/// forbidden, also one after an earlier end command.
 fn padding_at_signs(bytes: &[u8], variant: HpglVariant) -> [Option<usize>; 2] {
     if variant != HpglVariant::LinePerCommandPadded {
         return [None, None];
@@ -79,7 +82,11 @@ fn padding_at_signs(bytes: &[u8], variant: HpglVariant) -> [Option<usize>; 2] {
     else {
         return [None, None];
     };
-    if !bytes[..p].ends_with(PADDED_END) || bytes.get(p) != Some(&b'@') {
+    let last = split_commands(&bytes[..p]).pop();
+    let is_end = last
+        .and_then(|c| c.strip_prefix(b"PU")?.strip_suffix(b";\n"))
+        .is_some_and(|at| point(at).is_some());
+    if !is_end || bytes.get(p) != Some(&b'@') {
         return [None, None];
     }
     let second =
@@ -142,14 +149,13 @@ enum Cmd {
     Vs(u32),
     Pu,
     Pd,
-    /// `PU0,0`, the job end of the PA forms.
-    End,
-    /// `PA` with this many points.
-    Pa(usize),
-    /// `PU<x>,<y>` with one point (the Jinka page form).
-    PuAt,
+    /// `PA` with this many points, and the numbers they lie between.
+    Pa(usize, Box2),
+    /// `PU<x>,<y>` with one point: the job end, and in the Jinka page form also the move to a
+    /// path.
+    PuAt(Point),
     /// `PD<x>,<y>` with one point (the Jinka page form).
-    PdAt,
+    PdAt(Point),
     /// `PG` (the Jinka page form).
     Pg,
 }
@@ -162,17 +168,54 @@ fn number(b: &[u8]) -> Option<u32> {
     Some(b.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
 }
 
-/// The number of points of a comma list of numbers, `None` for an odd count or a bad number.
-fn points(list: &[u8]) -> Option<usize> {
-    let mut count = 0usize;
-    for part in list.split(|c| *c == b',') {
-        number(part)?;
-        count += 1;
+/// A point as written: its first and its second number.
+type Point = [u32; 2];
+
+/// The lowest and the highest number at each place of some points.
+type Box2 = [[u32; 2]; 2];
+
+/// `area` with the point `p` in it.
+fn with(area: Option<Box2>, p: Point) -> Box2 {
+    let Some(mut area) = area else {
+        return p.map(|n| [n, n]);
+    };
+    for (range, n) in area.iter_mut().zip(p) {
+        *range = [range[0].min(n), range[1].max(n)];
     }
-    count.is_multiple_of(2).then_some(count / 2)
+    area
 }
 
-/// Reads one command body. The PA forms know `PU0,0` only as the job end; the Jinka page
+/// The number of points of a comma list of numbers and the numbers they lie between, `None` for
+/// an odd count or a bad number.
+fn points(list: &[u8]) -> Option<(usize, Box2)> {
+    let mut parts = list.split(|c| *c == b',');
+    let (mut count, mut area) = (0usize, None);
+    while let Some(first) = parts.next() {
+        let p = [number(first)?, number(parts.next()?)?];
+        area = Some(with(area, p));
+        count += 1;
+    }
+    Some((count, area?))
+}
+
+/// Exactly one point.
+fn point(list: &[u8]) -> Option<Point> {
+    match points(list)? {
+        (1, [[x, _], [y, _]]) => Some([x, y]),
+        _ => None,
+    }
+}
+
+/// Whether a job may end at `at` after paths that lie in `cut` (hpgl.md section 8): back at 0,0,
+/// or at the side and no further than the job already was. The check does not know which number
+/// is the feed.
+fn is_an_end([x, y]: Point, cut: Option<Box2>) -> bool {
+    let inside = |n: u32, [low, high]: [u32; 2]| (low..=high).contains(&n);
+    (x, y) == (0, 0)
+        || cut.is_some_and(|[xs, ys]| (y == 0 && inside(x, xs)) || (x == 0 && inside(y, ys)))
+}
+
+/// Reads one command body. A `PU` with a point is the job end in the PA forms; the Jinka page
 /// form reads every `PU` and `PD` with a point as one point move.
 fn command(body: &[u8], jinka: bool) -> Option<Cmd> {
     match body {
@@ -182,7 +225,6 @@ fn command(body: &[u8], jinka: bool) -> Option<Cmd> {
         b"PU" => return Some(Cmd::Pu),
         b"PD" => return Some(Cmd::Pd),
         b"PG" => return Some(Cmd::Pg),
-        b"PU0,0" if !jinka => return Some(Cmd::End),
         _ => {}
     }
     if let Some(v) = body.strip_prefix(b"VS") {
@@ -190,15 +232,13 @@ fn command(body: &[u8], jinka: bool) -> Option<Cmd> {
         return number(v).filter(|v| (min..=max).contains(v)).map(Cmd::Vs);
     }
     if let Some(r) = body.strip_prefix(b"PA") {
-        return points(r).map(Cmd::Pa);
+        return points(r).map(|(count, area)| Cmd::Pa(count, area));
     }
-    if jinka {
-        if let Some(r) = body.strip_prefix(b"PU") {
-            return (points(r)? == 1).then_some(Cmd::PuAt);
-        }
-        if let Some(r) = body.strip_prefix(b"PD") {
-            return (points(r)? == 1).then_some(Cmd::PdAt);
-        }
+    if let Some(r) = body.strip_prefix(b"PU") {
+        return point(r).map(Cmd::PuAt);
+    }
+    if let Some(r) = body.strip_prefix(b"PD").filter(|_| jinka) {
+        return point(r).map(Cmd::PdAt);
     }
     None
 }
@@ -263,13 +303,13 @@ fn step_pa(at: At, cmd: Cmd, variant: HpglVariant, sent: Sent) -> Option<At> {
             At::BackAtJobSpeed
         }
         (At::InDraw, Cmd::Vs(v)) if in_job(v) => At::AfterPathVs,
-        (At::BackAtJobSpeed, Cmd::End) => At::AfterEnd,
+        (At::BackAtJobSpeed, Cmd::PuAt(_)) => At::AfterEnd,
         (At::AfterFirstPathVs | At::AfterPathVs | At::BackAtJobSpeed, Cmd::Pu) => At::AfterPu,
         (at, Cmd::Pu) if setup_done(at) => At::AfterPu,
-        (at, Cmd::End) if setup_done(at) => At::AfterEnd,
-        (At::AfterPu, Cmd::Pa(1)) => At::AfterMove,
+        (at, Cmd::PuAt(_)) if setup_done(at) => At::AfterEnd,
+        (At::AfterPu, Cmd::Pa(1, _)) => At::AfterMove,
         (At::AfterMove, Cmd::Pd) => At::AfterPd,
-        (At::AfterPd | At::InDraw | At::AfterPathVs | At::BackAtJobSpeed, Cmd::Pa(n))
+        (At::AfterPd | At::InDraw | At::AfterPathVs | At::BackAtJobSpeed, Cmd::Pa(n, _))
             if (1..=max_points).contains(&n) =>
         {
             At::InDraw
@@ -281,13 +321,13 @@ fn step_pa(at: At, cmd: Cmd, variant: HpglVariant, sent: Sent) -> Option<At> {
 }
 
 /// The next position after `cmd` in the Jinka page form. After `IN;` or a path's last
-/// `PD`, a `PU` starts a path or is the last `PU` (any point); after a `PU` comes a `PD`
-/// or, for the last `PU`, the `PG`.
+/// `PD`, a `PU` starts a path or is the end; after a `PU` comes a `PD` or, for the end, the
+/// `PG`.
 fn step_jinka(at: At, cmd: Cmd) -> Option<At> {
     let next = match (at, cmd) {
         (At::Start, Cmd::In) => At::AfterIn,
-        (At::AfterIn | At::InDraw, Cmd::PuAt) => At::AfterPu,
-        (At::AfterPu | At::InDraw, Cmd::PdAt) => At::InDraw,
+        (At::AfterIn | At::InDraw, Cmd::PuAt(_)) => At::AfterPu,
+        (At::AfterPu | At::InDraw, Cmd::PdAt(_)) => At::InDraw,
         (At::AfterPu, Cmd::Pg) => At::AfterPg,
         _ => return None,
     };
@@ -325,6 +365,10 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
     let jinka = variant == HpglVariant::JinkaPage;
     let mut at = At::Start;
     let mut sent = Sent::default();
+    // Where the paths lie so far. A `PU` with a point counts only once a `PD` follows it: it may be
+    // the end.
+    let mut cut: Option<Box2> = None;
+    let mut lifted: Option<Point> = None;
     let mut offset = 0;
     loop {
         let rest = &bytes[offset..];
@@ -356,9 +400,30 @@ pub fn check_safe(bytes: &[u8], variant: HpglVariant) -> Result<(), SafetyError>
         let Some((cmd, next)) = next else {
             return Err(unrecognised(offset, piece));
         };
-        if let Cmd::Vs(v) = cmd {
-            sent.job = sent.job.or(Some(v));
-            sent.last = Some(v);
+        match cmd {
+            Cmd::Vs(v) => {
+                sent.job = sent.job.or(Some(v));
+                sent.last = Some(v);
+            }
+            Cmd::Pa(_, [xs, ys]) => {
+                cut = Some(with(cut, [xs[0], ys[0]]));
+                cut = Some(with(cut, [xs[1], ys[1]]));
+            }
+            Cmd::PdAt(p) => {
+                cut = Some(with(cut, p));
+                if let Some(from) = lifted.take() {
+                    cut = Some(with(cut, from));
+                }
+            }
+            // In the PA forms this is the end, in the Jinka page form only when `PG` follows.
+            Cmd::PuAt(p) => {
+                let end = !jinka || rest[semi + 1..].starts_with(b"PG;");
+                if end && !is_an_end(p, cut) {
+                    return Err(unrecognised(offset, piece));
+                }
+                lifted = Some(p);
+            }
+            _ => {}
         }
         at = next;
         offset += len;
@@ -533,8 +598,13 @@ mod tests {
         ] {
             assert!(is_unrecognised(check_safe(job, v)), "{v:?}");
         }
-        // The last PU before PG may hold any point (the tester's job ends `PU94,0;`).
-        assert_eq!(check_safe(b"IN;PU81,97;PD81,177;PU94,0;PG;\r\n", j), Ok(()));
+        // The last PU before PG may be the end behind the last cut (the tester's job ends
+        // `PU94,0;` after cuts up to 95).
+        assert_eq!(check_safe(b"IN;PU81,97;PD95,177;PU94,0;PG;\r\n", j), Ok(()));
+        assert!(is_unrecognised(check_safe(
+            b"IN;PU81,97;PD81,177;PU94,0;PG;\r\n",
+            j
+        )));
         // PG needs a PU right before it, and nothing may follow its CR LF.
         for bad in [
             &b"IN;PG;\r\n"[..],

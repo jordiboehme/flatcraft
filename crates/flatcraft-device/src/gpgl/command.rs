@@ -89,6 +89,9 @@ pub enum GpglCommand {
     Draw(Vec<DevPoint>),
     /// `H`
     Home,
+    /// `SO0`: the carriage's place becomes the origin. Only in the feed block that ends a job on a
+    /// roll (gpgl.md section 9).
+    SetOrigin,
     /// `TG<n>`: the mat code (Cameo3+ and Cameo4+ only).
     MatType(u8),
     /// `J1`: tool holder 1 (Cameo3+ and Cameo4+ only).
@@ -282,6 +285,7 @@ impl GpglCommand {
                 v
             }
             GpglCommand::Home => b"H".to_vec(),
+            GpglCommand::SetOrigin => b"SO0".to_vec(),
             GpglCommand::MatType(n) if tool && MAT_CODES.contains(n) => {
                 format!("TG{n}").into_bytes()
             }
@@ -331,6 +335,7 @@ impl GpglCommand {
             GpglCommand::Move(p) => meaning::move_to(p.y.into(), p.x.into()),
             GpglCommand::Draw(points) => meaning::draw(points.len()),
             GpglCommand::Home => meaning::HOME.into(),
+            GpglCommand::SetOrigin => meaning::SET_ORIGIN.into(),
             GpglCommand::MatType(n) => meaning::mat_type((*n).into()),
             GpglCommand::ToolHolder1 => meaning::tool_holder(1),
             GpglCommand::Acceleration(n) => meaning::acceleration((*n).into()),
@@ -372,5 +377,6 @@ mod tests {
             bytes(GpglCommand::WorkAreaUpperLeft(DevPoint { y: 0, x: 0 })).unwrap(),
             b"\\0,0\x03"
         );
+        assert_eq!(bytes(GpglCommand::SetOrigin).unwrap(), b"SO0\x03");
     }
 }
