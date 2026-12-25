@@ -264,6 +264,7 @@ pub fn last_kind(cards: &BTreeMap<String, String>) -> BasicKind {
 /// end, so only one tool owns the pointer.
 pub fn start(st: &mut PrepareState, snap: &Snapshot, kind: BasicKind, actions: &mut Vec<Action>) {
     super::text_edit::end_tool(st);
+    super::handwriting::tool::leave(st);
     super::bridge_tool::end(st);
     st.frame_tool = None;
     st.keep_pick = None;

@@ -98,6 +98,7 @@ fn each_action_is_in_its_group_in_order() {
         ids(GroupId::Create),
         [
             "text",
+            "handwriting",
             "shapes",
             "shapes.menu",
             "shape.line",
@@ -193,9 +194,8 @@ fn the_layout_fold_order_is_the_table() {
     // and the keys), so Transform, the fields and the labels of Edit and
     // Files stay long. Edit (Duplicate and Delete have keys) becomes a
     // tile before Transform. Create, with its few big buttons, gives up
-    // its labels late, and Files becomes its tile only after that, so
-    // Import stays on the ribbon at the smallest window. Create's tile
-    // comes last.
+    // its labels late. The tile of Files comes last, so Import stays on
+    // the ribbon at the smallest window.
     let names: Vec<&str> = tools::groups_of(RibbonTab::Layout)
         .map(|g| g.title)
         .collect();
@@ -215,8 +215,8 @@ fn the_layout_fold_order_is_the_table() {
             "Edit Collapsed",
             "Transform Collapsed",
             "Create Icons",
-            "Files Collapsed",
             "Create Collapsed",
+            "Files Collapsed",
         ]
     );
     // Every group goes icon-only before it becomes a tile, and the steps
@@ -241,12 +241,12 @@ fn the_layout_fold_order_is_the_table() {
 }
 
 #[test]
-fn at_1400_pt_only_arrange_is_icon_only() {
-    // The Shapes button costs one fold step: Arrange shows its icons,
-    // every other group stays full, Create with its labels.
+fn at_1440_pt_only_arrange_is_icon_only() {
+    // Arrange shows its icons, every other group stays full, Create with
+    // its labels.
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);
+    let mut h = harness_sized(&dir, s, [1440.0, 900.0], 8, |app| app);
     to_layout(&mut h);
     h.run_plan();
     for g in tools::groups_of(RibbonTab::Layout) {
@@ -257,10 +257,10 @@ fn at_1400_pt_only_arrange_is_icon_only() {
         };
         assert_eq!(layout_mode(&h, g.id), want, "{}", g.title);
     }
-    // At 1500 pt everything is full.
+    // At 1560 pt everything is full.
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
+    let mut h = harness_sized(&dir, s, [1560.0, 900.0], 8, |app| app);
     to_layout(&mut h);
     h.run_plan();
     assert_eq!(collapse::level(&h.ctx, ribbon::bar_id()), Some(Level::Full));
@@ -269,7 +269,7 @@ fn at_1400_pt_only_arrange_is_icon_only() {
 #[test]
 fn arrange_is_a_tile_and_import_stays_at_small_widths() {
     // At 1100 pt Arrange and Edit are tiles and Create keeps its labels;
-    // at the smallest window Create is icon-only and Files still shows
+    // at the smallest window Create is a tile too and Files still shows
     // Import.
     for (width, height) in [(900.0, 600.0), (1100.0, 900.0)] {
         let dir = tempfile::tempdir().unwrap();
@@ -301,8 +301,8 @@ fn arrange_is_a_tile_and_import_stays_at_small_widths() {
             assert_eq!(mode(GroupId::Transform), Mode::Icons, "{width}");
             assert_eq!(level, Some(Level::Folded(7)), "{level:?}");
         } else {
-            assert_eq!(mode(GroupId::Create), Mode::Icons, "{width}: Create");
-            assert_eq!(level, Some(Level::Folded(9)), "{level:?}");
+            assert_eq!(mode(GroupId::Create), Mode::Collapsed, "{width}: Create");
+            assert_eq!(level, Some(Level::Folded(10)), "{level:?}");
         }
     }
 }
@@ -443,7 +443,7 @@ const SHAPE_KEYS: [(BasicKind, &str); 6] = [
 
 fn shapes_rig(dir: &tempfile::TempDir) -> AppHarness {
     let s = session(dir);
-    let mut h = harness_sized(dir, s, [1500.0, 900.0], 8, |app| app);
+    let mut h = harness_sized(dir, s, [1560.0, 900.0], 8, |app| app);
     to_layout(&mut h);
     h.run_plan();
     h

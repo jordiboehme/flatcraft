@@ -2,8 +2,8 @@
 
 use crate::commands::{
     arrange, auto_group, basic_shape, bridge, check, clipboard, colours, debug, edit, export,
-    group, job, jobs, journal, line_styles, machines, materials, notes, object, offset, paste,
-    profiles, project, selection, shapes, sources, steps, text, tools,
+    group, handwriting, job, jobs, journal, line_styles, machines, materials, notes, object,
+    offset, paste, profiles, project, selection, shapes, sources, steps, text, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -153,6 +153,8 @@ static ALL: &[&dyn Command] = &[
     &text::ObjectSetText,
     &text::ObjectTextToPaths,
     &text::FontsList,
+    &handwriting::ObjectHandwriting,
+    &handwriting::ObjectSetHandwriting,
     &bridge::ObjectAddBridge,
     &bridge::ObjectSetBridge,
     &basic_shape::ObjectAddBasicShape,

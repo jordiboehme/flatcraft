@@ -668,6 +668,8 @@ pub struct JobObject {
     /// True for a text ([`flatcraft_core::document::Object::text`]): its
     /// shapes are not edited, so the hints do not offer Edit shapes.
     pub text: bool,
+    /// Whether it is handwriting: its strokes are for a pen.
+    pub handwriting: bool,
     /// True for a basic shape
     /// ([`flatcraft_core::document::Object::basic_shape`]): its shapes are
     /// not edited before it is converted to paths, so the hints do not
@@ -778,6 +780,7 @@ impl PartialEq for JobObject {
             && self.shapes == other.shapes
             && same_shapes(self.hidden_shapes.as_ref(), other.hidden_shapes.as_ref())
             && self.text == other.text
+            && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
             && self.bridge == other.bridge
             && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
@@ -1344,6 +1347,7 @@ impl JobInput {
                     .filter(|b| !b.hidden.is_empty())
                     .map(|b| b.hidden.clone()),
                 text: o.text.is_some(),
+                handwriting: o.handwriting.is_some(),
                 basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
                 line_styles: crate::line_styles::resolve(o),

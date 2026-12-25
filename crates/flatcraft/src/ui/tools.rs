@@ -64,7 +64,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Files",
         icon: Icon::FolderOpen,
         description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF files, pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
-        fold: fold(6, Some(10)),
+        fold: fold(6, Some(11)),
     },
     GroupDef {
         id: GroupId::Create,
@@ -72,7 +72,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Create",
         icon: Icon::Create,
         description: super::text_edit::CREATE_CARD,
-        fold: fold(9, Some(11)),
+        fold: fold(9, Some(10)),
     },
     GroupDef {
         id: GroupId::Edit,
@@ -226,6 +226,8 @@ pub enum Act {
     Export,
     /// Starts the Text tool: a click on the mat places a text.
     Text,
+    /// Starts the Handwriting tool: a click sets where the first line starts.
+    Handwriting,
     /// The main part of the Shapes split button: starts the shape tool
     /// used last.
     Shapes,
@@ -445,7 +447,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 70] = [
+pub const TOOLS: [Tool; 71] = [
     tool(
         "import",
         Act::Import,
@@ -490,6 +492,15 @@ pub const TOOLS: [Tool; 70] = [
         G::Create,
         Big,
         super::text_edit::TEXT_CARD,
+    ),
+    tool(
+        "handwriting",
+        Act::Handwriting,
+        super::handwriting::tool::TITLE,
+        Icon::Handwriting,
+        G::Create,
+        Big,
+        super::handwriting::tool::CARD,
     ),
     tool(
         "shapes",
@@ -679,7 +690,7 @@ pub const TOOLS: [Tool; 70] = [
         Icon::CutToClipboard,
         G::Edit,
         Small,
-        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text. Nothing is sent to the plotter. Undo brings it back.",
+        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. Nothing is sent to the plotter. Undo brings it back.",
     ),
     tool(
         "copy",
@@ -688,7 +699,7 @@ pub const TOOLS: [Tool; 70] = [
         Icon::CopyToClipboard,
         G::Edit,
         Small,
-        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text. The original stays put.",
+        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. The original stays put.",
     ),
     tool(
         "paste",
@@ -1129,7 +1140,7 @@ pub const TOOLS: [Tool; 70] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 85] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 86] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1222,6 +1233,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 85] = [
     (Icon::Paste, &[], &[0, 2]),
     // The letter itself: its stem and its top bar.
     (Icon::Text, &[], &[0, 1]),
+    // The writing is the accent, its line is ink.
+    (Icon::Handwriting, &[], &[0]),
     // The shape tools: the shape is what is drawn. Shapes: the triangle
     // in front of the square and the circle.
     (Icon::Shapes, &[1, 2], &[0]),
@@ -1518,7 +1531,8 @@ impl Tool {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
             // Only one long command at a time; a missing free spot is the
             // engine's refusal, shown as a toast.
-            Act::Text | Act::TestPattern | Act::Bridge | Act::Shapes | Act::Shape(_) => {
+            Act::Handwriting if !snap.busy => super::handwriting::no_model(&snap.handwriter),
+            Act::Text | Act::Handwriting | Act::TestPattern | Act::Bridge | Act::Shapes | Act::Shape(_) => {
                 snap.busy.then_some(super::long::BUSY_CARD)
             }
             // It only shows the shapes; each says why it waits.
@@ -1543,6 +1557,10 @@ impl Tool {
             Act::Reload if ribbon::reload_ids(snap).is_none() && all_texts(snap, ids) => {
                 Some(flatcraft_engine::text::TEXT_NO_FILE)
             }
+            // Nor has handwriting.
+            Act::Reload if ribbon::reload_ids(snap).is_none() && all_handwriting(snap, ids) => {
+                Some(flatcraft_engine::handwriting::NO_FILE)
+            }
             // Nor has a selection of basic shapes only.
             Act::Reload if ribbon::reload_ids(snap).is_none() && all_shapes(snap, ids) => {
                 Some(flatcraft_engine::commands::basic_shape::SHAPES_HAVE_NO_FILE)
@@ -1553,8 +1571,10 @@ impl Tool {
             // Drawings among the texts are passed by.
             Act::ConvertToPaths if !any_convertible(snap, ids) => Some(SELECT_A_TEXT),
             // A projection takes its original's text or shape back.
-            Act::ConvertToPaths => projected_convertible(snap, ids)
-                .then_some(flatcraft_engine::projection::TO_PATHS),
+            Act::ConvertToPaths => handwriting_waits(snap, ids).or_else(|| {
+                projected_convertible(snap, ids)
+                    .then_some(flatcraft_engine::projection::TO_PATHS)
+            }),
             // An original and its outline are copied as one.
             Act::Copies | Act::RectangularPattern => {
                 if snap.copy_unit(ids).is_some() {
@@ -1570,7 +1590,11 @@ impl Tool {
             // The cards show the reason with the object's name.
             Act::BreakApart if ids.is_empty() => Some(super::inside::BREAK_SELECT),
             Act::BreakApart => {
-                super::inside::break_apart_why(snap, ids).map(|_| super::inside::BREAK_NOTHING)
+                let nothing = super::inside::break_apart_why(snap, ids);
+                match nothing.map(|_| super::inside::BREAK_NOTHING) {
+                    None => handwriting_waits(snap, ids),
+                    why => why,
+                }
             }
             Act::SplitByColour if ids.is_empty() => Some(super::inside::SPLIT_SELECT),
             Act::SplitByColour => {
@@ -1699,6 +1723,7 @@ impl Tool {
             }
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Text => super::text_edit::start_tool(st),
+            Act::Handwriting => super::handwriting::tool::start(st),
             Act::Bridge => super::bridge_tool::start(st),
             Act::Shapes => super::shape_tool::start(st, snap, snap.shapes_last, actions),
             Act::Shape(kind) => super::shape_tool::start(st, snap, kind, actions),
@@ -1946,27 +1971,60 @@ pub fn convert_to_paths_action(doc_id: u64, ids: &[u64]) -> Action {
 }
 
 /// The card of Convert to paths in the ribbon and the menus.
-pub const CONVERT_CARD: &str = "Turns a text or a shape into plain shapes. You can then edit them one by one, but no longer change the words or the shape's settings. Undo brings them back.";
+pub const CONVERT_CARD: &str = "Turns a text, handwriting or a shape into plain shapes. You can then edit them one by one, but no longer change the words or the shape's settings. Undo brings them back.";
 
-/// Why Convert to paths is dimmed without a text or a basic shape.
-pub const SELECT_A_TEXT: &str = "Select a text or a shape first.";
+/// Why Convert to paths is dimmed without a text, handwriting or a basic
+/// shape.
+pub const SELECT_A_TEXT: &str = "Select a text, handwriting or a shape first.";
 
 /// Whether one of the objects `ids` (a group for all the objects in it)
-/// is a text or a basic shape, which Convert to paths makes plain.
+/// is a text, handwriting or a basic shape, which Convert to paths makes
+/// plain.
 pub fn any_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
-    ids.iter().flat_map(|id| snap.leaves_of(*id)).any(|l| {
-        snap.object(l)
-            .is_some_and(|o| o.text.is_some() || o.basic_shape.is_some())
-    })
+    ids.iter()
+        .flat_map(|id| snap.leaves_of(*id))
+        .any(|l| snap.object(l).is_some_and(convertible))
 }
 
-/// Whether a text or basic shape among `ids` (in groups too) is a
+fn convertible(o: &ObjView) -> bool {
+    o.text.is_some() || o.handwriting.is_some() || o.basic_shape.is_some()
+}
+
+/// Why what makes plain shapes of the objects `ids` waits for their
+/// handwriting: it is being written, or has words that are not written and
+/// would go with it.
+fn handwriting_waits(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    use super::inspector::handwriting::{APPLY_FIRST, CONVERT_WAITS};
+    if written_now(snap, ids) {
+        return Some(CONVERT_WAITS);
+    }
+    unwritten(snap, ids).then_some(APPLY_FIRST)
+}
+
+/// Whether one of `ids` (in groups too) is handwriting with changes that
+/// are not written.
+fn unwritten(snap: &Snapshot, ids: &[u64]) -> bool {
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id));
+    leaves.any(|l| snap.unwritten.contains(&l))
+}
+
+/// Whether one of `ids` (in groups too), or a linked copy of it, is written
+/// by hand right now.
+fn written_now(snap: &Snapshot, ids: &[u64]) -> bool {
+    use super::handwriting::{Of, same};
+    let Some(now) = snap.written_now else {
+        return false;
+    };
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id));
+    leaves.any(|l| same(snap, Of::Object(now), Of::Object(l)))
+}
+
+/// Whether a text, handwriting or basic shape among `ids` (in groups too) is a
 /// projection, which `object.text_to_paths` refuses.
 fn projected_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
     ids.iter().flat_map(|id| snap.leaves_of(*id)).any(|l| {
-        snap.object(l).is_some_and(|o| {
-            o.projection.is_some() && (o.text.is_some() || o.basic_shape.is_some())
-        })
+        snap.object(l)
+            .is_some_and(|o| o.projection.is_some() && convertible(o))
     })
 }
 
@@ -1983,6 +2041,14 @@ pub fn all_shapes(snap: &Snapshot, ids: &[u64]) -> bool {
 pub fn all_texts(snap: &Snapshot, ids: &[u64]) -> bool {
     let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id)).peekable();
     leaves.peek().is_some() && leaves.all(|l| snap.object(l).is_some_and(|o| o.text.is_some()))
+}
+
+/// Whether `ids` holds objects and every one of them (in groups too) is
+/// handwriting.
+pub fn all_handwriting(snap: &Snapshot, ids: &[u64]) -> bool {
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id)).peekable();
+    leaves.peek().is_some()
+        && leaves.all(|l| snap.object(l).is_some_and(|o| o.handwriting.is_some()))
 }
 
 /// The `object.break_apart` of Break apart on `ids`.

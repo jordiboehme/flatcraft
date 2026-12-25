@@ -973,6 +973,7 @@ fn reachable_in(h: &mut AppHarness, settings: &[(&str, &str)], sections: &[(&str
             .chain(&object::SECTIONS)
             .chain(&object::INSIDE_SECTIONS)
             .chain(&object::TEXT_SECTIONS)
+            .chain(&object::HANDWRITING_SECTIONS)
             .find(|(id, _)| *id == section)
             .unwrap()
             .1;
@@ -1109,6 +1110,26 @@ fn every_text_setting_is_reachable() {
         wait_for_workers(&mut h);
         open_right_panel(&mut h);
         reachable_objects(&mut h, &object::TEXT_SETTINGS);
+        drop(s);
+    }
+}
+
+#[test]
+fn every_handwriting_setting_is_reachable() {
+    for w in [900.0, 1920.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = window(&dir, w, |s| {
+            crate::handwriting_worker::Pen::new(s, 4);
+            s.lock().unwrap().prefs.panel_settings = PanelUser::None;
+            run(
+                s,
+                "object.handwriting",
+                json!({ "lines": ["Hello"], "at": { "x": 50.0, "y": 40.0 } }),
+            );
+        });
+        wait_for_workers(&mut h);
+        open_right_panel(&mut h);
+        reachable_objects(&mut h, &object::HANDWRITING_SETTINGS);
         drop(s);
     }
 }

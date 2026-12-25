@@ -243,6 +243,7 @@ fn the_default_pins_are_the_buttons_the_ribbon_had() {
                 "Offset",
                 "Delete",
                 "Reload",
+                "Handwriting",
                 "Move / Copy",
                 "Rotate -90",
                 "Rotate +90",
@@ -464,9 +465,9 @@ fn a_field_that_shrinks_back_lets_the_ribbon_grow_again() {
     let s = session(&dir);
     let a = import_square(&s);
     select(&s, &[a]);
-    let mut h = sized(&dir, s.clone(), 1500.0);
+    let mut h = sized(&dir, s.clone(), 1560.0);
     show_tab(&mut h, "Layout");
-    let mut w = 1500.0;
+    let mut w = 1560.0;
     while w > 600.0 {
         h.set_size(egui::vec2(w - 10.0, 900.0));
         h.run_plan();

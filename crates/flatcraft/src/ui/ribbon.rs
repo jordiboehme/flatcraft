@@ -858,6 +858,10 @@ fn candidates(doc_id: u64) -> Vec<Hit> {
 /// Other words search knows for some actions (by pin id): the words
 /// people know from other apps.
 pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
+    (
+        "handwriting",
+        &["pen", "write", "card", "letter", "signature", "script"],
+    ),
     ("edit_shapes", &["contour", "isolate", "hole"]),
     (
         "break_apart",

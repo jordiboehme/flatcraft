@@ -869,7 +869,7 @@ fn choices<T: Copy + PartialEq>(
     value: &mut T,
     options: &[(T, &str)],
 ) {
-    if settings_window::segments(ui, t, name, hint, value, options) {
+    if settings_window::segments(ui, t, name, hint, value, options, None) {
         ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     }
 }

@@ -20,6 +20,45 @@ Fonts
 Icons
   Lucide 1.96.0 - ISC (assets/icons/LICENSE)
 
+Handwriting model
+  Ductus by Daniel Yordanov - MIT
+  https://github.com/milar111/Ductus
+
+  The file handwriting/ductus-base-1.fchw is made from the two model files of
+  Ductus at commit 47efe98. It is under the MIT License below, not under
+  FlatCraft's MPL.
+
+  MIT License
+
+  Copyright (c) 2026 Daniel Yordanov
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the \"Software\"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+  The model learned from the IAM On-Line Handwriting Database. Its authors
+  offer the database for non-commercial research. The Ductus README says that
+  the model follows the same terms. Please keep that in mind before you use
+  the model for something else.
+  https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database
+  Described in: M. Liwicki and H. Bunke, IAM-OnDB - an on-line English
+  sentence database acquired from handwritten text on a whiteboard, ICDAR
+  2005, vol. 2, pages 956-961, https://doi.org/10.1109/ICDAR.2005.132
+
 Rust crates (every platform, from cargo tree)
 ";
 

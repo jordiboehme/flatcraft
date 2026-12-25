@@ -743,6 +743,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 import,
                 // The Create group: things made on the mat.
                 tool_item("text", inp),
+                tool_item("handwriting", inp),
                 tool_item("test_pattern", inp),
                 tool_item("bridge", inp),
                 tool_item("bridge.auto", inp),

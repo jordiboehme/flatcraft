@@ -64,6 +64,7 @@ fn the_create_group_follows_files() {
         ids,
         [
             "text",
+            "handwriting",
             "shapes",
             "shapes.menu",
             "shape.line",
@@ -183,20 +184,20 @@ fn the_test_pattern_button_adds_one() {
 
 #[test]
 fn the_layout_tab_still_fits() {
-    // At 1500 pt the whole Layout tab, Create and its Shapes button
+    // At 1560 pt the whole Layout tab, Create and its Shapes button
     // included, shows in full (narrower, Create drops its labels first).
     let dir = tempfile::tempdir().unwrap();
     let s = text_session(&dir);
     let a = import_square(&s);
     select(&s, &[a]);
-    let mut h = harness_sized(&dir, s, [1500.0, 900.0], 8, |app| app);
+    let mut h = harness_sized(&dir, s, [1560.0, 900.0], 8, |app| app);
     to_layout(&mut h);
     h.run_plan();
     assert_eq!(
         flatcraft::ui::collapse::level(&h.ctx, flatcraft::ui::ribbon::bar_id()),
         Some(flatcraft::ui::collapse::Level::Full)
     );
-    for name in ["Text", "Test pattern"] {
+    for name in ["Text", "Handwriting", "Test pattern"] {
         h.get_by_role_and_label(Role::Button, name);
     }
 }

@@ -619,6 +619,12 @@ fn anchor_point(o: &Object) -> kurbo::Point {
     o.transform.affine(o.local_bounds) * o.anchor_frame().origin()
 }
 
+/// Where the handwriting `o` starts on the mat.
+fn starting_point(o: &Object) -> Option<kurbo::Point> {
+    let [x, y] = o.handwriting.as_ref()?.baseline;
+    Some(o.transform.affine(o.local_bounds) * kurbo::Point::new(x, y))
+}
+
 /// True when the own look of an object changed from `b` to `a`: its
 /// angle, mirror, scale or geometry frame.
 fn new_look(b: &Object, a: &Object) -> bool {
@@ -1020,7 +1026,18 @@ fn moved_as_one(pairs: &[(&Object, &Object)], knife: Knife) -> bool {
                         unit_move,
                     )
             };
+            // New writing keeps its starting point, and its scale goes back
+            // to 1.
+            let written = || {
+                a.handwriting != b.handwriting
+                    && tb.rotation_deg == ta.rotation_deg
+                    && tb.mirror == ta.mirror
+                    && starting_point(a)
+                        .zip(starting_point(b))
+                        .is_some_and(|(a, b)| close_to(a - b, unit_move))
+            };
             close_to(centre_move(&(b, a)), unit_move)
+                || written()
                 || (regeometry && close_to(anchor_point(a) - anchor_point(b), unit_move))
                 || (regeometry && words_kept())
                 || (mirrored && close_to(box_centre(a, knife) - box_centre(b, knife), unit_move))

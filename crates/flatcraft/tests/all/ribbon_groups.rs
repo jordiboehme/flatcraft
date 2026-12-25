@@ -204,7 +204,8 @@ fn the_create_group_has_big_buttons_with_their_cards() {
         assert_eq!(b.rect().height(), import.height(), "{}", t.id);
         assert_eq!(
             b.accesskit_node().is_disabled(),
-            t.act == Act::AutoBridges,
+            // The test has no handwriting model.
+            matches!(t.act, Act::AutoBridges | Act::Handwriting),
             "{}",
             t.id
         );
@@ -351,6 +352,9 @@ fn the_align_option_switches_the_rows_and_their_icons() {
     let b = import_square(&s);
     select(&s, &[a, b]);
     let mut h = rig(&dir, s);
+    // Wide enough for one more pin.
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_plan();
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();

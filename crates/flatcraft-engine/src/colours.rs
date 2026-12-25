@@ -176,6 +176,7 @@ impl Ties {
             || o.bridge.is_some()
             || o.basic_shape.is_some()
             || o.text.is_some()
+            || o.handwriting.is_some()
             || matches!(o.source, Source::Raster { .. })
             || o.offset.is_some()
         {

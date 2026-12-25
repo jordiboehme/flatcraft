@@ -1234,3 +1234,46 @@ fn the_menu_send_carries_the_plotter_of_its_title() {
     };
     assert_eq!(home.action(&Cmd::SendToFile, 7), None);
 }
+
+#[test]
+fn the_window_draws_while_an_agent_writes_by_hand() {
+    use flatcraft_engine::handwriting::{Handwriter, LineWriter, Strokes};
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let ends = Mutex::new((entered_tx, release_rx));
+    let pen: LineWriter = Arc::new(move |words, _, _, _| {
+        let ends = ends.lock().unwrap();
+        ends.0.send(words.to_owned()).unwrap();
+        let _ = ends.1.recv_timeout(WORKER_TIMEOUT);
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
+            hard_to_read: false,
+        })
+    });
+    s.lock().unwrap().handwriter = Arc::new(Handwriter::made_up("pen", pen));
+    let run = agent(
+        &s,
+        "object.handwriting",
+        json!({ "lines": ["one", "two"], "at": { "x": 50.0, "y": 60.0 } }),
+    );
+    for line in ["one", "two"] {
+        assert_eq!(entered.recv_timeout(WORKER_TIMEOUT).unwrap(), line);
+        for _ in 0..3 {
+            h.step();
+        }
+        let st = s.try_lock().expect("the session lock is free");
+        assert!(st.doc().document.objects.is_empty(), "nothing half done");
+        drop(st);
+        assert!(!run.is_finished());
+        release.send(()).unwrap();
+    }
+    let r = run.join().unwrap().unwrap();
+    assert_eq!(r["written"], json!([1, 2]));
+    common::settle(&mut h);
+    let st = s.lock().unwrap();
+    assert_eq!(st.doc().document.objects.len(), 1);
+    assert_eq!(st.doc().undo.undo_len(), 1);
+}
