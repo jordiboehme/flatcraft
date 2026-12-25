@@ -247,6 +247,8 @@ cargo build --release
 
 The app is `target/release/flatcraft`. Start it without arguments to open the window.
 
+To write by hand with a release build of your own, run `.github/scripts/handwriting-model.sh` and start FlatCraft with `FLATCRAFT_HANDWRITING_MODEL=target/handwriting/ductus-base-1.fchw`.
+
 On Linux you also need the window system headers:
 
 ```sh

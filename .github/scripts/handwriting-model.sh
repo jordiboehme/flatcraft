@@ -1,7 +1,12 @@
 #!/bin/bash
 # Fetches the handwriting model that the release packages ship with.
 #
-# usage: handwriting-model.sh [out folder]   (default: target/handwriting)
+# usage: handwriting-model.sh [--check] [out folder]
+#        (default folder: target/handwriting)
+#
+# With --check it downloads nothing and changes no content: it stops when the
+# file is not there or has another sum. macos-app.sh uses that while the
+# signing keychain is there.
 #
 # A file that is already there and has the right sum is kept. Else it is
 # downloaded from the public releases of Gargot, without a token, into a
@@ -34,9 +39,18 @@ sum_of() {
   echo "${line%% *}"
 }
 
+check=false
+if [ "${1:-}" = "--check" ]; then
+  check=true
+  shift
+fi
 out=${1:-target/handwriting}
-mkdir -p -- "$out"
 file="$out/$name"
+# A move into a folder of that name would succeed and leave no model.
+if [ -d "$file" ]; then
+  echo "handwriting-model: $file is a folder, remove it first" >&2
+  exit 1
+fi
 
 if [ -f "$file" ]; then
   have=$(sum_of "$file")
@@ -45,14 +59,25 @@ if [ -f "$file" ]; then
     echo "handwriting-model: $file is there"
     exit 0
   fi
+  if [ "$check" = true ]; then
+    echo "handwriting-model: $file has another sum, run .github/scripts/handwriting-model.sh first" >&2
+    exit 1
+  fi
   echo "handwriting-model: $file has another sum, fetching it again" >&2
   rm -f "$file"
 fi
+if [ "$check" = true ]; then
+  echo "handwriting-model: $file is missing, run .github/scripts/handwriting-model.sh first" >&2
+  exit 1
+fi
+mkdir -p -- "$out"
 
 tmp=$(mktemp "$out/$name.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$tmp" "$url"
 have=$(sum_of "$tmp")
+# This check is what stops a bad download, it must stay: with --retry, curl
+# may return 0 on a 404 (seen with Apple's curl 8.14.1).
 if [ "$have" != "$sha256" ]; then
   echo "handwriting-model: the download from $url has the sum $have, expected $sha256" >&2
   exit 1

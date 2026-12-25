@@ -12,6 +12,7 @@
 #                                        built binary and sign it; the
 #                                        handwriting model goes in, so
 #                                        handwriting-model.sh must have run
+#                                        (app only checks the file)
 #   macos-app.sh dmg <app> <dmg file>    make the disk image (the app and a
 #                                        link to Applications) and sign it
 #   macos-app.sh sign <path>...          codesign with retries
@@ -101,7 +102,8 @@ universal() {
 app() {
   local bin=$1 out=$2
   [ -x "$bin" ] || die "$bin is not an executable"
-  [ -f "$MODEL" ] || die "$MODEL is missing, run .github/scripts/handwriting-model.sh first"
+  # --check: the release signs here, so nothing is downloaded any more.
+  bash .github/scripts/handwriting-model.sh --check
   local v app contents
   # A bundle version is numbers and dots only, so a pre-release such as
   # 0.2.0-rc.1 goes in as 0.2.0.

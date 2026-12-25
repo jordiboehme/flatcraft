@@ -4,8 +4,8 @@
 # usage: pack.sh <binary> <name> <zip|tar.gz> <THIRD-PARTY-LICENSES.txt>
 #
 # Writes dist/<name>.<zip|tar.gz>. It holds the binary, LICENSE,
-# handwriting/ (the handwriting model, fetched before by
-# handwriting-model.sh into target/handwriting) and licenses/
+# handwriting/ (the handwriting model from target/handwriting, checked or
+# fetched by handwriting-model.sh) and licenses/
 # (THIRD-PARTY.txt, THIRD-PARTY-LICENSES.txt, OFL.txt and LUCIDE-LICENSE).
 # A tar.gz holds them in one folder named <name>. A zip holds them at its
 # top, because Windows' "Extract All" already makes a
@@ -21,11 +21,10 @@ name=${2:?missing name}
 ext=${3:?missing zip or tar.gz}
 full=${4:?missing THIRD-PARTY-LICENSES.txt}
 
+# Checks the sum of the file that is there, and fetches it when it is missing
+# or has another one.
+bash .github/scripts/handwriting-model.sh
 model=target/handwriting/ductus-base-1.fchw
-if [ ! -f "$model" ]; then
-  echo "pack: $model is missing, run .github/scripts/handwriting-model.sh first" >&2
-  exit 1
-fi
 
 stage="dist/$name"
 rm -rf "$stage"

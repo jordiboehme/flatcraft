@@ -27,9 +27,9 @@ The asset names carry no version, so the website's links to `releases/latest/dow
 
 ## The handwriting model
 
-FlatCraft writes by hand with a model file that is not in git. It comes from a release of [Gargot](https://github.com/jordiboehme/gargot) and adds about 15 MB to every download. `.github/scripts/handwriting-model.sh` fetches it into `target/handwriting`. It keeps a file that is there and has the right SHA-256. Else it downloads the file without a token and gives it its name only when the sum is right. The `windows`, `linux` and `macos` jobs run it before they pack, and `macos-app.sh all` runs it for a local build. `pack.sh` and `macos-app.sh app` stop when the file is missing. Pull requests do not need it: the tests use a tiny model of random numbers.
+FlatCraft writes by hand with a model file that is not in git. It comes from a release of [Gargot](https://github.com/jordiboehme/gargot) and adds about 15 MB to every download. `.github/scripts/handwriting-model.sh` fetches it into `target/handwriting`. It keeps a file that is there and has the right SHA-256. Else it downloads the file without a token and gives it its name only when the sum is right. The `windows`, `linux` and `macos` jobs run it before they pack, and `macos-app.sh all` runs it for a local build. `pack.sh` runs it too, so it never packs a file with another sum. `macos-app.sh app` runs it with `--check`, which downloads nothing and stops when the file is missing or wrong. Pull requests do not need it: the tests use a tiny model of random numbers.
 
-The app finds the file beside the binary, or in `Contents/Resources` on macOS. A debug build also looks in `target/handwriting`, so run the script once to write by hand with a build of your own.
+The app finds the file beside the binary, or in `Contents/Resources` on macOS. A debug build also looks in `target/handwriting`, so run the script once to write by hand with a debug build of your own.
 
 **New files of Ductus.** A weekly job in the Gargot repository ("Upstream") opens an issue there when Ductus has new model files. Look for an open issue in Gargot before each release. A new model is taken only after Jordi has seen a new sample sheet.
 
@@ -81,9 +81,9 @@ gh workflow run release.yml --ref main
 gh run watch
 ```
 
-A run from any other branch fails at once.
+A run from any other branch fails at once. When `release-notes/v<version>.md` is missing, the rehearsal warns, since a tag would fail there.
 
-Only a rehearsal builds the Windows and Linux archives. Before a release, start the app from each archive and write one line by hand. When `release-notes/v<version>.md` is missing, the rehearsal warns, since a tag would fail there.
+Pull requests do not build the archives. Before a release, start the app from each archive of the rehearsal and write one line by hand.
 
 To check the Mac app on your own Mac, download the DMG from the run, open it and start FlatCraft. A notarized app opens without a warning. `spctl --assess --type open --context context:primary-signature -v <dmg>` should say "accepted", and so should `spctl --assess --type execute -v /Applications/FlatCraft.app`. `xcrun stapler validate` works on both.
 

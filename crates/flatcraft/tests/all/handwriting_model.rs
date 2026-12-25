@@ -87,7 +87,8 @@ fn a_program_that_does_not_know_its_place_has_no_model() {
 fn the_packages_ship_the_file_the_app_looks_for() {
     let fetch = include_str!("../../../../.github/scripts/handwriting-model.sh");
     let file = NAME.strip_prefix("handwriting/").unwrap();
-    assert!(fetch.contains(&format!("name={file}\n")), "{file}");
+    // By line: a checkout on Windows has CRLF line ends.
+    assert!(fetch.lines().any(|l| l == format!("name={file}")), "{file}");
     for script in [
         include_str!("../../../../.github/scripts/pack.sh"),
         include_str!("../../../../.github/scripts/macos-app.sh"),
