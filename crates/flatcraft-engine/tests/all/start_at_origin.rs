@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use common::*;
 use flatcraft_core::document::{ObjectId, StepId, Tool};
-use flatcraft_device::{KnifeCompensation, PlotterProfile};
+use flatcraft_device::{JobEnd, KnifeCompensation, PlotterProfile};
 use flatcraft_engine::cutgeom::cut_bounds;
 use flatcraft_engine::job::{JobInput, JobResult, build_input};
 use flatcraft_engine::jobs::freeze::freeze;
@@ -702,9 +702,9 @@ fn a_mat_refuses_it() {
 
 /// What the bytes of a job cut or draw, read by the test itself: paths of
 /// (feed, carriage) in units. Without the warm-up cut before them and the
-/// way home after them.
-fn written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
-    let mut paths = all_written(bytes, swapped);
+/// end after them.
+fn written(bytes: &[u8], swapped: bool, end: JobEnd) -> Vec<Vec<(i64, i64)>> {
+    let mut paths = all_written(bytes, swapped, end);
     // The warm-up cut comes first and is at most 4 mm long here, 40 units per
     // mm and scaled by 1.5 at most. No design of these tests is that short.
     let long = |w: &[(i64, i64)]| ((w[0].0 - w[1].0) as f64).hypot((w[0].1 - w[1].1) as f64);
@@ -715,8 +715,9 @@ fn written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
     paths
 }
 
-/// [`written`] with the warm-up cut.
-fn all_written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
+/// [`written`] with the warm-up cut. The job ends at `want`; a GPGL job
+/// always ends with `H`.
+fn all_written(bytes: &[u8], swapped: bool, want: JobEnd) -> Vec<Vec<(i64, i64)>> {
     let text = String::from_utf8_lossy(bytes).into_owned();
     let numbers = |p: &str| -> Option<Vec<(i64, i64)>> {
         let n: Vec<i64> = p
@@ -757,14 +758,26 @@ fn all_written(bytes: &[u8], swapped: bool) -> Vec<Vec<(i64, i64)>> {
             paths.push(points);
         }
     }
-    if !gpgl {
-        assert_eq!(paths.pop(), Some(vec![(0, 0)]), "{text}");
-    }
+    let end = if gpgl { None } else { paths.pop() };
     // GPGL writes the feed first, and so does HPGL with the axes swapped.
     if !gpgl && !swapped {
         for p in paths.iter_mut().flatten() {
             *p = (p.1, p.0);
         }
+    }
+    if let Some(end) = end {
+        let end = match end[..] {
+            [(a, b)] if swapped => (a, b),
+            [(a, b)] => (b, a),
+            _ => panic!("{end:?} {text}"),
+        };
+        let feed = match want {
+            JobEnd::Origin => 0,
+            JobEnd::BehindLastCut => paths.iter().flatten().map(|p| p.0).max().unwrap(),
+        };
+        assert_eq!(end, (feed, 0), "{text}");
+    } else {
+        assert!(bytes.ends_with(b"\x03H\x03"), "{text}");
     }
     paths
 }
@@ -795,7 +808,13 @@ fn job_of(s: &Session, step: StepId) -> JobResult {
 }
 
 fn paths_of(r: &JobResult) -> Vec<Vec<(i64, i64)>> {
-    written(&r.job.bytes, swapped(&r.built_for))
+    written(&r.job.bytes, swapped(&r.built_for), JobEnd::BehindLastCut)
+}
+
+/// [`paths_of`] of a job that goes back to the origin: another cut has to
+/// fit it.
+fn paths_back(r: &JobResult) -> Vec<Vec<(i64, i64)>> {
+    written(&r.job.bytes, swapped(&r.built_for), JobEnd::Origin)
 }
 
 fn extent_of(s: &Session) -> [i64; 4] {
@@ -1060,7 +1079,7 @@ fn steps_that_lie_beside_the_roll_fit_each_other() {
     let a = square_at(&mut s, -60.0, -300.0);
     let b = square_at(&mut s, 80.0, -280.0);
     let two = step_with(&mut s, "blade", &[b]);
-    let [f0, f1, c0, c1] = extent(&paths_of(&job_of(&s, StepId(1))));
+    let [f0, f1, c0, c1] = extent(&paths_back(&job_of(&s, StepId(1))));
     let [g0, g1, e0, e1] = extent(&paths_of(&job_of(&s, StepId(two as u32))));
     // `b` is nearer to the origin both ways, 20 mm along and 140 across.
     assert!(close([g0, g1, e0, e1], [200, 1000, 200, 1000], SLACK));
@@ -1069,14 +1088,15 @@ fn steps_that_lie_beside_the_roll_fit_each_other() {
     let whole = frozen(&s, None);
     assert_eq!(whole.steps.len(), 2);
     let one = frozen(&s, Some(&[a]));
-    let got = extent(&paths_of(result(&one, 0)));
+    let got = extent(&paths_back(result(&one, 0)));
     assert!(close(got, [f0, f1, c0, c1], 1), "{got:?}");
 }
 
-/// Taken from 0.4.0 before Start at the origin was there.
+/// Taken from 0.4.0 before Start at the origin was there. Since then only
+/// the end of the Jinka job changed: it stops behind the last cut.
 #[test]
 fn off_cuts_as_before() {
-    let jinka_before = "IN;PU502,3476;PD497,3483;PD494,3491;PD495,3500;PD498,3508;PD504,3514;PD511,3519;PD520,3520;PD600,3520;PU609,3600;PD1409,3600;PD1409,3602;PD1409,3603;PD1408,3605;PD1407,3606;PD1406,3607;PD1405,3608;PD1403,3609;PD1402,3609;PD1400,3609;PD1400,4409;PD1398,4409;PD1397,4409;PD1395,4408;PD1394,4407;PD1393,4406;PD1392,4405;PD1391,4403;PD1391,4402;PD1391,4400;PD591,4400;PD591,4398;PD591,4397;PD592,4395;PD593,4394;PD594,4393;PD595,4392;PD597,4391;PD598,4391;PD600,4391;PD600,3591;PD602,3591;PD603,3591;PD605,3592;PD606,3593;PD607,3594;PD608,3595;PD609,3597;PD609,3598;PD609,3600;PD629,3600;PU0,0;PG;\r\n";
+    let jinka_before = "IN;PU502,3476;PD497,3483;PD494,3491;PD495,3500;PD498,3508;PD504,3514;PD511,3519;PD520,3520;PD600,3520;PU609,3600;PD1409,3600;PD1409,3602;PD1409,3603;PD1408,3605;PD1407,3606;PD1406,3607;PD1405,3608;PD1403,3609;PD1402,3609;PD1400,3609;PD1400,4409;PD1398,4409;PD1397,4409;PD1395,4408;PD1394,4407;PD1393,4406;PD1392,4405;PD1391,4403;PD1391,4402;PD1391,4400;PD591,4400;PD591,4398;PD591,4397;PD592,4395;PD593,4394;PD594,4393;PD595,4392;PD597,4391;PD598,4391;PD600,4391;PD600,3591;PD602,3591;PD603,3591;PD605,3592;PD606,3593;PD607,3594;PD608,3595;PD609,3597;PD609,3598;PD609,3600;PD629,3600;PU1409,0;PG;\r\n";
     let cameo_before = "\u{1b}\u{4}!5\u{3}FX10\u{3}FC18\u{3}FY1\u{3}FN0\u{3}TB50,0\u{3}\\0,0\u{3}Z60000,6096\u{3}L0\u{3}FE0,0\u{3}FF0,0,0\u{3}M10000,2000\u{3}D10400,2000,10400,2400,10000,2400,10000,2000,10010,2000\u{3}H\u{3}";
     let d = dirs();
     let mut s = jinka(&d);
@@ -1188,7 +1208,11 @@ fn a_test_cut_alone_keeps_its_place_free() {
     let sent = |s: &mut Session, params: Value| {
         let r = run(s, "job.send", params);
         let file = r["files"][0].as_str().expect("a file").to_string();
-        extent(&written(&std::fs::read(file).unwrap(), false))
+        extent(&written(
+            &std::fs::read(file).unwrap(),
+            false,
+            JobEnd::Origin,
+        ))
     };
     let before = placed(&s).unwrap().by;
     let test = sent(&mut s, json!({ "ids": [pattern] }));
@@ -1643,7 +1667,7 @@ fn a_series_lies_beside_the_moved_design() {
             // The job cut after the row does not touch it.
             let r = offset_series(&s, &[0.2, 0.3, 0.4]).unwrap();
             assert_eq!(r.job.bytes, row.job.job.bytes);
-            let (a, b) = (extent(&paths_of(&r)), extent_of(&s));
+            let (a, b) = (extent(&paths_back(&r)), extent_of(&s));
             let apart = a[0] > b[1] || b[0] > a[1] || a[2] > b[3] || b[2] > a[3];
             assert!(apart, "{preset} {roll}: {a:?} {b:?}");
             // Near the origin, not at the other end of the roll.
@@ -2575,9 +2599,9 @@ fn a_part_of_a_too_large_job_starts_on_its_own() {
         let at_origin = [5, 25, 5, 25].map(|mm| mm * unit);
         let first = frozen(&s, Some(&[a]));
         // The whole fits: one has its place beside the other.
-        let [f0, _, c0, _] = extent(&paths_of(result(&first, 0)));
+        let [f0, _, c0, _] = extent(&paths_back(result(&first, 0)));
         let second = frozen(&s, Some(&[b]));
-        let [g0, _, e0, _] = extent(&paths_of(result(&second, 0)));
+        let [g0, _, e0, _] = extent(&paths_back(result(&second, 0)));
         assert!(((f0 - g0).abs() - 30 * unit).abs() <= 1, "{preset}");
         assert!(((c0 - e0).abs() - 100 * unit).abs() <= 1, "{preset}");
         assert!(info(&first).contains(&PART_OF_A_JOB.to_string()));
@@ -2687,14 +2711,20 @@ fn the_warm_up_cut_has_a_second_place_before_the_job() {
 
 /// The first cut's distance to the two start edges, along the feed and
 /// across, in mm, read from the bytes of every step of `job`. The warm-up cut
-/// lies in the waste and does not count.
-fn sent_at(job: &FrozenJob) -> (f64, f64) {
+/// lies in the waste and does not count. The last step ends at `last`. One
+/// before it goes back when its sheet stays in, or when the last one does.
+fn sent_at(job: &FrozenJob, last: JobEnd) -> (f64, f64) {
     let mut first = (f64::INFINITY, f64::INFINITY);
     for i in 0..job.steps.len() {
         let r = result(job, i);
         let warm_up = r.plan.alignment == flatcraft_path::Alignment::Cut;
+        let end = if i + 1 < job.steps.len() && job.steps[i].step.mat_stays_loaded {
+            JobEnd::Origin
+        } else {
+            last
+        };
         let [f, _, c, _] =
-            extent(&all_written(&r.job.bytes, swapped(&r.built_for))[usize::from(warm_up)..]);
+            extent(&all_written(&r.job.bytes, swapped(&r.built_for), end)[usize::from(warm_up)..]);
         let unit = r.built_for.units_per_mm;
         first = (first.0.min(f as f64 / unit), first.1.min(c as f64 / unit));
     }
@@ -2758,7 +2788,7 @@ fn the_first_weed_line_keeps_the_distance() {
                     run(&mut s, "job.set_mirror", json!({ "mirror": mirror }));
                     let what = format!("{preset} {lines} {gap} {margin} {spacing} {mirror}");
                     let (along, across) = said(&mut s);
-                    let (f, c) = sent_at(&frozen(&s, None));
+                    let (f, c) = sent_at(&frozen(&s, None), JobEnd::BehindLastCut);
                     assert!(
                         (f - along).abs() <= HOLDER_MM,
                         "{what}: along {f}, said {along}"
@@ -2820,7 +2850,7 @@ fn a_finished_test_blocks_no_job_that_fits() {
                 .count(),
             0
         );
-        let (f, c) = sent_at(&job);
+        let (f, c) = sent_at(&job, JobEnd::BehindLastCut);
         if over {
             assert!((f - 5.0).abs() < HOLDER_MM && (c - 5.0).abs() < HOLDER_MM);
         } else {
@@ -2876,7 +2906,7 @@ fn the_weed_box_of_a_part_keeps_the_distance_of_the_whole() {
                 json!({ "box": true, "margin_mm": margin, "lines": lines }),
             );
             let (along, across) = said(&mut s);
-            let (f, c) = sent_at(&frozen(&s, Some(&[part])));
+            let (f, c) = sent_at(&frozen(&s, Some(&[part])), JobEnd::Origin);
             let what = format!("{preset} {margin} {lines}");
             assert!(
                 f >= along - HOLDER_MM && c >= across - HOLDER_MM,
@@ -3065,8 +3095,17 @@ fn the_first_cut_in_the_bytes_is_where_it_is_said() {
                 ));
             }
         }
-        for (what, job) in [("whole", &job), ("part", &part)] {
-            let (f, c) = sent_at(job);
+        // The only object of a job is no part of it.
+        let part_end = if ids.len() == 1 {
+            JobEnd::BehindLastCut
+        } else {
+            JobEnd::Origin
+        };
+        for (what, job, end) in [
+            ("whole", &job, JobEnd::BehindLastCut),
+            ("part", &part, part_end),
+        ] {
+            let (f, c) = sent_at(job, end);
             let (pf, pc) = planned_at(job, wide);
             // A blade that FlatCraft steers may come 4 mm nearer on its way
             // into a cut. The planned line does not.
@@ -3147,7 +3186,7 @@ fn a_finished_test_moves_no_weed_line() {
                     let o = s.doc_mut().document.get_mut(ObjectId(test)).unwrap();
                     o.cut_alone = true;
                     let (along, across) = said(&mut s);
-                    let (f, c) = sent_at(&frozen(&s, None));
+                    let (f, c) = sent_at(&frozen(&s, None), JobEnd::BehindLastCut);
                     let what = format!(
                         "{preset} {lines} {boxed} {k} {keep}: sent {f} {c}, said {along} {across}"
                     );

@@ -807,15 +807,13 @@ fn a_path_through_0_0_counts() {
 }
 
 #[test]
-fn a_last_jinka_move_that_does_not_go_home_is_in_the_box() {
-    // The check allows any point before `PG;` (hpgl.md section 8); FlatCraft writes 0,0.
-    let f = hpgl_facts(
-        b"IN;PU10,20;PD30,40;PU9999999,0;PG;\r\n",
-        HpglVariant::JinkaPage,
-        false,
-    )
-    .unwrap();
-    assert_eq!((f.x, f.y), ([10, 9_999_999], [0, 40]));
+fn a_last_jinka_move_far_from_the_job_is_refused() {
+    // The end is 0,0 or lies inside the job, at the side (hpgl.md section 8).
+    let v = HpglVariant::JinkaPage;
+    let far = b"IN;PU10,20;PD30,40;PU9999999,0;PG;\r\n";
+    assert!(hpgl::check_safe(far, v).is_err());
+    let f = hpgl_facts(b"IN;PU10,20;PD30,40;PU0,40;PG;\r\n", v, false).unwrap();
+    assert_eq!((f.x, f.y), ([10, 30], [20, 40]));
 }
 
 #[test]

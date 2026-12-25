@@ -5164,7 +5164,10 @@ fn the_bar_is_dimmed_without_a_pick_and_on_a_live_job() {
 fn the_card_says_what_runs_and_what_comes_first() {
     let mut wrong = Vec::new();
     for (knife, lasts) in [
-        (true, "The start check comes first, so nothing moves yet."),
+        (
+            true,
+            "On a roll it may miss the old lines, as the plotter can start somewhere else by now. To go over the lines twice, set more passes in the step. The start check comes first, so nothing moves yet.",
+        ),
         (false, "It writes a new file and replaces none."),
     ] {
         let (_d, s, mut h, _clock) = two_steps(|a| a);

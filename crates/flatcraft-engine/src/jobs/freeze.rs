@@ -8,7 +8,7 @@ use flatcraft_core::document::{Document, ObjectId, Step, StepId, Tool, WeedSetti
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_device::gpgl::CheckedJob;
-use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
+use flatcraft_device::{JobEnd, PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
@@ -103,6 +103,8 @@ pub fn freeze(
     doc.job.plotter_id = profile.id.clone();
     let (media, _) = effective_media(&profile, &doc.job)?;
     let (mat_id, mat) = (media.id.clone(), media.name.clone());
+    // Where a run ends that nothing after it has to fit.
+    let free_end = crate::roll::behind_the_cut(&profile, media);
     let mut page_mm = (0.0, 0.0);
     // Mirror for iron-on, then the move to the origin of a roll: one for
     // the whole job, worked out on the whole document the right way round,
@@ -238,13 +240,23 @@ pub fn freeze(
         let step = &r.step;
         let doc = r.doc.as_ref().unwrap_or(&doc);
         let material = s.resolve_material(step, &profile, Some(&machine.id))?;
+        // Back to the origin when a later cut has to fit this one: the next
+        // run while the sheet stays in, or another part of the same job. A part
+        // that starts on its own fits nothing.
+        let fits_next = i + 1 < run.len() && crate::roll::next_must_fit(step);
+        let end = if fits_next || (part && !on_its_own) {
+            JobEnd::Origin
+        } else {
+            free_end
+        };
         // Nothing is known about this material and the step sets no force:
         // no force to cut with.
         crate::materials::refuse_no_data(step, &material)?;
         let plain = JobInput::for_step_on(doc, step.id, profile.clone(), &material, sheet.as_ref())
             .with_roll_end(roll_end)
             .with_seed(step_seed.clone())
-            .with_mirror(facts.clone());
+            .with_mirror(facts.clone())
+            .ending(end);
         // The start check's drawing shows the design the right way round,
         // at its place on the roll.
         let drawing = thumbnail.is_none().then(|| plain.clone());
@@ -493,7 +505,7 @@ pub fn ladder_run_name(force: u8) -> String {
 /// The test patterns of `doc` that bring their force ladder to the cut in
 /// step `step`: cut, with the ladder on, in a blade step. A pen draws a
 /// pattern as it is: a force means nothing to it.
-fn ladder_patterns(
+pub(crate) fn ladder_patterns(
     doc: &Document,
     left: &crate::offset::links::LeftOut,
     step: &Step,

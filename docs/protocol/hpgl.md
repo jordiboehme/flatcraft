@@ -55,6 +55,13 @@ command itself is known (mark), the value or the way FlatCraft uses it is our ch
   (2026-12-22) as an example of smooth motion. It is that person's design, so only facts are noted here.
   `I53-T4` is the tester's answer on FlatCraft 0.3.1 in issue #53: on a Jinka 1351 and 721 the cut is "no
   longer rotated or flipped".
+- I76: the tester's second SignMaster job for a Jinka and the answer on the origin, issue #76 (2026-12-25).
+- RE: FlatCraft research of 2026-12-25 on the end of a job on a roll (web pages, manuals and other
+  projects' source, read for facts only; nothing was sent to a cutter). Its own sources: Roland GR,
+  https://www.rolanddga.com/support/products/software/roland-cutstudio-software/article?pm=CutStudio&articleId=gr-tool-carriage-enduser ;
+  Skycut, https://signzworldsupport.zendesk.com/hc/en-us/article_attachments/4419137310481 ; USCutter MH,
+  https://www.pueblolibrary.org/sites/default/files/pdf/mh_manual.pdf ; USCutter SC,
+  https://wiki.chattlab.org/24_inch_vinyl_cutter ; SK-720T, https://github.com/tibordp/kurvengefahr/pull/4
 - spec: the FlatCraft 0.3.0 design, Parts 5 and 6 (`docs/superpowers/specs/2026-12-18-flatcraft-0-3-0-design.md`).
 
 ### Notation
@@ -107,7 +114,8 @@ FlatCraft writes only these commands. Every command ends with `;`.
 | `PU;` | Tool up, no move. | [M] | H 4 |
 | `PD;` | Tool down, no move. | [M] | H 4 |
 | `PA<x>,<y>[,<x>,<y>...];` | Move to the absolute points in order. With the tool down this cuts. | [M] | H 4 |
-| `PU0,0;` | Lift and go back to 0,0. This is the job end. | [1] | H 6 (LaserPoint quirk; H says its source could not be found again), spec |
+| `PU0,0;` | Lift and go back to 0,0. This is the job end, except on a roll (next row). | [1] | H 6 (LaserPoint quirk; H says its source could not be found again), spec |
+| `PU0,<end>;`, with `swap_xy` `PU<end>,0;` | Lift and go to the carriage 0 at the feed `<end>`. This is the job end on a roll (section 5, "The end of a job on a roll"). | [1] | I53-SM, I76 |
 | `PU<x>,<y>;` | Lift and move to the point. Jinka page form only. | [M] for the command; [1] on Jinka | H 4; I53-SM, H jinka 3 (JI-T3) |
 | `PD<x>,<y>;` | Lower the tool and cut to the point. Jinka page form only. | [M] for the command; [1] on Jinka | H 4; I53-SM, H jinka 3 (JI-T3) |
 | `PG;` | End the page: the Jinka runs the job. Jinka page form only, always followed by one CR LF. | [1] | I53-SM |
@@ -120,7 +128,7 @@ How FlatCraft uses them:
 - The Jinka page form uses the combined forms `PU<x>,<y>;` and `PD<x>,<y>;` with one point each,
   because the vendor's own job and the job that cut on a real Jinka use them. [1] I53-SM, H jinka 3
   (JI-T3). The CT630 quirk is another board. FlatCraft choice (provisional).
-- In the five PA forms, the job end `PU0,0;` is the one place where the combined form is used. The tool is already up there, so
+- In the five PA forms, the job end (`PU0,0;`, or the end on a roll) is the one place where the combined form is used. The tool is already up there, so
   a cutter that does not move on it still ends safely, with the knife up. FlatCraft choice (provisional).
   Other senders end with `PU0,0;` too: the Inkscape plain and KNK forms and a captured Roland job. H 5.
 
@@ -154,7 +162,8 @@ Five forms share one grammar (Plain, PenSelect and the three one command per lin
 this order:
 
 ```text
-job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } [ "VS" v ";" ] "PU0,0;" [ "SP0;" ] padding
+job      = "IN;" [ "SP1;" ] [ "VS" v ";" ] { path } [ "VS" v ";" ] end [ "SP0;" ] padding
+end      = "PU" point ";"
 path     = [ "VS" v ";" ] "PU;" "PA" point ";" "PD;" draw { [ "VS" v ";" ] draw }
 draw     = "PA" point { "," point } ";"
 point    = x "," y
@@ -171,6 +180,8 @@ point    = x "," y
 - After `PD;` come one or more `PA` commands with the rest of the path's points, in order.
 - In the one command per line forms, every `;` is followed by the form's line end: one LF
   (`LinePerCommand`, `LinePerCommandPadded`) or CR LF (`LinePerCommandCrLf`).
+- The point of `end` is `0,0` or the end behind the last cut ("The end of a job on a roll" below). Where
+  this document says `PU0,0;` for the job end, the end behind the last cut stands in the same place.
 - `padding` is the last thing in the job: one space, or in the padded form `@ @` followed by 101 spaces.
   Nothing comes after it.
 
@@ -184,11 +195,35 @@ point    = x "," y
 
 - Each path is `PU<x>,<y>;` with its first point, then one `PD<x>,<y>;` for each further point, one
   point per command.
-- The emitter always writes the last `PU` as `PU0,0;`, so the job ends `PU0,0;PG;` and one CR LF. The
-  safety check accepts any point in that last `PU` (section 8), because the job that cut on a real
-  Jinka ends `PU94,0;PG;` [1] I53-SM.
+- The last `PU` is the end: `PU0,0;`, or on a roll the end behind the last cut, like in the job that cut on
+  a real Jinka (`PU94,0;PG;`, [1] I53-SM). Then `PG;` and one CR LF.
 - No `PA;`, no `SP`, no `VS`, no line breaks between commands, no padding. The CR LF after `PG;` is the
   last two bytes.
+
+### The end of a job on a roll
+
+On a mat every job goes back to 0,0. On a roll that pulls the vinyl back in, and the next job can cut into
+the last one. So a job on a roll ends behind its last cut.
+
+| Fact | Conf. | Source |
+|---|---|---|
+| Two jobs of SignMaster for a Jinka end `PU94,0;PG;` and `PU880,0;PG;`: the feed at the end of the job, the carriage at 0. | [M] | I53-SM, I76 |
+| "Stop behind the last cut" and "the next job starts there" are two things. A Roland GR and a Skycut ("to end") take the place where they stopped as the new start. | [1] each | RE (Roland support article, dealer's Skycut manual) |
+| A USCutter MH and SC keep the old origin until somebody presses Origin. The next job goes back to it, also after a job that ended behind its last cut. | [1] each | RE (MH manual p. 36; wiki of a maker space for the SC) |
+| An SK-720T drives back to its origin by itself when no data comes for a moment. | [1] | RE (kurvengefahr, pull request 4) |
+| On a Jinka each file on the stick is picked on the panel, and the origin is set there each time. Nothing is taken over by itself. Whether that is the same over the cable is not known. | [1] | I76 |
+| Vevor, Saga and Teneth: not known. | gap | RE |
+
+What FlatCraft makes of it:
+
+| Rule | Conf. |
+|---|---|
+| On a roll the end is the carriage number 0 and the largest feed number of all points of the job. The feed number is the one that is written, after the mirrors, the scale and the rounding (section 2). Without `swap_xy` that is `PU0,<end>;`, with it `PU<end>,0;`. A path that is left out (`collapsed`) does not count. | FlatCraft rule |
+| So the end is never further than the job already was, and always inside the limits of section 2. | FlatCraft rule |
+| A job on a roll still ends `PU0,0;` when the next cut has to fit this one: another step of the same job follows and its sheet stays in, or only a part of a job is cut. The caller of the emitter decides that. | FlatCraft rule |
+| On a mat the end is always `PU0,0;`, whatever the caller asks for. | FlatCraft rule |
+| Everything around the end stays the same: the last `VS` before it, `SP0;` and the padding or `PG;` after it. | FlatCraft rule |
+| FlatCraft does not remember the end and never moves the next job by it. On a cutter that takes the end as its new start the move would come twice. It never promises that the next job starts on fresh vinyl. | FlatCraft rule |
 
 ### The six forms
 
@@ -199,7 +234,7 @@ point    = x "," y
 | One command per line | `HpglVariant::LinePerCommand` | An LF (`0x0a`, not CR LF) after every `;`, and exactly one point per `PA`. No `SP`. Padding one space. | LF: [1]; one point per `PA`: FlatCraft choice (provisional) | H 2.1, H 6 (IC#367) |
 | One command per line, CR LF | `HpglVariant::LinePerCommandCrLf` | As `LinePerCommand`, with CR LF (`\r\n`) after every `;`. Padding one space. | [1] | H 1.8 (TRF) |
 | One command per line, padded | `HpglVariant::LinePerCommandPadded` | As `LinePerCommand` (LF), but the padding is `@ @` followed by 101 spaces instead of one space. | [1]; the LF form is H 5, "Chinese MH class, safe form" | H 2.1 (VEV-EH), H 5 |
-| Jinka page | `HpglVariant::JinkaPage` | Its own grammar (above): `IN;`, then `PU`/`PD` with one point each, the end `PU0,0;PG;` and one CR LF. | [1] | I53-SM; H jinka 3 (JI-T2); controller ruling 2026-12-18 |
+| Jinka page | `HpglVariant::JinkaPage` | Its own grammar (above): `IN;`, then `PU`/`PD` with one point each, the end `PU` with `PG;` and one CR LF. | [1] | I53-SM; H jinka 3 (JI-T2); controller ruling 2026-12-18 |
 
 Why the line form: a USCutter MH MK2 over usblp corrupted commands about every 68 to 72 bytes unless
 each command ended with an LF. [1] H 2.1, H 6 (IC#367). One point per `PA` keeps each line short.
@@ -468,7 +503,7 @@ One command per row:
 | 6 | `PD700,1300;` | Cut back to the start | [1] | I53-SM |
 | 7 | `PU2300,700;` | Lift and move to the first point of B | [1] | I53-SM |
 | 8 | `PD3500,700;` | Cut the other point of B | [1] | I53-SM |
-| 9 | `PU0,0;` | Lift and go to 0,0 | [1] | H 6, I53-SM (`PU94,0;` there) |
+| 9 | `PU0,0;` | Lift and go to 0,0 (this medium is a mat) | [1] | H 6, I53-SM (`PU94,0;` there) |
 | 10 | `PG;` then CR LF | End the page | [1] | I53-SM |
 
 The complete job, 93 bytes:
@@ -516,7 +551,13 @@ FlatCraft choice (provisional), chosen for the golden test `jinka_roll_job_match
 
 Nothing collapses. The tip of the triangle has the smallest carriage number (nearest the origin at the
 right), and the lowest point of the design the smallest feed number (nearest the origin at the front).
-The complete job, 84 bytes:
+The largest feed number is 3000, so the job ends `PU3000,0;`. The complete job, 87 bytes:
+
+```text
+IN;PU600,7200;PD1000,7200;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU3000,0;PG;\r\n
+```
+
+The same job when the next cut has to fit it (section 5, "The end of a job on a roll"), 84 bytes:
 
 ```text
 IN;PU600,7200;PD1000,7200;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU0,0;PG;\r\n
@@ -539,7 +580,7 @@ Words used below:
   `LinePerCommand` and `LinePerCommandCrLf`; `@ @` and 101 spaces in `LinePerCommandPadded`; CR LF
   (after `PG;`) in `JinkaPage`.
 - The **padding place** of the padded form: right after the line end of its last command (the end
-  command `PU0,0;` and its LF).
+  command `PU<x>,<y>;` and its LF).
 
 The check decides in this order. The first step that applies gives the result.
 
@@ -558,7 +599,7 @@ The check decides in this order. The first step that applies gives the result.
    command (its `;`, and its line end in the line forms), or inside the trailer after the last command
    (any part of the trailer, the empty part included), or is empty. This covers:
    - an empty job (no byte at all), in every form;
-   - a job whose commands stop before the end (`PU0,0;`, in the pen select form `SP0;`, in the Jinka
+   - a job whose commands stop before the end (`PU<x>,<y>;`, in the pen select form `SP0;`, in the Jinka
      page form `PG;`);
    - a job with all end commands but without its trailer, or with only a part of it: no padding space;
      the padded form with `@ @` and fewer than 101 spaces; the Jinka page form without its CR LF, or
@@ -579,8 +620,14 @@ Limits that a valid job (and a clean prefix) must keep:
 - The PA forms: the `PA` after a path's `PU;` holds exactly 1 point. Every other `PA` holds 1 to 16
   points (exactly 1 in the three line forms). A `PA` with an odd count of numbers is `unrecognised`.
 - The Jinka page form: every `PU` and `PD` holds exactly one point. A path is one `PU<x>,<y>;` and one
-  or more `PD<x>,<y>;`. The last command before `PG;` is a `PU<x>,<y>;` with any point (the emitter
-  writes `PU0,0;`, the tester's job has `PU94,0;`), and `PG;` is followed by CR LF and nothing else.
+  or more `PD<x>,<y>;`. The last command before `PG;` is a `PU<x>,<y>;` with the end, and `PG;` is followed by
+  CR LF and nothing else.
+- The end, in every form: `0,0`, or a point with one number 0 and the other one inside the job. Inside the
+  job means: not below the smallest and not above the largest number that stands at the same place (first
+  or second) in the points of the paths. Any other end is `unrecognised`, and so is any end but `0,0` in a
+  job without a path. The check does not know `swap_xy`, so it takes a 0 at either place. Reading the
+  facts of a job (extent, speed, force) does know it, and gives no facts for an end that is not at the
+  carriage 0. A stored job without facts is never sent.
 - `VS` is 1 to 1000, always with a value. Never in the Jinka page form.
 - The first `VS` stands only right after `IN;` (after `SP1;` in the pen select form; after `IN;` and its
   line end in the line forms).
@@ -606,7 +653,7 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 |---|---|
 | `LinePerCommandCrLf` | `LinePerCommand` with CR LF as the line end; trailer one space. |
 | `LinePerCommandPadded` | `LinePerCommand` (LF); trailer `@ @` and 101 spaces at the padding place. |
-| `JinkaPage` | `"IN;" { "PU" p ";" "PD" p ";" { "PD" p ";" } } "PU" p ";" "PG;" CR LF`, no line ends, no `SP`, no `VS`, no `PA`. |
+| `JinkaPage` | `"IN;" { "PU" p ";" "PD" p ";" { "PD" p ";" } } end "PG;" CR LF`, no line ends, no `SP`, no `VS`, no `PA`. |
 
 ## 9. Quirks and open questions
 
@@ -615,10 +662,10 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 1 | Scale: 1016 per inch (40 per mm) against about 1021 (HP 7475A, Inkcut) or 1000 (HP 7470A, HELO). | 40 per mm; the preset's scale calibrates odd plotters. | Cut a 250 mm line at 40 per mm on each brand and measure it. | [M] for 40 per mm, [1] each for the others | H 3, H 8 row "Units per inch", H 9 question 1 |
 | 2 | Axis direction and sign per brand. GCC and Vevor: X is the feed. Roland: +Y points away from the operator. Others: not stated. | HPGL X = app x, HPGL Y = app y (section 2). FlatCraft choice (provisional). | Send `IN;PU0,0;PD400,0;PU;` and note which axis moved and where 0,0 is. | [1] / unresolved | H 3, H 8 rows "Axis direction" and "Roland +Y vs FlatCraft y", H 9 question 2 |
 | 3 | Creation PCut CT630: `PU x,y` lifts but does not move. | The first move of a path is `PU;` then `PA<x>,<y>;` (section 3). | H 9 has no question for it. FlatCraft's own: on a CT630, send `PU;PA800,0;` and `PU800,800;` and see which one moves. | [1] | H 2.1, H 6 (IC#425) |
-| 4 | USCutter LaserPoint: a bare `PU;` at the end left the display at "Waiting" until a power cycle; end with `PU0,0;`. H says the source of this report could not be found again, so treat it as unconfirmed. | Every job ends with `PU0,0;`. | H 9 has no question for it. FlatCraft's own: on a LaserPoint, end one job with `PU0,0;` and one with `PU;`, and watch the display. | [1], source unlocated | H 6 |
+| 4 | USCutter LaserPoint: a bare `PU;` at the end left the display at "Waiting" until a power cycle; end with `PU0,0;`. H says the source of this report could not be found again, so treat it as unconfirmed. | Every job ends with a `PU` and a point: `PU0,0;`, on a roll the end behind the last cut (section 5). Nobody knows whether the display takes that one too. | H 9 has no question for it. FlatCraft's own: on a LaserPoint, end one job with `PU0,0;` and one with `PU;`, and watch the display. | [1], source unlocated | H 6 |
 | 5 | USCutter MH MK2 over usblp: commands corrupted every 68 to 72 bytes unless each command ends with LF. | The one command per line form (section 5). | Send a long job with and without LF after each command over the printer-class port. | [1] | H 2.1, H 6 (IC#367), H 9 question 4 |
 | 6 | `VS` unit and range per brand (cm/s or mm/s). | `VS` off by default; when on, written as is, 1 to 1000. | Send `VS100;` and other values and watch the panel and the cut. | [1] each | H 4, H 9 question 5 |
-| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. Answered for `PG;`: it runs the job on the 1351 and the 721. | The Jinka page form ends `PU0,0;PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Only if a Jinka ever ignores a job: send the golden with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, I53-T4, H jinka 3 (JI-T3), H 8, H 9 question 18 |
+| 7 | Jinka job end: the tester's job ends `PG;` and cut; the vendor tool's jobs end `!PG;`. Answered for `PG;`: it runs the job on the 1351 and the 721. | The Jinka page form ends with the end `PU`, `PG;` and one CR LF (section 5). `!PG;` is `unrecognised`. | Only if a Jinka ever ignores a job: send the golden with `!PG;` and with no page end, and see which ones run. | [1] each | I53-SM, I53-T4, H jinka 3 (JI-T3), H 8, H 9 question 18 |
 | 8 | Jinka axes: the head moves left from the origin, the origin is at the front right, the vinyl feeds from the back to the front. Without a mirror the 1351 cut the design turned 180 degrees. Answered: with the mirrors both models cut as on the canvas. | The Jinka presets write with `swap_xy` and mirror both axes across the job's roll (section 2). | Nothing, it is confirmed with 0.3.1. | 1351 [1], 721 [1] | I53-SM, I53-T2, I53-T4, H 9 question 16 |
 | 9 | Jinka speed and force: the 1351 (2019) takes them only from its panel, the 720 (2025) from the software. | No `VS` in the Jinka page form; panel values rule. | Find out which commands SignMaster sends for speed on the 720 (print to file). | [1] | I53-SM, H 9 questions 17 and 21 |
 | 10 | Vevor SK-720T: one tool sends a prelude `PU;PU0,0;PU;IN;PA;PU;` and a trailer. | FlatCraft sends neither: the CR LF form starts with `IN;` (section 5). | Send the CR LF golden without the prelude and see whether it cuts. | [1] | H 5 (TRF), H 9 question 22 |
@@ -626,6 +673,7 @@ Grammar of each new form for the check, in short (the full grammar is section 5)
 | 12 | Does a cutter take a `VS` inside a job, and does the head stop at one between two draws? HP's manual says that a `VS` works at its place in the job, and no manual says anything about a stop (section 5, "Speed inside a job"). One tool for the Vevor EH-720TS sends `SP2;VS80;` and later `SP1;VS80;` in one job, and that works on its author's machine: the same value, at a tool change with the pen up. No cutter has confirmed a changed `VS`, or one between two draws. | A later `VS` is written only when the preset sets a speed, and only where the speed changes. | Set the panel so that the cutter takes the speed from the computer. Then run the jobs H1 to H4 of the research note: time the lines, and look and listen for a stop at each `VS`. | [1] for the order and for the Vevor job, [M] for lasting; a changed `VS` is unknown on a cutter | H corner 2.1, 2.3 (VEV-EH), 6.2 |
 | 13 | Does `VS` also change the speed with the knife up? The HP manuals say that `VS` is the speed with the pen down and that the speed with the pen up depends on the device. Mimaki cutters have an own command for that speed (`ZA`). For the other cutters our notes say nothing. | A path that ends slow leaves its speed active for the next `PU;` and `PA`. Before `PU0,0;` the set speed is sent again. The cut stays right; if the answer is yes, those moves take longer. | One job with a low and one with a high `VS`, each with short cuts far apart. Compare the time of the moves between the cuts. | [M] for HP and Mimaki, unknown for the others | H corner 2.1 (HP2D, HP75), H 4 (MIM-FX) |
 | 14 | Vevor EH-720TS: the speed that is sent is written to the panel. Nothing says whether that wears out a memory when a job has many `VS`. | Nothing special: a `VS` only where the speed changes. | Watch whether the speed on the panel changes during a job, and whether it stays there after the job. | [1]; the wear: [I] | H corner 2.2 (VEV-EH) |
+| 15 | Where does the next job start after a job that ended behind its last cut? On a Jinka the person sets the origin for each file on the stick (I76); over the cable it is not known. Vevor, Saga and Teneth: not known. | FlatCraft asks about the origin before every HPGL job and promises nothing. | Send two small jobs over the cable without touching the panel. Does the second one lie behind the first or on it? | gap | I76, RE |
 
 ## 10. Sending over USB (printer class)
 

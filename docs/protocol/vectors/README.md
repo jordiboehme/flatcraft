@@ -7,6 +7,7 @@ Both FlatCraft and the Maker Uplink box run the GPGL files (`safety/` and `drivi
 ## Folders
 
 - `safety/` - the structural safety check. One file per GPGL dialect (`cameo12.json`, `cameo3plus.json`, `cameo4plus.json`). The runner checks the exact number of cases in each file, so a case that goes missing is noticed: a new case also changes that number. The runner is `crates/flatcraft-device/tests/safety_vectors.rs`.
+- `roll-end/` - the safety check of the feed block that can end a GPGL job on a roll (`../gpgl.md` section 9). The block is switched off, so these cases are FlatCraft-only for now and do not lie in `safety/`: a program that runs `safety/` does not need to know the block. Each case names its own `dialect`. The runner is `crates/flatcraft-device/tests/roll_end.rs`; 13 cases.
 - `hpgl/` - the HPGL spec (`../hpgl.md`): its safety check and its exact job bytes, and one real job as a file. See "HPGL vectors" below.
 - `driving-hpgl/` - the send-only HPGL driver contract (`../driving-hpgl.md`). See "HPGL driving vectors" below.
 
@@ -136,7 +137,7 @@ driver must keep these rules all the same. FlatCraft pins them with the unit tes
 
 `hpgl/` pins the HPGL spec (`../hpgl.md`, sections 7 and 8). The vectors are FlatCraft-only: the Maker
 Uplink box does not run HPGL. The runner is `crates/flatcraft-device/tests/hpgl_vectors.rs`. It checks the
-exact number of cases: 39 in `safety.json`, 8 in `jobs.json` and 1 in `jinka-roll.json`.
+exact number of cases: 50 in `safety.json`, 8 in `jobs.json` and 2 in `jinka-roll.json`.
 
 The text encoding is the same as in the safety vectors: each character is one byte, LF (0x0a) is written
 `\n` and CR (0x0d) is written `\r`. Every `ok` job ends with its form's trailer (`hpgl.md` section 8): one space,
@@ -188,12 +189,13 @@ read the file and compare it with that case.
 ### `jinka-roll.json`
 
 The same shape as `jobs.json`, for a Jinka roll job (`hpgl.md` section 7, "Jinka roll, mirrored"): the
-medium is the job's roll (200 x 95 mm), and the case mirrors both axes. Two more fields:
+medium is the job's roll (200 x 95 mm), and the cases mirror both axes. More fields:
 
 | Field | Meaning |
 |---|---|
 | `media.kind` | `Roll` or `Mat`. A missing field means `Mat`. |
 | `mirror_x`, `mirror_y` | The preset's mirror (`hpgl.md` section 2). A missing field means `false`. |
+| `end` | The end the caller asks for (`hpgl.md` section 5, "The end of a job on a roll"): `behind_last_cut` or `origin`. Without it the medium must be a mat, where both give `PU0,0;`. |
 
 ## HPGL driving vectors
 

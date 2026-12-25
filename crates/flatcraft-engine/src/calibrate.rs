@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, KeepMode, ObjectId, WeedSettings};
 use flatcraft_core::transform::Transform;
-use flatcraft_device::{KnifeCompensation, TransportSpec};
+use flatcraft_device::{JobEnd, KnifeCompensation, TransportSpec};
 use flatcraft_path::feed::BAND_MM;
 use flatcraft_path::{
     AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, OtherStep,
@@ -533,7 +533,20 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let merged = merge(&tiles, area);
     let settings = job::cut_settings(job_input);
     let emit_for = job::on_media(plotter, media);
-    let emitted = job::emit_plan(&merged, &objects, &cut, &emit_for, &media.id, &settings)?;
+    // The design is cut beside the row afterwards, from the same origin.
+    // Without a design nothing has to fit the row.
+    let design_follows = job_input
+        .objects
+        .iter()
+        .any(|o| o.cut_enabled && !o.cut_alone);
+    let end = if design_follows {
+        JobEnd::Origin
+    } else {
+        crate::roll::behind_the_cut(plotter, media)
+    };
+    let emitted = job::emit_plan(
+        &merged, &objects, &cut, &emit_for, &media.id, &settings, end,
+    )?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     warnings.extend(job::plan_warnings(&merged, false, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
