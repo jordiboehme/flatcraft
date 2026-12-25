@@ -7,7 +7,7 @@
 use flate2::{Decompress, FlushDecompress, Status};
 use hayro_svg::hayro_syntax::object::dict::keys::{
     ASCII_HEX_DECODE, ASCII_HEX_DECODE_ABBREVIATION, ASCII85_DECODE, ASCII85_DECODE_ABBREVIATION,
-    CCITTFAX_DECODE, CCITTFAX_DECODE_ABBREVIATION, DCT_DECODE, DCT_DECODE_ABBREVIATION,
+    CCITTFAX_DECODE, CCITTFAX_DECODE_ABBREVIATION, CRYPT, DCT_DECODE, DCT_DECODE_ABBREVIATION,
     DECODE_PARMS, DP, EARLY_CHANGE, F, FILTER, FLATE_DECODE, FLATE_DECODE_ABBREVIATION,
     JBIG2_DECODE, JPX_DECODE, LZW_DECODE, LZW_DECODE_ABBREVIATION, RUN_LENGTH_DECODE,
     RUN_LENGTH_DECODE_ABBREVIATION,
@@ -21,7 +21,7 @@ pub(super) struct TooLarge;
 /// How many bytes the content stream `s` unpacks to, after every one of
 /// its filters. No filter gives more than `limit` bytes before it is
 /// stopped. A stream with a picture filter counts 0: hayro does not take
-/// it as content.
+/// it as content, and a picture counts by its width and height then.
 pub(super) fn unpacked_len(s: &Stream<'_>, limit: usize) -> Result<usize, TooLarge> {
     let mut data = s.raw_data();
     for (filter, params) in filters(s.dict()) {
@@ -53,8 +53,9 @@ pub(super) fn unpacked_len(s: &Stream<'_>, limit: usize) -> Result<usize, TooLar
 /// The filters of a stream, first to last, each with its parameters: one
 /// name, or an array of them, also under the short keys.
 fn filters<'a>(dict: &Dict<'a>) -> Vec<(Name<'a>, Option<Dict<'a>>)> {
+    // A single name hayro does not know leads on to the arrays, as there.
     let name = dict.get::<Name<'_>>(F).or_else(|| dict.get(FILTER));
-    if let Some(name) = name {
+    if let Some(name) = name.filter(|n| known(n)) {
         let params = dict.get::<Dict<'_>>(DP).or_else(|| dict.get(DECODE_PARMS));
         return vec![(name, params)];
     }
@@ -69,6 +70,30 @@ fn filters<'a>(dict: &Dict<'a>) -> Vec<(Name<'a>, Option<Dict<'a>>)> {
             (name, params.and_then(Object::into_dict))
         })
         .collect()
+}
+
+/// Whether hayro has a filter of this name.
+fn known(name: &[u8]) -> bool {
+    matches!(
+        name,
+        ASCII_HEX_DECODE
+            | ASCII_HEX_DECODE_ABBREVIATION
+            | ASCII85_DECODE
+            | ASCII85_DECODE_ABBREVIATION
+            | LZW_DECODE
+            | LZW_DECODE_ABBREVIATION
+            | FLATE_DECODE
+            | FLATE_DECODE_ABBREVIATION
+            | RUN_LENGTH_DECODE
+            | RUN_LENGTH_DECODE_ABBREVIATION
+            | CCITTFAX_DECODE
+            | CCITTFAX_DECODE_ABBREVIATION
+            | JBIG2_DECODE
+            | DCT_DECODE
+            | DCT_DECODE_ABBREVIATION
+            | JPX_DECODE
+            | CRYPT
+    )
 }
 
 /// Deflate looks back this far.

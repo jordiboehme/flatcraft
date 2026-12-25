@@ -32,8 +32,14 @@ pub enum ImportError {
         "The first page of this PDF is too detailed to read (its drawing unpacks to more than 50 MB). Simplify it in your drawing app, or save only the part you want to cut, then try again."
     )]
     PdfUnpacksTooLarge,
+    /// The pictures drawn on page 1 of a PDF unpack to more than
+    /// [`pdf::MAX_PICTURE_BYTES`], each counted as often as it is drawn.
+    #[error(
+        "The pictures on the first page of this PDF are too large all together. FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
+    )]
+    PdfPicturesTooLarge,
     /// Page 1 of a PDF draws its parts (forms, patterns) more often than
-    /// [`pdf::MAX_DRAWS`], or its pictures or its content too often.
+    /// [`pdf::MAX_DRAWS`], or its content too often.
     #[error(
         "The first page of this PDF repeats its parts far too often to read. Save only the part you want to cut in your drawing app, or save it as SVG, then try again."
     )]
@@ -74,6 +80,7 @@ impl ImportError {
             ImportError::ImageTooLarge { .. }
             | ImportError::PdfImageTooLarge
             | ImportError::PdfUnpacksTooLarge
+            | ImportError::PdfPicturesTooLarge
             | ImportError::PdfDrawsTooMuch => self.to_string(),
         }
     }
@@ -164,6 +171,7 @@ mod tests {
             },
             ImportError::PdfImageTooLarge,
             ImportError::PdfUnpacksTooLarge,
+            ImportError::PdfPicturesTooLarge,
             ImportError::PdfDrawsTooMuch,
             ImportError::CurveTooLarge,
             ImportError::SvgPictureTooLarge,
