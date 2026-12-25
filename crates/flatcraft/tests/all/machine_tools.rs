@@ -33,6 +33,7 @@ const FIRST_ROW: &str = "The blade in the machine now";
 const XL_PRO: &str = "From the manual of the Jinka XL Pro.";
 const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
+const COUNT_ANGLE: &str = "Count from the material, not from the shaft. If the maker counts from the shaft, a 30° blade there is a 60° blade here.";
 const RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
 const LAST_STAYS: &str = "A machine needs a blade, so its last one stays.";
 const UNUSED: &str = "Your blades have their own offset. Change it on the Machine tab.";
@@ -1238,4 +1239,28 @@ fn a_plotter_that_sets_the_depth_dims_the_cap() {
         2,
         "in the dialog too"
     );
+}
+
+/// Makers count the angle of a blade in two ways: the field says which one
+/// FlatCraft means, and only while there is a field.
+#[test]
+fn an_angle_says_how_it_is_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    let lines = |h: &AppHarness| h.query_all_by_label(COUNT_ANGLE).count();
+    assert_eq!(lines(h), 0);
+    segment(h, "Angle: Other");
+    assert_eq!(lines(h), 1);
+    type_only(h, "Angle (degrees)", "30");
+    assert_eq!(lines(h), 1, "it stays while the angle is typed");
+    // With both fields open, once is enough.
+    segment(h, &format!("{FIRST_ROW}: Other"));
+    assert_eq!(lines(h), 1);
+    segment(h, "Angle: 60°");
+    assert_eq!(lines(h), 1);
+    segment(h, "Kind: Pen");
+    assert_eq!(lines(h), 0);
 }

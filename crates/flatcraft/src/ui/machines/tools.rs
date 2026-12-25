@@ -87,6 +87,8 @@ const FIRST_HINT: &str = "Names the blade that is in the machine now, so you can
 const KIND_HINT: &str = "A blade cuts. A pen draws. Each tool keeps its own values.";
 const ANGLE_HINT: &str = "The angle of the blade's tip. It is printed on the blade or its packet. 45 degrees suits vinyl and paper, 60 degrees suits thick or fine work. Pick Other for any other.";
 const ANGLE_FIELD_HINT: &str = "The angle of the tip in degrees, above 0 and up to 90.";
+/// Under a field for an angle: which of the two ways of counting is meant.
+pub const COUNT_ANGLE: &str = "Count from the material, not from the shaft. If the maker counts from the shaft, a 30° blade there is a 60° blade here.";
 /// Under the offset when no manual names one.
 pub const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
 
@@ -904,6 +906,17 @@ fn dialog_field(
     typed
 }
 
+/// A quiet line under a field of the dialog, in the column of the fields.
+fn under_field(ui: &mut Ui, t: &Tokens, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_exact_size(vec2(LABEL_W, 0.0), Sense::hover());
+        let text = RichText::new(text)
+            .font(metrics::secondary())
+            .color(t.text_dim);
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
 /// The content of the dialog. Returns why the tool cannot be added.
 fn dialog_content(
     ui: &mut Ui,
@@ -935,6 +948,7 @@ fn dialog_content(
                 ToolField::FirstAngle,
                 before.as_ref(),
             );
+            under_field(ui, t, COUNT_ANGLE);
         }
         ui.add_space(metrics::SPACE_8);
     }
@@ -957,6 +971,10 @@ fn dialog_content(
                     ToolField::Angle,
                     before.as_ref(),
                 );
+                // Once is enough: the field above says it already.
+                if !(asks && d.first == Angle::Other) {
+                    under_field(ui, t, COUNT_ANGLE);
+                }
             }
             let angle = d.angle.degrees(&d.other);
             let preset = session
@@ -991,17 +1009,7 @@ fn dialog_content(
                 None => Some(LOOK_UP),
             };
             if let Some(source) = source {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_exact_size(vec2(LABEL_W, 0.0), Sense::hover());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(source)
-                                .font(metrics::secondary())
-                                .color(t.text_dim),
-                        )
-                        .wrap(),
-                    );
-                });
+                under_field(ui, t, source);
             }
             let sets_itself = preset
                 .as_ref()
