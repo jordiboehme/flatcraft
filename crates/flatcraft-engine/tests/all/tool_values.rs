@@ -1133,10 +1133,15 @@ fn narrow_it_down_is_for_the_picked_blade() {
     );
     let id = s.doc().document.job.primary().id.0;
     run(&mut s, "steps.set", json!({ "id": id, "tool_id": null }));
+    assert!(
+        narrow_ladder(&s, PAPER, &m).is_ok(),
+        "a square worked: the material leads to that blade"
+    );
+    run(&mut s, "steps.set", json!({ "id": id, "tool_id": RATCHET }));
     assert_eq!(
         narrow_ladder(&s, PAPER, &m),
         Err(NarrowWhy::NoRatedLadder),
-        "the blade in the machine has none"
+        "the picked blade has none"
     );
 }
 

@@ -506,14 +506,11 @@ fn with_one_blade_or_a_pen_nothing_changes() {
     assert_eq!((used.id.as_deref(), &used.why), (None, &ToolWhy::OnlyOne));
 }
 
-/// The squares of a force ladder are tries: they lead to no blade, as they
-/// are no last good cut. A test cut of the design does.
-#[test]
-fn a_force_ladder_leads_to_no_blade() {
-    let mut b = bench();
-    let sixty = b.blade(60.0, "60° blade");
-    let first = b.first();
-    b.step().tool_id = Some(sixty.clone());
+/// Cuts a force ladder of flock with the blade `id` and nothing else. The
+/// design and the blade in the machine are as before afterwards.
+fn send_ladder(b: &mut Bench, id: &str) -> CutEntry {
+    let before = b.s.doc().document.clone();
+    b.step().tool_id = Some(id.into());
     run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
     run(
         &mut b.s,
@@ -521,13 +518,87 @@ fn a_force_ladder_leads_to_no_blade() {
         json!({ "id": 1, "objects": "delete" }),
     );
     let e = b.send();
-    let square = (e.steps[3].force, Some(CutResult::Worked));
-    b.s.record_ladder(&e.id, 0, &[square], "").unwrap();
-    let m = b.m.clone();
+    b.s.doc_mut().document = before;
+    let (m, first) = (b.m.clone(), b.first());
     b.s.put_tool_in(&m, &first).unwrap();
-    let step = Step::new(StepId(1), "a", FLOCK);
-    in_machine(&b.uses_for(&step), &first);
+    e
+}
 
+/// Rates the squares of the ladder `e` from the second one on.
+fn rate_squares(b: &mut Bench, e: &CutEntry, results: &[CutResult]) {
+    let squares: Vec<_> = (e.steps[1..].iter().zip(results))
+        .map(|(s, r)| (s.force, Some(*r)))
+        .collect();
+    b.s.record_ladder(&e.id, 0, &squares, "").unwrap();
+}
+
+/// A force ladder with a square that worked leads to the blade it was cut
+/// with, on the day it was cut.
+#[test]
+fn a_force_ladder_with_a_good_square_leads_to_its_blade() {
+    use CutResult::{TooDeep, TooShallow, Worked};
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    let e = send_ladder(&mut b, &sixty);
+    in_machine(&b.uses(), &first);
+    rate_squares(&mut b, &e, &[TooShallow, TooDeep]);
+    in_machine(&b.uses(), &first);
+    rate_squares(&mut b, &e, &[TooShallow, Worked, TooDeep]);
+    worked(&b.uses(), &sixty);
+    b.edit(&e, |v| v["date"] = json!("2019-06-15T12:00:00Z"));
+    assert_eq!(
+        b.note(),
+        format!("{FLOCK_NAME} worked with the 60° blade on 15 Jun 2019.")
+    );
+    // The rating is taken back.
+    rate_squares(&mut b, &e, &[TooShallow, TooDeep, TooDeep]);
+    in_machine(&b.uses(), &first);
+    // A ladder on the test machine cut nothing.
+    rate_squares(&mut b, &e, &[Worked]);
+    worked(&b.uses(), &sixty);
+    b.edit(&e, |v| v["target"] = json!({ "kind": "test" }));
+    in_machine(&b.uses(), &first);
+}
+
+/// Of a ladder and a cut of the design the one that was cut last counts,
+/// whichever was rated last.
+#[test]
+fn a_ladder_and_a_cut_count_by_their_day() {
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    let older = send_ladder(&mut b, &sixty);
+    let cut = b.worked(&first);
+    rate_squares(&mut b, &older, &[CutResult::Worked]);
+    worked(&b.uses(), &first);
+    let newer = send_ladder(&mut b, &sixty);
+    worked(&b.uses(), &first);
+    rate_squares(&mut b, &newer, &[CutResult::Worked]);
+    worked(&b.uses(), &sixty);
+    rate(&mut b.s, &cut, 0, Through::Yes, Backing::No);
+    worked(&b.uses(), &sixty);
+}
+
+/// A ladder in the design keeps its blade when another ladder is rated, and
+/// the next step follows that rating.
+#[test]
+fn the_next_step_follows_a_rated_ladder_and_a_ladder_does_not() {
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    let e = send_ladder(&mut b, &sixty);
+    run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
+    let ladder = b.s.doc().document.job.steps.last().unwrap().clone();
+    rate_squares(&mut b, &e, &[CutResult::Worked]);
+    assert_eq!(b.uses_for(&ladder).id.as_deref(), Some(&*first));
+    worked(&b.uses(), &sixty);
+}
+
+/// A test cut of the design leads to its blade; a result that was typed in
+/// and a run on the test machine cut nothing here.
+#[test]
+fn only_what_was_cut_here_counts() {
     let mut b = bench();
     let sixty = b.blade(60.0, "60° blade");
     let e = b.cut(&sixty);
@@ -536,6 +607,21 @@ fn a_force_ladder_leads_to_no_blade() {
     // A run on the test machine cut nothing.
     let first = b.first();
     b.edit(&test, |v| v["target"] = json!({ "kind": "test" }));
+    in_machine(&b.uses(), &first);
+    let result = AddedResult {
+        material: FLOCK.into(),
+        machine: b.m.clone(),
+        blade: Some(sixty),
+        blade_depth: None,
+        speed: 4,
+        force: 18,
+        passes: 1,
+        through: Through::Yes,
+        backing: Some(Backing::No),
+        month: "2026-12".into(),
+        also_my_setting: true,
+    };
+    b.s.add_result(result).unwrap();
     in_machine(&b.uses(), &first);
 }
 

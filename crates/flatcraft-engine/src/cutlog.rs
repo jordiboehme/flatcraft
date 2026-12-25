@@ -778,11 +778,11 @@ impl CutLog {
     }
 
     /// The blade of the newest cut of this material on the machine `here`
-    /// that the person rated "Worked": what a step without a picked blade
-    /// takes. Every step of a job counts, of several the last one. Other
-    /// ratings and cuts nobody rated change nothing, and neither do the
-    /// squares of a force ladder, which are tries, nor results that were
-    /// typed in. As for [`CutLog::last_good_here`] the machine's own cuts come
+    /// that the person rated "Worked", a force ladder with such a square too:
+    /// what a step without a picked blade takes. Every step of a job counts,
+    /// of several the last one. Other ratings and cuts nobody rated change
+    /// nothing, and neither do results that were typed in: nothing was cut
+    /// from here. As for [`CutLog::last_good_here`] the machine's own cuts come
     /// first, else those of a machine that is gone. A linked own product and
     /// its shipped product count as one ([`Materials::canonical`]).
     pub fn blade_that_worked(
@@ -798,7 +798,8 @@ impl CutLog {
             let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
                 continue;
             };
-            if r.record.origin == RecordOrigin::Send
+            let cut_here = matches!(r.record.origin, RecordOrigin::Send | RecordOrigin::Ladder);
+            if cut_here
                 && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
                 && materials.canonical(&r.local.material) == id
             {

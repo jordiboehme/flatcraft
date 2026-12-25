@@ -14,6 +14,7 @@ use flatcraft_engine::cutlog;
 use flatcraft_engine::machine_tools::{NewTool, ToolChange, is_in_now};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::session::{Origin, Session};
+use flatcraft_materials::record::CutResult;
 use serde_json::{Value, json};
 
 const GPGL: &str = "file-output-gpgl-cameo2";
@@ -46,6 +47,8 @@ enum Do {
     /// A cut of the step's material with blade A is rated "Worked".
     RateA,
     RateB,
+    /// A square of a force ladder with blade B is rated "Worked".
+    LadderB,
 }
 
 const ALL: [Do; 11] = [
@@ -63,13 +66,15 @@ const ALL: [Do; 11] = [
 ];
 
 /// Things that write a file each time.
-const SLOW: [Do; 3] = [Do::Keep, Do::RateA, Do::RateB];
+const SLOW: [Do; 4] = [Do::Keep, Do::RateA, Do::RateB, Do::LadderB];
 
 struct Walk {
     /// The log of a cut of copy paper rated "Worked", its blade and its entry
     /// id. A rating of the walk writes these lines for another material and
     /// blade, as another window would: rating thousands of cuts takes long.
     cut: (String, String, String),
+    /// The same of a force ladder with one square rated "Worked".
+    ladder: (String, String, String),
     /// The material and the blade of each cut rated since the last
     /// [`Walk::fresh`].
     rated: Vec<(String, String)>,
@@ -123,10 +128,11 @@ impl Walk {
         is_in_now(machine, id).unwrap();
     }
 
-    /// A cut of the step's material with the blade `id`, rated "Worked".
-    fn rate(&mut self, id: String) {
+    /// A cut of the step's material with the blade `id`, or a force ladder of
+    /// it, rated "Worked".
+    fn rate(&mut self, id: String, ladder: bool) {
         let material = self.step().material_id;
-        let (cut, blade, entry) = &self.cut;
+        let (cut, blade, entry) = if ladder { &self.ladder } else { &self.cut };
         let lines = (cut.replace("copy-paper", &material))
             .replace(blade, &id)
             .replace(entry, &cutlog::new_id());
@@ -206,8 +212,9 @@ impl Walk {
                     self.put_in(&self.b.clone());
                 }
             }
-            Do::RateA => self.rate(self.a.clone()),
-            Do::RateB => self.rate(self.b.clone()),
+            Do::RateA => self.rate(self.a.clone(), false),
+            Do::RateB => self.rate(self.b.clone(), false),
+            Do::LadderB => self.rate(self.b.clone(), true),
             Do::Material => {
                 run(
                     &mut self.s,
@@ -320,9 +327,26 @@ fn walk() -> (common::Dirs, Walk) {
     rate_all(&mut s, &entry, true, "").unwrap();
     let log = cutlog::path(&s.config_dir);
     let cut = (std::fs::read_to_string(&log).unwrap(), a.clone(), entry);
+    std::fs::remove_file(&log).unwrap();
+    run(
+        &mut s,
+        "materials.force_ladder",
+        json!({ "id": "copy-paper" }),
+    );
+    run(
+        &mut s,
+        "steps.remove",
+        json!({ "id": 1, "objects": "delete" }),
+    );
+    run(&mut s, "job.send", json!({}));
+    let entry = s.cut_log().entries[0].clone();
+    let square = (entry.steps[3].force, Some(CutResult::Worked));
+    s.record_ladder(&entry.id, 0, &[square], "").unwrap();
+    let ladder = (std::fs::read_to_string(&log).unwrap(), a.clone(), entry.id);
     std::fs::remove_file(log).unwrap();
     let walk = Walk {
         cut,
+        ladder,
         rated: Vec::new(),
         s,
         m,
