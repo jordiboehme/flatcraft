@@ -245,14 +245,11 @@ fn chevron() -> String {
     rails::collapse_name(SidePanel::Machines)
 }
 
-/// Opens the panel with the indicator, unless it is open already (a
-/// window 1600 pt or wider opens it on its own).
+/// Opens the panel, unless it is open already (a window 1600 pt or wider
+/// opens it on its own). The indicator does it only while nothing waits.
 fn open_panel(h: &mut AppHarness) {
-    if !app(h).machines_open() {
-        let label = indicator(h);
-        h.get_by_role_and_label(Role::Button, &label).click();
-        h.run_plan();
-    }
+    app_mut(h).set_machines_open(true);
+    h.run_plan();
     assert!(app(h).machines_open(), "the panel opens");
     h.get_by_role_and_label(Role::Button, &chevron());
 }
@@ -320,24 +317,84 @@ fn the_indicator_counts_running_and_waiting_jobs() {
             .any(|(text, c, _)| text == &panel::waiting_part(1) && *c == t.warn_text),
         "{shown:?}"
     );
-    // Its hover card says what it is.
-    assert!(panel::INDICATOR_HINT.starts_with("See what each machine is doing"));
+    // Its hover card says where the click goes.
     h.get_by_role_and_label(Role::Button, &label).hover();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains("See what each machine is doing")
+        h.query_all_by_label_contains("picked. It waits for you")
             .next()
             .is_some(),
         "the indicator's hover card shows"
     );
-    // A click opens the panel, another closes it.
+    // A click leads to the job, and the panel stays as it was.
+    assert!(!panel_shown(&h));
     h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(picked(&h), Some(waiting));
+    assert!(!app(&h).machines_open());
+    // Nothing waits any more: a click opens the panel, another closes it.
+    runner(&s).cancel(waiting);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "1 cutting").hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains("See what each machine is doing")
+            .next()
+            .is_some()
+    );
+    h.get_by_role_and_label(Role::Button, "1 cutting").click();
     h.run_plan();
     assert!(panel_shown(&h));
-    h.get_by_role_and_label(Role::Button, &label).click();
+    h.get_by_role_and_label(Role::Button, "1 cutting").click();
     h.run_plan();
     assert!(!panel_shown(&h));
-    runner(&s).cancel(waiting);
+}
+
+/// The job picked in Jobs.
+fn picked(h: &AppHarness) -> Option<JobId> {
+    match &app(h).ui.jobs.picked.as_ref()?.key {
+        flatcraft::ui::jobs::tree::RowKey::Job(id) => Some(*id),
+        flatcraft::ui::jobs::tree::RowKey::Entry(_) => None,
+    }
+}
+
+/// Several jobs wait: the click leads to the one that waits longest, not
+/// to the oldest job, and its card names it. In Jobs it works too.
+#[test]
+fn a_click_on_the_indicator_leads_to_the_longest_wait() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let older = running_job(&mut h, &s, &machine);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let first = send(&s, &spare, Origin::Agent);
+    h.run_plan();
+    // The older job starts to wait after the newer one.
+    runner(&s).pause(older);
+    step_until(&mut h, "the older job is paused", |_| {
+        matches!(job(&s, older).state, JobState::Paused { .. })
+    });
+    h.run_plan();
+    let label = "2 waiting for you";
+    assert!(common::last_good::card_says(
+        &mut h,
+        label,
+        "waits for you the longest"
+    ));
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Jobs);
+    assert_eq!(picked(&h), Some(first));
+    // That one is done with: in Jobs the click goes on to the other one.
+    runner(&s).cancel(first);
+    h.run_plan();
+    let left = h.get_by_role_and_label(Role::Button, "1 waiting for you");
+    assert!(!left.accesskit_node().is_disabled());
+    left.click();
+    h.run_plan();
+    assert_eq!(picked(&h), Some(older));
 }
 
 #[test]
@@ -1585,7 +1642,15 @@ fn the_indicator_looks_pressed_while_the_panel_is_open() {
         std::thread::sleep(Duration::from_millis(5));
     }
     h.run_plan();
-    assert!(framed(&h, rect(&h)), "the counts look pressed");
+    assert!(
+        !framed(&h, rect(&h)),
+        "a click leads to the job now, not to the panel"
+    );
+    // Nothing waits: pressed again.
+    let id = runner(&s).jobs()[0].id;
+    runner(&s).cancel(id);
+    h.run_plan();
+    assert!(framed(&h, rect(&h)), "pressed again");
 }
 
 /// Resume of a job that goes on without a start check (a file job)
