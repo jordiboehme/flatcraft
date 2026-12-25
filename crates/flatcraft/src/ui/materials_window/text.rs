@@ -356,6 +356,12 @@ pub const NO_DOCUMENT: &str =
 pub fn other_material(name: &str) -> String {
     format!("The step named at the top cuts {name}. Press Use this material first.")
 }
+/// Which blade the numbers are for, on a machine with several.
+pub fn for_blade(name: &str) -> String {
+    format!("Numbers for the {name}")
+}
+pub const FOR_BLADE_TITLE: &str = "Which blade";
+pub const FOR_BLADE_HINT: &str = "Every blade needs its own force, so these numbers are for one blade. It is the one this material was last cut well with, else the one that was last in the machine. A step with Automatic as its blade cuts with it. Pick another blade for a step in Prepare.";
 pub fn other_blade(shown: &str, step: &str) -> String {
     format!(
         "These numbers are for the {shown}, and this step cuts with the {step}. The force of one blade does not fit another. The Job card in Prepare shows the numbers of the {step}."
@@ -435,6 +441,12 @@ pub fn cut_elsewhere(machine: &str) -> String {
     )
 }
 pub const CUT_OTHER_BLADE: &str = "This square was cut with another blade than the one in the machine now. Your setting is for the blade in the machine: cut a new ladder with it.";
+/// [`CUT_OTHER_BLADE`] on a machine with several blades.
+pub fn cut_other_blade(name: &str) -> String {
+    format!(
+        "This square was cut with another blade than the {name}. Your setting here is for the {name}: cut a new ladder with it."
+    )
+}
 pub const CUT_OLD_BLADE: &str = "This square was cut before you put in a new blade. A new blade cuts deeper: cut a new ladder to find its setting.";
 pub const SAVE_CUT_HINT: &str =
     "This square worked: make its values your setting on this machine. No other test cut needed.";
@@ -713,6 +725,8 @@ pub const ADD_MATERIAL_HINT: &str =
     "The material you cut: the one picked in the list. Pick another one there first.";
 pub const ADD_MACHINE: &str = "Cut on";
 pub const ADD_MACHINE_HINT: &str = "The machine you cut it on. Only your machines that FlatCraft drives are here: it knows what their numbers mean.";
+pub const ADD_BLADE: &str = "Blade";
+pub const ADD_BLADE_HINT: &str = "The result counts for this blade: the one this material was last cut well with, else the one that was last in the machine. For a cut with another blade, pick that one for a step in Prepare, cut with it and rate the cut.";
 pub const ADD_DEPTH: &str = "Blade depth";
 pub const ADD_DEPTH_HINT: &str = "The number on the blade's cap that you set for this cut: how far the blade sticks out. Leave it empty if you did not set one.";
 /// Why the blade depth is dimmed: the machine's blade sets it itself.

@@ -13,6 +13,8 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::cut_bar::{BarGroup, footer_name};
+use flatcraft::ui::materials_window::list::Column;
+use flatcraft::ui::materials_window::text;
 use flatcraft_core::document::{Step, ToolLike};
 use flatcraft_device::gpgl;
 use flatcraft_engine::cutlog;
@@ -1173,4 +1175,69 @@ fn the_page_of_a_ladder_follows_the_blade_of_the_active_step() {
     .unwrap();
     pages.get(&g, paper, None, false);
     assert_eq!(pages.builds, 2);
+}
+
+/// Materials has the numbers of the blade a step with Automatic uses, names
+/// it when the machine has several, and saves for it.
+#[test]
+fn materials_names_the_blade_of_its_numbers() {
+    let t = setup();
+    let id = t.step().material_id;
+    let mut h = t.window();
+    app_mut(&mut h).ui.workspace = Workspace::Materials;
+    app_mut(&mut h).ui.materials.show(Some(id.clone()));
+    settle(&mut h);
+    assert!(!painted(&h, "Numbers for the"), "one blade");
+    let sixty = t.blade(60.0, 0.4);
+    settle(&mut h);
+    assert!(painted(&h, "Numbers for the 45° blade"));
+    t.worked("60° blade", THEN);
+    settle(&mut h);
+    assert!(painted(&h, "Numbers for the 60° blade"));
+    assert!(!painted(&h, "Numbers for the 45° blade"));
+    let line = "Numbers for the 60° blade";
+    assert!(card_says(&mut h, Role::Label, line, text::FOR_BLADE_HINT));
+    // The row says it on the numbers.
+    let st = &app_mut(&mut h).ui.materials;
+    let cell = st.cell_text(&id, Column::Suggests).unwrap();
+    assert_ne!(cell, text::NONE);
+    let cards = |h: &AppHarness| h.query_all_by_label_contains(line).count();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    settle(&mut h);
+    let before = cards(&h);
+    // The list is left of the details, which may say the same numbers.
+    let at = (h.query_all_by_label(&cell).map(|n| n.rect().center()))
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap();
+    h.hover_at(at);
+    settle(&mut h);
+    assert!(cards(&h) > before, "the card of {cell}");
+    // They go on a step with Automatic, for the blade it cuts with.
+    h.get_by_role_and_label(Role::Button, text::HIGHER).click();
+    settle(&mut h);
+    assert!(t.step().force.is_some());
+    assert_eq!(t.step().values_for.as_deref(), Some(&*sixty));
+    // A result written down by hand counts for it, too.
+    h.get_by_role_and_label(Role::Button, text::ADD_RESULT)
+        .click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_NO)
+        .click();
+    settle(&mut h);
+    let blades = h.query_all_by_label("60° blade").count();
+    assert!(blades > 0, "the form names the blade");
+    h.get_by_role_and_label(Role::Button, text::ADD_CONFIRM)
+        .click();
+    settle(&mut h);
+    {
+        let g = t.s.lock().unwrap();
+        let log = g.cut_log();
+        assert_eq!(log.records().last().unwrap().record.blade, sixty);
+    }
+    // A step that picks the other one takes none of them.
+    t.set(json!({ "force": null }));
+    t.set(json!({ "tool_id": t.tool("45° blade").id }));
+    settle(&mut h);
+    let why = text::other_blade("60° blade", "45° blade");
+    assert!(card_says(&mut h, Role::Button, text::HIGHER, &why));
 }

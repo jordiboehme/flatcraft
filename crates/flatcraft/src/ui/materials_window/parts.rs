@@ -137,7 +137,6 @@ fn row_ui(
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, t.radius, fill);
     }
-    card(&r, &name, hint, None, false);
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -182,6 +181,18 @@ fn row_ui(
                     if export && none && value {
                         card(&l, c.label(), text::EXPORT_NO_VALUES, None, false);
                     }
+                    if let Some(name) = &row.blade
+                        && !none
+                        && value
+                    {
+                        card(
+                            &l,
+                            &text::for_blade(name),
+                            text::FOR_BLADE_HINT,
+                            None,
+                            false,
+                        );
+                    }
                     if badge {
                         let b = ui.add(
                             egui::Label::new(
@@ -214,6 +225,9 @@ fn row_ui(
             }
         },
     );
+    // After the cells: only the first card of a place shows, and a cell knows
+    // more than its row.
+    card(&r, &name, hint, None, false);
     r
 }
 

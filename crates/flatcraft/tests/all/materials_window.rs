@@ -369,6 +369,7 @@ fn filters_narrow_the_rows() {
         g.add_result(AddedResult {
             material: "vellum".into(),
             machine: machine.clone(),
+            blade: None,
             blade_depth: None,
             speed: 5,
             force: 8,
@@ -895,6 +896,7 @@ fn add_paper(s: &SharedSession, force: u8, through: Through) {
         .add_result(AddedResult {
             material: "copy-paper".into(),
             machine,
+            blade: None,
             blade_depth: None,
             speed: 5,
             force,

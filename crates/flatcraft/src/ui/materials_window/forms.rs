@@ -13,7 +13,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, vec2};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::{
-    self, AddedResult, Backing, Cleared, MaterialUsers, NewMaterial, Through,
+    self, AddedResult, Backing, Cleared, MaterialBlade, MaterialUsers, NewMaterial, Through,
 };
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::{Band, CutIntent, MatTack, MaterialGroup};
@@ -405,8 +405,22 @@ impl LinkForm {
 pub struct Driven {
     pub id: MachineId,
     pub name: String,
+    /// The blade a result of the form's material counts for.
+    pub blade: Option<MaterialBlade>,
     /// Why the blade depth field is dimmed: the blade sets it itself.
     pub depth_why: Option<String>,
+}
+
+impl Driven {
+    /// With the blade the numbers of the material `id` are for on it.
+    fn for_material(mut self, s: &Session, id: &str) -> Self {
+        self.blade = materials::blade_shown(s, id, &self.id);
+        self.depth_why = (self.blade.as_ref())
+            .and_then(|b| s.materials.data.blade(&b.id))
+            .filter(|b| b.depth_range.is_none())
+            .map(|b| text::depth_auto(&b.name));
+        self
+    }
 }
 
 /// The person's machines whose plotter FlatCraft has force numbers for
@@ -429,17 +443,11 @@ pub fn driven_machines(s: &Session) -> Vec<Driven> {
             materials::material_machine_of(&s.profiles, &m.profile_id)
                 .is_some_and(|model| s.materials.data.machine(&model).is_some())
         })
-        .map(|m| {
-            let depth_why = s
-                .machine_blade(&m.id)
-                .and_then(|b| s.materials.data.blade(&b).cloned())
-                .filter(|b| b.depth_range.is_none())
-                .map(|b| text::depth_auto(&b.name));
-            Driven {
-                id: m.id.clone(),
-                name: m.name.clone(),
-                depth_why,
-            }
+        .map(|m| Driven {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            blade: None,
+            depth_why: None,
         })
         .collect()
 }
@@ -475,7 +483,9 @@ impl ResultForm {
     /// machine is picked.
     pub fn new(s: &Session, id: &str, machine: Option<&MachineId>) -> Option<Self> {
         let m = s.materials.data.material_ref(id)?;
-        let machines = driven_machines(s);
+        let machines: Vec<Driven> = (driven_machines(s).into_iter())
+            .map(|d| d.for_material(s, id))
+            .collect();
         let here = machine.filter(|w| machines.iter().any(|d| &d.id == *w));
         let pick = here.or_else(|| machines.first().map(|d| &d.id))?.clone();
         let prefill: Vec<(MachineId, [String; 4])> = machines
@@ -569,6 +579,9 @@ impl ResultForm {
         Ok(AddedResult {
             material: self.material.clone(),
             machine: self.machine.clone().ok_or(text::ADD_NO_MACHINE)?,
+            blade: self
+                .driven()
+                .and_then(|d| Some(d.blade.as_ref()?.id.clone())),
             blade_depth,
             speed: small(whole(&self.speed, "speed", "5")?),
             force: small(whole(&self.force, "force", "10")?),
@@ -1003,6 +1016,17 @@ fn result_form(ctx: &egui::Context, f: &mut ResultForm, t: &Tokens) -> Option<Su
             );
             if let Some(m) = picked.filter(|m| f.machine.as_ref() != Some(m)) {
                 f.pick(m);
+            }
+            let blade = f.driven().and_then(|d| d.blade.as_ref()?.name.clone());
+            if let Some(blade) = blade {
+                row(ui, text::ADD_BLADE, |ui| {
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(blade).color(t.text))
+                            .truncate()
+                            .selectable(false),
+                    );
+                    card(&r, text::ADD_BLADE, text::ADD_BLADE_HINT, None, false);
+                });
             }
             let depth_why = f.driven().and_then(|d| d.depth_why.clone());
             text_field(

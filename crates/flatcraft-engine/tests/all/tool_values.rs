@@ -706,8 +706,9 @@ fn a_suggestion_says_that_it_is_from_another_blade() {
     let (mut s, m) = ready(&d);
     let old = add_blade(&mut s, &m, 60.0, "Old");
     let forty = add_blade(&mut s, &m, 45.0, "45");
+    // None that worked: Materials would show the numbers of that blade.
     cut(&mut s, &old, 12, Through::No);
-    cut(&mut s, &old, 14, Through::Yes);
+    cut(&mut s, &old, 14, Through::No);
     let new = add_blade(&mut s, &m, 60.0, "New");
     let first = "From the starting guess.";
     let own = "From 2 cuts: 2 of yours and the starting guess.";

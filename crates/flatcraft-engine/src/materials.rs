@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use flatcraft_core::document::{Document, Step, Tool};
+use flatcraft_core::document::{Document, Step, StepId, Tool};
 use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
 use flatcraft_materials::layers::{Kind, MaterialRef};
@@ -28,6 +28,7 @@ use crate::cutlog::{CutLog, WorkedBlade};
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId, blade_id};
 use crate::session::{CommandError, CutLogKey, Session};
+use crate::step_tools::has_several_blades;
 use crate::step_tools::same_angle;
 
 mod own_materials;
@@ -287,6 +288,18 @@ type WorkedKey = (
     MachineId,
 );
 
+/// The blade the numbers of a material are for
+/// ([`Session::blade_of_material`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialBlade {
+    /// The id its cuts have.
+    pub id: String,
+    /// Its name, on a machine with several blades.
+    pub name: Option<String>,
+    /// When the person put in a new one.
+    pub new_at: Option<String>,
+}
+
 /// The material database of a session.
 #[derive(Debug)]
 pub struct MaterialsState {
@@ -501,6 +514,49 @@ impl Session {
             t.angle_deg = m.tool(&id).and_then(|tool| tool.angle_deg);
         }
         Some(t)
+    }
+
+    /// [`Session::target`] with the blade the numbers of the material `id` are
+    /// for: the one a step of it without a picked blade cuts with
+    /// ([`Session::tool_of`]). The window, the commands and what is saved for a
+    /// material all go by it.
+    fn material_target(
+        &self,
+        id: &str,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<Target<'_>> {
+        let unpicked = Step::new(StepId(0), "", id);
+        self.target_of(&unpicked, plotter, machine)
+    }
+
+    /// The blade of [`Session::material_target`].
+    pub fn blade_of_material(
+        &self,
+        id: &str,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<MaterialBlade> {
+        let t = self.material_target(id, plotter, machine)?;
+        let m = t.own.as_ref().and_then(|own| self.machines.get(own));
+        let tool = m.and_then(|m| self.blade_tool_of(m, &t.blade));
+        let mark = match tool {
+            Some(tool) => tool.new_blade_at.as_deref(),
+            None => m.and_then(Machine::new_blade_mark),
+        };
+        Some(MaterialBlade {
+            name: self.name_among_several(&t),
+            new_at: mark.map(str::to_string),
+            id: t.blade,
+        })
+    }
+
+    /// The name of the blade of `t`, when its machine has several to tell
+    /// apart.
+    fn name_among_several(&self, t: &Target) -> Option<String> {
+        let own = t.own.as_ref();
+        let m = own.and_then(|id| self.machines.get(id))?;
+        has_several_blades(m).then(|| self.blade_name(own, &t.blade))
     }
 
     /// Whether the blade `blade` of `machine` has no cap to turn: then the
@@ -799,7 +855,8 @@ impl Session {
     }
 
     /// "Your setting" for `material` on the person's `machine` with the
-    /// blade in it now, or with that of `step`, limited to the pool of `step`
+    /// blade its numbers are for ([`Session::blade_of_material`]), or with
+    /// that of `step`, limited to the pool of `step`
     /// when it sets its cap or passes. None on a machine FlatCraft does not
     /// drive.
     pub fn your_setting(
@@ -808,12 +865,13 @@ impl Session {
         machine: &MachineId,
         step: Option<&Step>,
     ) -> SettingState {
-        let of_step = step.and_then(|step| {
-            let m = self.machines.get(machine)?;
-            let preset = self.profiles.plotter(&m.profile_id).ok()?;
-            self.blade_of_step(step, &preset, Some(machine))
+        let preset =
+            (self.machines.get(machine)).and_then(|m| self.profiles.plotter(&m.profile_id).ok());
+        let blade = preset.and_then(|preset| match step {
+            Some(step) => self.blade_of_step(step, &preset, Some(machine)),
+            None => (self.material_target(material, &preset, Some(machine))).map(|t| t.blade),
         });
-        let Some(blade) = of_step.or_else(|| self.machine_blade(machine)) else {
+        let Some(blade) = blade.or_else(|| self.machine_blade(machine)) else {
             return SettingState::None;
         };
         self.setting_with(material, machine, &blade, step)
@@ -840,8 +898,8 @@ impl Session {
     }
 
     /// FlatCraft's suggestion for `material` on `plotter` (the person's
-    /// `machine`, else the active document's plotter's machine) in the pool
-    /// `key`, else in the pool a step without its own blade or passes would
+    /// `machine`, else the active document's plotter's machine) with the blade
+    /// of [`Session::blade_of_material`], in the pool `key`, else in the pool a step without its own blade or passes would
     /// use. `None` when the plotter has no material machine or nothing is
     /// known. Cached until the cut log, the database or the own layer
     /// changes.
@@ -853,7 +911,7 @@ impl Session {
         key: Option<&PoolKey>,
     ) -> Option<Suggestion> {
         let m = self.fit_material(material)?;
-        let t = self.target(plotter, machine)?;
+        let t = self.material_target(material, plotter, machine)?;
         let key = match key {
             Some(k) => k.clone(),
             None => self.pool_of(&m, &t, None, None),

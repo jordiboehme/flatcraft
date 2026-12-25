@@ -78,6 +78,10 @@ pub struct Row {
     pub type_id: String,
     pub type_name: String,
     pub group: MaterialGroup,
+    /// The name of the blade the numbers are for
+    /// ([`Session::blade_of_material`]), on a machine with several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
     /// "Your setting" on the machine.
     pub setting: Option<Setting>,
     /// FlatCraft's suggestion on the machine (main pool).
@@ -125,6 +129,10 @@ pub struct Detail {
     pub tips: String,
     /// The person's notes on it.
     pub notes: String,
+    /// The name of the blade the numbers are for
+    /// ([`Session::blade_of_material`]), on a machine with several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
     /// "Your setting" on the machine.
     pub setting: SettingState,
     /// A product without a setting whose type has one: "You have a setting
@@ -199,6 +207,14 @@ pub(super) fn worked_here(
         })
 }
 
+/// The blade the rows and the details of the material `id` on `machine` are
+/// for ([`Session::blade_of_material`]). `None` when FlatCraft has no numbers
+/// for it.
+pub fn blade_shown(s: &Session, id: &str, machine: &MachineId) -> Option<super::MaterialBlade> {
+    let to = view_of(s, Some(machine)).ok()?;
+    s.blade_of_material(id, &to.plotter, to.machine_id())
+}
+
 /// The rows of the list for `q`, in the order of the window: the type
 /// groups in their order, then the type, the type before its products,
 /// then brand and product. Linked own products are left out: they count
@@ -208,8 +224,7 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
     let to = view_of(s, q.machine.as_ref()).ok();
     let machine = to.as_ref().and_then(Destination::machine_id);
     let plotter = to.as_ref().map(|to| &to.plotter);
-    let target = plotter.and_then(|p| s.target(p, machine));
-    let own_id = target.as_ref().and_then(|t| t.own.clone());
+    let own_id = plotter.and_then(|p| s.target(p, machine)?.own);
     let log = s.cut_log();
     let types = data.types();
     let brand = q.brand.as_deref().map(flatcraft_materials::layers::fold);
@@ -228,9 +243,9 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
         })
         .filter(|m| data.matches(&m.id, &q.query))
         .map(|m| {
-            let setting = own_id
-                .as_ref()
-                .map(|o| s.your_setting(&m.id, o, None))
+            let target = plotter.and_then(|p| s.material_target(&m.id, p, machine));
+            let setting = (target.as_ref())
+                .and_then(|t| Some(s.setting_with(&m.id, t.own.as_ref()?, &t.blade, None)))
                 .and_then(|st| match st {
                     SettingState::Active(set) => Some(set),
                     _ => None,
@@ -253,6 +268,7 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
                 type_id: m.type_id,
                 type_name,
                 group: m.group,
+                blade: target.as_ref().and_then(|t| s.name_among_several(t)),
                 setting,
                 suggestion,
             }
@@ -394,7 +410,8 @@ impl Session {
 
 /// One material on the person's `machine` (else the machine of the active
 /// document's plotter): its facts, tips and notes, "Your setting", the
-/// suggestion per pool and the rated cuts. On an export plotter only the
+/// suggestion per pool and the rated cuts, all for the blade a job without a
+/// picked one cuts it with. On an export plotter only the
 /// facts, tips and notes.
 pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Detail, CommandError> {
     let data = &s.materials.data;
@@ -420,6 +437,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
             .cloned()
             .unwrap_or_default(),
         material,
+        blade: None,
         setting: SettingState::None,
         type_hint: None,
         pools: Vec::new(),
@@ -428,16 +446,17 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         cuts: Vec::new(),
         hidden: 0,
     };
-    let Some(t) = s.target(plotter, machine) else {
+    let Some(t) = s.material_target(id, plotter, machine) else {
         return Ok(d);
     };
+    d.blade = s.name_among_several(&t);
     let Some(fm) = s.fit_material(id) else {
         return Ok(d);
     };
     let log = s.cut_log();
     let own_id = t.own.as_ref().map_or("", |o| o.0.as_str());
     if let Some(o) = &t.own {
-        d.setting = s.your_setting(id, o, None);
+        d.setting = s.setting_with(id, o, &t.blade, None);
     }
     if d.material.kind == Kind::Product && !matches!(d.setting, SettingState::Active(_)) {
         let type_name = data
@@ -515,6 +534,7 @@ pub fn envelopes(s: &Session, machine: Option<&MachineId>) -> Vec<(String, Vec<(
             let rects: Vec<EnvelopeRect> = members
                 .filter_map(|m| {
                     let fm = s.fit_material(&m.id)?;
+                    let t = s.material_target(&m.id, &to.plotter, to.machine_id())?;
                     let key = s.pool_of(&fm, &t, None, None);
                     let sug = s.suggestion_in(&fm, &t, &key)?;
                     let known = s.known(&log, &fm, &t);

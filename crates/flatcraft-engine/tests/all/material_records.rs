@@ -549,6 +549,7 @@ fn added_results_feed_the_fit_only_and_also_save_makes_a_setting() {
     let added = AddedResult {
         material: PAPER.into(),
         machine: m.clone(),
+        blade: None,
         blade_depth: Some(2),
         speed: 5,
         force: 12,
@@ -680,6 +681,7 @@ fn add_result_is_refused_for_an_export_machine() {
     let r = AddedResult {
         material: PAPER.into(),
         machine: cricut.clone(),
+        blade: None,
         blade_depth: None,
         speed: 5,
         force: 12,

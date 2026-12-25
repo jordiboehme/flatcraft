@@ -52,8 +52,8 @@ pub struct JobContext {
     pub machine_name: String,
     /// The blade of the active step, by the id its cuts have.
     pub blade: Option<String>,
-    /// Why the numbers shown cannot go on the step: they are of the blade
-    /// in the machine, and the step cuts with another one.
+    /// Why the numbers shown cannot go on the step: they are of the blade a
+    /// step without a pick uses, and this one cuts with another one.
     pub other_blade: Option<String>,
     /// Why "Save as my setting" is dimmed: the step's values were typed for
     /// another blade than it cuts with.
@@ -92,7 +92,7 @@ pub struct Panel<'a> {
     /// The units the values show in (the window's Units switch).
     pub units: Units,
     /// Worked ladder squares that cannot become the setting for the
-    /// blade in the machine now, by record id, and why.
+    /// blade the numbers are for, by record id, and why.
     pub save_cut_why: &'a std::collections::BTreeMap<String, String>,
     /// The built-in product this own product matches: id and name.
     pub offer: Option<&'a (String, String)>,
@@ -335,6 +335,11 @@ pub(super) fn detail_panel(
 ) {
     blocks::panel_spacing(ui);
     heading(ui, p, pinned, t);
+    if let Some(name) = &p.detail.blade {
+        let s = text::for_blade(name);
+        line(ui, &s, t.text, text::FOR_BLADE_TITLE, text::FOR_BLADE_HINT);
+        ui.add_space(metrics::SPACE_4);
+    }
     if let SettingState::Active(s) = &p.detail.setting {
         blocks::section_named(
             ui,
@@ -1002,8 +1007,8 @@ fn cut_row_ui(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do
                 cut_button(ui, p, named, &s, None, ask, out);
             }
             if c.origin == RecordOrigin::Ladder && c.raw.result == CutResult::Worked {
-                // It becomes the setting of the window's machine and its
-                // blade now: only a square cut there, with that blade.
+                // It becomes the setting of the window's machine and of the
+                // blade the numbers are for: only a square cut there, with that blade.
                 let here = p.machine.is_some_and(|m| m.0 == *machine_id);
                 let why = if here {
                     p.save_cut_why.get(record_id).cloned()

@@ -154,6 +154,9 @@ pub enum SaveFrom {
 pub struct AddedResult {
     pub material: String,
     pub machine: MachineId,
+    /// The blade it was cut with, by the id its cuts have; `None`: the one the
+    /// numbers of the material are for ([`Session::blade_of_material`]).
+    pub blade: Option<String>,
     pub blade_depth: Option<u8>,
     pub speed: u8,
     pub force: u8,
@@ -282,7 +285,7 @@ fn check_depth(data: &Materials, blade: &str, depth: Option<u8>) -> Result<(), S
 }
 
 /// What a machine gives a record: its plotter, the material machine id, the
-/// mapping id and the blade in it now. Refused for a machine FlatCraft does
+/// mapping id and the blade a result is of. Refused for a machine FlatCraft does
 /// not drive.
 struct MachineFacts {
     machine: MachineId,
@@ -293,7 +296,14 @@ struct MachineFacts {
 }
 
 impl Session {
-    fn machine_facts(&self, machine: &MachineId) -> Result<MachineFacts, String> {
+    /// The facts of `machine` for a result of `material` with `blade`, else
+    /// with the blade its numbers are for ([`Session::blade_of_material`]).
+    fn machine_facts(
+        &self,
+        machine: &MachineId,
+        material: &str,
+        blade: Option<&str>,
+    ) -> Result<MachineFacts, String> {
         let m = self
             .machines
             .get(machine)
@@ -306,11 +316,15 @@ impl Session {
             .data
             .machine(&model)
             .ok_or_else(|| ADD_NEEDS_MACHINE.to_string())?;
+        let blade = blade.map(str::to_string).or_else(|| {
+            let t = self.material_target(material, &plotter, Some(machine))?;
+            Some(t.blade)
+        });
         Ok(MachineFacts {
             machine: machine.clone(),
             plotter,
             mapping: file.mapping.clone(),
-            blade: m.blade_of(file),
+            blade: blade.unwrap_or_else(|| m.blade_of(file)),
             model,
         })
     }
@@ -417,7 +431,8 @@ impl Session {
 
     /// "Save as my setting": stores `v` as an own record with one worked
     /// cut (`origin = "saved"`) for `material` on the person's `machine`,
-    /// with the blade in it now. From now on it is "Your setting" there.
+    /// with the blade the numbers of the material are for
+    /// ([`Session::blade_of_material`]). From now on it is "Your setting" there.
     /// `from` says where the values come from: a job's values, or a rated
     /// cut of the log (a ladder square), which the new record names
     /// (`same_cut_as`) so the fit counts that cut once. Returns the record
@@ -436,8 +451,8 @@ impl Session {
     }
 
     /// [`Session::save_as_my_setting`] for the blade a step cuts with, by
-    /// the id its cuts have ([`Session::blade_of_step`]). `None` is the
-    /// blade in the machine.
+    /// the id its cuts have ([`Session::blade_of_step`]), or for any
+    /// other. `None` is the one of [`Session::save_as_my_setting`].
     pub fn save_step_setting(
         &mut self,
         material: &str,
@@ -447,10 +462,7 @@ impl Session {
         from: SaveFrom,
     ) -> Result<String, String> {
         let m = self.material_here(material)?;
-        let mut f = self.machine_facts(machine)?;
-        if let Some(blade) = blade {
-            f.blade = blade.to_string();
-        }
+        let f = self.machine_facts(machine, material, blade)?;
         check_values(&f.plotter, v.speed, v.force, v.passes)?;
         check_depth(&self.materials.data, &f.blade, v.blade_depth)?;
         if from == (SaveFrom::Job { force_typed: false }) && self.nothing_known(material, &f) {
@@ -511,7 +523,7 @@ impl Session {
     /// not "YYYY-MM".
     pub fn add_result(&mut self, r: AddedResult) -> Result<(), String> {
         let m = self.material_here(&r.material)?;
-        let f = self.machine_facts(&r.machine)?;
+        let f = self.machine_facts(&r.machine, &r.material, r.blade.as_deref())?;
         check_values(&f.plotter, r.speed, r.force, r.passes)?;
         check_depth(&self.materials.data, &f.blade, r.blade_depth)?;
         if !is_month(&r.month) {

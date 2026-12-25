@@ -11,7 +11,9 @@ use flatcraft_engine::cutlog::{self, CutEntry, CutLanguage};
 use flatcraft_engine::jobs::{FrozenJob, freeze};
 use flatcraft_engine::machine_tools::{FIRST_BLADE, NewTool, ToolChange};
 use flatcraft_engine::machines::MachineId;
-use flatcraft_engine::materials::{Backing, NewMaterial, StepAnswer, Through};
+use flatcraft_engine::materials::{
+    AddedResult, Backing, CutValues, NewMaterial, SaveFrom, StepAnswer, Through,
+};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::step_tools::{StepTool, ToolWhy};
 use flatcraft_materials::model::FactsOverride;
@@ -766,4 +768,97 @@ fn a_force_ladder_keeps_its_blade_after_a_rating() {
     let mut b = bench();
     run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
     assert_eq!(last(&b).tool_id, None);
+}
+
+/// What Materials says of a material is for the blade a step without a pick
+/// cuts it with: an agent that takes the force from `materials.get` sets it
+/// for that blade.
+#[test]
+fn materials_shows_the_numbers_of_the_blade_a_job_uses() {
+    let mut b = bench();
+    let get = |b: &mut Bench, id: &str| run(&mut b.s, "materials.get", json!({ "id": id }));
+    let list = |b: &mut Bench, id: &str| {
+        let r = run(&mut b.s, "materials.list", json!({}));
+        let rows = r["materials"].as_array().unwrap().clone();
+        rows.into_iter().find(|r| r["id"] == json!(id)).unwrap()
+    };
+    // One blade has no name beside its numbers.
+    assert!(get(&mut b, FLOCK).get("blade").is_none());
+    assert!(list(&mut b, FLOCK).get("blade").is_none());
+
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    assert_eq!(get(&mut b, FLOCK)["blade"], "45° blade");
+    b.worked(&sixty);
+    let (one, row) = (get(&mut b, FLOCK), list(&mut b, FLOCK));
+    for v in [&one, &row] {
+        assert_eq!(v["blade"], "60° blade", "{v}");
+    }
+    assert_eq!(one["setting"]["active"]["force"], 22, "{one}");
+    assert_eq!(row["setting"]["force"], 22, "{row}");
+    let suggested = &one["pools"][0];
+    assert_eq!(suggested["pool"]["blade"], json!(sixty));
+    assert_eq!(suggested["suggestion"]["force"], row["suggestion"]["force"]);
+    // Another material still has the blade in the machine.
+    assert_eq!(get(&mut b, PAPER)["blade"], "45° blade");
+    assert_eq!(list(&mut b, PAPER)["blade"], "45° blade");
+
+    // The force goes on a step without a pick: it is for the blade it uses.
+    let force = suggested["suggestion"]["force"].clone();
+    run(&mut b.s, "job.set_overrides", json!({ "force": force }));
+    worked(&b.uses(), &sixty);
+    assert_eq!(b.step().values_for.as_deref(), Some(&*sixty));
+    let steps = run(&mut b.s, "steps.list", json!({}));
+    assert_eq!(steps["steps"][0]["values_note"], Value::Null, "{steps}");
+    // The person picks the other blade: the numbers of Materials stay.
+    run(&mut b.s, "steps.set", json!({ "id": 1, "tool_id": first }));
+    assert_eq!(get(&mut b, FLOCK)["blade"], "60° blade");
+}
+
+/// A result and a setting saved for a material are of the blade its numbers
+/// are for, or of the one the window showed.
+#[test]
+fn saved_results_are_of_the_blade_the_material_leads_to() {
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    b.worked(&sixty);
+    let m = b.m.clone();
+    let added = |blade: Option<&str>| AddedResult {
+        material: FLOCK.into(),
+        machine: m.clone(),
+        blade: blade.map(str::to_string),
+        blade_depth: None,
+        speed: 4,
+        force: 18,
+        passes: 1,
+        through: Through::Yes,
+        backing: Some(Backing::No),
+        month: "2026-12".into(),
+        also_my_setting: true,
+    };
+    let last = |b: &Bench, n: usize| -> Vec<String> {
+        let log = b.s.cut_log();
+        let of = log.records().iter().rev().take(n);
+        of.map(|r| r.record.blade.clone()).collect()
+    };
+    b.s.add_result(added(None)).unwrap();
+    assert_eq!(last(&b, 2), [sixty.clone(), sixty.clone()]);
+    let one = run(&mut b.s, "materials.get", json!({ "id": FLOCK }));
+    assert_eq!(one["setting"]["active"]["force"], 18, "{one}");
+    b.s.add_result(added(Some(RATCHET))).unwrap();
+    assert_eq!(last(&b, 2), [RATCHET, RATCHET]);
+
+    let v = CutValues {
+        speed: 4,
+        force: 19,
+        passes: 1,
+        blade_depth: None,
+    };
+    let job = SaveFrom::Job { force_typed: true };
+    b.s.save_as_my_setting(FLOCK, &m, v, job.clone()).unwrap();
+    assert_eq!(last(&b, 1), [sixty]);
+    b.s.save_as_my_setting(PAPER, &m, v, job).unwrap();
+    assert_eq!(last(&b, 1), [RATCHET]);
+    in_machine(&b.uses_for(&Step::new(StepId(1), "a", PAPER)), &first);
 }
