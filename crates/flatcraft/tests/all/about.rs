@@ -211,6 +211,8 @@ fn the_licence_list_names_the_model() {
         "IAM On-Line Handwriting Database",
         "https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database",
         "non-commercial research",
+        // The paper of the database.
+        "https://doi.org/10.1109/ICDAR.2005.132",
         // The MIT licence, whole.
         "MIT License",
         "Copyright (c) 2026 Daniel Yordanov",
@@ -223,6 +225,7 @@ fn the_licence_list_names_the_model() {
     ] {
         assert!(flat.contains(part), "{part}");
     }
+    assert!(!text.contains("MISSING"), "a gap is left in the list");
 }
 
 #[test]

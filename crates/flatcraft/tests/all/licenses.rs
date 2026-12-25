@@ -51,10 +51,13 @@ Handwriting model
   SOFTWARE.
 
   The model learned from the IAM On-Line Handwriting Database. Its authors
-  offer the database for non-commercial research.
+  offer the database for non-commercial research. The Ductus README says that
+  the model follows the same terms. Please keep that in mind before you use
+  the model for something else.
   https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database
-  Citation its page asks for:
-  [CITATION MISSING: take it from the page above, before a release]
+  Described in: M. Liwicki and H. Bunke, IAM-OnDB - an on-line English
+  sentence database acquired from handwritten text on a whiteboard, ICDAR
+  2005, vol. 2, pages 956-961, https://doi.org/10.1109/ICDAR.2005.132
 
 Rust crates (every platform, from cargo tree)
 ";
