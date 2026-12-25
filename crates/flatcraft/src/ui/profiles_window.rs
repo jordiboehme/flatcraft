@@ -832,8 +832,6 @@ struct Form<'a, T, P> {
     /// The name of the built-in preset `base` is of; `None` when it is what
     /// is stored.
     of: Option<&'a str>,
-    /// Why every row is dimmed: an export has no plotter values.
-    locked: Option<&'a str>,
     /// What is wrong, under the row of each value.
     problems: &'a [(P, String)],
 }
@@ -957,9 +955,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
         let mut reset = false;
         ui.horizontal(|ui| {
             label_cell(ui, text, back.as_ref().map(|_| self.t.changed));
-            let r = ui
-                .add_enabled_ui(self.locked.is_none(), |ui| add(ui, v))
-                .inner;
+            let r = add(ui, v);
             let name = match back {
                 Some(_) => format!("{label} (modified)"),
                 None => label.to_string(),
@@ -997,7 +993,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
             Some(kind) => calc::with_hint(&base, kind),
             None => base,
         };
-        super::groups::card(r, label, &text, self.locked.or(extra.reason), false);
+        super::groups::card(r, label, &text, extra.reason, false);
     }
 
     /// A value nobody changes, as plain text. For a screen reader it is a
@@ -1663,18 +1659,23 @@ fn plotter_form(
     wrong: &[(Option<Value>, String)],
     t: &Tokens,
 ) {
+    // The whole form means nothing here: the reason stands in its place.
+    // An own one keeps its rows: its name and its file ending do count.
+    if d.system && matches!(d.edit.protocol, Protocol::Export { .. }) {
+        ui.add(egui::Label::new(RichText::new(EXPORT_NO_VALUES).color(t.text_dim)).wrap());
+        ui.add_space(metrics::SPACE_16);
+        return;
+    }
     let of = root_name(d, view);
     let wrong: Vec<(Value, String)> = wrong
         .iter()
         .filter_map(|(v, text)| Some(((*v)?, text.clone())))
         .collect();
-    let export = matches!(d.edit.protocol, Protocol::Export { .. });
     let base = d.base().clone();
     let f = Form {
         t,
         base: Some(&base),
         of: of.as_deref(),
-        locked: (export && d.system).then_some(EXPORT_NO_VALUES),
         problems: &wrong,
     };
     let system = d.system;
@@ -2458,7 +2459,6 @@ fn mats(
         t,
         base: base(&id),
         of: of.as_deref(),
-        locked: None,
         problems: &wrong,
     };
     let grid_before = (m.grid.width_mm, m.grid.height_mm);
