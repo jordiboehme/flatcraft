@@ -136,6 +136,7 @@ pub fn harness_sized(
     let mut app = FlatCraftApp::new(&ctx, s, dir.path().to_path_buf())
         .with_inline_pictures(true)
         .with_file_picker(FakePicker::default())
+        .with_revealer(NoRevealer)
         .with_system_clipboard(FakeClipboard::unavailable());
     if !worker_delay().is_zero() {
         let repaint = ctx.clone();
@@ -728,6 +729,20 @@ impl flatcraft::ui::files::Revealer for FakeRevealer {
     fn reveal(&mut self, file: &std::path::Path) -> Result<(), String> {
         self.0.lock().unwrap().push(file.to_path_buf());
         Ok(())
+    }
+}
+
+/// What a test gets that brings no [`FakeRevealer`]: showing a file fails
+/// the test, instead of opening a window of the file manager on the
+/// computer of whoever runs the tests.
+struct NoRevealer;
+
+impl flatcraft::ui::files::Revealer for NoRevealer {
+    fn reveal(&mut self, file: &std::path::Path) -> Result<(), String> {
+        panic!(
+            "this test shows {} in the file manager, give it a FakeRevealer",
+            file.display()
+        );
     }
 }
 
