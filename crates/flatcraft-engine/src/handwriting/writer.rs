@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use gargot::{Control, Model, Options, WriteError};
 
@@ -76,6 +77,24 @@ struct InUse {
     /// `None` for the built-in one.
     own: Option<Arc<Own>>,
     pen: Pen,
+    /// What the file of the own model looked like when `pen` was set.
+    looked: Stamp,
+}
+
+/// Modification time and size of a file, `None` when it is not there.
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+fn stamp(file: &Path) -> Stamp {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok(), m.len()))
+}
+
+/// Who writes, with its stop and progress.
+struct AtWork {
+    who: Origin,
+    pace: Arc<Pace>,
+    /// It is only a sample, which gives way to everybody.
+    sample: bool,
 }
 
 /// Writes lines by hand for everybody who shares the session.
@@ -84,8 +103,7 @@ pub struct Handwriter {
     /// The file of the built-in model was read and is no model.
     built_in_broken: AtomicBool,
     in_use: Mutex<InUse>,
-    /// Who writes, with its stop and progress.
-    turn: Mutex<Option<(Origin, Arc<Pace>)>>,
+    turn: Mutex<Option<AtWork>>,
 }
 
 impl fmt::Debug for Handwriter {
@@ -106,6 +124,7 @@ impl Handwriter {
         let in_use = InUse {
             own: None,
             pen: built_in.pen(),
+            looked: None,
         };
         Self {
             built_in,
@@ -146,6 +165,7 @@ impl Handwriter {
         }
         let next = match (own, file) {
             (Some(own), Some(file)) => InUse {
+                looked: stamp(&file),
                 pen: Pen::Not(match file.is_file() {
                     true => Ready::NotLoaded,
                     false => Ready::OwnBroken(NOT_THERE.into()),
@@ -158,11 +178,26 @@ impl Handwriter {
             _ => InUse {
                 own: None,
                 pen: self.built_in.pen(),
+                looked: None,
             },
         };
         let old = std::mem::replace(&mut *lock(&self.in_use), next);
         // A model is large: it goes when nobody waits for the lock.
         drop(old);
+    }
+
+    /// The own model could not be used, and its file is another one now: the
+    /// person picked it again, maybe in another window. Then
+    /// [`use_own`](Self::use_own) looks at it again.
+    pub(crate) fn may_be_back(&self) -> bool {
+        let (file, looked) = {
+            let now = lock(&self.in_use);
+            match (&now.own, &now.pen) {
+                (Some(own), Pen::Not(Ready::OwnBroken(_))) => (own.file.clone(), now.looked),
+                _ => return false,
+            }
+        };
+        stamp(&file) != looked
     }
 
     /// The file of the built-in model. `None` when it is not there, or was
@@ -218,9 +253,11 @@ impl Handwriter {
     }
 
     /// Who writes right now, with how far it is and the way to stop it. A
-    /// stopped writing changes nothing.
+    /// stopped writing changes nothing. A sample is nobody: it gives way.
     pub fn at_work(&self) -> Option<(Origin, Arc<Pace>)> {
-        lock(&self.turn).clone()
+        let turn = lock(&self.turn);
+        let work = turn.as_ref().filter(|w| !w.sample)?;
+        Some((work.who, Arc::clone(&work.pace)))
     }
 
     /// The turn to write, for `who`. Dropping it lets the next one write.
@@ -239,15 +276,42 @@ impl Handwriter {
     ///
     /// Somebody else writes.
     pub fn take_with(self: &Arc<Self>, who: Origin, pace: Arc<Pace>) -> Result<Turn, CommandError> {
+        self.take_as(who, pace, false)
+    }
+
+    /// The turn to write a [`sample`](super::sample). Whoever wants to write
+    /// takes it away, which stops the [`Pace`] of the sample.
+    ///
+    /// # Errors
+    ///
+    /// Somebody else writes.
+    pub fn take_for_sample(self: &Arc<Self>) -> Result<Turn, CommandError> {
+        self.take_as(Origin::User, Arc::default(), true)
+    }
+
+    fn take_as(
+        self: &Arc<Self>,
+        who: Origin,
+        pace: Arc<Pace>,
+        sample: bool,
+    ) -> Result<Turn, CommandError> {
         let mut turn = lock(&self.turn);
-        if let Some((other, _)) = *turn {
-            let why = match other {
-                Origin::User => BUSY_WINDOW,
-                Origin::Agent => BUSY_AGENT,
-            };
-            return Err(CommandError::Refused(why.into()));
+        match &*turn {
+            Some(other) if other.sample => other.pace.stop(),
+            Some(other) => {
+                let why = match other.who {
+                    Origin::User => BUSY_WINDOW,
+                    Origin::Agent => BUSY_AGENT,
+                };
+                return Err(CommandError::Refused(why.into()));
+            }
+            None => {}
         }
-        *turn = Some((who, Arc::clone(&pace)));
+        *turn = Some(AtWork {
+            who,
+            pace: Arc::clone(&pace),
+            sample,
+        });
         Ok(Turn {
             of: Arc::clone(self),
             pace,
@@ -264,7 +328,14 @@ pub struct Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *lock(&self.of.turn) = None;
+        let mut turn = lock(&self.of.turn);
+        // A sample may have lost it to somebody else.
+        if turn
+            .as_ref()
+            .is_some_and(|w| Arc::ptr_eq(&w.pace, &self.pace))
+        {
+            *turn = None;
+        }
     }
 }
 
@@ -290,7 +361,9 @@ impl Turn {
             }
             now.own.clone()
         };
-        // Only the holder of the turn loads, so nobody loads it twice.
+        // Only the holder of the turn loads. A sample that lost its turn may
+        // still be at it: then two load the same.
+        let looked = own.as_ref().and_then(|o| stamp(&o.file));
         let found = self.of.read(own.as_ref().map(|o| &*o.file));
         let mut now = lock(&self.of.in_use);
         // The person may have switched to another one meanwhile.
@@ -305,6 +378,7 @@ impl Turn {
             Err((ready, why)) => {
                 if same {
                     now.pen = Pen::Not(ready);
+                    now.looked = looked;
                 }
                 Err(CommandError::Refused(why.into()))
             }

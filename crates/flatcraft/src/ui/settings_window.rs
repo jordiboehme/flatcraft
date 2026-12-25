@@ -830,7 +830,9 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let lit = active.map(|(id, _)| id);
 
     let mut draft = st.draft.take().unwrap_or_default();
-    st.handwriting.poll(ctx, env.config_dir, &mut draft);
+    if st.handwriting.poll(ctx, env.config_dir, &mut draft) {
+        lock(&app.session).follow_hand();
+    }
     let checking = st.handwriting.checking();
     let base = st.base.clone().unwrap_or_default();
     let dirty = fields().any(|f| differs(f, &draft, &base));
@@ -879,6 +881,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             );
             footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, &t);
         });
+    st.handwriting.drawn();
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
@@ -951,7 +954,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
         // needed any more.
         st.handwriting.follow(&app.config_dir, &fresh);
         if differs("handwriting", &draft, &base) {
-            hand::sweep(app.config_dir.clone());
+            hand::sweep(app.config_dir.clone(), Vec::new());
         }
     }
     st.draft = Some(fresh.clone());

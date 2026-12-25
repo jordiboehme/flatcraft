@@ -17,13 +17,13 @@ use flatcraft::ui::settings_handwriting::{self as page, *};
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::handwriting::own::{self, Control, Measure, Readable};
-use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Strokes};
+use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Ready, Strokes};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
-const RESULT: &str = "37 of 40 test words could be read. The check learned on other people's writing, so a few misses are normal.";
+const RESULT: &str = "37 of 40 test words could be read. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal.";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -37,6 +37,8 @@ struct Meter {
     held: Arc<Mutex<bool>>,
     begun: Receiver<()>,
     go: Sender<()>,
+    /// The check saw that it was stopped.
+    stopped: Receiver<()>,
 }
 
 struct Desk {
@@ -58,16 +60,21 @@ fn desk_with(built_in: Handwriter, dir: tempfile::TempDir, s: SharedSession) -> 
     let held = Arc::new(Mutex::new(false));
     let (begun_tx, begun) = mpsc::channel();
     let (go, gate) = mpsc::channel::<()>();
-    let (hold, gate) = (Arc::clone(&held), Mutex::new((begun_tx, gate)));
+    let (stopped_tx, stopped) = mpsc::channel();
+    let gate = Mutex::new((begun_tx, gate, stopped_tx));
+    let hold = Arc::clone(&held);
     let measure: Arc<Measure> = Arc::new(move |model, control: &Control| {
         if *hold.lock().unwrap() {
             let gate = gate.lock().unwrap();
             let _ = gate.0.send(());
+            let start = Instant::now();
             while !control.is_cancelled()
+                && start.elapsed() < WORKER_TIMEOUT
                 && gate.1.recv_timeout(std::time::Duration::from_millis(5))
                     == Err(mpsc::RecvTimeoutError::Timeout)
             {}
             if control.is_cancelled() {
+                let _ = gate.2.send(());
                 return Err(own::MeasureError::Cancelled);
             }
         }
@@ -83,7 +90,12 @@ fn desk_with(built_in: Handwriter, dir: tempfile::TempDir, s: SharedSession) -> 
         s,
         h,
         picker,
-        meter: Meter { held, begun, go },
+        meter: Meter {
+            held,
+            begun,
+            go,
+            stopped,
+        },
     }
 }
 
@@ -103,6 +115,13 @@ impl Desk {
             .get_by_role_and_label(Role::Tab, "Handwriting")
             .click();
         self.settle();
+    }
+
+    /// Goes to a page, whatever still runs.
+    fn tab(&mut self, page: &str) {
+        self.h.get_by_role_and_label(Role::Tab, page).click();
+        self.h.step();
+        self.h.step();
     }
 
     fn settle(&mut self) {
@@ -251,7 +270,7 @@ fn ok_switches_the_hand() {
     d.click("OK");
     assert_eq!(d.hand(), "tiny");
     assert_eq!(d.choice().model, choice.model);
-    own::sweep(d.dir.path());
+    own::sweep(d.dir.path(), &[]);
     assert_eq!(d.models().len(), 1, "for the way back");
 }
 
@@ -303,7 +322,7 @@ fn a_second_pick_forgets_the_first() {
     // A new one takes its place, and the old one goes after Apply only.
     d.pick("writer.pth", "three.pth");
     d.checked();
-    own::sweep(d.dir.path());
+    own::sweep(d.dir.path(), &[]);
     assert_eq!(d.models().len(), 2);
     d.click("OK");
     d.until("the sweep", |d| d.models().len() == 1);
@@ -318,10 +337,78 @@ fn another_window_leaves_a_picked_model_alone() {
     d.open();
     d.pick("writer.pth", "mine.pth");
     d.checked();
-    own::sweep(d.dir.path());
+    own::sweep(d.dir.path(), &[]);
     d.click("OK");
     assert_eq!(d.models().len(), 1);
     assert_eq!(d.hand(), "mine");
+}
+
+/// The choice was lost with the preferences: whatever the person does with
+/// other files, the only copy stays until a model is chosen.
+#[test]
+fn a_cancelled_pick_leaves_the_lost_choice_alone() {
+    let mut d = desk();
+    d.open();
+    d.pick("writer.pth", "mine.pth");
+    d.checked();
+    d.click("OK");
+    let mine = d.models();
+    d.s.lock()
+        .unwrap()
+        .update_prefs(|p| p.handwriting = HandwritingPrefs::default())
+        .unwrap();
+    d.open();
+    // The same file again, and another one: only that one goes.
+    d.pick("writer.pth", "mine.pth");
+    d.checked();
+    d.pick("writer.pth", "other.pth");
+    d.checked();
+    assert_eq!(d.models().len(), 2);
+    d.click("Cancel");
+    d.until("the sweep", |d| d.models().len() == 1);
+    assert_eq!(d.models(), mine);
+}
+
+#[test]
+fn a_lost_model_picked_again_works_at_once() {
+    let mut d = desk();
+    d.open();
+    d.pick("writer.pth", "mine.pth");
+    d.checked();
+    d.click("OK");
+    std::fs::remove_file(d.dir.path().join("handwriting").join(&d.models()[0])).unwrap();
+    d.s.lock().unwrap().follow_hand();
+    let ready = |d: &Desk| d.s.lock().unwrap().handwriter.ready();
+    assert!(matches!(ready(&d), Ready::OwnBroken(_)));
+    // Without the sample, which would load the model too.
+    let turn = d.s.lock().unwrap().handwriter.take(Origin::Agent).unwrap();
+    d.open();
+    d.pick("writer.pth", "mine.pth");
+    d.checked();
+    // It is the stored choice: there is nothing to apply.
+    assert!(!d.on("Apply"));
+    assert_eq!(ready(&d), Ready::NotLoaded);
+    drop(turn);
+    d.click("OK");
+    assert_eq!(d.hand(), "mine");
+}
+
+/// After Apply the window needs the new model, and the old one no more.
+#[test]
+fn apply_lets_the_old_model_go() {
+    let mut d = desk();
+    d.open();
+    d.pick("writer.pth", "one.pth");
+    d.checked();
+    d.click("OK");
+    let one = d.models();
+    d.open();
+    d.pick("writer.pth", "two.pth");
+    d.checked();
+    d.click("Apply");
+    assert!(app(&d.h).ui.show_settings);
+    d.until("the sweep", |d| d.models().len() == 1);
+    assert_ne!(d.models(), one);
 }
 
 // ------------------------------------------------- the check
@@ -335,6 +422,7 @@ fn stop_ends_the_check() {
     assert!(!d.on(PICK) && d.card_says(PICK, CHECK_RUNS));
     assert!(!d.on("OK") && d.card_says("OK", OK_WAITS));
     d.click(STOP);
+    d.meter.stopped.recv_timeout(WORKER_TIMEOUT).unwrap();
     assert!(d.has(page::STOPPED) && !d.has(CHECKING));
     assert!(d.on(PICK) && d.on("OK"));
     assert!(!d.has(REPORT), "a stop is no fault of the file");
@@ -348,11 +436,18 @@ fn stop_ends_the_check() {
 
 #[test]
 fn closing_the_window_ends_the_check() {
-    for how in ["Cancel", CLOSE_NAME] {
+    for how in ["Cancel", CLOSE_NAME, "escape"] {
         let mut d = desk();
         d.open();
         d.pick_held();
-        d.click(how);
+        match how {
+            "escape" => {
+                d.h.key_press(egui::Key::Escape);
+                d.settle();
+            }
+            name => d.click(name),
+        }
+        d.meter.stopped.recv_timeout(WORKER_TIMEOUT).expect(how);
         assert!(!app(&d.h).ui.settings.handwriting.checking(), "{how}");
         *d.meter.held.lock().unwrap() = false;
         d.open();
@@ -428,6 +523,9 @@ fn without_the_built_in_model_it_asks_for_two_files() {
     d.settle();
     assert!(!app(&d.h).ui.settings.handwriting.checking());
     assert!(d.has(&now_the_reader(&writer)) && !d.has(NO_BUILT_IN));
+    assert!(
+        d.has("First file: pretrained_model.pth. Now pick the one that reads (recognizer.pth).")
+    );
     d.pick("reader.pth", "recognizer.pth");
     d.checked();
     assert!(d.has(RESULT) && d.has("pretrained_model"));
@@ -575,34 +673,86 @@ fn the_sample_shows_the_picked_hand() {
     assert!(app(&d.h).ui.settings.handwriting.sample().is_some());
 }
 
-/// Nobody waits for a sample that nobody sees.
-#[test]
-fn closing_the_window_stops_the_sample() {
+/// A pen whose first line waits until it is stopped, and tells when it
+/// begins and when it is stopped. Later ones are quick.
+fn slow_pen() -> (Receiver<()>, Receiver<()>, LineWriter) {
+    let (begun_tx, begun) = mpsc::channel();
+    let (stopped_tx, stopped) = mpsc::channel();
+    let first = Mutex::new(Some((begun_tx, stopped_tx)));
+    let writer: LineWriter = Arc::new(move |_, _, _, control| {
+        if let Some((begun, stopped)) = first.lock().unwrap().take() {
+            let _ = begun.send(());
+            let start = Instant::now();
+            while !control.is_cancelled() && start.elapsed() < WORKER_TIMEOUT {
+                std::thread::yield_now();
+            }
+            if control.is_cancelled() {
+                let _ = stopped.send(());
+            }
+            return Ok(Strokes::default());
+        }
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [9.0, 0.3]]]),
+            width: 9.0,
+            hard_to_read: false,
+        })
+    });
+    (begun, stopped, writer)
+}
+
+/// A window that writes its first sample.
+fn sampling() -> (Desk, Receiver<()>) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let (begun_tx, begun) = mpsc::channel();
-    let begun_tx = Mutex::new(begun_tx);
-    let writer: LineWriter = Arc::new(move |_, _, _, control| {
-        let _ = begun_tx.lock().unwrap().send(());
-        while !control.is_cancelled() {
-            std::thread::yield_now();
-        }
-        Ok(Strokes::default())
-    });
+    let (begun, stopped, writer) = slow_pen();
     let mut d = desk_with(Handwriter::made_up("pen", writer), dir, s);
     // Its frames keep coming, so nothing here waits for them to end.
     d.h.get_by_role_and_label(Role::Button, "Settings").click();
     d.settle();
-    d.h.get_by_role_and_label(Role::Tab, "Handwriting").click();
-    d.h.step();
-    d.h.step();
+    d.tab("Handwriting");
     begun.recv_timeout(WORKER_TIMEOUT).unwrap();
+    d.h.step();
     assert!(d.has(SAMPLE_WRITES));
-    d.h.get_by_label("Cancel").click();
-    d.h.step();
-    d.h.step();
-    d.until("the turn", |d| {
-        d.s.lock().unwrap().handwriter.busy().is_none()
+    (d, stopped)
+}
+
+/// Nobody waits for a sample that nobody sees.
+#[test]
+fn a_sample_nobody_sees_stops() {
+    for how in ["Cancel", "General", "search"] {
+        let (mut d, stopped) = sampling();
+        match how {
+            "Cancel" => d.h.get_by_label("Cancel").click(),
+            "General" => d.h.get_by_role_and_label(Role::Tab, "General").click(),
+            _ => app_mut(&mut d.h).ui.settings.search = "theme".into(),
+        }
+        d.h.step();
+        d.h.step();
+        stopped.recv_timeout(WORKER_TIMEOUT).expect(how);
+        d.settle();
+        if how == "Cancel" {
+            continue;
+        }
+        // Back on the page it is written again, and stays once it is done.
+        app_mut(&mut d.h).ui.settings.search.clear();
+        d.tab("Handwriting");
+        d.sample_done();
+        d.tab("General");
+        d.settle();
+        assert!(app(&d.h).ui.settings.handwriting.sample().is_some());
+    }
+}
+
+#[test]
+fn an_agent_does_not_wait_for_the_sample() {
+    let (mut d, stopped) = sampling();
+    let params = json!({ "lines": ["abc"], "at": { "x": 40.0, "y": 60.0 } });
+    let r = (d.s.lock().unwrap()).execute("object.handwriting", params, Origin::Agent);
+    r.unwrap();
+    stopped.recv_timeout(WORKER_TIMEOUT).unwrap();
+    // It comes after that.
+    d.until("the sample", |d| {
+        app(&d.h).ui.settings.handwriting.sample().is_some()
     });
 }
 

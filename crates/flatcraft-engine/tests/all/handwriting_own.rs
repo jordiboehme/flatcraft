@@ -334,11 +334,13 @@ fn the_same_file_twice_is_one_model() {
     assert_eq!(one.model, two.model);
     assert_eq!(models(d.config.path()).len(), 1);
     // One of them is dropped, the other one still counts on it.
+    assert!(one.new && !two.new);
+    let file = [one.model.file.clone()];
     drop(two);
-    own::sweep(d.config.path());
+    own::sweep(d.config.path(), &file);
     assert_eq!(models(d.config.path()).len(), 1);
     drop(one);
-    own::sweep(d.config.path());
+    own::sweep(d.config.path(), &file);
     assert!(models(d.config.path()).is_empty());
 }
 
@@ -375,7 +377,7 @@ fn sweep_keeps_what_somebody_uses() {
     drop(f);
     fs::write(temp(2), b"half").unwrap();
 
-    own::sweep(config);
+    own::sweep(config, &[]);
     let mut kept = vec![
         named.file.clone(),
         picked.model.file.clone(),
@@ -394,14 +396,99 @@ fn sweep_waits_while_the_preferences_cannot_be_read() {
     let config = d.config.path();
     let file = writer_as(&d, "hand.pth").model.file;
     fs::write(config.join("preferences.toml"), "theme = ").unwrap();
-    own::sweep(config);
+    own::sweep(config, &[]);
     assert_eq!(models(config), [file]);
+}
+
+/// The person's model, chosen and stored, as the only copy.
+fn stored_choice(d: &Dirs) -> OwnModel {
+    let model = writer_as(d, "mine.pth").model;
+    choose(&mut with_tiny(d), chosen(&model));
+    model
+}
+
+/// What the preferences on disk say, changed by `change`.
+fn rewrite_prefs(config: &Path, change: impl FnOnce(&str) -> String) {
+    let path = config.join("preferences.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let new = change(&text);
+    assert_ne!(new, text);
+    fs::write(&path, new).unwrap();
+}
+
+/// A start of FlatCraft: it reads the preferences, sweeps, and stores
+/// another preference.
+fn start(d: &Dirs) -> Preferences {
+    let config = d.config.path();
+    let mut s = with_tiny(d);
+    s.prefs = Preferences::load(config);
+    own::sweep(config, &[]);
+    s.update_prefs(|p| p.auto_reload = !p.auto_reload).unwrap();
+    own::sweep(config, &[]);
+    s.prefs.clone()
+}
+
+#[test]
+fn a_broken_line_in_the_preferences_keeps_the_only_copy() {
+    let d = dirs();
+    let model = stored_choice(&d);
+    rewrite_prefs(d.config.path(), |t| format!("theme = \n{t}"));
+    assert_eq!(start(&d).handwriting, HandwritingPrefs::default());
+    assert_eq!(models(d.config.path()), [model.file]);
+}
+
+#[test]
+fn a_missing_number_loses_only_the_number() {
+    let d = dirs();
+    let model = stored_choice(&d);
+    let without = |t: &str, key: &str| -> String {
+        let lines = t.lines().filter(|l| !l.starts_with(key));
+        lines.map(|l| format!("{l}\n")).collect()
+    };
+    rewrite_prefs(d.config.path(), |t| without(t, "passed"));
+    let left = OwnModel { passed: 0, ..model };
+    assert_eq!(start(&d).handwriting, chosen(&left));
+    assert_eq!(models(d.config.path()), std::slice::from_ref(&left.file));
+    // Without the file nobody knows which model it was.
+    rewrite_prefs(d.config.path(), |t| without(t, "file"));
+    assert_eq!(start(&d).handwriting, HandwritingPrefs::default());
+    assert_eq!(models(d.config.path()), [left.file]);
+}
+
+/// An older FlatCraft drops the table when it stores.
+#[test]
+fn a_table_that_is_gone_keeps_the_only_copy() {
+    let d = dirs();
+    let model = stored_choice(&d);
+    rewrite_prefs(d.config.path(), |t| {
+        t[..t.find("[handwriting]").unwrap()].to_owned()
+    });
+    start(&d);
+    assert_eq!(models(d.config.path()), [model.file]);
+}
+
+#[test]
+fn missing_preferences_keep_the_only_copy() {
+    let d = dirs();
+    let model = stored_choice(&d);
+    fs::remove_file(d.config.path().join("preferences.toml")).unwrap();
+    start(&d);
+    assert_eq!(models(d.config.path()), std::slice::from_ref(&model.file));
+    // A pick that was given up goes, and only that.
+    let left = writer_as(&d, "left.pth").model;
+    own::sweep(d.config.path(), &[left.file]);
+    assert_eq!(models(d.config.path()), std::slice::from_ref(&model.file));
+    // Once a model is chosen again, the others go.
+    let new = writer_as(&d, "new.pth").model;
+    choose(&mut with_tiny(&d), chosen(&new));
+    own::sweep(d.config.path(), &[]);
+    assert_eq!(models(d.config.path()), [new.file]);
 }
 
 #[test]
 fn sweep_makes_no_folder() {
     let d = dirs();
-    own::sweep(d.config.path());
+    own::sweep(d.config.path(), &[]);
     assert!(everything(d.config.path()).is_empty());
     assert!(!d.config.path().join("handwriting").exists());
 }
@@ -426,7 +513,7 @@ fn a_model_another_window_writes_with_stays() {
     let new = writer_as(&d, "new.pth");
     choose(&mut mine, chosen(&new.model));
     drop(new);
-    own::sweep(config);
+    own::sweep(config, &[]);
     assert_eq!(models(config).len(), 2, "the other one reads it first now");
     let r = write(&mut other, "abc").unwrap();
     assert_eq!(hand_of(&other, &r), "old");
@@ -434,7 +521,7 @@ fn a_model_another_window_writes_with_stays() {
     // Once it follows, the old one goes.
     let later = Instant::now() + 2 * hour;
     assert!(other.refresh_prefs(later));
-    own::sweep(config);
+    own::sweep(config, &[]);
     let file = mine.prefs.handwriting.model.clone().unwrap().file;
     assert_eq!(models(config), [file]);
     let r = write(&mut other, "abc").unwrap();
@@ -576,6 +663,51 @@ fn a_lost_own_model_is_never_replaced_silently() {
     );
 }
 
+/// The choice in the preferences stays the same, so nothing there tells.
+#[test]
+fn a_lost_model_picked_again_counts_in_every_window() {
+    let d = dirs();
+    let config = d.config.path();
+    let picked = writer_as(&d, "mine.pth");
+    let path = own::path(config, &picked.model);
+    let mut other = with_tiny(&d);
+    other.watch_prefs_file();
+    choose(&mut other, chosen(&picked.model));
+    drop(picked);
+    let hour = Duration::from_secs(3600);
+    // Lost, and then damaged.
+    for (n, left) in [None, Some(&b"FCHW"[..])].into_iter().enumerate() {
+        let now = Instant::now() + hour * (3 * n as u32);
+        match left {
+            None => fs::remove_file(&path).unwrap(),
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+        }
+        choose(&mut other, HandwritingPrefs::default());
+        choose(&mut other, other_choice(&path));
+        let turn = other.handwriter.take(Origin::User).unwrap();
+        assert!(turn.load().is_err());
+        drop(turn);
+        // As long as nothing happens to the file, nothing is tried.
+        other.refresh_prefs(now + hour);
+        assert!(matches!(other.handwriter.ready(), Ready::OwnBroken(_)));
+        writer_as(&d, "mine.pth");
+        other.refresh_prefs(now + 2 * hour);
+        assert_eq!(other.handwriter.ready(), Ready::NotLoaded);
+        let turn = other.handwriter.take(Origin::User).unwrap();
+        assert_eq!(turn.load().unwrap().0, "mine");
+    }
+}
+
+/// The choice of the model in the file `path`.
+fn other_choice(path: &Path) -> HandwritingPrefs {
+    chosen(&OwnModel {
+        file: path.file_name().unwrap().to_str().unwrap().into(),
+        name: "mine".into(),
+        passed: 37,
+        tries: 40,
+    })
+}
+
 /// The one who writes goes on with the hand it began with, and the next
 /// one gets the new hand.
 #[test]
@@ -615,6 +747,46 @@ fn a_sample_shows_a_hand_nobody_chose_yet() {
     assert_eq!(r.err(), Some(CommandError::Refused(OWN_BROKEN.into())));
     turn.pace().stop();
     assert!(sample(&turn, None, "abc").is_err());
+}
+
+/// The default neatness, and the seed that was picked by eye for the line of
+/// the Settings page. Another one may leave out the bar of a t.
+#[test]
+fn a_sample_always_has_the_same_seed() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    s.set_handwriter(Handwriter::made_up(
+        "pen",
+        Arc::new(move |_, neatness, seed, _| {
+            tx.lock().unwrap().send((neatness, seed)).unwrap();
+            Ok(hand::Strokes::default())
+        }),
+    ));
+    let turn = s.handwriter.take_for_sample().unwrap();
+    sample(&turn, None, "abc").unwrap();
+    assert_eq!(rx.try_recv(), Ok((0.5, 31)));
+}
+
+/// Nobody waits for a picture.
+#[test]
+fn a_sample_gives_way_to_everybody() {
+    let d = dirs();
+    let s = with_tiny(&d);
+    for who in [Origin::User, Origin::Agent] {
+        let looks = s.handwriter.take_for_sample().unwrap();
+        assert_eq!(s.handwriter.busy(), None, "it is in nobody's way");
+        let turn = s.handwriter.take(who).unwrap();
+        assert!(looks.pace().is_stopped() && !turn.pace().is_stopped());
+        assert!(sample(&looks, None, "abc").is_err());
+        // Its end does not end the turn of the other one.
+        drop(looks);
+        assert_eq!(s.handwriter.busy(), Some(who));
+        assert!(s.handwriter.take_for_sample().is_err());
+        drop(turn);
+        assert_eq!(s.handwriter.busy(), None);
+    }
 }
 
 #[test]

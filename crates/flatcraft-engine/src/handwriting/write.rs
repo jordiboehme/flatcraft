@@ -848,7 +848,10 @@ impl Command for Store {
 
 /// How a sample is written: always the same, so two hands can be compared.
 const SAMPLE_NEATNESS: f64 = 0.5;
-const SAMPLE_SEED: u64 = 7;
+/// Of the seeds 1 to 40 the one that is read best, with the built-in model
+/// and with the same network as an own one: every letter is whole, the t of
+/// "sort" has its bar and the full stop stands clear.
+const SAMPLE_SEED: u64 = 31;
 
 /// Writes the line `words` for nobody but the eye, with the model file
 /// `own`, `None` for the built-in one, whichever is in use. It takes

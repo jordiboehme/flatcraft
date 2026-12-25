@@ -1618,6 +1618,12 @@ impl Session {
             return false;
         }
         w.last_check = Some(now);
+        if self.handwriter.may_be_back() {
+            self.follow_hand();
+        }
+        let Some(w) = &mut self.prefs_watch else {
+            return false;
+        };
         let stamp = Preferences::stamp(&self.config_dir);
         // After a failed read the file is read again even when it looks
         // like the last good one: an exact restore (`cp -p`) has the same
@@ -1657,8 +1663,9 @@ impl Session {
         self.follow_hand();
     }
 
-    /// The next line is written with the model the preferences name.
-    fn follow_hand(&self) {
+    /// The next line is written with the model the preferences name. A lost
+    /// one that was picked again counts from here on.
+    pub fn follow_hand(&self) {
         let own = self.prefs.handwriting.chosen();
         self.handwriter.use_own(&self.config_dir, own);
     }

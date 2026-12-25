@@ -45,19 +45,31 @@ fn held_gap(mm: f64) -> f64 {
 
 /// The hand this version knows, else the built-in one: a broken value never
 /// resets every other preference, and never names a file outside the
-/// folder of the models.
+/// folder of the models. The file is all it needs to know a model: what
+/// else is missing or broken loses only itself.
 fn lenient_handwriting<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<HandwritingPrefs, D::Error> {
+    use crate::handwriting::own::{NO_NAME, is_model_file};
     let value = toml::Value::deserialize(d)?;
-    let known = |h: &HandwritingPrefs| match &h.model {
-        Some(m) => crate::handwriting::own::is_model_file(&m.file),
-        None => !h.own,
-    };
-    Ok(HandwritingPrefs::deserialize(value)
-        .ok()
-        .filter(known)
-        .unwrap_or_default())
+    let model = value.get("model").and_then(|m| {
+        let text = |key| m.get(key).and_then(toml::Value::as_str);
+        let number = |key| {
+            let n = m.get(key).and_then(toml::Value::as_integer);
+            n.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+        };
+        Some(OwnModel {
+            file: text("file").filter(|f| is_model_file(f))?.into(),
+            name: text("name").unwrap_or(NO_NAME).into(),
+            passed: number("passed"),
+            tries: number("tries"),
+        })
+    });
+    let own = value.get("own").and_then(toml::Value::as_bool);
+    Ok(HandwritingPrefs {
+        own: own.unwrap_or(false) && model.is_some(),
+        model,
+    })
 }
 
 /// The range of the distance from the edge on a roll, mm.
@@ -341,7 +353,8 @@ pub struct OwnModel {
     pub file: String,
     /// The name of the file it was made from, without the ending.
     pub name: String,
-    /// How many of the test words could be read, of how many.
+    /// How many of the test words could be read, of how many. 0 when it is
+    /// not known.
     pub passed: u32,
     pub tries: u32,
 }

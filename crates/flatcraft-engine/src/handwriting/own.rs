@@ -35,7 +35,7 @@ const MAX_BYTES: u64 = 512 << 20;
 /// The first letters of the sha256 that name a file.
 const NAME_LETTERS: usize = 12;
 /// The name of a model whose file has none.
-const NO_NAME: &str = "My own model";
+pub(crate) const NO_NAME: &str = "My own model";
 const MAX_NAME_CHARS: usize = 60;
 
 /// What the person picked.
@@ -52,6 +52,9 @@ pub enum Pick {
 #[derive(Debug)]
 pub struct Imported {
     pub model: OwnModel,
+    /// Its file was not there before. Who gives the model up names the file
+    /// to [`sweep`] then.
+    pub new: bool,
     pub hold: Option<Hold>,
 }
 
@@ -111,17 +114,40 @@ pub fn import_measured(
             MeasureError::Cancelled => NotImported::Stopped,
             _ => refused("What this model writes cannot be read, so it is not used."),
         })?;
-        let bytes = model.to_bytes();
-        // What it measured may be no size at all.
-        Model::from_bytes(&bytes).map_err(|e| refused(why(&e)))?;
-        Ok((bytes, model.name().to_owned(), readable))
+        Ok((model.to_bytes(), model.name().to_owned(), readable))
     }));
     // The engine met numbers it does not know how to handle.
     let made = made.unwrap_or_else(|_| Err(refused(why(&ModelError::Damaged))));
     let (bytes, name, readable) = made?;
     goes_on(control)?;
+    keep(
+        config_dir,
+        &bytes,
+        name,
+        readable,
+        control,
+        &fsio::write_atomic,
+    )
+}
 
-    let sum = Sha256::digest(&bytes);
+/// Writes a file ([`fsio::write_atomic`]).
+type Write<'a> = dyn Fn(&Path, &[u8]) -> io::Result<()> + 'a;
+
+/// Keeps the finished model file `bytes` in the folder, once they can be
+/// read back.
+fn keep(
+    config_dir: &Path,
+    bytes: &[u8],
+    name: String,
+    readable: Readable,
+    control: &Control,
+    write: &Write<'_>,
+) -> Result<Imported, NotImported> {
+    // What was measured may be no size at all.
+    catch_unwind(|| Model::from_bytes(bytes).map(drop))
+        .unwrap_or(Err(ModelError::Damaged))
+        .map_err(|e| refused(why(&e)))?;
+    let sum = Sha256::digest(bytes);
     let mut stem: String = sum.iter().map(|b| format!("{b:02x}")).collect();
     stem.truncate(NAME_LETTERS);
     let model = OwnModel {
@@ -131,20 +157,26 @@ pub fn import_measured(
         tries: u32::try_from(readable.tries).unwrap_or(u32::MAX),
     };
     let folder = config_dir.join(FOLDER);
+    let path = folder.join(&model.file);
+    let new = !path.exists();
     // The hold comes first, so no sweep sees the file without it.
     let kept = fs::create_dir_all(&folder).and_then(|()| {
         let hold = hold(config_dir, &model.file);
-        fsio::write_atomic(&folder.join(&model.file), &bytes).map(|()| hold)
+        write(&path, bytes).map(|()| hold)
     });
     let result = match kept {
         Err(e) => Err(refused(&format!(
             "FlatCraft cannot keep a copy of the file: {}.",
             reason(&e, "FlatCraft may not write there")
         ))),
-        Ok(hold) => goes_on(control).map(|()| Imported { model, hold }),
+        Ok(hold) => match control.is_cancelled() {
+            true => Err(NotImported::Stopped),
+            false => return Ok(Imported { model, new, hold }),
+        },
     };
-    if result.is_err() {
-        sweep(config_dir);
+    // The hold is gone by now.
+    if new {
+        sweep(config_dir, &[model.file]);
     }
     result
 }
@@ -207,17 +239,26 @@ fn read(path: &Path, control: &Control) -> Result<Vec<u8>, NotImported> {
     if about.len() > MAX_BYTES {
         return Err(too_large());
     }
-    let mut file = File::open(path).map_err(failed)?;
+    let file = File::open(path).map_err(failed)?;
+    let bytes = read_parts(file, MAX_BYTES, control)?;
+    bytes.map_err(failed)?.ok_or_else(too_large)
+}
+
+/// All of `file`, `None` when that is more than `max` bytes: a file may
+/// grow while it is read. Stop counts between two parts.
+fn read_parts(
+    mut file: impl io::Read,
+    max: u64,
+    control: &Control,
+) -> Result<io::Result<Option<Vec<u8>>>, NotImported> {
     let mut bytes = Vec::new();
     loop {
         goes_on(control)?;
-        let part = file.by_ref().take(1 << 20).read_to_end(&mut bytes);
-        if part.map_err(failed)? == 0 {
-            return Ok(bytes);
-        }
-        // It may grow while it is read.
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(too_large());
+        match file.by_ref().take(1 << 20).read_to_end(&mut bytes) {
+            Err(e) => return Ok(Err(e)),
+            Ok(0) => return Ok(Ok(Some(bytes))),
+            Ok(_) if bytes.len() as u64 > max => return Ok(Ok(None)),
+            Ok(_) => {}
         }
     }
 }
@@ -320,7 +361,11 @@ pub fn hold(config_dir: &Path, file: &str) -> Option<Hold> {
 /// Deletes the models nobody needs any more: neither the preferences name
 /// them nor has anybody a [`Hold`] on them. Whatever is not from FlatCraft
 /// stays. What cannot be deleted now goes another time.
-pub fn sweep(config_dir: &Path) {
+///
+/// When the preferences name no model, the choice may only be lost, and
+/// one of the files is the person's only copy. Then only the files in
+/// `given_up` go: new ones that nobody wanted in the end.
+pub fn sweep(config_dir: &Path, given_up: &[String]) {
     let folder = config_dir.join(FOLDER);
     let Ok(all) = fs::read_dir(&folder) else {
         return;
@@ -353,7 +398,11 @@ pub fn sweep(config_dir: &Path) {
     let named = prefs.handwriting.model.map(|m| m.file);
     for (stem, lock) in free {
         let file = format!("{stem}.{ENDING}");
-        if named.as_ref() == Some(&file) {
+        let goes = match &named {
+            Some(named) => *named != file,
+            None => given_up.contains(&file),
+        };
+        if !goes {
             continue;
         }
         // Windows keeps a file that is open.
@@ -387,5 +436,114 @@ fn delete(path: &Path) {
     let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     if plain && let Err(e) = fs::remove_file(path) {
         eprintln!("warning: cannot delete {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model file, whole.
+    const TINY: &[u8] = include_bytes!("../../tests/fixtures/tiny.fchw");
+    const READABLE: Readable = Readable {
+        passed: 37,
+        tries: 40,
+    };
+
+    fn files(config: &Path) -> usize {
+        let Ok(all) = fs::read_dir(config.join(FOLDER)) else {
+            return 0;
+        };
+        all.filter(|e| e.as_ref().unwrap().path().extension() == Some(OsStr::new(ENDING)))
+            .count()
+    }
+
+    #[test]
+    fn a_file_that_grows_while_it_is_read_is_too_large() {
+        let grows = || io::repeat(0).take(5 << 20);
+        let read = |max| read_parts(grows(), max, &Control::new()).unwrap().unwrap();
+        assert!(read(3 << 20).is_none());
+        assert_eq!(read(5 << 20).unwrap().len(), 5 << 20);
+    }
+
+    #[test]
+    fn stop_counts_while_a_file_is_read() {
+        let control = Control::new();
+        control.cancel();
+        let r = read_parts(io::repeat(0).take(5 << 20), 9 << 20, &control);
+        assert_eq!(r.err(), Some(NotImported::Stopped));
+    }
+
+    #[test]
+    fn a_stop_after_the_file_was_written_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = Control::new();
+        let written = |path: &Path, bytes: &[u8]| {
+            fsio::write_atomic(path, bytes)?;
+            assert!(path.exists());
+            control.cancel();
+            Ok(())
+        };
+        let r = keep(dir.path(), TINY, "x".into(), READABLE, &control, &written);
+        assert_eq!(r.err(), Some(NotImported::Stopped));
+        assert_eq!(files(dir.path()), 0);
+    }
+
+    /// The choice was lost, and the person picks the same file again.
+    #[test]
+    fn a_stop_keeps_a_copy_that_was_there_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let go = Control::new();
+        let write = &fsio::write_atomic;
+        let first = keep(dir.path(), TINY, "x".into(), READABLE, &go, write).unwrap();
+        assert!(first.new);
+        drop(first);
+        let again = keep(dir.path(), TINY, "x".into(), READABLE, &go, write).unwrap();
+        assert!(!again.new);
+        drop(again);
+        let stopped = Control::new();
+        stopped.cancel();
+        let r = keep(dir.path(), TINY, "x".into(), READABLE, &stopped, write);
+        assert_eq!(r.err(), Some(NotImported::Stopped));
+        assert_eq!(files(dir.path()), 1);
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_read_back_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = &TINY[..TINY.len() - 1];
+        let write = &fsio::write_atomic;
+        let r = keep(
+            dir.path(),
+            bytes,
+            "x".into(),
+            READABLE,
+            &Control::new(),
+            write,
+        );
+        assert_eq!(r.err(), Some(refused(why(&ModelError::Damaged))));
+        assert_eq!(files(dir.path()), 0);
+    }
+
+    /// Another FlatCraft sweeps the moment the file is there.
+    #[test]
+    fn the_hold_is_there_before_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let swept = |path: &Path, bytes: &[u8]| {
+            fsio::write_atomic(path, bytes)?;
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            sweep(dir.path(), &[name]);
+            Ok(())
+        };
+        let kept = keep(
+            dir.path(),
+            TINY,
+            "x".into(),
+            READABLE,
+            &Control::new(),
+            &swept,
+        )
+        .unwrap();
+        assert!(path(dir.path(), &kept.model).exists());
     }
 }

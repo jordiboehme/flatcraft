@@ -16,7 +16,6 @@ use flatcraft_engine::handwriting::own::{
 };
 use flatcraft_engine::handwriting::{Handwriter, MISSING, Pace, Strokes, sample};
 use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
-use flatcraft_engine::session::Origin;
 
 use super::settings::set_name;
 use super::settings_window::{Cx, row, row_ui, section, segmented_with};
@@ -70,7 +69,7 @@ const LOOK: Duration = Duration::from_millis(100);
 /// What the check said.
 pub fn result(m: &OwnModel) -> String {
     format!(
-        "{} of {} test words could be read. The check learned on other people's writing, so a few misses are normal.",
+        "{} of {} test words could be read. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal.",
         m.passed, m.tries
     )
 }
@@ -78,20 +77,55 @@ pub fn result(m: &OwnModel) -> String {
 /// The first file of a pair is there, the second one is missing.
 pub fn now_the_reader(writer: &Path) -> String {
     let name = writer.file_name().unwrap_or_default().to_string_lossy();
-    format!("{name} writes. Now pick the one that reads (recognizer.pth).")
+    format!("First file: {name}. Now pick the one that reads (recognizer.pth).")
 }
 
 /// A file being checked. Dropping it stops the check, which leaves nothing
-/// then.
+/// then, also when it had just ended.
 struct Check {
     control: Arc<Control>,
-    rx: Receiver<Result<Imported, NotImported>>,
+    config_dir: PathBuf,
+    /// `None` once the end is taken.
+    rx: Option<Receiver<Result<Imported, NotImported>>>,
     pick: Pick,
 }
 
 impl Drop for Check {
     fn drop(&mut self) {
         self.control.cancel();
+        let Some(rx) = self.rx.take() else {
+            return;
+        };
+        let config_dir = std::mem::take(&mut self.config_dir);
+        beside(move || {
+            if let Ok(Ok(end)) = rx.recv() {
+                let given_up = Picked::new(end).give_up();
+                own::sweep(&config_dir, &given_up);
+            }
+        });
+    }
+}
+
+/// The model in the draft that is not stored yet.
+struct Picked {
+    file: String,
+    /// The file was not there before.
+    new: bool,
+    _hold: Option<Hold>,
+}
+
+impl Picked {
+    fn new(end: Imported) -> Self {
+        Self {
+            file: end.model.file,
+            new: end.new,
+            _hold: end.hold,
+        }
+    }
+
+    /// Lets go of it: what [`own::sweep`] may delete now.
+    fn give_up(self) -> Vec<String> {
+        self.new.then_some(self.file).into_iter().collect()
     }
 }
 
@@ -132,8 +166,10 @@ pub struct HandwritingPage {
     /// Keeps the model of the stored preferences and the one in the draft,
     /// whatever another window does.
     stored: Option<Hold>,
-    picked: Option<Hold>,
+    picked: Option<Picked>,
     sample: Option<Sample>,
+    /// The page showed its sample in this frame.
+    seen: bool,
 }
 
 impl std::fmt::Debug for HandwritingPage {
@@ -182,13 +218,13 @@ impl HandwritingPage {
     /// The window closes: whatever was not stored is forgotten.
     pub(super) fn close(&mut self, config_dir: &Path) {
         let measure = self.measure.take();
-        let leftover = self.picked.is_some() || self.checking();
+        let picked = self.picked.take();
         *self = Self {
             measure,
             ..Self::default()
         };
-        if leftover {
-            sweep(config_dir.to_path_buf());
+        if let Some(picked) = picked {
+            sweep(config_dir.to_path_buf(), picked.give_up());
         }
     }
 
@@ -206,20 +242,23 @@ impl HandwritingPage {
         let measure: Arc<Measure> =
             (self.measure.clone()).unwrap_or_else(|| Arc::new(Model::measured));
         let (ctx, stop, work) = (ctx.clone(), Arc::clone(&control), pick.clone());
+        let folder = config_dir.clone();
         let spawned = std::thread::Builder::new()
             .name(CHECKER.into())
             .spawn(move || {
-                let r =
-                    own::import_measured(&config_dir, built_in.as_deref(), &work, &stop, &*measure);
-                // Nobody is left to take it: its hold goes here.
+                let r = own::import_measured(&folder, built_in.as_deref(), &work, &stop, &*measure);
                 let _ = tx.send(r);
-                if stop.is_cancelled() {
-                    own::sweep(&config_dir);
-                }
                 ctx.request_repaint();
             });
         match spawned {
-            Ok(_) => self.check = Some(Check { control, rx, pick }),
+            Ok(_) => {
+                self.check = Some(Check {
+                    control,
+                    config_dir,
+                    rx: Some(rx),
+                    pick,
+                });
+            }
             Err(e) => {
                 self.refused = Some(NotImported::Refused(format!(
                     "FlatCraft could not start to check the file: {e}. The model in use stays."
@@ -228,42 +267,65 @@ impl HandwritingPage {
         }
     }
 
-    fn stop(&mut self, config_dir: &Path) {
+    fn stop(&mut self) {
         self.check = None;
         self.refused = Some(NotImported::Stopped);
-        // It may have been done already.
-        sweep(config_dir.to_path_buf());
+    }
+
+    /// The frame is drawn. A sample nobody looks at any more stops: another
+    /// page shows, or the search. One that is done stays.
+    pub(super) fn drawn(&mut self) {
+        let done = |s: &Sample| matches!(s.state, Line::Done(_));
+        if !std::mem::take(&mut self.seen) && !self.sample.as_ref().is_some_and(done) {
+            self.sample = None;
+        }
     }
 
     /// Takes the end of the check into the `draft`. Every frame of the
-    /// window calls it, whatever page shows.
-    pub(super) fn poll(&mut self, ctx: &egui::Context, config_dir: &Path, draft: &mut Preferences) {
-        let Some(check) = &self.check else {
-            return;
+    /// window calls it, whatever page shows. `true` when there is a model:
+    /// it may be the lost one the session waits for.
+    pub(super) fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        config_dir: &Path,
+        draft: &mut Preferences,
+    ) -> bool {
+        let Some(rx) = self.check.as_ref().and_then(|c| c.rx.as_ref()) else {
+            return false;
         };
-        let end = match check.rx.try_recv() {
+        let end = match rx.try_recv() {
             Ok(end) => end,
             Err(TryRecvError::Empty) => {
                 ctx.request_repaint_after(LOOK);
-                return;
+                return false;
             }
             Err(TryRecvError::Disconnected) => Err(NotImported::Refused(
                 "FlatCraft hit an internal error. The model in use stays.".into(),
             )),
         };
-        let check = self.check.take();
+        let mut check = self.check.take();
+        if let Some(check) = &mut check {
+            check.rx = None;
+        }
         match end {
             Ok(new) => {
                 draft.handwriting = HandwritingPrefs {
                     own: true,
-                    model: Some(new.model),
+                    model: Some(new.model.clone()),
                 };
-                // One that was picked before and never stored goes.
-                if std::mem::replace(&mut self.picked, new.hold).is_some() {
-                    sweep(config_dir.to_path_buf());
+                let mut new = Picked::new(new);
+                if let Some(old) = self.picked.take() {
+                    if old.file == new.file {
+                        new.new |= old.new;
+                    } else {
+                        // It was never stored.
+                        sweep(config_dir.to_path_buf(), old.give_up());
+                    }
                 }
+                self.picked = Some(new);
                 // Also when the same one was picked again.
                 self.sample = None;
+                true
             }
             Err(why) => {
                 if why == NotImported::BuiltIn {
@@ -274,6 +336,7 @@ impl HandwritingPage {
                     }
                 }
                 self.refused = Some(why);
+                false
             }
         }
     }
@@ -286,6 +349,7 @@ impl HandwritingPage {
         handwriter: &Arc<Handwriter>,
         choice: Option<&OwnModel>,
     ) {
+        self.seen = true;
         let of = choice.map(|m| m.file.clone());
         if self.sample.as_ref().is_none_or(|s| s.of != of) {
             // The old one stops here, and its turn is free in a moment.
@@ -299,7 +363,7 @@ impl HandwritingPage {
         };
         match &s.state {
             Line::Waits => {
-                if let Ok(turn) = handwriter.take(Origin::User) {
+                if let Ok(turn) = handwriter.take_for_sample() {
                     let pace = turn.pace();
                     let (tx, rx) = mpsc::channel();
                     let own = choice.map(|m| own::path(config_dir, m));
@@ -320,7 +384,9 @@ impl HandwritingPage {
                     };
                 }
             }
-            Line::Writes(_, rx) => match rx.try_recv() {
+            Line::Writes(pace, rx) => match rx.try_recv() {
+                // Somebody else took the turn: it comes later.
+                Ok(_) if pace.is_stopped() => s.state = Line::Waits,
                 Ok(line) => s.state = Line::Done(line),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
@@ -334,10 +400,15 @@ impl HandwritingPage {
 }
 
 /// Deletes the models nobody needs any more, on a thread of its own.
-pub(crate) fn sweep(config_dir: PathBuf) {
+/// See [`own::sweep`] for `given_up`.
+pub(crate) fn sweep(config_dir: PathBuf, given_up: Vec<String>) {
+    beside(move || own::sweep(&config_dir, &given_up));
+}
+
+fn beside(work: impl FnOnce() + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("handwriting models".into())
-        .spawn(move || own::sweep(&config_dir));
+        .spawn(work);
     if let Err(e) = spawned {
         eprintln!("warning: cannot clean up the handwriting models: {e}");
     }
@@ -470,7 +541,7 @@ fn file_row(
         let r = ui.button(STOP);
         groups::card(&r, STOP, STOP_CARD, None, false);
         if r.clicked() {
-            page.stop(env.config_dir);
+            page.stop();
         }
     } else {
         match (&page.refused, model) {
@@ -483,7 +554,8 @@ fn file_row(
                 }
             }
             (Some(NotImported::Stopped), _) => note(ui, STOPPED, t.text_dim),
-            (_, Some(m)) => note(ui, &result(m), t.text_dim),
+            // Preferences somebody changed by hand may not know it.
+            (_, Some(m)) if m.passed > 0 && m.tries > 0 => note(ui, &result(m), t.text_dim),
             _ => {}
         }
     }
