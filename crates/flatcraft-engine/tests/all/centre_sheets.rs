@@ -1,12 +1,19 @@
 //! Inspection sheets of centre lines: the common characters of a few
 //! fonts of clearly different styles, each letter's outline in light grey
-//! and its centre line in a strong colour, one PNG per font. Not a check:
-//! a person looks at the sheets. Ignored by default; run it with
+//! and its centre line in a strong colour, one PNG per font. Above each row
+//! is the line of the skeletons (blue), as FlatCraft drew it up to 0.4.0,
+//! below it today's line (red). A letter that keeps the old line has an
+//! orange bar under it and is listed in `kept.tsv`. Not a check: a person
+//! looks at the sheets. Ignored by default; run it with
 //!
 //! ```sh
-//! FLATCRAFT_CENTRE_SHEETS=/some/folder cargo test -p flatcraft-engine \
-//!     --test all centre_sheets:: -- --ignored --nocapture
+//! FLATCRAFT_CENTRE_SHEETS=/some/folder cargo nextest run --workspace \
+//!     --locked --run-ignored only -E 'test(/centre_sheets::/)'
 //! ```
+//!
+//! `FONTS` picks some of the fonts, by the beginning of their name, with
+//! commas between them: `FONTS="Georgia,IBM Plex Sans Regular"`. Runs for
+//! different fonts can go side by side, each into its own folder.
 //!
 //! It reads the fonts of this computer from the usual folders and skips
 //! every font that is not there, so it runs anywhere (the shipped IBM Plex
@@ -15,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use flatcraft_core::text::Trim;
-use flatcraft_engine::text::centre::{GlyphLine, centre_line};
+use flatcraft_engine::text::centre::{GlyphLine, centre_line, kept_old, skeleton_line};
 use flatcraft_import::text::layout::{cap_units, glyph_outline};
 use flatcraft_import::text::library::{Face, FontLibrary, Lookup};
 use flatcraft_import::text::testing::fixture_font;
@@ -41,6 +48,12 @@ const FONTS: &[(&str, &str)] = &[
     ("Bradley Hand", "Bold"),
     ("Bebas Neue", "Regular"),
     ("Copperplate", "Regular"),
+    ("Times New Roman", "Regular"),
+    ("Verdana", "Regular"),
+    ("Avenir", "Roman"),
+    ("Courier New", "Regular"),
+    ("Palatino", "Regular"),
+    ("Comic Sans MS", "Regular"),
 ];
 
 /// Sheet width, cap height and margin, pixels.
@@ -126,16 +139,76 @@ fn title(pixmap: &mut Pixmap, label: &Face, text: &str) {
     }
 }
 
-/// One sheet: every character of `chars` in `face`.
-/// Returns the ends of the open lines, one row per line (font, character,
-/// both ends in font units, length), so two runs can be compared.
-fn sheet(face: &Face, label: &Face, name: &str, chars: &str, out: &Path) -> String {
-    let mut ends = String::new();
+/// What the sheets say in words, one row each.
+#[derive(Default)]
+struct Notes {
+    /// The ends of the open lines of today (font, character, both ends in
+    /// font units, length), so two runs can be compared.
+    ends: String,
+    /// The letters that keep the old line (font, character).
+    kept: String,
+}
+
+/// Where a glyph lies on the sheet: its own 0,0 in pixels.
+#[derive(Clone, Copy)]
+struct Place {
+    gid: u32,
+    x: f64,
+    base: f64,
+}
+
+/// Draws the glyph at `place` in grey with `line` in the colour of `ink`,
+/// `s` pixels per font unit.
+fn letter(pixmap: &mut Pixmap, face: &Face, place: Place, s: f64, line: &GlyphLine, ink: &Paint) {
+    let at = |p: kurbo::Point| ((place.x + p.x * s) as f32, (place.base - p.y * s) as f32);
+    let still = Transform::identity();
+    if let Some(o) = glyph_outline(face, place.gid)
+        && let Some(p) = skia(&o, at)
+    {
+        let grey = paint(205, 205, 205);
+        pixmap.fill_path(&p, &grey, FillRule::Winding, still, None);
+    }
+    let stroke = Stroke {
+        width: 2.5,
+        line_cap: tiny_skia::LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Stroke::default()
+    };
+    let GlyphLine::Lines(lines) = line else {
+        let (x, y) = (place.x as f32, (place.base - CAP_PX) as f32);
+        if let Some(r) = Rect::from_xywh(x, y, 8.0, 8.0) {
+            pixmap.fill_rect(r, &paint(255, 140, 0), still, None);
+        }
+        return;
+    };
+    for l in lines {
+        let mut path = BezPath::new();
+        path.move_to((l[0][0], l[0][1]));
+        for q in &l[1..] {
+            path.line_to((q[0], q[1]));
+        }
+        if let Some(p) = skia(&path, at) {
+            pixmap.stroke_path(&p, ink, &stroke, still, None);
+        }
+        // The ends as dots.
+        for e in [l[0], l[l.len() - 1]] {
+            let (x, y) = at(kurbo::Point::new(e[0], e[1]));
+            if let Some(r) = Rect::from_xywh(x - 3.0, y - 3.0, 6.0, 6.0) {
+                pixmap.fill_rect(r, &paint(0, 0, 0), still, None);
+            }
+        }
+    }
+}
+
+/// One sheet: every character of `chars` in `face`, before and after.
+fn sheet(face: &Face, label: &Face, name: &str, chars: &str, out: &Path, notes: &mut Notes) {
     let cap = cap_units(face);
     let s = CAP_PX / cap;
-    let row = CAP_PX * 2.0;
+    // From the old line to the new one, and to the next pair.
+    let below = CAP_PX * 1.7;
+    let row = below * 2.0 + CAP_PX * 0.4;
     // Lay out first, to know the height.
-    let mut placed: Vec<(char, u32, f64, f64)> = Vec::new();
+    let mut placed: Vec<(char, Place, f64)> = Vec::new();
     let (mut x, mut y) = (MARGIN, MARGIN + 60.0 + CAP_PX * 1.3);
     for c in chars.chars() {
         let Some(gid) = face.font.charmap().map_unicode(c) else {
@@ -151,70 +224,111 @@ fn sheet(face: &Face, label: &Face, name: &str, chars: &str, out: &Path) -> Stri
             x = MARGIN;
             y += row;
         }
-        placed.push((c, gid, x - b.x0 * s + 18.0, y));
+        let place = Place {
+            gid,
+            x: x - b.x0 * s + 18.0,
+            base: y,
+        };
+        placed.push((c, place, b.width() * s));
         x += w;
     }
-    let height = y + CAP_PX * 0.7 + MARGIN;
+    let height = y + below + CAP_PX * 0.7 + MARGIN;
     let mut pixmap = Pixmap::new(WIDTH as u32, height as u32).expect("a pixmap");
     pixmap.fill(Color::WHITE);
     title(&mut pixmap, label, name);
-    let grey = paint(205, 205, 205);
-    let line = paint(214, 0, 90);
-    let stroke = Stroke {
-        width: 2.5,
-        line_cap: tiny_skia::LineCap::Round,
-        line_join: tiny_skia::LineJoin::Round,
-        ..Stroke::default()
-    };
-    for &(c, gid, ox, base) in &placed {
-        let at = |p: kurbo::Point| ((ox + p.x * s) as f32, (base - p.y * s) as f32);
-        if let Some(o) = glyph_outline(face, gid)
-            && let Some(p) = skia(&o, at)
-        {
-            pixmap.fill_path(&p, &grey, FillRule::Winding, Transform::identity(), None);
-        }
-        match centre_line(face, gid, Trim::Auto, cap) {
-            GlyphLine::Lines(lines) => {
-                for l in lines {
-                    if l.first() != l.last() {
-                        let (a, z) = (l[0], l[l.len() - 1]);
-                        let long: f64 = l
-                            .windows(2)
-                            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
-                            .sum();
-                        ends += &format!(
-                            "{name}\t{c}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{long:.1}\n",
-                            a[0], a[1], z[0], z[1]
-                        );
-                    }
-                    let mut path = BezPath::new();
-                    path.move_to((l[0][0], l[0][1]));
-                    for q in &l[1..] {
-                        path.line_to((q[0], q[1]));
-                    }
-                    if let Some(p) = skia(&path, at) {
-                        pixmap.stroke_path(&p, &line, &stroke, Transform::identity(), None);
-                    }
-                    // The ends as dots.
-                    for e in [l[0], l[l.len() - 1]] {
-                        let (ex, ey) = at(kurbo::Point::new(e[0], e[1]));
-                        if let Some(r) = Rect::from_xywh(ex - 3.0, ey - 3.0, 6.0, 6.0) {
-                            pixmap.fill_rect(r, &paint(0, 90, 200), Transform::identity(), None);
-                        }
-                    }
-                }
+    let (old, new) = (paint(0, 90, 200), paint(214, 0, 90));
+    for &(c, place, wide) in &placed {
+        let before = skeleton_line(face, place.gid, Trim::Auto, cap);
+        letter(&mut pixmap, face, place, s, &before, &old);
+        let base = place.base + below;
+        let after = centre_line(face, place.gid, Trim::Auto, cap);
+        letter(&mut pixmap, face, Place { base, ..place }, s, &after, &new);
+        if kept_old(face, place.gid, Trim::Auto, cap) {
+            notes.kept += &format!("{name}\t{c}\n");
+            let x = placed_left(face, place, s);
+            let y = base + CAP_PX * 0.5;
+            if let Some(r) = Rect::from_xywh(x as f32, y as f32, wide.max(4.0) as f32, 6.0) {
+                pixmap.fill_rect(r, &paint(255, 140, 0), Transform::identity(), None);
             }
-            GlyphLine::Wide => {
-                if let Some(r) = Rect::from_xywh(ox as f32, (base - CAP_PX) as f32, 8.0, 8.0) {
-                    pixmap.fill_rect(r, &paint(255, 140, 0), Transform::identity(), None);
-                }
+        }
+        if let GlyphLine::Lines(lines) = &after {
+            for l in lines.iter().filter(|l| l.first() != l.last()) {
+                let (a, z) = (l[0], l[l.len() - 1]);
+                let ways = l.windows(2);
+                let long: f64 = ways
+                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                    .sum();
+                notes.ends += &format!(
+                    "{name}\t{c}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{long:.1}\n",
+                    a[0], a[1], z[0], z[1]
+                );
             }
         }
     }
     let file = out.join(format!("{}.png", name.replace(' ', "-")));
     pixmap.save_png(&file).expect("the sheet is written");
     eprintln!("wrote {}", file.display());
-    ends
+}
+
+/// The left edge of the glyph at `place`, pixels.
+fn placed_left(face: &Face, place: Place, s: f64) -> f64 {
+    glyph_outline(face, place.gid).map_or(place.x, |o| place.x + o.bounding_box().x0 * s)
+}
+
+/// Whether the sheet `name` is asked for: `FONTS` holds the beginnings of
+/// names, and without it all are.
+fn is_asked(fonts: Option<&str>, name: &str) -> bool {
+    let asked = |f: &str| !f.trim().is_empty() && name.starts_with(f.trim());
+    fonts.is_none_or(|all| all.split(',').any(asked))
+}
+
+#[test]
+fn fonts_are_picked_by_the_beginning_of_their_name() {
+    assert!(is_asked(None, "Georgia Regular"));
+    let some = Some("Georgia, IBM Plex Sans Regular,");
+    assert!(is_asked(some, "Georgia Regular"));
+    assert!(is_asked(some, "IBM Plex Sans Regular"));
+    assert!(!is_asked(some, "IBM Plex Sans SemiBold"));
+    assert!(!is_asked(Some(""), "Georgia Regular"));
+}
+
+/// Three letters whose new line is worse than the one of 0.4.0: a bent leg,
+/// a kinked stem and a corner in a round foot. Only where the fonts are; the
+/// shapes with these faults are tested with the checks.
+#[test]
+fn letters_the_new_rules_spoil_keep_their_line() {
+    let system = Path::new("/System/Library/Fonts");
+    for (file, family, style, kept, new) in [
+        ("Supplemental/Arial.ttf", "Arial", "Regular", 'W', "VMNXw"),
+        (
+            "ヒラギノ角ゴシック W4.ttc",
+            "Hiragino Sans",
+            "W4",
+            'M',
+            "VEHT",
+        ),
+        ("Menlo.ttc", "Menlo", "Bold Italic", 'l', "LEHT"),
+    ] {
+        let font = system.join(file);
+        if !font.is_file() {
+            eprintln!("{family} {style}: not on this computer, skipped");
+            continue;
+        }
+        // Alone in a folder, so that no other font is read.
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::copy(font, dir.path().join("font.ttc")).expect("a copy of the font");
+        let lib = FontLibrary::fixed_dirs(vec![dir.path().to_path_buf()]);
+        let face = face_of(&lib, family, style);
+        let face = face.unwrap_or_else(|| panic!("no {family} {style} in {file}"));
+        let keeps = |c: char| {
+            let gid = face.font.charmap().map_unicode(c).expect("the letter");
+            kept_old(&face, gid.to_u32(), Trim::Auto, cap_units(&face))
+        };
+        assert!(keeps(kept), "{kept} of {family} {style}");
+        for c in new.chars() {
+            assert!(!keeps(c), "{c} of {family} {style}");
+        }
+    }
 }
 
 #[test]
@@ -232,23 +346,26 @@ fn centre_line_sheets() {
     }
     dirs.retain(|d| d.is_dir());
     let lib = FontLibrary::fixed_dirs(dirs);
-    let mut ends = String::new();
+    let fonts = std::env::var("FONTS").ok();
+    let asked = |name: &str| is_asked(fonts.as_deref(), name);
+    let mut notes = Notes::default();
     let label = face_of(&lib, "IBM Plex Sans", "Regular").expect("the shipped Plex");
     for (family, style) in FONTS {
+        let name = format!("{family} {style}");
+        if !asked(&name) {
+            continue;
+        }
         match face_of(&lib, family, style) {
-            Some(face) => ends += &sheet(&face, &label, &format!("{family} {style}"), LATIN, &out),
-            None => eprintln!("{family} {style}: not on this computer, skipped"),
+            Some(face) => sheet(&face, &label, &name, LATIN, &out, &mut notes),
+            None => eprintln!("{name}: not on this computer, skipped"),
         }
     }
     // The words of the website's text shot, in the default font.
-    let semibold = face_of(&lib, "IBM Plex Sans", "SemiBold").expect("the shipped Plex");
-    ends += &sheet(
-        &semibold,
-        &label,
-        "Words Hello lil Text",
-        "HellolilText",
-        &out,
-    );
+    let words = "Words Hello lil Text";
+    if asked(words) {
+        let semibold = face_of(&lib, "IBM Plex Sans", "SemiBold").expect("the shipped Plex");
+        sheet(&semibold, &label, words, "HellolilText", &out, &mut notes);
+    }
     // The bundled test faces of other scripts.
     for (file, name, chars) in [
         (
@@ -262,6 +379,9 @@ fn centre_line_sheets() {
             "ابتثجحخدذرزسشصضطظعغفقكلمنهوي٠١٢٣٤٥٦٧٨٩",
         ),
     ] {
+        if !asked(name) {
+            continue;
+        }
         let lib = FontLibrary::fixed(vec![fixture_font(file)]);
         let families = lib.families_now();
         let Some(id) = families
@@ -273,8 +393,9 @@ fn centre_line_sheets() {
             continue;
         };
         if let Lookup::Found(face) = lib.try_find(&id) {
-            ends += &sheet(&face, &label, name, chars, &out);
+            sheet(&face, &label, name, chars, &out, &mut notes);
         }
     }
-    std::fs::write(out.join("ends.tsv"), ends).expect("the ends are written");
+    std::fs::write(out.join("ends.tsv"), notes.ends).expect("the ends are written");
+    std::fs::write(out.join("kept.tsv"), notes.kept).expect("the kept letters are written");
 }
