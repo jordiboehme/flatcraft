@@ -125,7 +125,7 @@ pub fn rows_to_readme(rows: &[MachineRow]) -> String {
     let mut out = format!(
         "Tested means someone cut with it. Untested means FlatCraft speaks its language, \
          but nobody has cut with it yet: start with a test cut and \
-         [tell us how it went]({PLOTTER_FORM}).\n\n\
+         [tell me how it went]({PLOTTER_FORM}).\n\n\
          | Brand | Model | Connection | Status |\n\
          | --- | --- | --- | --- |\n"
     );
