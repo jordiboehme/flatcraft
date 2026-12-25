@@ -4,7 +4,9 @@
 
 use crate::common;
 use common::held::{self, Hold, LetGo, add_machine, run, send, test_machine};
-use common::{AppHarness, RunPlan, app_mut, harness_sized, import_square, session, wait_until};
+use common::{
+    AppHarness, RunPlan, app, app_mut, harness_sized, import_square, session, wait_until,
+};
 
 use std::time::{Duration, Instant};
 
@@ -1346,4 +1348,57 @@ fn a_result_can_be_of_another_blade() {
     let log = g.cut_log();
     let last = &log.records().last().unwrap().record;
     assert_eq!((&last.blade, last.cut[0].force), (&ratchet, 17));
+}
+
+/// A pen cuts nothing: the Plan panel has words for a pen, what is only for
+/// a cut is dimmed and says why, and nothing on the mat is hatched as waste.
+#[test]
+fn the_plan_of_a_pen_step_speaks_of_drawing() {
+    let t = setup();
+    t.set(json!({ "tool": "pen" }));
+    let mut h = t.window();
+    let label = |h: &AppHarness, name: &str| h.query_all_by_label(name).next().is_some();
+    assert!(label(&h, "Drawn length") && !label(&h, "Cut length"));
+    assert!(says(&h, "Numbers show the order,"));
+    assert!(says(&h, "It didn't draw right..."));
+    let nothing = "Nothing is cut out, so there is nothing to keep or to throw away.";
+    for (role, name) in [
+        (Role::Label, "Kept"),
+        (Role::Label, "Waste"),
+        (Role::CheckBox, "Kept and waste"),
+    ] {
+        // No card of the row before, which has the same words.
+        h.hover_at(egui::pos2(1.0, 1.0));
+        settle(&mut h);
+        let node = h.get_by_role_and_label(role, name);
+        assert!(node.accesskit_node().is_disabled(), "{name}");
+        assert!(card_says(&mut h, role, name, nothing), "{name}");
+    }
+    // Weeding is off for a pen, and cannot be turned on.
+    let weed = "there is no cut order or weeding to set";
+    for name in ["Weed paths", "Weed box and lines"] {
+        assert!(card_says(&mut h, Role::Label, name, weed), "{name}");
+    }
+    assert_eq!(app(&h).ui.cut.kept.made, 0, "no kept part and no waste");
+    // Layout shows none either.
+    app_mut(&mut h).ui.prepare.show_kept_waste = true;
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    settle(&mut h);
+    assert_eq!(app(&h).ui.cut.kept.made, 0, "in Layout");
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    t.set(json!({ "tool": "blade" }));
+    settle(&mut h);
+    assert!(label(&h, "Cut length") && !label(&h, "Drawn length"));
+    assert!(app(&h).ui.cut.kept.made > 0, "a blade cuts parts out");
+}
+
+/// The Job card in Layout names the values of a pen step, and no blade
+/// setting: a pen has none to miss.
+#[test]
+fn the_job_card_of_a_pen_step_names_no_blade_setting() {
+    let t = setup();
+    t.set(json!({ "tool": "pen" }));
+    let h = t.window_on(Workspace::Layout, [1400.0, 1000.0]);
+    assert!(says(&h, "This job: speed 5, force 10 (set by hand)"));
+    assert!(!says(&h, "no blade setting"));
 }

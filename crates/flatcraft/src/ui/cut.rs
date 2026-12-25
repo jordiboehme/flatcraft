@@ -1555,6 +1555,33 @@ const PLAN_ROW_CARDS: [&str; 4] = [
     "How far the head moves with the blade up, between cuts.",
 ];
 
+/// The plan rows of a pen step: it cuts nothing.
+const PEN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Drawn length", "Travel length"];
+
+/// The cards of [`PEN_ROWS`].
+const PEN_ROW_CARDS: [&str; 4] = [
+    "How many paths the pen draws.",
+    PLAN_ROW_CARDS[1],
+    "How far the pen draws with its tip down.",
+    "How far the pen moves up, between lines.",
+];
+
+/// Whether the active step draws with a pen.
+pub fn draws(snap: &Snapshot) -> bool {
+    snap.step().tool == flatcraft_core::document::Tool::Pen
+}
+
+/// The names and the cards of the plan rows, for the tool of the active
+/// step.
+fn plan_texts(snap: &Snapshot) -> [(&'static str, &'static str); 4] {
+    let (names, cards) = if draws(snap) {
+        (PEN_ROWS, PEN_ROW_CARDS)
+    } else {
+        (PLAN_ROWS, PLAN_ROW_CARDS)
+    };
+    std::array::from_fn(|i| (names[i], cards[i]))
+}
+
 /// The name of the row of the alignment cut. It shows while FlatCraft steers
 /// the blade, with or without such a cut.
 pub const WARM_UP: &str = "Warm-up cut";
@@ -1634,9 +1661,9 @@ fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
         mm_text(job.plan.cut_mm),
         mm_text(job.plan.travel_mm),
     ];
-    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
+    for (i, (name, card)) in plan_texts(snap).into_iter().enumerate() {
         let dim = if i == 1 { why } else { None };
-        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], &values[i], dim);
+        blocks::data_row(ui, name, card, &values[i], dim);
     }
     warm_up_row(ui, Some(job), snap);
 }
@@ -1644,8 +1671,8 @@ fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
 /// The plan rows while the plan of the latest change is built: the same
 /// rows (so nothing jumps), dimmed with "..." for every number.
 fn planning_rows(ui: &mut Ui, snap: &Snapshot) {
-    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
-        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "...", Some(PLANNING_CARD));
+    for (name, card) in plan_texts(snap) {
+        blocks::data_row(ui, name, card, "...", Some(PLANNING_CARD));
     }
     warm_up_row(ui, None, snap);
 }
@@ -2457,14 +2484,14 @@ fn details_section(
         live,
         true,
         |ui| {
-            blocks::labels(ui, &PLAN_ROWS);
+            blocks::labels(ui, &plan_texts(snap).map(|(name, _)| name));
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
                 None if planning => planning_rows(ui, snap),
                 // An export machine: the rows stay, dimmed, with why.
                 None if export => {
-                    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
-                        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "-", Some(EXPORT_NO_PLAN));
+                    for (name, card) in plan_texts(snap) {
+                        blocks::data_row(ui, name, card, "-", Some(EXPORT_NO_PLAN));
                     }
                 }
                 None => {
@@ -2475,22 +2502,18 @@ fn details_section(
             if let Some(job) = &job {
                 sub_title(ui, "Legend", LEGEND_CARD, t);
                 legend(ui, snap, job, t);
-                blocks::note(
-                    ui,
-                    "Numbers show the cut order, dots the starts and arrows the direction.",
-                    t.text_dim,
-                );
+                let order = if draws(snap) {
+                    "Numbers show the order, dots the starts and arrows the direction."
+                } else {
+                    "Numbers show the cut order, dots the starts and arrows the direction."
+                };
+                blocks::note(ui, order, t.text_dim);
             }
             send_notes(ui, snap, t);
             ui.add_space(metrics::SPACE_8);
-            let r = ui.button(super::troubleshoot::LABEL);
-            super::groups::card(
-                &r,
-                super::troubleshoot::TITLE,
-                super::troubleshoot::OPEN_HINT,
-                None,
-                false,
-            );
+            let (label, title) = super::troubleshoot::words(snap);
+            let r = ui.button(label);
+            super::groups::card(&r, title, super::troubleshoot::OPEN_HINT, None, false);
             if r.clicked() {
                 actions.push(Action::Troubleshoot);
             }
@@ -3406,6 +3429,15 @@ pub const LEGEND_WASTE: (&str, &str) = (
 /// Why the weed row of the legend and the weed path count are dimmed.
 pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Prepare bar's Weeding group.";
 
+/// Why the kept and waste rows and switches are dimmed on a pen step.
+pub const PEN_CUTS_NOTHING: &str =
+    "This step draws with a pen. Nothing is cut out, so there is nothing to keep or to throw away.";
+
+/// [`PEN_CUTS_NOTHING`] while the active step draws with a pen.
+pub fn kept_why(snap: &Snapshot) -> Option<&'static str> {
+    draws(snap).then_some(PEN_CUTS_NOTHING)
+}
+
 /// True when the shared sheet is kept (an object set to Stencil or Both
 /// with a closed cut): the plan's own rule when the plan is current for
 /// `snap`, else the document's guess ([`settings::sheet_kept`]).
@@ -3416,11 +3448,13 @@ pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
     }
 }
 
-/// Why the weed row and the weed path count are dimmed, if they are:
-/// weeding is off, or an object keeps the sheet so nothing is waste to
-/// weed.
+/// Why the weed row and the weed path count are dimmed, if they are: the step
+/// draws with a pen, weeding is off, or an object keeps the sheet so nothing
+/// is waste to weed.
 pub fn weed_why(snap: &Snapshot, sheet_kept: bool) -> Option<&'static str> {
-    if !snap.step().weed.any() {
+    if draws(snap) {
+        super::cut_bar::pen_why(snap)
+    } else if !snap.step().weed.any() {
         Some(WEEDING_OFF)
     } else if sheet_kept {
         Some(settings::SHEET_KEPT_NO_WEEDING)
@@ -3453,15 +3487,18 @@ pub type LegendRow<'a> = ((&'a str, &'a str), LegendSample, Color32, Option<&'a 
 
 /// A small legend of the Path view: a short line of each kind, drawn on
 /// the mat colour with the canvas's own strokes and colours. The weed row
-/// is dimmed, with the reason, while weeding is off.
+/// is dimmed, with the reason, while weeding is off, and the kept and waste
+/// rows while the step draws with a pen.
 fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
     use LegendSample as S;
     let mat = canvas::mat_rgb(snap);
     let contrast = canvas::rgb(canvas::contrast_colour(mat));
     let weed_why = weed_why(snap, job.plan.kept.sheet_kept_besides(|_| false));
-    let (line, travel) = match snap.step().tool {
-        flatcraft_core::document::Tool::Blade => (LEGEND_CUT, LEGEND_TRAVEL),
-        flatcraft_core::document::Tool::Pen => (LEGEND_DRAWN, LEGEND_PEN_TRAVEL),
+    let kept_why = kept_why(snap);
+    let (line, travel) = if draws(snap) {
+        (LEGEND_DRAWN, LEGEND_PEN_TRAVEL)
+    } else {
+        (LEGEND_CUT, LEGEND_TRAVEL)
     };
     let rows = [
         (line, S::Solid, canvas::rgb(canvas::cut_colour(mat)), None),
@@ -3472,12 +3509,12 @@ fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
             plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast)),
             None,
         ),
-        (LEGEND_KEPT, S::Kept, t.kept_paper, None),
+        (LEGEND_KEPT, S::Kept, t.kept_paper, kept_why),
         (
             LEGEND_WASTE,
             S::Waste,
             super::kept::hatch_colour(mat, t),
-            None,
+            kept_why,
         ),
     ];
     legend_rows(ui, mat, contrast, &rows);
@@ -4251,8 +4288,10 @@ fn cut_canvas(
         canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
-    // the Show group hides it (the simulation always shows it).
-    if let (Some(job), Some(area), true) = (st.job(), snap.area, st.show.kept || sim_view) {
+    // the Show group hides it (the simulation always shows it). A pen cuts
+    // nothing out: a hatched mat would say that all of it is waste.
+    let kept = (st.show.kept || sim_view) && !draws(snap);
+    if let (Some(job), Some(area), true) = (st.job(), snap.area, kept) {
         // Where the held band cuts the roll off, the picture ends too.
         let sheet = match (&st.start_drag, roll) {
             (Some(_), Some(r)) => {

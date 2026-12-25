@@ -2045,6 +2045,7 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             _ if !planned && cx.cut.export_only(cx.snap) => Some(super::cut::EXPORT_NO_PLAN),
             _ if !planned => Some(NO_PLAN),
             3 => weed_why,
+            4 => super::cut::kept_why(cx.snap),
             _ => None,
         };
         let on = *switch_value(cx, i);

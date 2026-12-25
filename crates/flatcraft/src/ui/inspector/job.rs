@@ -1759,7 +1759,12 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
     let other_blade = snap.tool.other_values.is_some();
     if other_blade || snap.tool.pen_line.is_some() {
     } else if by_hand {
-        let line = this_job_text(&now_values(snap, m), base);
+        let mut now = now_values(snap, m);
+        if pen.is_some() {
+            // A pen has no blade setting to name or to miss.
+            now.blade_depth = base.blade_depth;
+        }
+        let line = this_job_text(&now, base);
         card_line(ui, &line, t.text, THIS_JOB_TITLE, THIS_JOB_HINT);
     } else if let Some(s) = setting {
         card_line(

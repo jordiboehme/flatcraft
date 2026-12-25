@@ -801,7 +801,13 @@ fn a_pen_step_gets_the_pens_words() {
         .unwrap();
     }
     let mut h = harness(&dir, s.clone(), false);
-    open_from_send(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, troubleshoot::LABEL_PEN)
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(troubleshoot::TITLE_PEN);
     let of_a_blade = Symptom::NotThrough.label();
     assert!(
         h.query_by_role_and_label(Role::Button, of_a_blade)

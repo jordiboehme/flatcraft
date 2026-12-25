@@ -2069,8 +2069,14 @@ fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
     use super::cut::LegendSample as S;
     let mat = canvas::mat_rgb(snap);
     let contrast = canvas::rgb(canvas::contrast_colour(mat));
+    // A pen cuts nothing out, so the mat shows no kept part and no waste.
+    let kept_why = super::cut::kept_why(snap);
     let travel = (
-        super::cut::LEGEND_TRAVEL,
+        if super::cut::draws(snap) {
+            super::cut::LEGEND_PEN_TRAVEL
+        } else {
+            super::cut::LEGEND_TRAVEL
+        },
         S::Dotted,
         contrast.gamma_multiply(0.45),
     );
@@ -2118,7 +2124,12 @@ fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
     };
     let rows: Vec<super::cut::LegendRow> = rows
         .into_iter()
-        .map(|(text, s, c)| (text, s, c, None))
+        .map(|(text, s, c)| {
+            let why = matches!(s, S::Kept | S::Waste)
+                .then_some(kept_why)
+                .flatten();
+            (text, s, c, why)
+        })
         .collect();
     super::cut::legend_rows(ui, mat, contrast, &rows);
 }
