@@ -83,8 +83,8 @@ pub const AGAIN_CARD: &str = "Writes the same words once more. Every try looks a
 pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your words stay here.";
 /// The same for a new handwriting, which has no old writing.
 pub const STOP_NEW_CARD: &str = "Stops writing. Your words stay here.";
-pub const STOP_AGENT_CARD: &str = "Stops the agent's writing. The old writing comes back.";
-pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. One handwriting is written at a time, so yours waits until this one is done. Stop ends it, and the old writing comes back.";
+pub const STOP_AGENT_CARD: &str = "Stops the agent's writing. Nothing changes on the mat.";
+pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. One handwriting is written at a time, so yours waits until this one is done. Stop ends it, and nothing changes on the mat.";
 pub const CONVERT_CARD: &str = "Turns the handwriting into plain strokes you can edit one by one. The words cannot be changed after that.";
 
 pub const DISCARD_CARD: &str = "Forgets what you changed here and shows the writing as it is.";
@@ -114,6 +114,7 @@ pub const MOVES: &str = "FlatCraft moves the lines. {button} works again in a mo
 pub const PROGRESS: &str = "Writing progress";
 pub const STOPPING: &str = "Stopping...";
 pub const FIELDS_WAIT: &str = "FlatCraft is writing. Click Stop to change something.";
+/// Also for Break apart.
 pub const CONVERT_WAITS: &str = "Wait until the writing is done, or click Stop.";
 
 /// The notes.

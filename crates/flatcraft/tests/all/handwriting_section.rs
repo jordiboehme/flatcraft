@@ -817,6 +817,10 @@ fn an_agent_can_be_stopped() {
     d.h.step();
     assert_eq!(stops(&d), 1, "in every workspace");
     assert!(d.card_says(STOP_AGENT, STOP_AGENT_CARD));
+    // A new handwriting has no old writing.
+    for card in [STOP_AGENT_CARD, AGENT_CARD] {
+        assert!(!card.contains("old writing"), "{card}");
+    }
     d.click(STOP_AGENT);
     assert!(pace.is_stopped());
     d.h.step();

@@ -1570,16 +1570,11 @@ impl Tool {
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
             // Drawings among the texts are passed by.
             Act::ConvertToPaths if !any_convertible(snap, ids) => Some(SELECT_A_TEXT),
-            Act::ConvertToPaths if written_now(snap, ids) => {
-                Some(super::inspector::handwriting::CONVERT_WAITS)
-            }
-            // The words that are not written would go with the handwriting.
-            Act::ConvertToPaths if unwritten(snap, ids) => {
-                Some(super::inspector::handwriting::APPLY_FIRST)
-            }
             // A projection takes its original's text or shape back.
-            Act::ConvertToPaths => projected_convertible(snap, ids)
-                .then_some(flatcraft_engine::projection::TO_PATHS),
+            Act::ConvertToPaths => handwriting_waits(snap, ids).or_else(|| {
+                projected_convertible(snap, ids)
+                    .then_some(flatcraft_engine::projection::TO_PATHS)
+            }),
             // An original and its outline are copied as one.
             Act::Copies | Act::RectangularPattern => {
                 if snap.copy_unit(ids).is_some() {
@@ -1595,7 +1590,11 @@ impl Tool {
             // The cards show the reason with the object's name.
             Act::BreakApart if ids.is_empty() => Some(super::inside::BREAK_SELECT),
             Act::BreakApart => {
-                super::inside::break_apart_why(snap, ids).map(|_| super::inside::BREAK_NOTHING)
+                let nothing = super::inside::break_apart_why(snap, ids);
+                match nothing.map(|_| super::inside::BREAK_NOTHING) {
+                    None => handwriting_waits(snap, ids),
+                    why => why,
+                }
             }
             Act::SplitByColour if ids.is_empty() => Some(super::inside::SPLIT_SELECT),
             Act::SplitByColour => {
@@ -1989,6 +1988,17 @@ pub fn any_convertible(snap: &Snapshot, ids: &[u64]) -> bool {
 
 fn convertible(o: &ObjView) -> bool {
     o.text.is_some() || o.handwriting.is_some() || o.basic_shape.is_some()
+}
+
+/// Why what makes plain shapes of the objects `ids` waits for their
+/// handwriting: it is being written, or has words that are not written and
+/// would go with it.
+fn handwriting_waits(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    use super::inspector::handwriting::{APPLY_FIRST, CONVERT_WAITS};
+    if written_now(snap, ids) {
+        return Some(CONVERT_WAITS);
+    }
+    unwritten(snap, ids).then_some(APPLY_FIRST)
 }
 
 /// Whether one of `ids` (in groups too) is handwriting with changes that

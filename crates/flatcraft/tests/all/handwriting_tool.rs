@@ -563,6 +563,27 @@ fn without_a_model_the_button_says_why() {
     assert!(b.accesskit_node().is_disabled());
 }
 
+/// Whether the menu bar offers the tool `id` now.
+fn menu_bar_has(d: &Desk, snap: &Snapshot, id: &str) -> bool {
+    let m = MenuModel::build(&MenuInput {
+        workspace: Workspace::Layout,
+        snap: Some(snap),
+        prepare: &app(&d.h).ui.prepare,
+        can_undo: false,
+        can_redo: false,
+        text_focused: false,
+        send_ready: false,
+        selected_ready: false,
+        recent: &[],
+        modal: false,
+    });
+    let leaves = m.leaves();
+    let leaf = leaves
+        .iter()
+        .find(|l| matches!(l.cmd, Cmd::Tool(x) if x == id));
+    leaf.expect("it is in the menu bar").enabled
+}
+
 #[test]
 fn it_is_in_the_menu_and_in_search() {
     for word in ["handwriting", "pen", "write", "card"] {
@@ -647,6 +668,90 @@ fn convert_to_paths_waits_for_the_writing() {
     assert_eq!(t.blocked_for(&d.snap(), &[id]), Some(CONVERT_WAITS));
     d.pen.finish();
     d.done();
+}
+
+/// Break apart is dimmed for the selected `id` in every place that has it,
+/// and says `why`.
+fn break_apart_waits(d: &mut Desk, id: u64, why: &str) {
+    let t = tools::by_act(Act::BreakApart);
+    let snap = d.snap();
+    assert_eq!(snap.selection.iter().copied().collect::<Vec<_>>(), [id]);
+    assert_eq!(t.blocked(&snap), Some(why));
+    assert_eq!(t.why_text(&snap, &[id]).as_deref(), Some(why));
+    assert!(!menu_bar_has(d, &snap, "break_apart"));
+    // The ribbon, search and the menu bar run it like this.
+    let mut actions = Vec::new();
+    t.run(&snap, &mut app_mut(&mut d.h).ui.prepare, &mut actions);
+    assert!(actions.is_empty(), "{actions:?}");
+    // The right-click menu.
+    let on_it = d.strokes(id)[0][0];
+    let at = app(&d.h).ui.prepare.view.mm_to_screen(on_it);
+    d.h.event(egui::Event::PointerMoved(at));
+    d.h.step();
+    for pressed in [true, false] {
+        d.h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        d.h.step();
+    }
+    d.h.step();
+    d.dimmed("Break apart", why);
+    d.h.key_press(Key::Escape);
+    d.h.step();
+    d.h.step();
+}
+
+#[test]
+fn break_apart_waits_for_words_that_are_not_written() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    let t = tools::by_act(Act::BreakApart);
+    assert_eq!(t.blocked_for(&d.snap(), &[id]), None);
+    let snap = d.snap();
+    assert!(menu_bar_has(&d, &snap, "break_apart"));
+    d.type_in(WORDS, "xy");
+    d.h.step();
+    break_apart_waits(&mut d, id, APPLY_FIRST);
+    d.click(DISCARD);
+    assert_eq!(t.blocked_for(&d.snap(), &[id]), None);
+    // One stroke cannot be split at all: that comes first.
+    let one = d.card(&["i"]);
+    d.type_in(WORDS, "xy");
+    d.h.step();
+    let nothing = flatcraft::ui::inside::BREAK_NOTHING;
+    assert_eq!(t.blocked_for(&d.snap(), &[one]), Some(nothing));
+}
+
+#[test]
+fn break_apart_waits_for_the_writing() {
+    let mut d = desk();
+    let id = d.card(&["ab"]);
+    let other = d.card(&["cd"]);
+    d.run(
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let twin = {
+        let s = d.s.lock().unwrap();
+        let ids = s.doc().document.objects.iter().map(|o| o.id.0);
+        ids.max().unwrap()
+    };
+    d.select(&[id]);
+    // The same words once more: nothing is changed in the section.
+    d.pen.hold();
+    d.click(AGAIN);
+    d.pen.begins("ab");
+    d.h.step();
+    break_apart_waits(&mut d, id, CONVERT_WAITS);
+    let t = tools::by_act(Act::BreakApart);
+    assert_eq!(t.blocked_for(&d.snap(), &[twin]), Some(CONVERT_WAITS));
+    assert_eq!(t.blocked_for(&d.snap(), &[other]), None);
+    d.pen.finish();
+    d.done();
+    assert_eq!(t.blocked_for(&d.snap(), &[id]), None);
 }
 
 #[test]

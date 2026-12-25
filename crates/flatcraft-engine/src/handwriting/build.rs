@@ -185,8 +185,8 @@ fn set_one(o: &mut Object, mut h: Handwriting, placed: &Placed) -> Result<(), St
 /// Makes the object `id` and its linked copies the handwriting `h` with the
 /// strokes `placed`: all share them, and each keeps its own starting point,
 /// rotation and mirror ([`on_mat`]). An object without handwriting is a new
-/// one, its centre is the starting point. `hard_to_read` and `model` of each line
-/// are taken from `h` as they are.
+/// one: its local 0,0 is the starting point. `hard_to_read` and `model` of
+/// each line are taken from `h` as they are.
 ///
 /// # Errors
 ///

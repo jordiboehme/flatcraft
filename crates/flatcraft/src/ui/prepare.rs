@@ -1509,9 +1509,6 @@ pub struct ObjView {
     pub geometry: Arc<Vec<CutPath>>,
     /// Its geometry's box in local mm (`Object::local_bounds`).
     pub local_bounds: kurbo::Rect,
-    /// The page it is read from, in local mm (`Object::frame`): the box
-    /// that handwriting keeps.
-    pub frame: kurbo::Rect,
     /// The tests, size and ladder when it is a test pattern.
     pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
     /// A test pattern's page on the mat (mm): the tests plus the border,
@@ -2997,7 +2994,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 },
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
-                frame: o.frame,
                 test_pattern: o.test_pattern.clone(),
                 page: o
                     .test_pattern
