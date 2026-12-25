@@ -190,6 +190,7 @@ pub fn logged_steps(e: &CutEntry) -> Vec<LoggedStep> {
             material_colour: None,
             cut_mm: None,
             blade_cut_m: None,
+            blade_name: None,
         }];
     }
     let mut seen: Vec<u32> = Vec::new();

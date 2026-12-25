@@ -51,7 +51,7 @@
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -180,6 +180,13 @@ pub struct LoggedStep {
     /// the job), for a pen and for a blade nobody marked as new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_cut_m: Option<f64>,
+    /// The name the step's blade had then: once that blade is gone, one of
+    /// the same name takes over its cuts ([`CutLog::blade_that_worked`]). Its
+    /// angle is in a line of its own ([`CutLog::blade_angle`]). Missing on
+    /// lines before 0.5.0, for a pen, and on a machine without a list of
+    /// tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_name: Option<String>,
 }
 
 impl LoggedStep {
@@ -601,6 +608,21 @@ pub struct Here {
     pub passes: [u32; 2],
 }
 
+/// The blade a material was last cut well with
+/// ([`CutLog::blade_that_worked`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkedBlade {
+    /// The id its cuts have. An entry without one is of the blade that was
+    /// there first ([`crate::machine_tools::FIRST_BLADE`]).
+    pub blade: String,
+    /// Its name and its angle then, as far as the log knows them.
+    pub name: Option<String>,
+    pub angle_deg: Option<f64>,
+    /// When the cut ended, RFC 3339 UTC.
+    pub date: String,
+    pub whose: Whose,
+}
+
 /// Whose a cut is, seen from one machine ([`Here::whose`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
@@ -755,6 +777,60 @@ impl CutLog {
         })
     }
 
+    /// The blade of the newest cut of this material on the machine `here`
+    /// that the person rated "Worked": what a step without a picked blade
+    /// takes. Every step of a job counts, of several the last one. Other
+    /// ratings and cuts nobody rated change nothing, and neither do the
+    /// squares of a force ladder, which are tries, nor results that were
+    /// typed in. As for [`CutLog::last_good_here`] the machine's own cuts come
+    /// first, else those of a machine that is gone. A linked own product and
+    /// its shipped product count as one ([`Materials::canonical`]).
+    pub fn blade_that_worked(
+        &self,
+        materials: &Materials,
+        material_id: &str,
+        here: &Here,
+    ) -> Option<WorkedBlade> {
+        let id = materials.canonical(material_id);
+        // By entry: its last step that worked, with the machine model.
+        let mut worked: HashMap<&str, (u32, &str)> = HashMap::new();
+        for r in &self.records {
+            let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
+                continue;
+            };
+            if r.record.origin == RecordOrigin::Send
+                && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
+                && materials.canonical(&r.local.material) == id
+            {
+                let last = worked.entry(entry).or_insert((step, &r.record.machine));
+                last.0 = last.0.max(step);
+            }
+        }
+        if worked.is_empty() {
+            return None;
+        }
+        let newest = |whose: Whose| {
+            self.entries.iter().rev().find_map(|e| {
+                let (step, model) = worked.get(e.id.as_str())?;
+                if !e.is_design_cut() || here.whose(e, model) != Some(whose) {
+                    return None;
+                }
+                let step = e.steps.get(*step as usize)?;
+                let first = || crate::machine_tools::FIRST_BLADE.to_string();
+                let blade = step.blade.clone().unwrap_or_else(first);
+                let machine = e.machine_id.as_ref().map_or("", |m| m.0.as_str());
+                Some(WorkedBlade {
+                    angle_deg: self.blade_angle(machine, &blade),
+                    blade,
+                    name: step.blade_name.clone(),
+                    date: e.date.clone(),
+                    whose,
+                })
+            })
+        };
+        newest(Whose::Own).or_else(|| newest(Whose::Unclaimed))
+    }
+
     /// True when the log has a cut with this material, a calibration cut
     /// too (a test machine job is none): the material picker suggests a
     /// test cut for one that was never cut. A linked own product and its
@@ -796,6 +872,18 @@ pub fn day_at(date: &str, offset_secs: i32) -> String {
     let local = secs + i64::from(offset_secs);
     let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The local day of an RFC 3339 time for a sentence: "12 Dec", and "12 Dec
+/// 2025" when that is not the year of `now`. A text that is not a time stays.
+pub fn day_in_words(date: &str, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    let Ok(at) = date.parse::<jiff::Timestamp>() else {
+        return date.to_string();
+    };
+    let at = tz.to_datetime(at);
+    let this_year = at.year() == tz.to_datetime(now).year();
+    let words = if this_year { "%-d %b" } else { "%-d %b %Y" };
+    at.strftime(words).to_string()
 }
 
 /// Seconds since 1970 of an RFC 3339 UTC time as the log writes them;

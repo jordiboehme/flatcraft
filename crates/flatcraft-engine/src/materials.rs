@@ -24,7 +24,7 @@ use flatcraft_materials::{
     Database, MaterialProfile, Materials, OwnLayer, Timestamp, ValueSource, mapping,
 };
 
-use crate::cutlog::CutLog;
+use crate::cutlog::{CutLog, WorkedBlade};
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId, blade_id};
 use crate::session::{CommandError, CutLogKey, Session};
@@ -274,6 +274,19 @@ type ResolveKey = (
     bool,
 );
 
+/// What the blade a material worked with was looked up for: the cut log as
+/// read, the materials and the profiles revision, the person's machines with
+/// their presets, the material, and the preset and the machine it is cut on.
+type WorkedKey = (
+    CutLogKey,
+    u64,
+    u64,
+    Vec<(MachineId, String)>,
+    String,
+    String,
+    MachineId,
+);
+
 /// The material database of a session.
 #[derive(Debug)]
 pub struct MaterialsState {
@@ -283,6 +296,8 @@ pub struct MaterialsState {
     cache: Mutex<HashMap<FitKey, Option<Suggestion>>>,
     /// Resolved steps: the window asks for the same ones every frame.
     resolved: Mutex<HashMap<ResolveKey, Result<MaterialProfile, CommandError>>>,
+    /// The blades the materials worked with: asked for every frame, too.
+    worked: Mutex<HashMap<WorkedKey, Option<WorkedBlade>>>,
 }
 
 impl MaterialsState {
@@ -300,6 +315,7 @@ impl MaterialsState {
             revision: 0,
             cache: Mutex::default(),
             resolved: Mutex::default(),
+            worked: Mutex::default(),
         }
     }
 }
@@ -312,6 +328,7 @@ impl Clone for MaterialsState {
             revision: self.revision,
             cache: Mutex::default(),
             resolved: Mutex::default(),
+            worked: Mutex::default(),
         }
     }
 }
@@ -578,6 +595,61 @@ impl Session {
         };
         let mut blades = m.tools.iter().filter(|t| t.is_blade());
         blades.find(|t| id(t) == blade)
+    }
+
+    /// The blade the material `id` was last cut well with on `machine` in a
+    /// job on `plotter` ([`CutLog::blade_that_worked`]), as the log names it.
+    /// Cached until the cut log, the materials, the presets or the machines
+    /// change.
+    pub(crate) fn blade_that_worked(
+        &self,
+        id: &str,
+        plotter: &PlotterProfile,
+        machine: &MachineId,
+    ) -> Option<WorkedBlade> {
+        let (log_key, log) = self.cut_log_keyed();
+        let machines = self.machines.list.iter();
+        let key: WorkedKey = (
+            log_key,
+            self.materials.revision,
+            self.profiles.revision(),
+            machines
+                .map(|m| (m.id.clone(), m.profile_id.clone()))
+                .collect(),
+            id.to_string(),
+            plotter.id.clone(),
+            machine.clone(),
+        );
+        let lock = || {
+            self.materials
+                .worked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        {
+            let mut g = lock();
+            // Only the newest state is kept.
+            g.retain(|k, _| (&k.0, k.1, k.2, &k.3) == (&key.0, key.1, key.2, &key.3));
+            if let Some(hit) = g.get(&key) {
+                return hit.clone();
+            }
+        }
+        let here = self.cuts_of(plotter, Some(machine));
+        let got = here.and_then(|here| log.blade_that_worked(&self.materials.data, id, &here));
+        lock().insert(key, got.clone());
+        got
+    }
+
+    /// The name of the material of `step` for people: that of now, else the
+    /// one the step was made with, when the material is gone.
+    pub(crate) fn material_said(&self, step: &Step) -> String {
+        let data = &self.materials.data;
+        let here = data.material_ref(data.canonical(&step.material_id));
+        match here {
+            Some(m) => m.display_name(),
+            None if step.material_name.is_empty() => "This material".into(),
+            None => step.material_name.clone(),
+        }
     }
 
     /// The own records for a fit of `m` on `t`. The person's cuts of `m` with

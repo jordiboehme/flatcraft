@@ -695,6 +695,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
 
 /// What the details of `id` on the window's machine are built from.
 fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
+    let ladder_blade = (f.machine.as_ref()).and_then(|m| materials::ladder_blade(s, &id, m));
     DetailKey {
         id,
         materials: s.materials_revision(),
@@ -707,7 +708,7 @@ fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
             .as_ref()
             .and_then(|m| s.machines.get(m))
             .and_then(|m| m.new_blade_mark().map(str::to_string)),
-        ladder_blade: (f.machine.as_ref()).and_then(|m| materials::ladder_blade(s, m)),
+        ladder_blade,
     }
 }
 

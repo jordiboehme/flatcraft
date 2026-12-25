@@ -39,7 +39,7 @@ pub const USE_PEN: &str = "Use the pen's";
 /// The button that stores the step's values as the pen's.
 pub const KEEP: &str = "Keep for this pen";
 
-const BLADE_LIST_CARD: &str = "Which blade of this machine cuts this step. Automatic takes the one that was last in the machine. Pick a blade when a material needs a certain one: the start check asks you to put it in. Add or change blades on the Machine tab.";
+const BLADE_LIST_CARD: &str = "Which blade of this machine cuts this step. Automatic takes the one this material was last cut well with, else the one that was last in the machine. Pick a blade when a material needs a certain one: the start check asks you to put it in. Add or change blades on the Machine tab.";
 const PEN_LIST_CARD: &str = "Which pen of this machine draws this step. Picking a pen gives the step its speed and force. Another pen is for a pen that is not in the list. Add or change pens on the Machine tab.";
 const ANOTHER_PEN_CARD: &str = "Draws with any pen: the step keeps its speed and force, and the start check asks for no certain pen. Use it for a pen that is not in the list.";
 
@@ -199,12 +199,20 @@ impl ToolFacts {
             ),
             None => why,
         };
-        let automatic = m.blade_tool().map_or_else(String::new, |t| {
-            format!(
-                "Leaves the choice to FlatCraft: it takes the blade that was last in the machine, now the {}. Use it when the blade you leave in is the right one.",
-                t.name
-            )
-        });
+        // What Automatic takes, also while a blade is picked.
+        let mut unpicked = step.clone();
+        unpicked.forget_tool();
+        let auto = s.tool_of(&unpicked, plotter, machine);
+        let automatic = match (&auto.why, auto.name.as_deref()) {
+            (ToolWhy::Worked { .. }, Some(name)) => format!(
+                "Leaves the choice to FlatCraft: it takes the blade this material was last cut well with, now the {name}. {} Use it to cut the way that worked.",
+                s.tool_note(&unpicked, plotter, machine).unwrap_or_default()
+            ),
+            (_, Some(name)) => format!(
+                "Leaves the choice to FlatCraft: it takes the blade that was last in the machine, now the {name}. Once you rate a cut of this material \"Worked\", it takes the blade of that cut. Use it when the blade you leave in is the right one."
+            ),
+            (_, None) => String::new(),
+        };
         let only = (!pen && !list && !name.is_empty())
             .then(|| format!("The {name} is the only blade of this machine."));
         let other_values = match s.unsettled_values(step, plotter, machine) {

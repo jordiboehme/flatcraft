@@ -696,6 +696,7 @@ mod tests {
             material_colour: colour,
             cut_mm: None,
             blade_cut_m: None,
+            blade_name: None,
         }
     }
 

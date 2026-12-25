@@ -15,10 +15,12 @@ use flatcraft::ui::Workspace;
 use flatcraft::ui::cut_bar::{BarGroup, footer_name};
 use flatcraft_core::document::{Step, ToolLike};
 use flatcraft_device::gpgl;
+use flatcraft_engine::cutlog;
 use flatcraft_engine::jobs::state::{Check, JobState};
 use flatcraft_engine::jobs::{FrozenStep, JobId, Payload};
 use flatcraft_engine::machine_tools::{MachineTool, NewTool};
 use flatcraft_engine::machines::{EjectReason, MachineId, Machines};
+use flatcraft_engine::materials::{Backing, StepAnswer, Through};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -140,6 +142,41 @@ impl Setup {
         drop(g);
         // A command makes the window read the project again.
         self.set(json!({ "note": note }));
+    }
+
+    /// A cut of the step's material with the tool `name` on `date`, rated
+    /// "Worked".
+    fn worked(&self, name: &str, date: &str) {
+        let blade = self.tool(name);
+        let step = self.step();
+        let mut g = self.s.lock().unwrap();
+        let profile = g.machines.get(&self.m).unwrap().profile_id.clone();
+        let id = cutlog::new_id();
+        let entry = json!({
+            "id": id, "date": date, "document": "square",
+            "plotter_id": profile, "plotter": profile,
+            "material_id": step.material_id, "material": step.material_name,
+            "mat_id": "cameo-12x12", "mat": "Mat", "speed": 5, "force": 12, "passes": 1,
+            "strategy": "quality",
+            "size": { "bytes": 10, "toolpaths": 1, "cut_mm": 80.0, "travel_mm": 1.0 },
+            "target": { "kind": "usb" }, "machine_id": self.m, "end": { "state": "done" },
+            "steps": [{
+                "name": "Cut", "tool": "blade",
+                "material_id": step.material_id, "material": step.material_name,
+                "speed": 5, "force": 12, "passes": 1, "state": "done",
+                "blade": blade.id, "blade_name": blade.name,
+            }],
+        });
+        let entry: cutlog::CutEntry = serde_json::from_value(entry).unwrap();
+        cutlog::append(self.dir.path(), &entry).unwrap();
+        let answer = StepAnswer {
+            step: 0,
+            through: Through::Yes,
+            backing: Some(Backing::No),
+            something_else: false,
+            blade_depth: None,
+        };
+        g.record_rating(&id, &[answer], "", false).unwrap();
     }
 
     fn window(&self) -> AppHarness {
@@ -447,6 +484,64 @@ fn a_typed_value_counts_for_keep() {
     assert_eq!(t.tool(FINE).force, Some(15));
 }
 
+/// The day of the cuts the tests log.
+const THEN: &str = "2019-06-15T12:00:00Z";
+
+/// Automatic follows a cut that worked: the row names the blade, the card
+/// says why, and the start check asks for the change.
+#[test]
+fn the_card_names_the_cut_that_worked() {
+    let t = setup();
+    t.blade(60.0, 0.4);
+    let mut h = t.window();
+    assert_eq!(shown(&h, "Blade").as_deref(), Some("45° blade, set to 3"));
+    open(&mut h, "Blade");
+    let before = "it takes the blade that was last in the machine, now the 45° blade.";
+    assert!(card_says(&mut h, Role::Button, "Automatic", before));
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    // The open window follows the rating.
+    t.worked("60° blade", THEN);
+    settle(&mut h);
+    assert_eq!(shown(&h, "Blade").as_deref(), Some("60° blade"));
+    let why = format!(
+        "{} worked with the 60° blade on 15 Jun 2019.",
+        t.step().material_name
+    );
+    assert!(card_says(&mut h, Role::ComboBox, "Blade", &why));
+    assert!(!painted(&h, "This project used"));
+    open(&mut h, "Blade");
+    let takes = "it takes the blade this material was last cut well with, now the 60° blade.";
+    assert!(card_says(&mut h, Role::Button, "Automatic", takes));
+    pick(&mut h, "45° blade, set to 3");
+    // With the other one picked its card still says what Automatic takes.
+    open(&mut h, "Blade");
+    assert!(card_says(&mut h, Role::Button, "Automatic", &why));
+    pick(&mut h, "Automatic");
+    assert_eq!(shown(&h, "Blade").as_deref(), Some("60° blade"));
+    let (_, check) = t.check();
+    let asked = "Take out the 45° blade and put in the 60° blade.";
+    assert!(
+        check.hand_actions.iter().any(|a| a.contains(asked)),
+        "{:?}",
+        check.hand_actions
+    );
+    // With one blade nothing of it shows.
+    let t = setup();
+    t.pen(FINE, 5, 10);
+    t.worked("Ratchet blade", THEN);
+    let mut h = t.window();
+    assert!(shown(&h, "Blade").is_none());
+    let only = "The Ratchet blade is the only blade of this machine.";
+    assert!(card_says(&mut h, Role::TextInput, "Blade", only));
+    assert!(!card_says(
+        &mut h,
+        Role::TextInput,
+        "Blade",
+        " worked with "
+    ));
+}
+
 /// The name Prepare shows, the one the start check asks for and the tool
 /// the job was made with are one, however the step came to its tool.
 #[test]
@@ -463,7 +558,7 @@ fn the_name_shown_is_the_tool_the_job_uses() {
         t.set(json!({ "tool": "pen" }));
         t.foreign("pen-gone", name, like);
     }
-    let situations: [(&str, Make, &str, Option<&str>); 11] = [
+    let situations: [(&str, Make, &str, Option<&str>); 16] = [
         ("an old project", two, "Blade", Some("45° blade")),
         (
             "an old project, the other blade is in",
@@ -510,6 +605,60 @@ fn the_name_shown_is_the_tool_the_job_uses() {
             |t| {
                 two(t);
                 t.put_in("60° blade");
+                t.foreign("blade-gone", "Kraft blade", angle(30.0, 0.3));
+            },
+            "Blade",
+            Some("60° blade"),
+        ),
+        (
+            "the material worked with the other blade",
+            |t| {
+                two(t);
+                t.worked("60° blade", THEN);
+            },
+            "Blade",
+            Some("60° blade"),
+        ),
+        (
+            "worked with the other blade, then with this one",
+            |t| {
+                two(t);
+                t.worked("60° blade", THEN);
+                t.worked("45° blade", THEN);
+                t.put_in("60° blade");
+            },
+            "Blade",
+            Some("45° blade"),
+        ),
+        (
+            "worked with the other blade, and this one picked",
+            |t| {
+                two(t);
+                t.worked("60° blade", THEN);
+                t.set(json!({ "tool_id": t.tool("45° blade").id }));
+            },
+            "Blade",
+            Some("45° blade"),
+        ),
+        (
+            "worked with a removed blade, one like it is here",
+            |t| {
+                let gone = t.blade(60.0, 0.5);
+                t.worked("60° blade", THEN);
+                let mut g = t.s.lock().unwrap();
+                g.remove_tool(&t.m, &gone).unwrap();
+                drop(g);
+                t.blade(30.0, 0.3);
+                two(t);
+            },
+            "Blade",
+            Some("60° blade"),
+        ),
+        (
+            "a blade nothing here is like, and one that worked",
+            |t| {
+                two(t);
+                t.worked("60° blade", THEN);
                 t.foreign("blade-gone", "Kraft blade", angle(30.0, 0.3));
             },
             "Blade",

@@ -2622,6 +2622,9 @@ impl JobRunner {
                     material_colour: s.step.material_colour,
                     cut_mm: Some(s.summary.cut_mm),
                     blade_cut_m: s.blade_cut_m,
+                    blade_name: (s.tool.tool() == Tool::Blade)
+                        .then(|| s.tool.name().map(str::to_string))
+                        .flatten(),
                 })
                 .collect(),
             thumbnail: None,

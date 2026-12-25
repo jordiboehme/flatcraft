@@ -15,6 +15,7 @@ use flatcraft_device::PlotterProfile;
 use crate::destination::Goes;
 use crate::machines::{self, MachineId};
 use crate::session::{DocState, Session};
+use crate::step_tools::has_several_blades;
 
 /// The blade in a machine at one moment: its id, and when a new one went in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -155,16 +156,16 @@ impl Session {
         })
     }
 
-    /// The blade each step of `job` cuts with where the design goes: the one
-    /// the person picked for it or one like it, else the one in the machine.
+    /// The blade each step of `job` cuts with where the design goes
+    /// ([`Session::tool_of`]). With one blade it is the one in the machine.
     fn blades_in_use(&self, job: &JobSettings, goes: &Goes) -> Vec<Option<BladeIn>> {
-        let picked = |s: &Step| s.tool == Tool::Blade && s.tool_id.is_some();
         let own = (goes.values.as_ref()).and_then(|id| self.machines.get(id));
-        let plotter = (job.steps.iter().any(picked))
+        let cuts = |s: &Step| s.tool == Tool::Blade;
+        let plotter = (own.is_some_and(has_several_blades) && job.steps.iter().any(cuts))
             .then(|| self.profiles.plotter_unchecked(&goes.preset).ok())
             .flatten();
         let blade = |step: &Step| {
-            let (m, plotter) = own.zip(plotter.as_ref()).filter(|_| picked(step))?;
+            let (m, plotter) = own.zip(plotter.as_ref())?;
             let id = self.tool_of(step, plotter, Some(&m.id)).id?;
             let new_at = m.tool(&id)?.new_blade_at.clone();
             Some(BladeIn {
@@ -174,8 +175,8 @@ impl Session {
         };
         // Which blade is in has nothing to do with a pen.
         let of = |step: &Step| {
-            let cuts = step.tool == Tool::Blade;
-            cuts.then(|| blade(step).or_else(|| goes.blade.clone()))
+            cuts(step)
+                .then(|| blade(step).or_else(|| goes.blade.clone()))
                 .flatten()
         };
         job.steps.iter().map(of).collect()

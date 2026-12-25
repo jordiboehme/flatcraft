@@ -7,8 +7,9 @@
 use flatcraft_core::document::{Document, Step, StepId, Tool, ToolLike};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 
+use crate::cutlog::{Whose, day_in_words};
 use crate::machine_tools::MachineTool;
-use crate::machines::{Machine, MachineId};
+use crate::machines::{Machine, MachineId, blade_of_cuts};
 use crate::materials::{ANOTHER_BLADE, REMOVED_BLADE};
 use crate::session::{CommandError, Session};
 
@@ -37,8 +38,10 @@ pub enum ToolWhy {
     /// The machine has no pen like the one the person picked: the step
     /// draws with its own speed and force, and the name is the file's.
     NotHere,
-    /// This material was cut well with it on that day.
-    Worked { day: String },
+    /// This material was cut well with it on that day ("12 Dec"). `like` is
+    /// set when that blade is gone and this one takes its place by the angle:
+    /// what both are, "60° blade".
+    Worked { day: String, like: Option<String> },
     /// It is the one that was last in the machine.
     InMachine,
 }
@@ -209,6 +212,14 @@ enum TypedBlade {
     },
 }
 
+/// The line of a step whose picked blade is not on this machine, and none
+/// like it either.
+fn nothing_like(wanted: &str, name: &str) -> String {
+    format!(
+        "This project used {wanted}. This machine has no blade like it, so the step cuts with the {name}."
+    )
+}
+
 /// "a 45° blade".
 fn a_blade(angle_deg: f64) -> String {
     let name = crate::machine_tools::blade_name(angle_deg);
@@ -224,12 +235,21 @@ fn steered_mm(plotter: &PlotterProfile) -> Option<f64> {
     }
 }
 
+/// Whether `m` has blades to choose from.
+pub(crate) fn has_several_blades(m: &Machine) -> bool {
+    m.tools.iter().filter(|t| t.is_blade()).count() > 1
+}
+
 impl Session {
     /// The tool `step` uses in a job on `plotter`, on the person's `machine`,
     /// else on the machine of that plotter (a simulator plays as its plotter
     /// would cut). A blade step takes the blade the person picked or one like
-    /// it, else the one that was last in; a pen step only the pen the person
+    /// it, else the one its material was last cut well with
+    /// ([`CutLog::blade_that_worked`]) or one like that, else the one that was
+    /// last in; a pen step only the pen the person
     /// picked or one like it, else one of no name, called as in the file.
+    ///
+    /// [`CutLog::blade_that_worked`]: crate::cutlog::CutLog::blade_that_worked
     pub fn tool_of(
         &self,
         step: &Step,
@@ -268,16 +288,62 @@ impl Session {
                 ..none
             },
             (None, Tool::Pen) => none,
-            (None, Tool::Blade) => m.blade_tool().map_or(none, |tool| {
-                let several = m.tools.iter().filter(|t| t.is_blade()).count() > 1;
-                let why = if several {
-                    ToolWhy::InMachine
-                } else {
-                    ToolWhy::OnlyOne
-                };
-                of(tool, why)
-            }),
+            (None, Tool::Blade) => {
+                if !has_several_blades(m) {
+                    return m
+                        .blade_tool()
+                        .map_or(none, |tool| of(tool, ToolWhy::OnlyOne));
+                }
+                self.worked_with(step, plotter, m)
+                    .or_else(|| Some((m.blade_tool()?, ToolWhy::InMachine)))
+                    .map_or(none, |(tool, why)| of(tool, why))
+            }
         }
+    }
+
+    /// The blade of `m` the material of `step` was last cut well with. When
+    /// that one is gone, the one of the same name takes its place, then the
+    /// one [`find_tool`] finds by the angle. Never a blade that is known to
+    /// have another angle: what worked with 60 degrees says nothing of 45.
+    fn worked_with<'m>(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        m: &'m Machine,
+    ) -> Option<(&'m MachineTool, ToolWhy)> {
+        let was = self.blade_that_worked(&step.material_id, plotter, &m.id)?;
+        let other_angle = |t: &MachineTool| matches!((t.angle_deg, was.angle_deg), (Some(a), Some(b)) if !same_angle(a, b));
+        let day = || {
+            let tz = jiff::tz::TimeZone::system();
+            day_in_words(&was.date, jiff::Timestamp::now(), &tz)
+        };
+        // The first blade has one id on every machine of a model.
+        let same = self
+            .blade_tool_of(m, &was.blade)
+            .or_else(|| blade_of_cuts(m, Some(&was.blade)))
+            .filter(|t| was.whose == Whose::Own || !other_angle(t));
+        let name = was.name.as_deref().map(plain).unwrap_or_default();
+        let named = || {
+            let mut blades = m.tools.iter().filter(|t| t.is_blade());
+            blades.find(|t| !name.is_empty() && plain(&t.name) == name && !other_angle(t))
+        };
+        if let Some(tool) = same.or_else(named) {
+            let why = ToolWhy::Worked {
+                day: day(),
+                like: None,
+            };
+            return Some((tool, why));
+        }
+        let like = ToolLike {
+            angle_deg: Some(was.angle_deg?),
+            ..ToolLike::default()
+        };
+        let (tool, _) = find_tool(m, plotter, Tool::Blade, "", "", &like)?;
+        let why = ToolWhy::Worked {
+            day: day(),
+            like: was.angle_deg.map(crate::machine_tools::blade_name),
+        };
+        Some((tool, why))
     }
 
     /// The person's machine whose tools a step of a job on `plotter` uses
@@ -292,7 +358,7 @@ impl Session {
 
     /// What to say about the tool of `step`, or `None` when nothing needs
     /// saying: a similar tool was taken, the picked one is not here, or no
-    /// blade is picked while the machine has several.
+    /// blade is picked while the machine has several, and why it is this one.
     pub fn tool_note(
         &self,
         step: &Step,
@@ -302,6 +368,7 @@ impl Session {
         let tool = self.tool_of(step, plotter, machine);
         let name = tool.name.as_deref()?;
         let wanted = step.tool_name.as_str();
+        let not_here = step.tool_id.is_some() && !wanted.is_empty();
         match &tool.why {
             ToolWhy::Picked => None,
             ToolWhy::Similar { .. } => {
@@ -329,19 +396,24 @@ impl Session {
                 "This machine has no pen like {name}. The step draws with its own speed and force."
             )),
             // A picked blade that nothing here is like.
-            ToolWhy::InMachine | ToolWhy::OnlyOne
-                if step.tool_id.is_some() && !wanted.is_empty() =>
-            {
-                Some(format!(
-                    "This project used {wanted}. This machine has no blade like it, so the step cuts with the {name}."
-                ))
-            }
+            ToolWhy::InMachine | ToolWhy::OnlyOne if not_here => Some(nothing_like(wanted, name)),
             ToolWhy::InMachine => Some(format!(
                 "No blade is picked for this step, so it cuts with the {name}, the one that was last in the machine. The start check names it, and asks for it when another tool is in then."
             )),
-            ToolWhy::Worked { day } => Some(format!(
-                "This material was cut well with the {name} on {day}."
-            )),
+            ToolWhy::Worked { day, like } => {
+                let material = self.material_said(step);
+                let why = match like {
+                    Some(like) => format!(
+                        "{material} worked with another {like} on {day}. The {name} is the closest one here."
+                    ),
+                    None => format!("{material} worked with the {name} on {day}."),
+                };
+                Some(if not_here {
+                    format!("{} {why}", nothing_like(wanted, name))
+                } else {
+                    why
+                })
+            }
             ToolWhy::OnlyOne => None,
         }
     }
@@ -438,7 +510,7 @@ impl Session {
         let m = own.as_ref().and_then(|id| self.machines.get(id));
         let now = self.tool_of(step, plotter, machine);
         let Some(typed) = step.values_for.as_deref() else {
-            let several = m.is_some_and(|m| m.tools.iter().filter(|t| t.is_blade()).count() > 1);
+            let several = m.is_some_and(has_several_blades);
             return match now.name {
                 Some(now) if several => TypedBlade::Unknown { now },
                 _ => TypedBlade::Nothing,
@@ -496,8 +568,7 @@ impl Session {
         let to = self.destination(self.doc().id()).ok()?;
         let own = self.own_machine(&to.plotter, to.machine_id())?;
         let m = self.machines.get(&own)?;
-        let several = m.tools.iter().filter(|t| t.is_blade()).count() > 1;
-        several
+        has_several_blades(m)
             .then(|| self.tool_of(step, &to.plotter, to.machine_id()).id)
             .flatten()
     }

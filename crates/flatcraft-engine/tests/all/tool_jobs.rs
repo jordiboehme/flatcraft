@@ -624,6 +624,38 @@ fn a_waiting_job_keeps_its_tool() {
     assert_ne!(b.saved().blade.as_deref(), Some(&*sixty));
 }
 
+/// A rating that leads to another blade counts for the next job. The one that
+/// waits keeps the blade it was made with.
+#[test]
+fn a_waiting_job_does_not_follow_a_new_rating() {
+    let mut b = bench(JINKA);
+    let sixty = b.blade(60.0, 0.38);
+    let first = b.first();
+    let like = sample(&b);
+    let rated = |b: &mut Bench, blade: &str| {
+        let made = StepState::Done;
+        log(b, &like, &[(Some(blade), Tool::Blade, 1.0, made)]);
+        let id = b.s.cut_log().entries.last().unwrap().id.clone();
+        b.s.record_rating(&id, &[answer(0)], "", false).unwrap();
+    };
+    rated(&mut b, &sixty);
+    let job = b.frozen();
+    let want = bytes(&job);
+    let id = b.s.jobs.submit(job);
+    let c = b.check(id, 0);
+    let asked = Some("Take out the 45° blade and put in the 60° blade.");
+    assert_eq!(swap(&c.hand_actions), asked);
+    rated(&mut b, &first);
+    assert_eq!(b.frozen().steps[0].tool_id.as_deref(), Some(&*first));
+    let waits = b.s.jobs.frozen(id).unwrap();
+    assert_eq!(waits.steps[0].tool_id.as_deref(), Some(&*sixty));
+    assert_eq!(b.check(id, 0).tool.name(), Some("60° blade"));
+    b.start(id);
+    assert_eq!(b.ended(id), JobState::Done);
+    assert_eq!(b.sent().last(), want.last());
+    assert_eq!(b.saved().blade.as_deref(), Some(&*sixty));
+}
+
 /// The files of File Output follow the blade of the step, and it counts as
 /// in the machine like on a plotter.
 #[test]

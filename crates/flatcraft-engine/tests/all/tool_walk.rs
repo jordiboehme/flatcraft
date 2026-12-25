@@ -1,12 +1,16 @@
 //! Every short sequence of picks, tool switches, typed values and material
 //! picks on one step, on a machine with two blades and two pens: no step
-//! ever ends up with a force that was made for another tool.
+//! ever ends up with a force that was made for another tool. A cut rated
+//! "Worked" leads a step without a pick to its blade.
 
 use crate::common;
 
-use common::{dirs, run, session};
+use std::io::Write as _;
+
+use common::{dirs, import_svg, rate_all, run, session};
 use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_device::PlotterProfile;
+use flatcraft_engine::cutlog;
 use flatcraft_engine::machine_tools::{NewTool, ToolChange, is_in_now};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::session::{Origin, Session};
@@ -39,6 +43,9 @@ enum Do {
     OtherBlade,
     /// A force typed for the picked pen, then "Keep for this pen".
     Keep,
+    /// A cut of the step's material with blade A is rated "Worked".
+    RateA,
+    RateB,
 }
 
 const ALL: [Do; 11] = [
@@ -55,7 +62,17 @@ const ALL: [Do; 11] = [
     Do::OtherBlade,
 ];
 
+/// Things that write a file each time.
+const SLOW: [Do; 3] = [Do::Keep, Do::RateA, Do::RateB];
+
 struct Walk {
+    /// The log of a cut of copy paper rated "Worked", its blade and its entry
+    /// id. A rating of the walk writes these lines for another material and
+    /// blade, as another window would: rating thousands of cuts takes long.
+    cut: (String, String, String),
+    /// The material and the blade of each cut rated since the last
+    /// [`Walk::fresh`].
+    rated: Vec<(String, String)>,
     /// The pen "Keep for this pen" kept [`KEPT`] for since the last
     /// [`Walk::fresh`], with its force of before.
     kept: Option<(String, u8)>,
@@ -80,6 +97,10 @@ impl Walk {
         if std::mem::take(&mut self.other_in) {
             self.put_in(&self.a.clone());
         }
+        if !self.rated.is_empty() {
+            self.rated.clear();
+            std::fs::remove_file(cutlog::path(&self.s.config_dir)).unwrap();
+        }
         run(&mut self.s, "document.new", json!({}));
         run(
             &mut self.s,
@@ -100,6 +121,30 @@ impl Walk {
         let mut all = self.s.machines.list.iter_mut();
         let machine = all.find(|x| x.id == self.m).unwrap();
         is_in_now(machine, id).unwrap();
+    }
+
+    /// A cut of the step's material with the blade `id`, rated "Worked".
+    fn rate(&mut self, id: String) {
+        let material = self.step().material_id;
+        let (cut, blade, entry) = &self.cut;
+        let lines = (cut.replace("copy-paper", &material))
+            .replace(blade, &id)
+            .replace(entry, &cutlog::new_id());
+        let log = cutlog::path(&self.s.config_dir);
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        log.write_all(lines.as_bytes()).unwrap();
+        self.rated.push((material, id));
+    }
+
+    /// The blade a step of `material` without a pick has to take.
+    fn automatic(&self, material: &str) -> &str {
+        let of_it = |r: &&(String, String)| r.0 == material;
+        let in_it = if self.other_in { &self.b } else { &self.a };
+        self.rated.iter().rev().find(of_it).map_or(in_it, |r| &r.1)
     }
 
     fn step(&self) -> Step {
@@ -161,6 +206,8 @@ impl Walk {
                     self.put_in(&self.b.clone());
                 }
             }
+            Do::RateA => self.rate(self.a.clone()),
+            Do::RateB => self.rate(self.b.clone()),
             Do::Material => {
                 run(
                     &mut self.s,
@@ -226,6 +273,10 @@ impl Walk {
             });
         }
         let (uses, noted) = self.uses(&step);
+        let wanted = self.automatic(&step.material_id);
+        if picked.is_none() && uses != wanted {
+            return Some(format!("no pick uses {uses} and not {wanted}"));
+        }
         let fits = match force {
             None => true,
             Some(TYPED_FOR_A) => uses == self.a || noted,
@@ -260,7 +311,19 @@ fn walk() -> (common::Dirs, Walk) {
     s.put_tool_in(&m, &last).unwrap();
     s.put_tool_in(&m, &a).unwrap();
     let preset = s.profiles.plotter(GPGL).unwrap();
+    let square = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><rect width="20" height="20"/></svg>"#;
+    import_svg(&mut s, "square", square);
+    run(&mut s, "job.set_plotter", json!({ "id": GPGL }));
+    run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&mut s, "job.send", json!({}));
+    let entry = s.cut_log().entries[0].id.clone();
+    rate_all(&mut s, &entry, true, "").unwrap();
+    let log = cutlog::path(&s.config_dir);
+    let cut = (std::fs::read_to_string(&log).unwrap(), a.clone(), entry);
+    std::fs::remove_file(log).unwrap();
     let walk = Walk {
+        cut,
+        rated: Vec::new(),
         s,
         m,
         a,
@@ -273,16 +336,15 @@ fn walk() -> (common::Dirs, Walk) {
     (d, walk)
 }
 
-/// Every sequence of four things, and of three with "Keep for this pen",
-/// which writes the machines file each time.
+/// Every sequence of four things, and of three with one of [`SLOW`].
 #[test]
 fn no_sequence_leaves_a_step_with_the_force_of_another_tool() {
-    let mut with_keep = ALL.to_vec();
-    with_keep.push(Do::Keep);
+    let with_slow = [&ALL[..], &SLOW].concat();
     let wrong: Vec<String> = std::thread::scope(|scope| {
         let four = (ALL.chunks(3)).map(|firsts| scope.spawn(|| sequences(firsts, &ALL, 4)));
         let mut parts: Vec<_> = four.collect();
-        parts.push(scope.spawn(|| sequences(&with_keep, &with_keep, 3)));
+        let three = with_slow.chunks(5);
+        parts.extend(three.map(|firsts| scope.spawn(|| sequences(firsts, &with_slow, 3))));
         (parts.into_iter())
             .flat_map(|p| p.join().unwrap())
             .collect()
@@ -309,12 +371,12 @@ fn no_sequence_leaves_a_step_with_the_force_of_another_tool() {
 }
 
 /// The faults of every sequence of `length` of `actions` that starts with
-/// one of `firsts`. With "Keep for this pen" among them only the sequences
-/// that have it, the others are walked without.
+/// one of `firsts`. With [`SLOW`] ones among them only the sequences that
+/// have one, the others are walked without.
 fn sequences(firsts: &[Do], actions: &[Do], length: u32) -> Vec<String> {
     let (_d, mut w) = walk();
     let mut wrong = Vec::new();
-    let keeps = actions.contains(&Do::Keep);
+    let slow = |did: &[Do]| did.iter().any(|a| SLOW.contains(a));
     for &first in firsts {
         for mut n in 0..actions.len().pow(length - 1) {
             let mut did = vec![first];
@@ -322,7 +384,7 @@ fn sequences(firsts: &[Do], actions: &[Do], length: u32) -> Vec<String> {
                 did.push(actions[n % actions.len()]);
                 n /= actions.len();
             }
-            if keeps && !did.contains(&Do::Keep) {
+            if slow(actions) && !slow(&did) {
                 continue;
             }
             w.fresh();

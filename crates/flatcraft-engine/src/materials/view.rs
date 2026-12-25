@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use flatcraft_core::document::{ObjectId, Step, Tool};
+use flatcraft_core::document::{ObjectId, Step, StepId, Tool};
 use flatcraft_core::test_pattern::{Ladder, PatternSize, PatternTest, TestPattern};
 use flatcraft_device::profile::PlotterProfile;
 use flatcraft_materials::facts::{Band, CutIntent, MatTack, MaterialGroup};
@@ -667,12 +667,7 @@ pub fn add_force_ladder(
     step.name = LADDER_STEP.into();
     crate::commands::profiles::put_label(&mut step, &label);
     step.tool = Tool::Blade;
-    // The ladder is for the blade picked for the active step, else for
-    // the one in the machine.
-    match ladder_step_picked(s) {
-        Some(from) => step.take_tool(from),
-        None => step.forget_tool(),
-    }
+    ladder_tool(s, &mut step);
     step.speed = speed;
     step.force = None;
     step.passes = None;
@@ -697,32 +692,37 @@ pub fn add_force_ladder(
     Ok((new, ladder))
 }
 
-/// The active step, when the person picked a blade for it: a force ladder
-/// is for that one.
-fn ladder_step_picked(s: &Session) -> Option<&Step> {
+/// Gives the step `ladder` of a force ladder its blade: the one the person
+/// picked for the active step, else none, so its material leads to one
+/// ([`Session::tool_of`]).
+fn ladder_tool(s: &Session, ladder: &mut Step) {
     let doc = &s.doc().document;
-    let step = doc.job.step(doc.active_step())?;
-    (step.tool == Tool::Blade && step.tool_id.is_some()).then_some(step)
+    let active = doc.job.step(doc.active_step());
+    match active.filter(|step| step.tool == Tool::Blade && step.tool_id.is_some()) {
+        Some(from) => ladder.take_tool(from),
+        None => ladder.forget_tool(),
+    }
 }
 
-/// The blade id a force ladder of the active document on the person's
-/// `machine` is for. Caches of [`super::narrow_ladder`] key on it.
-pub fn ladder_blade(s: &Session, machine: &MachineId) -> Option<String> {
+/// The blade id a force ladder of the material `id` in the active document on
+/// the person's `machine` is for. Caches of [`super::narrow_ladder`] key on
+/// it.
+pub fn ladder_blade(s: &Session, id: &str, machine: &MachineId) -> Option<String> {
     let plotter = s.plan_plotter().ok()?;
-    ladder_target(s, &plotter, Some(machine)).map(|t| t.blade)
+    ladder_target(s, id, &plotter, Some(machine)).map(|t| t.blade)
 }
 
-/// Where a force ladder's values come from: the machine with the blade of
-/// [`ladder_step_picked`], else with the one in it.
+/// Where the values of a force ladder of the material `id` come from: the
+/// machine with the blade the ladder is cut with ([`ladder_tool`]).
 pub(super) fn ladder_target<'a>(
     s: &'a Session,
+    id: &str,
     plotter: &PlotterProfile,
     machine: Option<&MachineId>,
 ) -> Option<Target<'a>> {
-    match ladder_step_picked(s) {
-        Some(step) => s.target_of(step, plotter, machine),
-        None => s.target(plotter, machine),
-    }
+    let mut step = Step::new(StepId(0), LADDER_STEP, id);
+    ladder_tool(s, &mut step);
+    s.target_of(&step, plotter, machine)
 }
 
 /// The ladder for [`add_force_ladder`] and [`ladder_page`].
@@ -736,7 +736,7 @@ fn plan_ladder(
     let plotter = ladder_plotter(s, machine)?;
     let goes = s.goes_to(s.doc().id());
     let machine = machine.or(goes.machine.as_ref());
-    let Some(t) = ladder_target(s, &plotter, machine) else {
+    let Some(t) = ladder_target(s, &label.id, &plotter, machine) else {
         return Err(CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
     };
     let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok());

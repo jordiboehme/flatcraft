@@ -764,6 +764,7 @@ fn file_entry(id: &str, target: Target) -> CutEntry {
             material_colour: None,
             cut_mm: None,
             blade_cut_m: None,
+            blade_name: None,
         }],
         thumbnail: None,
         blade: None,

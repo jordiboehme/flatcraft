@@ -1054,7 +1054,8 @@ fn ladder(s: &mut Session) -> Value {
 }
 
 /// A force ladder is for the blade the person picked for the active step,
-/// not for the one that is in the machine.
+/// not for the one that is in the machine. Without a pick its material leads
+/// to the blade, as for any step.
 #[test]
 fn a_force_ladder_is_for_the_picked_blade() {
     let d = dirs();
@@ -1067,6 +1068,9 @@ fn a_force_ladder_is_for_the_picked_blade() {
     let of_sixty = ladder(&mut s)["forces"].clone();
     run(&mut s, "edit.undo", json!({}));
     s.put_tool_in(&m, RATCHET).unwrap();
+    assert_eq!(ladder(&mut s)["forces"], of_sixty, "paper worked with it");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": RATCHET }));
     let of_ratchet = ladder(&mut s)["forces"].clone();
     run(&mut s, "edit.undo", json!({}));
     assert_ne!(of_sixty, of_ratchet);
