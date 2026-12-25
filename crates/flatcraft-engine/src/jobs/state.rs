@@ -102,7 +102,7 @@ pub struct Check {
     pub test_machine: bool,
     /// A cutter over USB that never answers (an HPGL cutter): FlatCraft
     /// cannot see when a step ends, so every step asks whether it is ready
-    /// ([`super::check::READY_AT_ORIGIN`]).
+    /// ([`super::check::READY_AT_ORIGIN`], [`super::check::READY_AT_ORIGIN_ROLL`]).
     pub send_only: bool,
     /// 0-based.
     pub step_index: usize,

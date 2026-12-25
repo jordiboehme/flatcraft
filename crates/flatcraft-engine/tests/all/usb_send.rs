@@ -11,7 +11,8 @@ use flatcraft_device::link::fake::{FakeEvent, FakeFinder};
 use flatcraft_device::link::{Finder, Found, LinkError};
 use flatcraft_engine::cutlog::JobEnd;
 use flatcraft_engine::jobs::check::{
-    EJECT_FIRST, END_NOT_SEEN, READY_AT_ORIGIN, READY_HEAD_LEFT, READY_HEAD_LEFT_PLAIN, STAY_ON,
+    EJECT_FIRST, END_NOT_SEEN, READY_AT_ORIGIN, READY_AT_ORIGIN_ROLL, READY_HEAD_LEFT,
+    READY_HEAD_LEFT_PLAIN, STAY_ON,
 };
 use flatcraft_engine::jobs::runner::PAUSE_WAITS;
 use flatcraft_engine::jobs::runner::{AGENT_START_REFUSAL, TransportFactory};
@@ -3493,7 +3494,7 @@ fn an_hpgl_job_goes_to_the_jinka_without_a_probe_or_question() {
     r.finder.set_open_writes(true);
     let id = r.send(Origin::User);
     let check = r.waiting(id);
-    assert_eq!(check.hand_actions[0], READY_AT_ORIGIN, "{check:?}");
+    assert_eq!(check.hand_actions[0], READY_AT_ORIGIN_ROLL, "{check:?}");
     r.s.jobs.start(id, Origin::User, false).unwrap();
     let view = r.s.jobs.wait_finished(id).unwrap();
     assert_eq!(view.state, JobState::Done);
@@ -3505,8 +3506,7 @@ fn an_hpgl_job_goes_to_the_jinka_without_a_probe_or_question() {
     assert!(full.iter().all(|w| w.len() == 64), "64-byte writes");
     assert!(!last.is_empty() && last.len() <= 64);
     assert!(bytes.starts_with(b"IN;PU"), "{:?}", &bytes[..8]);
-    // Behind the last cut: the feed, and the carriage at 0.
-    assert!(bytes.ends_with(b",0;PG;\r\n") && !bytes.ends_with(b"PU0,0;PG;\r\n"));
+    assert_jinka_ends_behind(&bytes);
     assert!(!contains(&bytes, ESC_ENQ), "no status question");
     let entry = view.cut_log_entry.expect("in the cut log");
     let log = flatcraft_engine::cutlog::read(r.config.path());
@@ -3515,6 +3515,33 @@ fn an_hpgl_job_goes_to_the_jinka_without_a_probe_or_question() {
     let m = r.machine_on_disk();
     assert_eq!(m.mark(), None);
     assert!(!m.has_mark());
+}
+
+/// A Jinka job stops at the furthest feed it wrote, the carriage at 0
+/// (hpgl.md section 5, "The end of a job on a roll").
+fn assert_jinka_ends_behind(bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    let (cut, end) = text.rsplit_once("PU").unwrap();
+    // The feed is the first number.
+    let feed = |c: &str| c.get(2..)?.split_once(',')?.0.parse::<u32>().ok();
+    let far = cut.split(';').filter_map(feed).max().unwrap();
+    assert!(far > 0);
+    assert_eq!(end, format!("{far},0;PG;\r\n"));
+}
+
+/// Several copies of one job in the line: each ends behind its own cut.
+#[test]
+fn every_copy_of_a_job_in_the_line_ends_behind_its_cut() {
+    let mut r = jinka_rig();
+    let ids = [(); 3].map(|()| r.send(Origin::User));
+    let bytes = r.frozen_bytes(ids[0]);
+    assert_jinka_ends_behind(&bytes);
+    for id in ids {
+        assert_eq!(r.frozen_bytes(id), bytes);
+        assert_eq!(r.start_and_finish(id), JobState::Done);
+        // The log is that of the last connection.
+        assert_eq!(r.finder.log(PORT).unwrap().writes().concat(), bytes);
+    }
 }
 
 #[test]
@@ -3599,15 +3626,26 @@ fn a_finished_hpgl_send_leaves_no_mark_on_disk() {
     drop(std::mem::replace(&mut r.s, s));
     let id = r.send(Origin::User);
     let check = r.waiting(id);
-    assert_eq!(check.hand_actions[0], READY_AT_ORIGIN, "{check:?}");
+    assert_eq!(check.hand_actions[0], READY_AT_ORIGIN_ROLL, "{check:?}");
     assert!(!check.hand_actions.iter().any(|a| a == END_NOT_SEEN));
     r.s.jobs.cancel(id);
 }
 
+/// The ready line of a Jinka on its roll: only the first step says that
+/// the origin is set again, as the steps of one job may have to fit.
+fn ready_line(c: &flatcraft_engine::jobs::Check) -> &'static str {
+    if c.step_index == 0 {
+        READY_AT_ORIGIN_ROLL
+    } else {
+        READY_AT_ORIGIN
+    }
+}
+
 /// The hand actions that only a USB start check adds.
-fn usb_lines() -> [&'static str; 5] {
+fn usb_lines() -> [&'static str; 6] {
     [
         READY_AT_ORIGIN,
+        READY_AT_ORIGIN_ROLL,
         END_NOT_SEEN,
         EJECT_FIRST,
         READY_HEAD_LEFT,
@@ -3649,19 +3687,20 @@ fn every_hpgl_step_asks_ready_at_origin() {
         assert_eq!(checks.len(), 2, "both steps wait: {checks:?}");
         for c in &checks {
             assert!(c.send_only, "{c:?}");
-            assert_eq!(c.hand_actions[0], READY_AT_ORIGIN, "{c:?}");
+            assert_eq!(c.hand_actions[0], ready_line(c), "{c:?}");
             let usb: Vec<_> = c
                 .hand_actions
                 .iter()
                 .filter(|a| usb_lines().contains(&a.as_str()))
                 .collect();
-            assert_eq!(usb, [READY_AT_ORIGIN], "the only such line: {c:?}");
+            assert_eq!(usb, [ready_line(c)], "the only such line: {c:?}");
         }
         assert_eq!(transports(&r).eject_mark(&r.machine), None);
         assert_eq!(r.eject_on_disk(), None);
         assert!(!r.marked_on_disk());
     }
-    assert!(!READY_AT_ORIGIN.contains('\u{2014}'));
+    assert!(READY_AT_ORIGIN_ROLL.starts_with(READY_AT_ORIGIN));
+    assert!(!READY_AT_ORIGIN_ROLL.contains('\u{2014}'));
 }
 
 #[test]
@@ -3669,7 +3708,7 @@ fn an_agent_confirms_ready_at_origin_only_when_allowed() {
     let mut r = jinka_rig();
     let dir = r.config.path().to_path_buf();
     let id = r.send(Origin::User);
-    assert_eq!(r.waiting(id).hand_actions[0], READY_AT_ORIGIN);
+    assert_eq!(r.waiting(id).hand_actions[0], READY_AT_ORIGIN_ROLL);
     let e =
         r.s.execute("jobs.start", json!({ "id": id.0 }), Origin::Agent)
             .unwrap_err();
@@ -3779,7 +3818,7 @@ fn the_check_says_that_the_job_moved() {
                 .iter()
                 .filter(|a| usb_lines().contains(&a.as_str()))
                 .collect();
-            assert_eq!(usb, [READY_AT_ORIGIN], "{c:?}");
+            assert_eq!(usb, [ready_line(c)], "{c:?}");
         }
     }
     assert!(!STARTS_AT_ORIGIN.contains('\u{2014}'));

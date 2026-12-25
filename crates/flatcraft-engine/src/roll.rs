@@ -233,11 +233,11 @@ fn free_end(plotter: &PlotterProfile, media: &Media, feed_block: bool) -> JobEnd
     }
 }
 
-/// Whether the cut of `next`, right after `step`, has to fit the cut of
-/// `step`: the sheet stays in, and `next` does not surely need another
-/// one. In any doubt it has to, so the head goes back to the origin.
-pub(crate) fn must_fit(step: &Step, next: &Step) -> bool {
-    step.mat_stays_loaded && !crate::steps::surely_another_sheet(step, next)
+/// Whether the cut after `step` in the same job has to fit the cut of
+/// `step`: its sheet stays in. The person is told to leave it in the
+/// machine, so another material or colour of the next step changes nothing.
+pub(crate) fn next_must_fit(step: &Step) -> bool {
+    step.mat_stays_loaded
 }
 
 /// Where the part of a job of `doc` that cuts `step` ends on `plotter`:
@@ -253,14 +253,14 @@ pub fn end_of_step(doc: &Document, step: &Step, plotter: &PlotterProfile) -> Job
         return end;
     }
     let left = crate::offset::links::left_out(doc);
-    let next = doc
+    let another_follows = doc
         .job
         .steps
         .iter()
         .skip_while(|s| s.id != step.id)
         .skip(1)
-        .find(|s| crate::jobs::freeze::holds_a_cut(doc, &left, s));
-    if next.is_some_and(|n| must_fit(step, n))
+        .any(|s| crate::jobs::freeze::holds_a_cut(doc, &left, s));
+    if another_follows && next_must_fit(step)
         || !crate::jobs::freeze::ladder_patterns(doc, &left, step).is_empty()
     {
         return JobEnd::Origin;

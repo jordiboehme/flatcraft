@@ -241,11 +241,9 @@ pub fn freeze(
         let doc = r.doc.as_ref().unwrap_or(&doc);
         let material = s.resolve_material(step, &profile, Some(&machine.id))?;
         // Back to the origin when a later cut has to fit this one: the next
-        // run on the same sheet, or another part of the same job. A part
+        // run while the sheet stays in, or another part of the same job. A part
         // that starts on its own fits nothing.
-        let fits_next = run
-            .get(i + 1)
-            .is_some_and(|next| crate::roll::must_fit(step, &next.step));
+        let fits_next = i + 1 < run.len() && crate::roll::next_must_fit(step);
         let end = if fits_next || (part && !on_its_own) {
             JobEnd::Origin
         } else {

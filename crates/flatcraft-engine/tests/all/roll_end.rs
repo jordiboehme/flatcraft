@@ -194,12 +194,20 @@ fn a_step_goes_back_when_the_next_one_is_cut_on_the_same_sheet() {
         set(&mut s, 1, json!({ "mat_stays_loaded": true }));
         assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
 
-        // Vinyl of another colour. One colour alone says nothing.
+        // Another colour changes nothing while the sheet stays in: the
+        // person is told to leave it in the machine.
         set(&mut s, 1, json!({ "material_colour": "#FF0000" }));
-        assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
         set(&mut s, two, json!({ "material_colour": "#0000FF" }));
-        assert_eq!(ends(&s, &frozen(&s, None)), [Behind, Behind], "{preset}");
-        assert_eq!(preview(&s, 1), Behind);
+        assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
+        assert_eq!(preview(&s, 1), Home, "{preset}");
+        // Neither does another material.
+        set(
+            &mut s,
+            two,
+            json!({ "material_id": "cardstock-heavy", "speed": 5, "force": 10, "passes": 1 }),
+        );
+        assert_eq!(ends(&s, &frozen(&s, None)), [Home, Behind], "{preset}");
+        assert_eq!(preview(&s, 1), Home, "{preset}");
     }
 }
 
@@ -272,16 +280,99 @@ fn a_force_ladder_goes_back_until_its_last_run() {
     assert!(before.iter().all(|e| *e == Home), "{ends:?}");
 }
 
+/// The series lies beside the design, so the design still fits after it.
+/// Without a design nothing has to fit it.
 #[test]
-fn an_offset_series_ends_behind_its_last_tile() {
+fn an_offset_series_goes_back_when_the_document_has_something_to_cut() {
+    let series = |s: &Session| {
+        let r = flatcraft_engine::calibrate::offset_series(s, &[0.2, 0.25]).unwrap();
+        end_of(s, &r.job.bytes)
+    };
+    for start_at_origin in [true, false] {
+        let d = dirs();
+        let mut s = on(&d, JINKA, "roll");
+        run(
+            &mut s,
+            "job.set_start_at_origin",
+            json!({ "on": start_at_origin }),
+        );
+        assert_eq!(series(&s), Behind);
+        let a = square_at(&mut s, 30.0, 40.0);
+        assert_eq!(series(&s), Home);
+        // Also when only a later step has something to cut.
+        step_with(&mut s, a);
+        assert_eq!(series(&s), Home);
+        run(
+            &mut s,
+            "object.set_visible",
+            json!({ "ids": [a], "visible": false }),
+        );
+        assert_eq!(series(&s), Behind);
+    }
+}
+
+/// Each colour is another sheet: every step ends in front.
+#[test]
+fn split_by_colour_ends_behind_every_cut() {
     let d = dirs();
     let mut s = on(&d, JINKA, "roll");
-    square_at(&mut s, 30.0, 40.0);
-    // Also in a job whose first step goes back.
-    let b = square_at(&mut s, 60.0, 80.0);
-    step_with(&mut s, b);
-    let r = flatcraft_engine::calibrate::offset_series(&s, &[0.2, 0.25]).unwrap();
-    assert_eq!(end_of(&s, &r.job.bytes), Behind);
+    let id = import_svg(
+        &mut s,
+        "squares",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="20mm" viewBox="0 0 60 20"><path d="M0 0h20v20h-20Z" fill="#FF0000"/><path d="M40 0h20v20h-20Z" fill="#0000FF"/></svg>"##,
+    );
+    run(&mut s, "object.split_by_colour", json!({ "ids": [id] }));
+    let steps = &s.doc().document.job.steps;
+    assert!(steps.len() >= 2 && !steps[0].mat_stays_loaded, "{steps:?}");
+    let ends = ends(&s, &frozen(&s, None));
+    assert_eq!(ends, [Behind, Behind]);
+}
+
+/// Everything that changes what is written: a scale, a pen, passes and weed
+/// lines. `end_of` finds the furthest feed in the bytes.
+#[test]
+fn a_scale_a_pen_passes_and_weed_lines_end_behind_the_furthest_cut() {
+    for (preset, media) in ROLLS {
+        for scale in [0.98, 1.02, 1.5] {
+            let d = dirs();
+            let mut s = on(&d, preset, media);
+            let mut p = s.profiles.plotter(preset).unwrap();
+            p.id = "own-copy".into();
+            p.name = "Own copy".into();
+            (p.scale_x, p.scale_y) = (scale, scale);
+            s.profiles.save_user_plotter(&p, preset).unwrap();
+            run(&mut s, "job.set_plotter", json!({ "id": "own-copy" }));
+            square_at(&mut s, 30.0, 40.0);
+            assert_eq!(ends(&s, &frozen(&s, None)), [Behind], "{preset} {scale}");
+        }
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        square_at(&mut s, 30.0, 40.0);
+        let plain = bytes(&frozen(&s, None), 0).len();
+        run(&mut s, "job.set_overrides", json!({ "passes": 3 }));
+        let job = frozen(&s, None);
+        assert!(bytes(&job, 0).len() > 2 * plain, "{preset}");
+        assert_eq!(ends(&s, &job), [Behind], "{preset}: passes");
+        run(&mut s, "job.set_overrides", json!({ "passes": 1 }));
+        run(
+            &mut s,
+            "job.set_weeding",
+            json!({ "box": false, "margin_mm": 8, "lines": "both", "spacing_mm": 10 }),
+        );
+        let job = frozen(&s, None);
+        let kinds = &job.steps[0].result.as_ref().unwrap().plan.toolpaths;
+        let lines = kinds
+            .iter()
+            .filter(|t| t.kind == flatcraft_path::ToolpathKind::Weed);
+        assert!(lines.count() > 0, "{preset}");
+        assert_eq!(ends(&s, &job), [Behind], "{preset}: weed lines");
+
+        let d = dirs();
+        let mut s = on(&d, preset, media);
+        square_at(&mut s, 30.0, 40.0);
+        run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+        assert_eq!(ends(&s, &frozen(&s, None)), [Behind], "{preset}: a pen");
+    }
 }
 
 /// With the feed block switched on a Silhouette job on a roll passes the
