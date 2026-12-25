@@ -219,6 +219,9 @@ fn why(e: &ModelError) -> &'static str {
             "This is not a model file from Ductus."
         }
         ModelError::ReadsOnly => "This file reads writing, it does not write. Pick the other one.",
+        ModelError::WritesOnly => {
+            "The second file writes, it does not read writing. Pick both again, the one that reads (recognizer.pth) second."
+        }
         ModelError::OtherCharacters => {
             "This model knows other characters than the built-in one, so FlatCraft cannot check what it writes."
         }

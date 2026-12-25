@@ -162,6 +162,22 @@ fn a_pair_works_without_the_built_in_one() {
             "This is the same file twice. Pick the one that writes first, then the one that reads."
         )
     );
+    // Two that write, the second one where the one that reads belongs.
+    let mut other = fs::read(fixture("writer.pth")).unwrap();
+    let middle = other.len() / 2;
+    other[middle] ^= 1;
+    let second = d.out.path().join("second.pth");
+    fs::write(&second, other).unwrap();
+    let writers = Pick::Pair {
+        writer: fixture("writer.pth"),
+        reader: second,
+    };
+    assert_eq!(
+        import(&writers).err(),
+        refused(
+            "The second file writes, it does not read writing. Pick both again, the one that reads (recognizer.pth) second."
+        )
+    );
     // One file alone needs the built-in one.
     let alone = Pick::Writer(fixture("writer.pth"));
     assert_eq!(import(&alone).err(), Some(NotImported::BuiltIn));
