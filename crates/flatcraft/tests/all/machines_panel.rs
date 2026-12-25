@@ -360,6 +360,22 @@ fn picked(h: &AppHarness) -> Option<JobId> {
     }
 }
 
+/// While a job waits the indicator leads to it, and the rail still opens
+/// the panel.
+#[test]
+fn the_rail_opens_the_panel_while_a_job_waits() {
+    let (_d, s, mut h, _clock, _machine, _go) = held_window();
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    send(&s, &spare, Origin::Agent);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "1 waiting for you");
+    assert!(!panel_shown(&h));
+    h.get_by_label_contains("Open the Machines panel").click();
+    h.run_plan();
+    assert!(panel_shown(&h));
+    assert_ne!(app(&h).ui.workspace, Workspace::Jobs);
+}
+
 /// Several jobs wait: the click leads to the one that waits longest, not
 /// to the oldest job, and its card names it. In Jobs it works too.
 #[test]
