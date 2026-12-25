@@ -5779,3 +5779,35 @@ fn values_of_no_blade_are_saved_once_the_person_says_the_blade() {
     assert!(!disabled_button(&h, text::SAVE_SETTING));
     assert!(h.query_by_label(button).is_none());
 }
+
+/// A cell that is cut short shows in full in a card with what a click does:
+/// egui's own hover text has only the text, and hides the card of the row.
+#[test]
+fn a_cut_short_cell_shows_in_full_in_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let brand = "The Remarkable Vinyl Company";
+    let kind = "Holographic card of the workshop next door, extra thick and shiny on both sides";
+    let type_id = new_kind(&s, kind);
+    let own = engine_materials::NewMaterial {
+        name: "Sheet".into(),
+        brand: Some(brand.into()),
+        type_id,
+        ..Default::default()
+    };
+    s.lock().unwrap().new_material(own).unwrap();
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    quick_cards(&mut h);
+    for cell in [brand, kind] {
+        assert!(
+            card_says(&mut h, Role::Label, cell, text::ROW_HINT_HOME),
+            "{cell}"
+        );
+        in_window(&h, Role::Label, cell).hover();
+        h.run_plan();
+        h.run_plan();
+        let shown = h.query_all_by_label(cell).count();
+        assert!(shown > 1, "the cell and its card: {cell}");
+    }
+}

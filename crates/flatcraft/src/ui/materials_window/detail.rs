@@ -81,6 +81,8 @@ pub struct Panel<'a> {
     pub canonical: &'a str,
     /// "Narrow it down"'s ladder, or why there is none.
     pub narrow: Option<NarrowWhy>,
+    /// The blade a force ladder uses, when the numbers are for another one.
+    pub ladder_blade: Option<&'a str>,
     /// Own products linked to this built-in one: id and name.
     pub linked: &'a [(String, String)],
     /// The window's machine and its name.
@@ -664,13 +666,17 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 };
                 let named = (text::SAVE_SETTING, text::SAVE_SETTING_HINT);
                 job_button(ui, p, named, save_why.as_deref(), Do::SaveSetting, out);
+                let with_blade = |card: &str| match p.ladder_blade {
+                    Some(blade) => text::ladder_uses(card, blade),
+                    None => card.to_string(),
+                };
                 let b = text::ladder_button(p.rooms[0], p.ladder_why);
                 let ask = Do::ForceLadder { narrow: false };
-                job_button(ui, p, (b.label, b.card), b.why, ask, out);
+                job_button(ui, p, (b.label, &with_blade(b.card)), b.why, ask, out);
                 let narrow_why = p.ladder_why.or_else(|| p.narrow.map(text::narrow_why));
                 let b = text::narrow_button(p.rooms[1], narrow_why);
                 let ask = Do::ForceLadder { narrow: true };
-                job_button(ui, p, (b.label, b.card), b.why, ask, out);
+                job_button(ui, p, (b.label, &with_blade(b.card)), b.why, ask, out);
                 let add_why = (!p.driven).then_some(text::ADD_NO_MACHINE);
                 if button(ui, text::ADD_RESULT, text::ADD_RESULT_HINT, add_why) {
                     out.push(Do::AddResult);

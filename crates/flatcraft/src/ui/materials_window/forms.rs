@@ -13,7 +13,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, vec2};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::{
-    self, AddedResult, Backing, Cleared, MaterialBlade, MaterialUsers, NewMaterial, Through,
+    self, AddedResult, Backing, Cleared, MaterialUsers, NewMaterial, Through,
 };
 use flatcraft_engine::session::Session;
 use flatcraft_materials::facts::{Band, CutIntent, MatTack, MaterialGroup};
@@ -405,20 +405,43 @@ impl LinkForm {
 pub struct Driven {
     pub id: MachineId,
     pub name: String,
-    /// The blade a result of the form's material counts for.
-    pub blade: Option<MaterialBlade>,
-    /// Why the blade depth field is dimmed: the blade sets it itself.
-    pub depth_why: Option<String>,
+    /// The blades a result of the form's material can be of.
+    blades: Vec<BladeChoice>,
+    /// The one the numbers of the material are for.
+    shown: Option<String>,
+}
+
+/// A blade of a [`Driven`] machine.
+#[derive(Debug, Clone, PartialEq)]
+struct BladeChoice {
+    id: String,
+    name: String,
+    /// Why the blade depth field is dimmed: the blade has no cap to turn.
+    depth_why: Option<String>,
+    /// What its suggestion fills in: blade depth, speed, force and passes.
+    values: [String; 4],
 }
 
 impl Driven {
-    /// With the blade the numbers of the material `id` are for on it.
+    /// With what a result of the material `id` needs.
     fn for_material(mut self, s: &Session, id: &str) -> Self {
-        self.blade = materials::blade_shown(s, id, &self.id);
-        self.depth_why = (self.blade.as_ref())
-            .and_then(|b| s.materials.data.blade(&b.id))
-            .filter(|b| b.depth_range.is_none())
-            .map(|b| text::depth_auto(&b.name));
+        self.shown = materials::blade_shown(s, id, &self.id).map(|b| b.id);
+        self.blades = materials::result_blades(s, id, &self.id)
+            .into_iter()
+            .map(|b| BladeChoice {
+                depth_why: b.without_cap.then(|| text::depth_auto(&b.name)),
+                values: b.suggestion.map_or_else(Default::default, |sg| {
+                    [
+                        sg.blade_depth.map(|d| d.to_string()).unwrap_or_default(),
+                        sg.speed.to_string(),
+                        sg.force.to_string(),
+                        sg.passes.to_string(),
+                    ]
+                }),
+                id: b.id,
+                name: b.name,
+            })
+            .collect();
         self
     }
 }
@@ -446,8 +469,8 @@ pub fn driven_machines(s: &Session) -> Vec<Driven> {
         .map(|m| Driven {
             id: m.id.clone(),
             name: m.name.clone(),
-            blade: None,
-            depth_why: None,
+            blades: Vec::new(),
+            shown: None,
         })
         .collect()
 }
@@ -462,9 +485,8 @@ pub struct ResultForm {
     pub through_cut: bool,
     pub machines: Vec<Driven>,
     pub machine: Option<MachineId>,
-    /// What each machine's suggestion fills in: blade depth, speed, force
-    /// and passes, by machine.
-    prefill: Vec<(MachineId, [String; 4])>,
+    /// The blade it was cut with, by id.
+    pub blade: Option<String>,
     pub depth: String,
     pub speed: String,
     pub force: String,
@@ -488,31 +510,13 @@ impl ResultForm {
             .collect();
         let here = machine.filter(|w| machines.iter().any(|d| &d.id == *w));
         let pick = here.or_else(|| machines.first().map(|d| &d.id))?.clone();
-        let prefill: Vec<(MachineId, [String; 4])> = machines
-            .iter()
-            .map(|d| {
-                let sg = materials::detail(s, id, Some(&d.id))
-                    .ok()
-                    .and_then(|x| x.pools.into_iter().next())
-                    .and_then(|(_, sg)| sg);
-                let v = sg.map_or_else(Default::default, |sg| {
-                    [
-                        sg.blade_depth.map(|d| d.to_string()).unwrap_or_default(),
-                        sg.speed.to_string(),
-                        sg.force.to_string(),
-                        sg.passes.to_string(),
-                    ]
-                });
-                (d.id.clone(), v)
-            })
-            .collect();
         let mut form = ResultForm {
             material: id.to_string(),
             material_name: m.display_name(),
             through_cut: m.facts.cut_intent == CutIntent::Through,
             machines,
             machine: None,
-            prefill,
+            blade: None,
             depth: String::new(),
             speed: String::new(),
             force: String::new(),
@@ -530,17 +534,42 @@ impl ResultForm {
         Some(form)
     }
 
-    /// Cuts on `machine`: the values become its suggestion's.
+    /// Cuts on `machine`, with the blade the material's numbers are for: the
+    /// values become its suggestion's.
     pub fn pick(&mut self, machine: MachineId) {
-        if let Some((_, [depth, speed, force, passes])) =
-            self.prefill.iter().find(|(id, _)| *id == machine)
-        {
-            self.depth = depth.clone();
-            self.speed = speed.clone();
-            self.force = force.clone();
-            self.passes = passes.clone();
-        }
         self.machine = Some(machine);
+        let driven = self.driven();
+        self.blade = driven.and_then(|d| d.shown.clone());
+        if let Some(blade) = self.choice() {
+            [self.depth, self.speed, self.force, self.passes] = blade.values.clone();
+        }
+    }
+
+    /// Cuts with `blade`: the values the person did not type follow it.
+    fn pick_blade(&mut self, blade: String) {
+        let before = self.choice().map(|b| b.values.clone());
+        self.blade = Some(blade);
+        let now = self.choice().map(|b| b.values.clone());
+        let (Some(before), Some(now)) = (before, now) else {
+            return;
+        };
+        let fields = [
+            &mut self.depth,
+            &mut self.speed,
+            &mut self.force,
+            &mut self.passes,
+        ];
+        for ((field, was), new) in fields.into_iter().zip(before).zip(now) {
+            if *field == was {
+                *field = new;
+            }
+        }
+    }
+
+    /// The blade picked now.
+    fn choice(&self) -> Option<&BladeChoice> {
+        let blades = &self.driven()?.blades;
+        blades.iter().find(|b| Some(&b.id) == self.blade.as_ref())
     }
 
     fn driven(&self) -> Option<&Driven> {
@@ -569,7 +598,7 @@ impl ResultForm {
         // A number too big for the machine's numbers still goes to the
         // engine, so its range message is the one shown.
         let small = |v: u32| u8::try_from(v).unwrap_or(u8::MAX);
-        let depth_off = self.driven().is_none_or(|d| d.depth_why.is_some());
+        let depth_off = self.choice().is_none_or(|b| b.depth_why.is_some());
         let blade_depth = if depth_off || self.depth.trim().is_empty() {
             None
         } else {
@@ -579,9 +608,7 @@ impl ResultForm {
         Ok(AddedResult {
             material: self.material.clone(),
             machine: self.machine.clone().ok_or(text::ADD_NO_MACHINE)?,
-            blade: self
-                .driven()
-                .and_then(|d| Some(d.blade.as_ref()?.id.clone())),
+            blade: self.blade.clone(),
             blade_depth,
             speed: small(whole(&self.speed, "speed", "5")?),
             force: small(whole(&self.force, "force", "10")?),
@@ -1017,18 +1044,30 @@ fn result_form(ctx: &egui::Context, f: &mut ResultForm, t: &Tokens) -> Option<Su
             if let Some(m) = picked.filter(|m| f.machine.as_ref() != Some(m)) {
                 f.pick(m);
             }
-            let blade = f.driven().and_then(|d| d.blade.as_ref()?.name.clone());
-            if let Some(blade) = blade {
-                row(ui, text::ADD_BLADE, |ui| {
-                    let r = ui.add(
-                        egui::Label::new(RichText::new(blade).color(t.text))
-                            .truncate()
-                            .selectable(false),
-                    );
-                    card(&r, text::ADD_BLADE, text::ADD_BLADE_HINT, None, false);
-                });
+            let blades = f.driven().map_or(&[][..], |d| &d.blades);
+            if blades.len() > 1 {
+                let mut picked = None;
+                let shown = f.choice().map_or("", |b| &b.name);
+                combo(
+                    ui,
+                    text::ADD_BLADE,
+                    text::ADD_BLADE_HINT,
+                    shown,
+                    None,
+                    |ui| {
+                        for b in blades {
+                            let on = f.blade.as_ref() == Some(&b.id);
+                            if ui.selectable_label(on, &b.name).clicked() && !on {
+                                picked = Some(b.id.clone());
+                            }
+                        }
+                    },
+                );
+                if let Some(blade) = picked {
+                    f.pick_blade(blade);
+                }
             }
-            let depth_why = f.driven().and_then(|d| d.depth_why.clone());
+            let depth_why = f.choice().and_then(|b| b.depth_why.clone());
             text_field(
                 ui,
                 text::ADD_DEPTH,

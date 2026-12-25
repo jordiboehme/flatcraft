@@ -1159,10 +1159,13 @@ fn the_page_of_a_ladder_follows_the_blade_of_the_active_step() {
     let mut run = |id: &str, p| g.execute(id, p, Origin::User).unwrap();
     let new = json!({ "after": first });
     let second = run("steps.add", new)["id"].clone();
+    let paper = "copy-paper";
+    for id in [json!(first), second.clone()] {
+        run("steps.set", json!({ "id": id, "material_id": paper }));
+    }
     run("steps.set", json!({ "id": second, "tool_id": sixty }));
     run("steps.show", json!({ "id": first, "active": true }));
     let mut pages = flatcraft::ui::materials::LadderPages::default();
-    let paper = "copy-paper";
     for _ in 0..2 {
         assert!(pages.get(&g, paper, None, false).is_some());
     }
@@ -1224,8 +1227,7 @@ fn materials_names_the_blade_of_its_numbers() {
     h.get_by_role_and_label(Role::RadioButton, text::THROUGH_NO)
         .click();
     settle(&mut h);
-    let blades = h.query_all_by_label("60° blade").count();
-    assert!(blades > 0, "the form names the blade");
+    assert_eq!(shown(&h, text::ADD_BLADE).as_deref(), Some("60° blade"));
     h.get_by_role_and_label(Role::Button, text::ADD_CONFIRM)
         .click();
     settle(&mut h);
@@ -1240,4 +1242,107 @@ fn materials_names_the_blade_of_its_numbers() {
     settle(&mut h);
     let why = text::other_blade("60° blade", "45° blade");
     assert!(card_says(&mut h, Role::Button, text::HIGHER, &why));
+}
+
+/// Materials on the material of the step.
+fn materials_of(t: &Setup) -> AppHarness {
+    let mut h = t.window();
+    app_mut(&mut h).ui.workspace = Workspace::Materials;
+    app_mut(&mut h)
+        .ui
+        .materials
+        .show(Some(t.step().material_id));
+    settle(&mut h);
+    h
+}
+
+/// The cards of the ladders say so when they use another blade than the
+/// numbers beside them are for.
+#[test]
+fn the_ladder_cards_name_a_picked_blade() {
+    let t = setup();
+    let line = "It uses the 60° blade, the one picked for your step.";
+    let sixty = t.blade(60.0, 0.4);
+    let mut h = materials_of(&t);
+    for button in [text::LADDER, text::NARROW] {
+        assert!(!card_says(&mut h, Role::Button, button, "It uses the"));
+    }
+    t.set(json!({ "tool_id": sixty }));
+    settle(&mut h);
+    assert!(painted(&h, "Numbers for the 45° blade"));
+    for button in [text::LADDER, text::NARROW] {
+        assert!(card_says(&mut h, Role::Button, button, line), "{button}");
+    }
+    app_mut(&mut h).ui.materials.show(Some("vellum".into()));
+    settle(&mut h);
+    assert!(!card_says(
+        &mut h,
+        Role::Button,
+        text::LADDER,
+        "It uses the"
+    ));
+}
+
+/// A result of a cut made elsewhere may be of the other blade: the values
+/// follow the choice until the person types one.
+#[test]
+fn a_result_can_be_of_another_blade() {
+    let t = setup();
+    let mut h = materials_of(&t);
+    h.get_by_role_and_label(Role::Button, text::ADD_RESULT)
+        .click();
+    settle(&mut h);
+    assert_eq!(shown(&h, text::ADD_BLADE), None, "one blade");
+    drop(h);
+    t.blade(60.0, 0.4);
+    let ratchet = t.tool("45° blade").id;
+    t.worked("60° blade", THEN);
+    let mut h = materials_of(&t);
+    h.get_by_role_and_label(Role::Button, text::ADD_RESULT)
+        .click();
+    settle(&mut h);
+    let value = |h: &AppHarness, name: &str| {
+        let field = h.get_by_role_and_label(Role::TextInput, name);
+        let n = field.accesskit_node();
+        (n.value().unwrap_or_default(), n.is_disabled())
+    };
+    assert_eq!(shown(&h, text::ADD_BLADE).as_deref(), Some("60° blade"));
+    assert!(card_says(
+        &mut h,
+        Role::ComboBox,
+        text::ADD_BLADE,
+        text::ADD_BLADE_HINT
+    ));
+    let sixty = value(&h, text::ADD_FORCE);
+    assert!(value(&h, text::ADD_DEPTH).1, "no cap to turn");
+    open(&mut h, text::ADD_BLADE);
+    pick(&mut h, "45° blade");
+    let first = value(&h, text::ADD_FORCE);
+    assert_ne!(first, sixty, "the numbers of the other blade");
+    assert!(!value(&h, text::ADD_DEPTH).1);
+    assert_ne!(value(&h, text::ADD_DEPTH).0, "");
+    // What was typed stays, the rest follows.
+    h.get_by_role_and_label(Role::TextInput, text::ADD_FORCE)
+        .click();
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, text::ADD_FORCE)
+        .type_text("17");
+    settle(&mut h);
+    open(&mut h, text::ADD_BLADE);
+    pick(&mut h, "60° blade");
+    assert_eq!(value(&h, text::ADD_FORCE).0, "17");
+    assert!(value(&h, text::ADD_DEPTH).1);
+    open(&mut h, text::ADD_BLADE);
+    pick(&mut h, "45° blade");
+    h.get_by_role_and_label(Role::RadioButton, text::THROUGH_NO)
+        .click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, text::ADD_CONFIRM)
+        .click();
+    settle(&mut h);
+    let g = t.s.lock().unwrap();
+    let log = g.cut_log();
+    let last = &log.records().last().unwrap().record;
+    assert_eq!((&last.blade, last.cut[0].force), (&ratchet, 17));
 }

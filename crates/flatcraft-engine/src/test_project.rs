@@ -119,9 +119,12 @@ pub fn open(s: &mut Session, test: &MatTest) -> Result<TestProject, CommandError
     if *test == MatTest::Peel {
         take_label(&mut step, &from);
         take_values(&mut step, &from);
-    } else if from.tool == Tool::Blade {
-        // The ladder is for the blade picked in the design.
-        step.take_tool(&from);
+    } else {
+        // A ladder of the design's material is for the blade picked there.
+        step.material_id.clone_from(&from.material_id);
+        if from.tool == Tool::Blade {
+            step.take_tool(&from);
+        }
     }
     let mirror = job.mirror;
     new.document.job = JobSettings {

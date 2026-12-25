@@ -292,6 +292,12 @@ pub const LADDER_NEW_HINT: &str = "This mat has no free spot for the force ladde
 pub const NARROW_NEW: &str = "Narrow it in a new project";
 pub const NARROW_NEW_HINT: &str = "This mat has no free spot for one more ladder with smaller steps around the fuzzy edge. So it goes into a new project with the same machine, mat and material. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
 
+/// At the end of a ladder's card, when it uses another blade than the numbers
+/// beside it are for.
+pub fn ladder_uses(card: &str, blade: &str) -> String {
+    format!("{card} It uses the {blade}, the one picked for your step.")
+}
+
 /// The force ladder's button for where it can go; `why` dims it.
 pub fn ladder_button(room: TestRoom, why: Option<&str>) -> HintButton<'_> {
     either(
@@ -726,7 +732,7 @@ pub const ADD_MATERIAL_HINT: &str =
 pub const ADD_MACHINE: &str = "Cut on";
 pub const ADD_MACHINE_HINT: &str = "The machine you cut it on. Only your machines that FlatCraft drives are here: it knows what their numbers mean.";
 pub const ADD_BLADE: &str = "Blade";
-pub const ADD_BLADE_HINT: &str = "The result counts for this blade: the one this material was last cut well with, else the one that was last in the machine. For a cut with another blade, pick that one for a step in Prepare, cut with it and rate the cut.";
+pub const ADD_BLADE_HINT: &str = "The blade you cut with. Every blade needs its own force, so the result counts for this one only.";
 pub const ADD_DEPTH: &str = "Blade depth";
 pub const ADD_DEPTH_HINT: &str = "The number on the blade's cap that you set for this cut: how far the blade sticks out. Leave it empty if you did not set one.";
 /// Why the blade depth is dimmed: the machine's blade sets it itself.

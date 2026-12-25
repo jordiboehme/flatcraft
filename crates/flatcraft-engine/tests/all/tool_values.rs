@@ -13,7 +13,7 @@ use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{MachineId, blade_cut_m};
 use flatcraft_engine::materials::{
     Backing, CutValues, NarrowWhy, OTHER_BLADE_GUESS, SaveFrom, StepAnswer, Through,
-    job_card_lines, narrow_ladder,
+    job_card_lines, ladder_blade, narrow_ladder,
 };
 use flatcraft_engine::session::{CommandError, Session};
 use flatcraft_engine::test_project::{self, MatTest};
@@ -1253,4 +1253,27 @@ fn a_left_over_cap_setting_changes_no_suggestion() {
         (left.speed, left.force, left.passes, left.note),
         (plain.speed, plain.force, plain.passes, plain.note)
     );
+}
+
+/// The pick of the active step is for what that step cuts: a ladder of
+/// another material goes by its own.
+#[test]
+fn a_force_ladder_of_another_material_leaves_the_pick_alone() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    let sixty = add_blade(&mut s, &m, 60.0, "60° blade");
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let other = "vellum";
+    assert_eq!(ladder_blade(&s, PAPER, &m).as_deref(), Some(&*sixty));
+    assert_eq!(ladder_blade(&s, other, &m).as_deref(), Some(RATCHET));
+    let r = run(&mut s, "materials.force_ladder", json!({ "id": other }));
+    assert_eq!(r["blade"], "Ratchet blade", "{r}");
+    assert_eq!(last_step(&s).tool_id.as_deref(), Some(RATCHET));
+    let test = MatTest::Ladder {
+        material: other.into(),
+        machine: Some(m),
+        narrow: false,
+    };
+    test_project::open(&mut s, &test).unwrap();
+    assert_eq!(first(&s).tool_id.as_deref(), Some(RATCHET));
 }

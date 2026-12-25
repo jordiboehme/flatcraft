@@ -223,6 +223,9 @@ struct DetailData {
     known: bool,
     /// Why "Narrow it down" has no ladder; `None`: it has one.
     narrow: Option<NarrowWhy>,
+    /// The blade a force ladder uses, when it is not the one the numbers are
+    /// for.
+    ladder_blade: Option<String>,
     type_name: String,
     canonical: String,
     /// Own products linked to it: id and name.
@@ -249,7 +252,7 @@ struct DetailKey {
     /// The machine's list: other materials may lead to another blade of it.
     tools: Vec<MachineTool>,
     /// The blade a force ladder is for: that of the active step, when one
-    /// is picked there, else the one the material leads to.
+    /// is picked there for this material, else the one the material leads to.
     ladder_blade: Option<String>,
 }
 
@@ -661,6 +664,8 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         Some(m) => materials::narrow_ladder(s, &key.id, m).err(),
         None => Some(NarrowWhy::NoData),
     };
+    let ladder_blade =
+        (f.machine.as_ref()).and_then(|m| materials::ladder_other_blade(s, &key.id, m));
     let type_name = detail.as_ref().map_or_else(String::new, |d| {
         data.material_ref(&d.material.type_id)
             .map_or_else(|| d.material.type_id.clone(), |t| t.name)
@@ -690,6 +695,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         detail: detail.map(Arc::new),
         known,
         narrow,
+        ladder_blade,
         type_name,
         canonical,
         linked,

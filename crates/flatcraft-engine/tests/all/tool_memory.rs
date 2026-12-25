@@ -12,7 +12,7 @@ use flatcraft_engine::jobs::{FrozenJob, freeze};
 use flatcraft_engine::machine_tools::{FIRST_BLADE, NewTool, ToolChange};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::materials::{
-    AddedResult, Backing, CutValues, NewMaterial, SaveFrom, StepAnswer, Through,
+    AddedResult, Backing, CutValues, NewMaterial, SaveFrom, StepAnswer, Through, ladder_blade,
 };
 use flatcraft_engine::session::Session;
 use flatcraft_engine::step_tools::{StepTool, ToolWhy};
@@ -561,6 +561,38 @@ fn a_force_ladder_with_a_good_square_leads_to_its_blade() {
     in_machine(&b.uses(), &first);
 }
 
+/// A ladder that names no blade was cut with the first one, and a ladder of
+/// another machine leads to nothing.
+#[test]
+fn a_ladder_counts_for_its_blade_and_its_machine() {
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    let e = send_ladder(&mut b, &first);
+    rate_squares(&mut b, &e, &[CutResult::Worked]);
+    b.edit(&e, |v| {
+        for run in v["steps"].as_array_mut().unwrap() {
+            let run = run.as_object_mut().unwrap();
+            run.remove("blade");
+            run.remove("blade_name");
+        }
+    });
+    let m = b.m.clone();
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    assert!(b.s.cut_log().entries[0].steps[0].blade.is_none());
+    worked(&b.uses(), &first);
+    b.s.put_tool_in(&m, &first).unwrap();
+    let e = send_ladder(&mut b, &sixty);
+    rate_squares(&mut b, &e, &[CutResult::Worked]);
+    worked(&b.uses(), &sixty);
+    let preset = b.s.profiles.plotters().into_iter().find(|p| p.id == GPGL);
+    let twin = b.s.machines.add(&preset.unwrap(), false);
+    b.s.machines.save(b.d.config.path()).unwrap();
+    worked(&b.uses(), &sixty);
+    b.edit(&e, |v| v["machine_id"] = json!(twin.0));
+    worked(&b.uses(), &first);
+}
+
 /// Of a ladder and a cut of the design the one that was cut last counts,
 /// whichever was rated last.
 #[test]
@@ -709,6 +741,11 @@ fn a_linked_material_shares_its_memory() {
     b.s.link(&own, ORACAL).unwrap();
     worked(&b.uses_for(&shipped), &sixty);
     worked(&b.uses(), &sixty);
+    // The pick of a step counts for a ladder of either.
+    b.step().tool_id = Some(first.clone());
+    for id in [&*own, ORACAL] {
+        assert_eq!(ladder_blade(&b.s, id, &b.m), Some(first.clone()), "{id}");
+    }
 }
 
 /// A rating of another window counts here at once.

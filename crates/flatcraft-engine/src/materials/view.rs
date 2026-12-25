@@ -715,12 +715,16 @@ pub fn add_force_ladder(
 }
 
 /// Gives the step `ladder` of a force ladder its blade: the one the person
-/// picked for the active step, else none, so its material leads to one
-/// ([`Session::tool_of`]).
+/// picked for the active step when that one cuts the same material, else none,
+/// so its material leads to one ([`Session::tool_of`]).
 fn ladder_tool(s: &Session, ladder: &mut Step) {
     let doc = &s.doc().document;
     let active = doc.job.step(doc.active_step());
-    match active.filter(|step| step.tool == Tool::Blade && step.tool_id.is_some()) {
+    let data = &s.materials.data;
+    let same =
+        |step: &Step| data.canonical(&step.material_id) == data.canonical(&ladder.material_id);
+    let picks = |step: &Step| step.tool == Tool::Blade && step.tool_id.is_some();
+    match active.filter(|step| picks(step) && same(step)) {
         Some(from) => ladder.take_tool(from),
         None => ladder.forget_tool(),
     }
@@ -732,6 +736,64 @@ fn ladder_tool(s: &Session, ladder: &mut Step) {
 pub fn ladder_blade(s: &Session, id: &str, machine: &MachineId) -> Option<String> {
     let plotter = s.plan_plotter().ok()?;
     ladder_target(s, id, &plotter, Some(machine)).map(|t| t.blade)
+}
+
+/// The name of the blade of [`ladder_blade`] when the numbers of the material
+/// are for another one ([`Session::blade_of_material`]).
+pub fn ladder_other_blade(s: &Session, id: &str, machine: &MachineId) -> Option<String> {
+    let plotter = s.plan_plotter().ok()?;
+    let t = ladder_target(s, id, &plotter, Some(machine))?;
+    let shown = s.material_target(id, &plotter, Some(machine))?;
+    (t.blade != shown.blade)
+        .then(|| s.name_among_several(&t))
+        .flatten()
+}
+
+/// A blade a result the person types in can be of ([`result_blades`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultBlade {
+    /// By the id its cuts have.
+    pub id: String,
+    pub name: String,
+    /// It has no numbered cap to turn.
+    pub without_cap: bool,
+    /// What FlatCraft suggests for the material with it.
+    pub suggestion: Option<Suggestion>,
+}
+
+/// The blades of `machine` a result of the material `id` can be of, in the
+/// order of its list. Without a list the one that is there.
+pub fn result_blades(s: &Session, id: &str, machine: &MachineId) -> Vec<ResultBlade> {
+    let Ok(to) = view_of(s, Some(machine)) else {
+        return Vec::new();
+    };
+    let Some(fm) = s.fit_material(id) else {
+        return Vec::new();
+    };
+    let listed = s.machines.get(machine).into_iter().flat_map(|m| &m.tools);
+    let mut picks: Vec<Option<String>> = listed
+        .filter(|t| t.is_blade())
+        .map(|t| Some(t.id.clone()))
+        .collect();
+    if picks.is_empty() {
+        picks.push(None);
+    }
+    picks
+        .into_iter()
+        .filter_map(|pick| {
+            let mut step = Step::new(StepId(0), "", id);
+            step.tool_id = pick;
+            let t = s.target_of(&step, &to.plotter, to.machine_id())?;
+            let of_file = s.materials.data.blade(&t.blade);
+            Some(ResultBlade {
+                name: s.blade_name(Some(machine), &t.blade),
+                without_cap: s.without_cap(Some(machine), &t.blade)
+                    || of_file.is_some_and(|b| b.depth_range.is_none()),
+                suggestion: s.suggestion_in(&fm, &t, &s.pool_of(&fm, &t, None, None)),
+                id: t.blade,
+            })
+        })
+        .collect()
 }
 
 /// Where the values of a force ladder of the material `id` come from: the

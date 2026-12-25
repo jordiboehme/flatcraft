@@ -35,9 +35,23 @@ fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     r
 }
 
-/// A text in a cell, cut short with "..." when it is too long.
+/// A text in a cell, cut short with "..." when it is too long. The cell has a
+/// card with all of it then ([`too_long`]), so egui's own hover text stays
+/// away: it would hide the card.
 fn label(ui: &mut Ui, text: RichText) -> egui::Response {
-    ui.add(egui::Label::new(text).truncate().selectable(false))
+    ui.add(
+        egui::Label::new(text)
+            .truncate()
+            .show_tooltip_when_elided(false)
+            .selectable(false),
+    )
+}
+
+/// Whether [`label`] cuts `text` short in the room `ui` has.
+fn too_long(ui: &Ui, text: &str) -> bool {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let all = (ui.painter()).layout_no_wrap(text.to_string(), font, ui.visuals().text_color());
+    all.size().x > ui.available_width()
 }
 
 /// The column heads: a click sorts, a second click reverses.
@@ -168,10 +182,11 @@ fn row_ui(
                     } else {
                         0.0
                     };
-                    let l = ui
+                    let (l, cut) = ui
                         .scope(|ui| {
                             ui.set_max_width(ui.available_width() - room);
-                            label(ui, RichText::new(shown).color(ink))
+                            let cut = too_long(ui, &shown);
+                            (label(ui, RichText::new(&shown).color(ink)), cut)
                         })
                         .inner;
                     let value = matches!(
@@ -192,6 +207,9 @@ fn row_ui(
                             None,
                             false,
                         );
+                    }
+                    if cut {
+                        card(&l, &shown, hint, None, false);
                     }
                     if badge {
                         let b = ui.add(
@@ -490,6 +508,7 @@ pub(super) fn details_ui(
                 type_name: &d.type_name,
                 canonical: &d.canonical,
                 narrow: d.narrow,
+                ladder_blade: d.ladder_blade.as_deref(),
                 linked: &d.linked,
                 machine: f.machine.as_ref(),
                 machine_name: &f.machine_name,
