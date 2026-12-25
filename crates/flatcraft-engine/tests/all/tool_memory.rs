@@ -4,7 +4,7 @@
 use crate::common;
 
 use common::{Dirs, dirs, import_svg, own_type, run, session};
-use flatcraft_core::document::{Step, StepId, Tool};
+use flatcraft_core::document::{Step, StepId, Tool, ToolLike};
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::Preferences;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLanguage};
@@ -719,4 +719,51 @@ fn a_day_of_another_year_says_the_year() {
         b.note(),
         format!("{FLOCK_NAME} worked with the 60° blade on 15 Jun 2019.")
     );
+}
+
+/// The forces of a ladder are made for one blade. Neither a rating nor
+/// another blade in the machine gives it another one afterwards.
+#[test]
+fn a_force_ladder_keeps_its_blade_after_a_rating() {
+    let last = |b: &Bench| b.s.doc().document.job.steps.last().unwrap().clone();
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let first = b.first();
+    let e = b.cut(&first);
+    let before = b.s.doc().document.clone();
+    let r = run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
+    assert_eq!(r["blade"], "45° blade");
+    b.log(&e, |e| e.steps[0].blade = Some(sixty.clone()));
+    worked(&b.uses(), &sixty);
+    assert_eq!(b.uses_for(&last(&b)).id.as_deref(), Some(&*first));
+    // One undo takes the ladder back with its blade.
+    run(&mut b.s, "edit.undo", json!({}));
+    assert_eq!(b.s.doc().document.job, before.job);
+    assert_eq!(b.s.doc().document.objects.len(), before.objects.len());
+
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let (m, first) = (b.m.clone(), b.first());
+    run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
+    b.s.put_tool_in(&m, &sixty).unwrap();
+    in_machine(&b.uses(), &sixty);
+    assert_eq!(b.uses_for(&last(&b)).id.as_deref(), Some(&*first));
+
+    // A picked blade of another computer: the one like it stays, too.
+    let mut b = bench();
+    let sixty = b.blade(60.0, "60° blade");
+    let step = b.step();
+    step.tool_id = Some("blade-elsewhere".into());
+    step.tool_name = "Flock blade".into();
+    step.tool_like = Some(ToolLike {
+        angle_deg: Some(60.0),
+        ..Default::default()
+    });
+    run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
+    assert_eq!(last(&b).tool_id, Some(sixty));
+
+    // With one blade nothing is picked.
+    let mut b = bench();
+    run(&mut b.s, "materials.force_ladder", json!({ "id": FLOCK }));
+    assert_eq!(last(&b).tool_id, None);
 }

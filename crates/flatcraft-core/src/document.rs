@@ -779,7 +779,8 @@ impl Step {
     }
 
     /// Forgets which tool of the machine's list the person picked: the step
-    /// uses the blade in the machine, or any pen.
+    /// uses the blade its material was last cut well with, else the one in
+    /// the machine, or any pen.
     pub fn forget_tool(&mut self) {
         self.tool_id = None;
         self.tool_name.clear();

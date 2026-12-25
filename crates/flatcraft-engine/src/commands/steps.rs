@@ -20,7 +20,7 @@ use super::{NoParams, command, ids_json, resolve_ids};
 use crate::machine_tools::MachineTool;
 use crate::machines::Machine;
 use crate::session::{CommandError, Origin, Session};
-use crate::step_tools::{NO_LIST, StepTool, ToolWhy, tool_named};
+use crate::step_tools::{NO_LIST, StepTool, ToolWhy, has_several_blades, tool_named};
 use crate::steps::{self, LAST, TOO_MANY, missing};
 
 /// The most characters a step's note holds.
@@ -151,6 +151,23 @@ fn put_tool(step: &mut Step, tool: &MachineTool, preset: &PlotterProfile) {
         step.speed = speed.or(step.speed);
         step.force = force.or(step.force);
     }
+}
+
+/// Picks for `step` the blade it cuts with now where the active document
+/// goes, on a machine with several: a rating or another blade in the machine
+/// changes nothing for it then.
+pub(crate) fn pick_used_blade(s: &Session, step: &mut Step) -> Result<(), CommandError> {
+    let (Some(m), preset) = goes_to_machine(s)? else {
+        return Ok(());
+    };
+    if step.tool == Tool::Blade
+        && has_several_blades(&m)
+        && let Some(id) = s.tool_of(step, &preset, Some(&m.id)).id
+        && let Some(tool) = m.tool(&id)
+    {
+        put_tool(step, tool, &preset);
+    }
+    Ok(())
 }
 
 /// Why `tool_id: ""` is refused.

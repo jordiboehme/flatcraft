@@ -204,8 +204,8 @@ impl ToolFacts {
         unpicked.forget_tool();
         let auto = s.tool_of(&unpicked, plotter, machine);
         let automatic = match (&auto.why, auto.name.as_deref()) {
-            (ToolWhy::Worked { .. }, Some(name)) => format!(
-                "Leaves the choice to FlatCraft: it takes the blade this material was last cut well with, now the {name}. {} Use it to cut the way that worked.",
+            (ToolWhy::Worked { .. }, _) => format!(
+                "Leaves the choice to FlatCraft: it takes the blade this material was last cut well with. {} Use it to cut the way that worked.",
                 s.tool_note(&unpicked, plotter, machine).unwrap_or_default()
             ),
             (_, Some(name)) => format!(

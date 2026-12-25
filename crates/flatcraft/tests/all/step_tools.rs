@@ -511,8 +511,9 @@ fn the_card_names_the_cut_that_worked() {
     assert!(card_says(&mut h, Role::ComboBox, "Blade", &why));
     assert!(!painted(&h, "This project used"));
     open(&mut h, "Blade");
-    let takes = "it takes the blade this material was last cut well with, now the 60° blade.";
-    assert!(card_says(&mut h, Role::Button, "Automatic", takes));
+    let takes = "it takes the blade this material was last cut well with. ";
+    let takes = format!("{takes}{why} Use it to cut the way that worked.");
+    assert!(card_says(&mut h, Role::Button, "Automatic", &takes));
     pick(&mut h, "45° blade, set to 3");
     // With the other one picked its card still says what Automatic takes.
     open(&mut h, "Blade");
@@ -1143,4 +1144,33 @@ fn hold_sending_lock(dir: &std::path::Path, id: &MachineId) -> std::fs::File {
     let f = f.unwrap();
     f.lock().unwrap();
     f
+}
+
+/// A force ladder is for the blade of the active step: another active step
+/// asks for its page again.
+#[test]
+fn the_page_of_a_ladder_follows_the_blade_of_the_active_step() {
+    let t = setup();
+    let sixty = t.blade(60.0, 0.4);
+    let first = t.step().id.0;
+    let mut g = t.s.lock().unwrap();
+    let mut run = |id: &str, p| g.execute(id, p, Origin::User).unwrap();
+    let new = json!({ "after": first });
+    let second = run("steps.add", new)["id"].clone();
+    run("steps.set", json!({ "id": second, "tool_id": sixty }));
+    run("steps.show", json!({ "id": first, "active": true }));
+    let mut pages = flatcraft::ui::materials::LadderPages::default();
+    let paper = "copy-paper";
+    for _ in 0..2 {
+        assert!(pages.get(&g, paper, None, false).is_some());
+    }
+    assert_eq!(pages.builds, 1);
+    g.execute(
+        "steps.show",
+        json!({ "id": second, "active": true }),
+        Origin::User,
+    )
+    .unwrap();
+    pages.get(&g, paper, None, false);
+    assert_eq!(pages.builds, 2);
 }

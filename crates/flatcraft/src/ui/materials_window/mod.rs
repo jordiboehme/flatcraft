@@ -245,7 +245,7 @@ struct DetailKey {
     /// When the machine got its new blade.
     new_blade_at: Option<String>,
     /// The blade a force ladder is for: that of the active step, when one
-    /// is picked there.
+    /// is picked there, else the one the material leads to.
     ladder_blade: Option<String>,
 }
 

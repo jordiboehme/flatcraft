@@ -8,7 +8,7 @@ use egui::{RichText, Ui};
 use flatcraft_device::PlotterProfile;
 use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::machines::MachineId;
-use flatcraft_engine::materials::JobCardLines;
+use flatcraft_engine::materials::{JobCardLines, ladder_blade, ladder_page};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::test_project::{MatTest, TestRoom, room_for};
 use flatcraft_materials::facts::{MatTack, MaterialGroup};
@@ -898,7 +898,7 @@ static PEEL_PAGE: std::sync::LazyLock<kurbo::Vec2> =
     std::sync::LazyLock::new(flatcraft_engine::patterns::peel_page);
 
 /// What the page of a force ladder depends on: the document and its
-/// revision, the material data, the presets, the blade in the machine, the
+/// revision, the material data, the presets, the blade the ladder is for, the
 /// material and the machine asked for.
 type LadderKey = (
     u64,
@@ -941,7 +941,7 @@ impl LadderPages {
             doc.revision(),
             s.materials_revision(),
             s.profiles.revision(),
-            cuts_on.and_then(|m| s.machine_blade(m)),
+            cuts_on.and_then(|m| ladder_blade(s, material, m)),
             material.to_string(),
             machine.cloned(),
         );
@@ -951,7 +951,7 @@ impl LadderPages {
         {
             return *page;
         }
-        let page = flatcraft_engine::materials::ladder_page(s, material, machine, narrow).ok();
+        let page = ladder_page(s, material, machine, narrow).ok();
         self.builds += 1;
         *memo = Some((key, page));
         page

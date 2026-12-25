@@ -627,7 +627,8 @@ pub fn ladder_page(
 
 /// Adds a force ladder for the material `id` to the active document: a new
 /// step named "Force ladder" at the end, with this material and no
-/// overrides, holding a test pattern with the force ladder alone (test
+/// overrides, its blade picked when the machine has several (the forces are
+/// made for it), holding a test pattern with the force ladder alone (test
 /// 10) at `place`. The ladder is [`Ladder::around`] the suggestion on the
 /// person's `machine` (else the machine of the active document's plotter);
 /// without one, [`Ladder::default_for`] the middle of the force range, cut
@@ -668,6 +669,7 @@ pub fn add_force_ladder(
     crate::commands::profiles::put_label(&mut step, &label);
     step.tool = Tool::Blade;
     ladder_tool(s, &mut step);
+    crate::commands::steps::pick_used_blade(s, &mut step)?;
     step.speed = speed;
     step.force = None;
     step.passes = None;
