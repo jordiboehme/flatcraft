@@ -336,3 +336,61 @@ fn an_agent_sees_which_blade_has_a_cap() {
         .collect();
     assert_eq!(caps, [json!(true), json!(true), json!(false), json!(null)]);
 }
+
+/// A plotter that sets the depth of its blade itself: no cap counts there,
+/// whatever the list says, as in the window.
+#[test]
+fn a_plotter_that_sets_the_depth_has_no_cap() {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let auto = format!(
+        "id = \"auto\"\nname = \"Auto blade\"\ninherits = \"{GPGL}\"\n[capabilities]\ntrack_enhancing = true\nregistration_marks = true\nauto_blade = true\n"
+    );
+    std::fs::write(plotters.join("auto.toml"), auto).unwrap();
+    let added = "blade-20261220-100000-a1b2";
+    let text = format!(
+        "[[machine]]\nid = \"m-1\"\nname = \"Auto\"\nprofile_id = \"auto\"\n\n[[machine.tools]]\nid = \"{RATCHET}\"\nkind = \"blade\"\nname = \"First\"\n\n[[machine.tools]]\nid = \"{added}\"\nkind = \"blade\"\nname = \"Second\"\nnumbered_cap = true\n\n[machine.remembered]\n"
+    );
+    let s = with_machines(&d, &text);
+    let id = MachineId("m-1".into());
+    let m = s.machines.get(&id).unwrap();
+    for blade in [RATCHET, added] {
+        assert!(!s.has_numbered_cap(m, m.tool(blade).unwrap()), "{blade}");
+        assert_eq!(s.cap_range(Some(&id), blade), None, "{blade}");
+        assert!(!has(&s, &id, Some(blade)), "{blade}");
+    }
+}
+
+/// Good cuts at two numbers of the cap, then the cap is off: the newest good
+/// cut gives speed and force, whatever number the others had.
+#[test]
+fn without_the_cap_the_newest_cut_counts() {
+    let d = dirs();
+    let (mut s, m) = ready(&d);
+    add(&mut s, &m, 60.0, false, "60");
+    let cut = |s: &mut Session, speed: u8, force: u8, depth: Option<u8>| {
+        let mut p = json!({ "id": 1, "tool_id": RATCHET, "speed": speed, "force": force });
+        if let Some(n) = depth {
+            p["blade_setting"] = json!(n);
+        }
+        run(s, "steps.set", p);
+        run(s, "job.send", json!({}));
+        let e = s.cut_log().entries.last().unwrap().clone();
+        assert_eq!(e.steps[0].blade_depth, depth);
+        let answer = StepAnswer {
+            step: 0,
+            through: Through::Yes,
+            backing: Some(Backing::No),
+            something_else: false,
+            blade_depth: None,
+        };
+        s.record_rating(&e.id, &[answer], "", false).unwrap();
+    };
+    cut(&mut s, 4, 12, Some(3));
+    cut(&mut s, 3, 15, Some(5));
+    cap(&mut s, &m, RATCHET, false);
+    cut(&mut s, 6, 9, None);
+    let got = with(&s, &m, RATCHET);
+    assert_eq!((got.speed, got.force, got.blade_depth), (6, 9, None));
+}

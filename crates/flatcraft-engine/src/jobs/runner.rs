@@ -2553,6 +2553,15 @@ impl JobRunner {
             None => saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty),
         };
         let first = &job.steps[0];
+        // Nobody turned a cap that the person says is not there: its number
+        // stays in the job, and the log has none.
+        let caps: Vec<Option<u8>> = {
+            let m = self.machine(&job.machine);
+            let lost = |s| m.as_ref().is_some_and(|m| again::lost_its_cap(s, m));
+            let known = self.with_its_blades(job);
+            let caps = known.steps.iter();
+            caps.map(|s| s.blade_depth.filter(|_| !lost(s))).collect()
+        };
         let mut size = JobSize {
             bytes: 0,
             toolpaths: 0,
@@ -2611,7 +2620,8 @@ impl JobRunner {
                 .steps
                 .iter()
                 .zip(&steps)
-                .map(|(s, (_, state))| LoggedStep {
+                .zip(&caps)
+                .map(|((s, (_, state)), cap)| LoggedStep {
                     name: s.step.name.clone(),
                     tool: s.tool.tool(),
                     material_id: s.step.material_id.clone(),
@@ -2621,7 +2631,7 @@ impl JobRunner {
                     passes: s.passes,
                     state: *state,
                     blade: s.blade.clone(),
-                    blade_depth: s.blade_depth,
+                    blade_depth: *cap,
                     cut_intent: s.cut_intent,
                     ladder: s.ladder_of,
                     step_id: Some(s.step.id.0),
@@ -2637,7 +2647,7 @@ impl JobRunner {
                 .collect(),
             thumbnail: None,
             blade: first.blade.clone(),
-            blade_depth: first.blade_depth,
+            blade_depth: caps[0],
             cut_intent: first.cut_intent,
             blade_cut_m: job.blade_cut_m,
             unsaved_changes,

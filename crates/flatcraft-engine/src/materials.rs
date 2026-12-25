@@ -585,6 +585,9 @@ impl Session {
     pub fn cap_range(&self, machine: Option<&MachineId>, blade: &str) -> Option<[u8; 2]> {
         let range = |id: &str| self.materials.data.blade(id).and_then(|b| b.depth_range);
         let m = machine.and_then(|id| self.machines.get(id));
+        if m.is_some_and(|m| self.sets_depth_itself(m)) {
+            return None;
+        }
         let said = m.and_then(|m| self.blade_tool_of(m, blade)?.numbered_cap);
         match said {
             Some(false) => None,
@@ -609,9 +612,17 @@ impl Session {
         }
     }
 
+    /// Whether the plotter of `m` sets the depth of its blade itself: then no
+    /// cap counts, whatever the list says.
+    fn sets_depth_itself(&self, m: &Machine) -> bool {
+        let preset = self.profiles.plotter(&m.profile_id);
+        preset.is_ok_and(|p| p.capabilities.auto_blade)
+    }
+
     /// Whether the blade `tool` of the list of `m` has a numbered cap.
     pub fn has_numbered_cap(&self, m: &Machine, tool: &MachineTool) -> bool {
-        (tool.numbered_cap).unwrap_or_else(|| self.cap_unless_said(m, &tool.id))
+        !self.sets_depth_itself(m)
+            && (tool.numbered_cap).unwrap_or_else(|| self.cap_unless_said(m, &tool.id))
     }
 
     /// The blades of the material data whose cap numbers hold for the blade

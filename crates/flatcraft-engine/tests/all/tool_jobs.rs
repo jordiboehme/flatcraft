@@ -2583,7 +2583,9 @@ fn removing_the_pen_known_by_name_forgets_it_too() {
 }
 
 /// A cap that is switched off while its job waits is not asked for any more,
-/// and the go for the check of before starts nothing. The job stays as it is.
+/// and the go for the check of before starts nothing. The job stays as it is:
+/// with the cap on again it asks for its number. The log has no number for a
+/// blade without a cap.
 #[test]
 fn a_cap_switched_off_is_not_asked_for() {
     let cap = |c: &Check| c.hand_actions.iter().find(|l| l.contains("cap")).cloned();
@@ -2593,33 +2595,44 @@ fn a_cap_switched_off_is_not_asked_for() {
     b.cuts_with(&first);
     b.step_mut(1).blade_setting = Some(3);
     b.run(b.frozen());
+    assert_eq!(logged_caps(&b), (Some(3), Some(3)));
     let sent = b.sent();
     b.step_mut(1).blade_setting = Some(5);
     let id = b.s.jobs.submit(b.frozen());
     let c = b.check(id, 0);
     assert!(cap(&c).is_some_and(|l| l.contains('5')), "{c:?}");
-    b.s.change_tool(&m, &first, ToolChange::NumberedCap(false))
-        .unwrap();
-    b.start(id);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let again = loop {
-        let again = b.check(id, 0);
-        if again.number != c.number {
-            break again;
+    // The cap is switched, then the go for the check `old`: the next check.
+    let switched = |b: &mut Bench, on: bool, old: &Check| {
+        b.s.change_tool(&m, &first, ToolChange::NumberedCap(on))
+            .unwrap();
+        b.start(id);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let again = b.check(id, 0);
+            if again.number != old.number {
+                assert_eq!(b.sent(), sent, "nothing was sent");
+                break again;
+            }
+            assert!(Instant::now() < deadline, "no other check");
+            std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(Instant::now() < deadline, "no other check");
-        std::thread::sleep(Duration::from_millis(2));
     };
-    assert_eq!(cap(&again), None, "{again:?}");
-    assert_eq!(again.tool.setting(), None);
-    assert_eq!(b.sent(), sent, "nothing was sent");
-    // On again: the number of the job is there again.
-    b.s.change_tool(&m, &first, ToolChange::NumberedCap(true))
-        .unwrap();
-    b.s.jobs.cancel(id);
-    b.until("cancelled", id, |s| *s == JobState::Cancelled);
-    let job = b.frozen();
-    assert_eq!(job.steps[0].tool.setting(), Some("5"));
+    let off = switched(&mut b, false, &c);
+    assert_eq!((cap(&off), off.tool.setting()), (None, None), "{off:?}");
+    let on = switched(&mut b, true, &off);
+    assert!(cap(&on).is_some_and(|l| l.contains('5')), "{on:?}");
+    let off = switched(&mut b, false, &on);
+    assert_eq!((cap(&off), off.tool.setting()), (None, None), "{off:?}");
+    b.start(id);
+    assert_eq!(b.ended(id), JobState::Done);
+    assert_eq!(logged_caps(&b), (None, None));
+}
+
+/// The cap number of the last job in the log, and that of its first step.
+fn logged_caps(b: &Bench) -> (Option<u8>, Option<u8>) {
+    let log = b.s.cut_log();
+    let e = log.entries.last().unwrap();
+    (e.blade_depth, e.steps[0].blade_depth)
 }
 
 /// The same for a kept job that runs again.
@@ -2634,9 +2647,11 @@ fn run_it_again_asks_for_no_cap_that_is_gone() {
     write(&b, &job);
     b.s.put_tool_in(&m, &sixty).unwrap();
     assert_eq!(run_again(&b)[0].tool.setting(), Some("5"));
+    assert_eq!(logged_caps(&b), (Some(5), Some(5)));
     b.s.change_tool(&m, &first, ToolChange::NumberedCap(false))
         .unwrap();
     let checks = run_again(&b);
     assert_eq!(checks[0].tool.setting(), None, "{:?}", checks[0]);
+    assert_eq!(logged_caps(&b), (None, None));
     assert_eq!(b.sent()[1..], bytes(&job), "it sends what it sent");
 }
