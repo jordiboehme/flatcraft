@@ -617,7 +617,10 @@ fn every_cut_setting_is_reachable() {
     .unwrap();
     let s = session(&dir);
     import_square(&s);
-    let mut h = harness(&dir, s.clone(), false);
+    // One of the buttons shows the sent file in the file manager.
+    let mut h = common::harness_with(&dir, s.clone(), |a| {
+        a.with_revealer(common::FakeRevealer::default())
+    });
     to_cut(&mut h);
     run(
         &s,
