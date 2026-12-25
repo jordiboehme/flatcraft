@@ -2538,7 +2538,7 @@ impl FlatCraftApp {
                     flatcraft_engine::machines::Machines::update(&s.config_dir, &s.machines, |m| {
                         id = Some(m.add(&info, saves));
                     });
-                s.machines = fresh;
+                s.take_machines(fresh);
                 (id, written)
             })
         };

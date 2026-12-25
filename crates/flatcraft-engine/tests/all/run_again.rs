@@ -2898,6 +2898,12 @@ enum Try {
     Refused(String),
 }
 
+/// Writes the machines of `s`: a job writes the file too, and the session
+/// follows it then.
+fn store(s: &Session) {
+    s.machines.save(&s.config_dir).unwrap();
+}
+
 impl Recent {
     fn new(b: Bench) -> Self {
         // Many runs of one job: its file must not leave with the oldest.
@@ -2929,6 +2935,7 @@ impl Recent {
         s.profiles.plotter("mine").unwrap();
         let m = s.machines.list.iter_mut().find(|m| m.name == machine);
         m.unwrap().profile_id = "mine".into();
+        store(&s);
     }
 
     fn s(&self) -> std::sync::MutexGuard<'_, Session> {
@@ -3526,6 +3533,7 @@ fn the_gone_machine_says_so_and_queues_nothing() {
     let r = Recent::new(bench());
     let entry = r.ran("Bench");
     r.s().machines.list.retain(|m| m.name != "Bench");
+    store(&r.s());
     assert_eq!(r.attempt(&entry, None), Try::Refused(MACHINE_GONE.into()));
 
     // Its preset is gone.
@@ -3565,6 +3573,7 @@ fn a_send_that_is_refused_is_refused_again() {
     for m in &mut r.s().machines.list {
         m.save_to = Some(SaveTo::Ask);
     }
+    store(&r.s());
     assert_eq!(
         r.attempt(&entry, None),
         Try::Refused(headless_asks("File Output"))
@@ -5517,6 +5526,7 @@ fn the_repeat_counts_for_the_blade_and_not_for_the_last_good_cut() {
     for m in &mut r.s().machines.list {
         m.new_blade_at = Some("2026-01-01T00:00:00Z".into());
     }
+    store(&r.s());
     let first = r.ran("Cameo");
     let material = r.s().cut_log().get(&first).unwrap().material_id.clone();
     let good = || {

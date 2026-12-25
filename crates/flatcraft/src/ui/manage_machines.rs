@@ -1748,7 +1748,7 @@ impl FlatCraftApp {
                     change(m);
                 }
             });
-            s.machines = fresh;
+            s.take_machines(fresh);
             written
         };
         if let Err(e) = written {
@@ -1953,7 +1953,7 @@ impl FlatCraftApp {
                     all.put_serial(id, serial);
                 }
             });
-            s.machines = fresh;
+            s.take_machines(fresh);
             (refused, written)
         };
         if let Some(why) = refused {
@@ -2022,7 +2022,7 @@ impl FlatCraftApp {
                     let (fresh, written) = Machines::update(&dir, &s.machines, |m| {
                         id = Some(m.add_with_serial(&info, saves, serial));
                     });
-                    s.machines = fresh;
+                    s.take_machines(fresh);
                     (id, written)
                 })
         };
@@ -2213,7 +2213,7 @@ impl FlatCraftApp {
                     all.remove(id);
                 }
             });
-            s.machines = fresh;
+            s.take_machines(fresh);
             (sending, unasked, waits, written)
         };
         if let Some(why) = sending {

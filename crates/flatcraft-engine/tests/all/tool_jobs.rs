@@ -2677,3 +2677,160 @@ fn run_it_again_asks_for_no_cap_that_is_gone() {
     assert_eq!(logged_caps(&b), (None, None));
     assert_eq!(b.sent()[1..], bytes(&job), "it sends what it sent");
 }
+
+// ------------------------------------------- another FlatCraft process
+
+/// The offset of the tool `id` as an agent sees it; `None`: not listed.
+fn listed_offset(b: &mut Bench, id: &str) -> Option<f64> {
+    let all = run(&mut b.s, "machines.list", json!({}));
+    let m = (all["machines"].as_array().unwrap().iter()).find(|m| m["id"] == *b.m.0);
+    let tools = m.unwrap()["tools"].as_array().unwrap().clone();
+    tools.iter().find(|t| t["id"] == *id)?["offset_mm"].as_f64()
+}
+
+/// A process without a window never polls. Its commands still know the tools
+/// another one changed, and a job that waits stays as it was made.
+#[test]
+fn a_process_without_a_window_follows_the_tools_of_another() {
+    let mut a = bench(JINKA);
+    let mut other = a.window();
+    let m = a.m.clone();
+    run(&mut a.s, "machines.list", json!({}));
+    let sixty = other.blade(60.0, 0.38);
+    assert_eq!(listed_offset(&mut a, &sixty), Some(0.38));
+    // The first command after a change may be any.
+    let thirty = other.blade(30.0, 0.3);
+    run(&mut a.s, "steps.set", json!({ "id": 1, "tool_id": thirty }));
+    let picked = run(&mut a.s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    assert_eq!(picked["uses_tool_id"], *sixty);
+    let kept = a.frozen();
+    let was = bytes(&kept);
+    let id = a.s.jobs.submit(kept);
+    a.check(id, 0);
+
+    other
+        .s
+        .change_tool(&m, &sixty, ToolChange::Offset(0.9))
+        .unwrap();
+    run(&mut a.s, "steps.list", json!({}));
+    other.cuts_with(&sixty);
+    let now = bytes(&a.frozen());
+    assert_ne!(now, was);
+    assert_eq!(now, bytes(&other.frozen()));
+    a.start(id);
+    assert_eq!(a.ended(id), JobState::Done);
+    assert_eq!(a.sent(), was, "the frozen job keeps its bytes");
+}
+
+/// The same for a command that plans without the session lock.
+#[test]
+fn a_send_off_the_lock_cuts_with_the_offset_of_now() {
+    let mut a = bench(JINKA);
+    let mut other = a.window();
+    let sixty = other.blade(60.0, 0.38);
+    run(&mut a.s, "steps.set", json!({ "id": 1, "tool_id": sixty }));
+    let m = a.m.clone();
+    other
+        .s
+        .change_tool(&m, &sixty, ToolChange::Offset(0.9))
+        .unwrap();
+    other.cuts_with(&sixty);
+    let want = bytes(&other.frozen());
+    let shared = Mutex::new(a.s);
+    let params = json!({ "machine_id": m.0 });
+    let sent =
+        flatcraft_engine::unlocked::execute(&shared, "job.send", params, Origin::User).unwrap();
+    a.s = shared.into_inner().unwrap();
+    let id = a.s.jobs.jobs()[0].id;
+    a.check(id, 0);
+    a.start(id);
+    assert_eq!(a.ended(id), JobState::Done);
+    assert_eq!(a.sent(), want, "{sent}");
+}
+
+/// A change in the same moment, with a file of the same size, looks like no
+/// change from outside.
+#[test]
+fn a_change_with_the_same_time_and_size_is_not_missed() {
+    let mut a = bench(JINKA);
+    let sixty = a.blade(60.0, 0.38);
+    assert_eq!(listed_offset(&mut a, &sixty), Some(0.38));
+    let path = a.d.config.path().join("machines.toml");
+    let (text, time) = (
+        std::fs::read_to_string(&path).unwrap(),
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+    );
+    let new = text.replace("0.38", "0.41");
+    assert!(new != text && new.len() == text.len());
+    std::fs::write(&path, new).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    assert_eq!(listed_offset(&mut a, &sixty), Some(0.41));
+}
+
+/// A file that is broken or half written keeps the list of before, until it
+/// can be read again.
+#[test]
+fn a_broken_machines_file_keeps_the_tools() {
+    let mut a = bench(JINKA);
+    let sixty = a.blade(60.0, 0.38);
+    let path = a.d.config.path().join("machines.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    for broken in ["", "[[machine]]\nid = ", &text[..text.len() / 2]] {
+        std::fs::write(&path, broken).unwrap();
+        for _ in 0..2 {
+            assert_eq!(listed_offset(&mut a, &sixty), Some(0.38), "{broken:?}");
+            a.s.follow_tools();
+            a.s.take_device_listing(Ok(Vec::new()));
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(listed_offset(&mut a, &sixty), Some(0.38), "no file");
+    std::fs::write(&path, text.replace("0.38", "0.41")).unwrap();
+    assert_eq!(listed_offset(&mut a, &sixty), Some(0.41));
+}
+
+/// What could not be written holds in this process: reading the file again
+/// does not take it away while nobody changed the file.
+#[test]
+fn a_change_that_was_not_written_holds() {
+    let mut a = bench(JINKA);
+    let m = a.m.clone();
+    // The last change of this process that was written.
+    a.blade(60.0, 0.38);
+    a.s.machines.rename(&m, "Only here").unwrap();
+    for _ in 0..2 {
+        run(&mut a.s, "machines.list", json!({}));
+        a.s.follow_tools();
+        assert_eq!(a.machine().name, "Only here");
+    }
+}
+
+/// A window follows in its next frame, and with every USB listing.
+#[test]
+fn a_window_follows_the_tools_of_another() {
+    for by_listing in [false, true] {
+        let mut a = bench(JINKA);
+        let mut other = a.window();
+        let m = a.m.clone();
+        let follow = |a: &mut Bench| match by_listing {
+            true => a.s.take_device_listing(Ok(Vec::new())),
+            false => a.s.follow_tools(),
+        };
+        follow(&mut a);
+        let sixty = other.blade(60.0, 0.38);
+        let revision = a.s.materials_revision();
+        follow(&mut a);
+        assert_eq!(a.machine(), other.machine(), "listing: {by_listing}");
+        assert_ne!(a.s.materials_revision(), revision, "the plans are old");
+        other
+            .s
+            .change_tool(&m, &sixty, ToolChange::Offset(0.9))
+            .unwrap();
+        follow(&mut a);
+        assert_eq!(a.machine(), other.machine(), "listing: {by_listing}");
+        other.s.put_tool_in(&m, &sixty).unwrap();
+        follow(&mut a);
+        assert_eq!(a.machine().blade.as_deref(), Some(&*sixty));
+    }
+}

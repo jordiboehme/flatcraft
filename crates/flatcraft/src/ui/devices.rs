@@ -567,7 +567,7 @@ impl super::FlatCraftApp {
                 });
             match written {
                 Ok(()) => {
-                    s.machines = fresh;
+                    s.take_machines(fresh);
                     if busy.is_none() && reset {
                         flatcraft_engine::devices::lock(&s.devices).unwatch(id);
                     }
@@ -576,7 +576,7 @@ impl super::FlatCraftApp {
                 Err(e) => {
                     // As saved: a clear that was not written is not done.
                     if let Ok(now) = flatcraft_engine::machines::Machines::read(&dir) {
-                        s.machines = now;
+                        s.take_machines(now);
                     }
                     (busy, Some(e.to_string()), runner)
                 }
