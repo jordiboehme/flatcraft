@@ -507,8 +507,12 @@ fn values(
             };
             let speed = held(CutValue::Speed);
             let force = held(CutValue::Force);
-            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != m.speed))
-                || (force.is_none() && step.force.is_some_and(|v| v != m.force))
+            // A picked pen's values are compared with the pen's.
+            let pen = snap.tool.pen_values.as_ref();
+            let speed_of = pen.and_then(|p| p.1).unwrap_or(m.speed);
+            let force_of = pen.and_then(|p| p.2).unwrap_or(m.force);
+            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != speed_of))
+                || (force.is_none() && step.force.is_some_and(|v| v != force_of))
                 || (step.tool != Tool::Pen && step.passes.is_some_and(|v| v != base.passes));
             let mut s = format!(
                 "Speed {} · Force {} · {}",
@@ -605,10 +609,22 @@ fn values(
                     (None, Override::Passes) => material.passes,
                     (None, _) => base,
                 };
-                let changed = set.is_some_and(|v| v != base);
+                // A picked pen's speed and force are compared with the
+                // pen's.
+                let pen = snap.tool.pen_values.as_ref().and_then(|p| {
+                    let v = match which {
+                        Override::Speed => p.1,
+                        Override::Force => p.2,
+                        Override::Passes => None,
+                    };
+                    Some((p.0.clone(), u32::from(v?)))
+                });
+                let (label_of, against) =
+                    pen.unwrap_or_else(|| (format!("the material {}", material.name), base));
+                let changed = set.is_some_and(|v| v != against);
                 let source = SourceValue {
-                    label: format!("the material {}", material.name),
-                    value: base.to_string(),
+                    label: label_of,
+                    value: against.to_string(),
                     changed,
                     // null removes this override only.
                     reset: Action::run(

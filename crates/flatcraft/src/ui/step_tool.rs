@@ -22,6 +22,12 @@ use super::settings::set_name;
 use super::theme::Tokens;
 use super::{Action, groups};
 
+/// The button that clears the line about another tool while there is no
+/// list to pick from.
+pub const USE_THIS: &str = "Use this one";
+/// The card of that line.
+const NO_OTHER: &str =
+    "This machine has no other one to pick. Add yours on the Machine tab with Add tool...";
 /// The first entry of the list of blades.
 pub const AUTOMATIC: &str = "Automatic";
 /// The last entry of the list of pens.
@@ -85,6 +91,9 @@ pub struct ToolFacts {
     /// "Your setting: force 14, set for the 45° blade", and its card.
     pub other_values: Option<(String, String)>,
     pub pen_line: Option<PenLine>,
+    /// The picked pen, by name, with the speed and force it has: what the
+    /// values of its step are compared with.
+    pub pen_values: Option<(String, Option<u8>, Option<u8>)>,
     /// Why "Keep for this pen" is dimmed.
     keep_why: Option<&'static str>,
 }
@@ -212,16 +221,20 @@ impl ToolFacts {
                 Some((
                     format!("Your setting: {}, set for {was}", values.join(", ")),
                     format!(
-                        "{card} They stay until you change them. Back to the suggestion, or Back to my setting, takes the values of this blade."
+                        "{card} They stay until you change them. Back to the suggestion, or Back to my setting, in the Material list, takes the values of this blade."
                     ),
                 ))
             }
             _ => None,
         };
-        let pen_line = (pen && step.tool_id.is_some())
+        let picked_pen = (pen && step.tool_id.is_some())
             .then(|| used.id.as_deref().and_then(|id| m.tool(id)))
-            .flatten()
-            .map(|tool| {
+            .flatten();
+        let pen_values = picked_pen.map(|tool| {
+            let (speed, force) = tool.pen_values(plotter);
+            (tool.name.clone(), speed, force)
+        });
+        let pen_line = picked_pen.map(|tool| {
                 let (speed, force) = tool.pen_values(plotter);
                 let off = |step: Option<u8>, pen: Option<u8>| {
                     matches!((step, pen), (Some(a), Some(b)) if a != b)
@@ -267,6 +280,7 @@ impl ToolFacts {
             note,
             other_values,
             pen_line,
+            pen_values,
             keep_why: runs.then_some(JOB_RUNS),
         }
     }
@@ -361,6 +375,28 @@ pub fn list(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Option<String>> {
     picked
 }
 
+/// The button under a line about another tool than the project's, without
+/// a list: it takes the tool the step uses now.
+fn take_this_one(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let tool = &snap.tool;
+    blocks::buttons_line(ui, |ui| {
+        let r = ui.button(USE_THIS);
+        let card = if tool.used.is_some() {
+            "Picks the tool this step uses now, in one undo step. Use it when that one is right: the line goes away."
+        } else {
+            "Picks no pen, so the step draws with any pen, at its own speed and force, in one undo step. Use it when that is right: the line goes away."
+        };
+        groups::card(&r, USE_THIS, card, None, false);
+        if r.clicked() {
+            actions.push(Action::run(
+                snap.doc_id,
+                "steps.set",
+                json!({ "id": snap.step().id.0, "tool_id": tool.used }),
+            ));
+        }
+    });
+}
+
 /// The lines about the step's tool, under the material in the Job card and
 /// the Material list, and in the Plan panel: another tool than the
 /// project's, values typed for another blade, a pen's values.
@@ -375,12 +411,17 @@ pub fn lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>
         groups::card(&r, title, card, None, false);
     };
     if let Some(note) = &tool.note {
-        let card = format!(
-            "The machine does not have the {} this project was made with. Pick the one you want in the {} list of Prepare.",
-            if tool.pen { "pen" } else { "blade" },
-            tool.row()
-        );
-        line(ui, note, t.warn_text, tool.row(), &card);
+        if tool.has_list() {
+            let card = format!(
+                "The machine does not have the {} this project was made with. Pick the one you want in the {} list of Prepare.",
+                if tool.pen { "pen" } else { "blade" },
+                tool.row()
+            );
+            line(ui, note, t.warn_text, tool.row(), &card);
+        } else {
+            line(ui, note, t.warn_text, tool.row(), NO_OTHER);
+            take_this_one(ui, snap, actions);
+        }
     }
     if let Some((text, card)) = &tool.other_values {
         line(ui, text, t.text, "Your setting", card);

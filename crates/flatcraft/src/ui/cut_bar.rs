@@ -1362,7 +1362,18 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         // Typed again, the same number says whose it is.
                         let again = snap.unsettled.is_some() && value.is_some();
                         let value = (value, unset(i), again);
-                        let n = bar_number(ui, name, setting, value, preset, range, note);
+                        // A picked pen's speed and force are compared
+                        // with the pen's, not the material's.
+                        let pen = snap.tool.pen_values.as_ref().and_then(|p| {
+                            let v = match setting {
+                                Setting::Speed => p.1,
+                                Setting::Force => p.2,
+                                _ => None,
+                            };
+                            Some((p.0.as_str(), f64::from(v?)))
+                        });
+                        let against = pen.unwrap_or(("the material", preset));
+                        let n = bar_number(ui, name, setting, value, against, range, note);
                         if let Some(v) = n.set {
                             set.push((key, v));
                         }
@@ -1443,7 +1454,8 @@ pub struct BarNumber {
 }
 
 /// A number field of the bar: its label, the field, and the change dot
-/// while `value` differs from the material's `preset`. Unset, the field
+/// while `value` differs from `preset`, the number of `from` (the material,
+/// or the step's picked pen). Unset, the field
 /// shows `unset` when given (what the step cuts with), else `preset`.
 /// With `again`, the number typed again counts as typed. `note` is a line
 /// the card adds in the warning colour (the clamped speed). The field's card
@@ -1454,7 +1466,7 @@ pub fn bar_number(
     label_text: &str,
     setting: Setting,
     (value, unset, again): (Option<f64>, Option<f64>, bool),
-    preset: f64,
+    (from, preset): (&str, f64),
     (lo, hi): (f64, f64),
     note: Option<&str>,
 ) -> BarNumber {
@@ -1503,7 +1515,7 @@ pub fn bar_number(
         }
         change_dot(ui, changed);
         let reset = changed.then(|| Reset {
-            says: format!("the material says {preset}"),
+            says: format!("{from} says {preset}"),
             value: preset.to_string(),
         });
         if card_with_reset(&r, label_text, &card, note, reset) {

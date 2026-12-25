@@ -14,10 +14,11 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::cut_bar::{BarGroup, footer_name};
 use flatcraft_core::document::{Step, ToolLike};
-use flatcraft_engine::jobs::JobId;
+use flatcraft_device::gpgl;
 use flatcraft_engine::jobs::state::{Check, JobState};
+use flatcraft_engine::jobs::{FrozenStep, JobId, Payload};
 use flatcraft_engine::machine_tools::{MachineTool, NewTool};
-use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::machines::{EjectReason, MachineId, Machines};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -26,6 +27,9 @@ const FINE: &str = "Fineliner 0.4";
 const BROAD: &str = "Brush 1.0";
 const USE_PEN: &str = "Use the pen's";
 const KEEP: &str = "Keep for this pen";
+const USE_THIS: &str = "Use this one";
+const NO_OTHER: &str =
+    "This machine has no other one to pick. Add yours on the Machine tab with Add tool...";
 
 struct Setup {
     dir: tempfile::TempDir,
@@ -39,6 +43,23 @@ fn setup() -> Setup {
     let s = session(&dir);
     import_square(&s);
     let m = test_machine(&s);
+    Setup { dir, s, m }
+}
+
+/// [`setup`] on a test machine whose blade FlatCraft steers itself, so the
+/// offset of a blade is in the bytes of a job.
+fn steered_setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let preset = "id = \"steered\"\nname = \"steered\"\ninherits = \"test-machine\"\nknife_compensation = { Host = { offset_mm = 0.38, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.38\ndetail_offset_mm = 0.23\n";
+    std::fs::write(plotters.join("steered.toml"), preset).unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().prefs.developer = true;
+    let m = add_machine(&s, "steered", "Workbench test", None);
+    run(&s, "job.set_plotter", json!({ "id": "steered" }));
+    run(&s, "job.set_material", json!({ "id": "cardstock-light" }));
     Setup { dir, s, m }
 }
 
@@ -73,6 +94,27 @@ impl Setup {
     fn put_in(&self, name: &str) {
         let id = self.tool(name).id;
         self.s.lock().unwrap().put_tool_in(&self.m, &id).unwrap();
+    }
+
+    /// The offset of the blade of the machine's preset.
+    fn preset_offset(&self) -> f64 {
+        let g = self.s.lock().unwrap();
+        let profile = &g.machines.get(&self.m).unwrap().profile_id;
+        g.profiles.plotter(profile).unwrap().blade_offset_mm
+    }
+
+    /// Another blade of the machine than `id`.
+    fn other_blade(&self, id: &str) -> String {
+        let g = self.s.lock().unwrap();
+        let tools = &g.machines.get(&self.m).unwrap().tools;
+        let other = tools.iter().find(|t| t.is_blade() && t.id != id);
+        other.unwrap().id.clone()
+    }
+
+    /// Step `i` names the tool `id`, and nothing else of it changes.
+    fn pick_by_hand(&self, i: usize, id: &str) {
+        let mut g = self.s.lock().unwrap();
+        g.doc_mut().document.job.steps[i].tool_id = Some(id.into());
     }
 
     fn step(&self) -> Step {
@@ -164,6 +206,14 @@ fn pick(h: &mut AppHarness, text: &str) {
 
 fn says(h: &AppHarness, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
+}
+
+/// Whether a text painted last frame holds `text`.
+fn painted(h: &AppHarness, text: &str) -> bool {
+    common::painted(h).iter().any(|s| match s {
+        egui::Shape::Text(t) => t.galley.text().contains(text),
+        _ => false,
+    })
 }
 
 /// The hover card of `role` `label` says `text`.
@@ -521,11 +571,12 @@ fn the_name_shown_is_the_tool_the_job_uses() {
         ),
     ];
     for (what, make, row, expected) in situations {
-        let t = setup();
+        let t = steered_setup();
         make(&t);
         let h = t.window();
         let shown = shown(&h, row).unwrap_or_else(|| panic!("{what}: no list"));
-        let (id, check) = t.check();
+        let (id_of_job, check) = t.check();
+        let id = id_of_job;
         assert_eq!(check.tool.name(), expected, "{what}: the check");
         let want = match (expected, check.tool.setting()) {
             (Some(name), Some(n)) => format!("{name}, set to {n}"),
@@ -542,6 +593,114 @@ fn the_name_shown_is_the_tool_the_job_uses() {
             tools.iter().find(|x| x.name == name).map(|x| x.id.clone())
         });
         assert_eq!(used, listed, "{what}: the job");
+        // The bytes are those of the same step with that tool picked, its
+        // offset with them, and they set the step's force.
+        let sent = bytes(&frozen.steps[0]);
+        forced(&sent, frozen.steps[0].force, what);
+        let Some(id) = listed else { continue };
+        let offset = t.tool(expected.unwrap()).offset_mm;
+        let pen = row == "Pen";
+        assert_eq!(
+            frozen.steps[0].offset_mm,
+            offset.filter(|mm| !pen && *mm != t.preset_offset()),
+            "{what}: the offset"
+        );
+        let cancel = |job| {
+            runner.cancel(job);
+        };
+        cancel(id_of_job);
+        t.pick_by_hand(0, &id);
+        let (again, _) = t.check();
+        let same = runner.frozen(again).unwrap();
+        assert_eq!(bytes(&same.steps[0]), sent, "{what}: the bytes");
+        cancel(again);
+        if !pen {
+            let other = t.other_blade(&id);
+            t.pick_by_hand(0, &other);
+            let (with_other, _) = t.check();
+            let other = runner.frozen(with_other).unwrap();
+            assert_ne!(bytes(&other.steps[0]), sent, "{what}: the offset counts");
+        }
+    }
+}
+
+fn bytes(step: &FrozenStep) -> Vec<u8> {
+    match &step.payload {
+        Payload::Commands(c) => c.bytes.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `bytes` set the force `force`.
+fn forced(bytes: &[u8], force: u8, what: &str) {
+    let want = format!("FX{force}");
+    let sent = gpgl::decode(bytes);
+    let forces: Vec<&str> = (sent.iter())
+        .filter(|c| c.raw.starts_with("FX"))
+        .map(|c| c.raw.split(',').next().unwrap())
+        .collect();
+    assert!(!forces.is_empty(), "{what}: no force");
+    assert!(forces.iter().all(|f| *f == want), "{what}: {forces:?}");
+}
+
+/// A pen step and two blade steps in one job: each is cut or drawn with its
+/// own tool, offset and force, and a change of one pick changes only its
+/// step.
+#[test]
+fn a_job_of_three_tools_keeps_each_step_to_its_own() {
+    let t = steered_setup();
+    let sixty = t.blade(60.0, 0.4);
+    let fine = t.pen(FINE, 5, 11);
+    let first = t.tool("45° blade").id;
+    t.set(json!({ "tool": "pen", "tool_id": fine }));
+    let mut steps = Vec::new();
+    for (blade, force) in [(&first, 9), (&sixty, 17)] {
+        let last =
+            t.s.lock()
+                .unwrap()
+                .doc()
+                .document
+                .job
+                .steps
+                .last()
+                .unwrap()
+                .id
+                .0;
+        let what = json!({ "tool": "blade", "after": last });
+        let id = run(&t.s, "steps.add", what)["id"].as_u64().unwrap();
+        run(
+            &t.s,
+            "steps.set",
+            json!({ "id": id, "tool_id": blade, "force": force }),
+        );
+        common::square_in_step(&mut t.s.lock().unwrap(), id as u32);
+        steps.push(id);
+    }
+    let runner = t.s.lock().unwrap().jobs.clone();
+    let frozen = |t: &Setup| {
+        let (id, _) = t.check();
+        let job = runner.frozen(id).unwrap();
+        runner.cancel(id);
+        job
+    };
+    let job = frozen(&t);
+    let tools: Vec<_> = job.steps.iter().map(|s| s.tool_id.clone()).collect();
+    assert_eq!(
+        tools,
+        [Some(fine), Some(first.clone()), Some(sixty.clone())]
+    );
+    let offsets: Vec<Option<f64>> = job.steps.iter().map(|s| s.offset_mm).collect();
+    assert_eq!(offsets, [None, None, Some(0.4)]);
+    for (step, force) in job.steps.iter().zip([11, 9, 17]) {
+        forced(&bytes(step), force, &step.step.name);
+    }
+    // The two blades change places.
+    t.pick_by_hand(1, &sixty);
+    t.pick_by_hand(2, &first);
+    let swapped = frozen(&t);
+    assert_eq!(bytes(&swapped.steps[0]), bytes(&job.steps[0]), "the pen");
+    for i in [1, 2] {
+        assert_ne!(bytes(&swapped.steps[i]), bytes(&job.steps[i]), "step {i}");
     }
 }
 
@@ -604,4 +763,235 @@ fn the_list_picks_in_a_narrow_window_too() {
     open(&mut h, "Blade");
     pick(&mut h, "60° blade");
     assert_eq!(t.step().tool_id, Some(t.tool("60° blade").id));
+}
+
+/// The line about another tool than the project's is cleared with a button
+/// when there is no list to pick from.
+#[test]
+fn a_line_without_a_list_takes_the_tool_with_a_button() {
+    let t = setup();
+    t.pen(FINE, 5, 10);
+    t.foreign("blade-gone", "Kraft blade", angle(30.0, 0.3));
+    let mut h = t.window();
+    assert!(shown(&h, "Blade").is_none(), "no list");
+    let line = "This project used Kraft blade. This machine has no blade like it, so the step cuts with the Ratchet blade.";
+    assert!(card_says(&mut h, Role::Label, line, NO_OTHER));
+    h.get_by_role_and_label(Role::Button, USE_THIS).click();
+    settle(&mut h);
+    assert_eq!(t.step().tool_id, Some(t.tool("Ratchet blade").id));
+    assert!(h.query_by_label(line).is_none());
+    run(&t.s, "edit.undo", json!({}));
+    settle(&mut h);
+    assert_eq!(t.step().tool_id.as_deref(), Some("blade-gone"));
+    drop(h);
+
+    // A pen step on a machine without pens.
+    let t = setup();
+    t.blade(60.0, 0.4);
+    t.set(json!({ "tool": "pen" }));
+    t.foreign("pen-gone", "Gold marker", ToolLike::default());
+    let mut h = t.window();
+    let line =
+        "This machine has no pen like Gold marker. The step draws with its own speed and force.";
+    assert!(card_says(&mut h, Role::Label, line, NO_OTHER));
+    let values = (t.step().speed, t.step().force);
+    h.get_by_role_and_label(Role::Button, USE_THIS).click();
+    settle(&mut h);
+    assert_eq!(t.step().tool_id, None);
+    assert_eq!((t.step().speed, t.step().force), values);
+    assert!(h.query_by_label(line).is_none());
+}
+
+/// With a list the card sends the person to it, without a button.
+#[test]
+fn a_line_with_a_list_has_no_button() {
+    let t = setup();
+    t.blade(60.0, 0.4);
+    t.foreign("blade-gone", "Kraft blade", angle(30.0, 0.3));
+    let h = t.window();
+    assert!(says(&h, "This project used Kraft blade."));
+    assert!(h.query_by_role_and_label(Role::Button, USE_THIS).is_none());
+}
+
+/// The values of a picked pen are not changed from the material's: they
+/// are compared with the pen.
+#[test]
+fn a_picked_pens_values_are_not_marked_changed() {
+    let t = setup();
+    let fine = t.pen(FINE, 4, 9);
+    t.set(json!({ "tool": "pen", "tool_id": fine }));
+    let has =
+        |h: &AppHarness, label: &str| h.query_by_role_and_label(Role::TextInput, label).is_some();
+    let h = t.window();
+    assert!(has(&h, "Speed") && has(&h, "Force"));
+    drop(h);
+    // The Job card: each row, and the folded section's line.
+    let fold = |h: &mut AppHarness| {
+        // Off any card first: it may lie over the header.
+        h.hover_at(egui::pos2(1.0, 1.0));
+        settle(h);
+        h.get_by_label("Cut values").click();
+        settle(h);
+    };
+    let mut h = t.window_on(Workspace::Layout, [1400.0, 1100.0]);
+    let same = "Unchanged: Fineliner 0.4 says 9 too.";
+    assert!(card_says(&mut h, Role::TextInput, "Force", same));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    fold(&mut h);
+    // Nothing follows the passes: no "changed".
+    assert!(common::painted(&h).iter().any(|s| matches!(s,
+        egui::Shape::Text(t) if t.galley.text() == "Speed 4 · Force 9 · 1 pass")));
+    fold(&mut h);
+    drop(h);
+    t.set(json!({ "force": 12 }));
+    let mut h = t.window();
+    assert!(has(&h, "Speed") && has(&h, "Force (modified)"));
+    let says_pen = "Fineliner 0.4 says 9";
+    assert!(card_says(
+        &mut h,
+        Role::TextInput,
+        "Force (modified)",
+        says_pen
+    ));
+    drop(h);
+    let mut h = t.window_on(Workspace::Layout, [1400.0, 1100.0]);
+    let off = "Changed: Fineliner 0.4 says 9.";
+    assert!(card_says(&mut h, Role::TextInput, "Force (modified)", off));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    fold(&mut h);
+    // Cut short on its one line: something follows the passes.
+    assert!(painted(&h, "Speed 4 · Force 12 · 1 pass · "));
+}
+
+#[test]
+fn typed_values_of_another_blade_have_one_line() {
+    let t = setup();
+    let sixty = t.blade(60.0, 0.4);
+    let other = "Your setting: force 14, set for the 45° blade";
+    t.set(json!({ "force": 14 }));
+    t.set(json!({ "tool_id": sixty }));
+    let mut h = t.window_on(Workspace::Layout, [1400.0, 1100.0]);
+    h.get_by_label(other);
+    assert!(!says(&h, "This job"), "one line about these values");
+    assert!(card_says(
+        &mut h,
+        Role::Label,
+        other,
+        "in the Material list"
+    ));
+    let back = "Back to the suggestion";
+    assert!(h.query_by_role_and_label(Role::Button, back).is_some());
+    drop(h);
+    // The number the material gives anyway: typed for the other blade, so
+    // it can be put back all the same.
+    t.set(json!({ "force": null, "tool_id": null }));
+    let force = {
+        let g = t.s.lock().unwrap();
+        let step = &g.doc().document.job.steps[0];
+        let to = g.destination(g.doc().id()).unwrap();
+        let m = g.resolve_material(step, &to.plotter, to.machine_id());
+        m.unwrap().force
+    };
+    t.set(json!({ "force": force }));
+    t.set(json!({ "tool_id": sixty }));
+    let h = t.window_on(Workspace::Layout, [1400.0, 1100.0]);
+    h.get_by_label(&format!(
+        "Your setting: force {force}, set for the 45° blade"
+    ));
+    assert!(h.query_by_role_and_label(Role::Button, back).is_some());
+}
+
+#[test]
+fn a_named_pen_has_no_line_about_this_job() {
+    let t = setup();
+    let fine = t.pen(FINE, 4, 9);
+    t.set(json!({ "tool": "pen", "tool_id": fine }));
+    let h = t.window_on(Workspace::Layout, [1400.0, 1100.0]);
+    h.get_by_label("Fineliner 0.4: speed 4, force 9");
+    assert!(!says(&h, "This job"));
+}
+
+/// A click on the picked entry changes nothing: a pick of the pen again
+/// would write its speed and force over the typed ones.
+#[test]
+fn a_click_on_the_picked_pen_keeps_the_typed_values() {
+    let t = setup();
+    let fine = t.pen(FINE, 5, 10);
+    t.set(json!({ "tool": "pen", "tool_id": fine }));
+    t.set(json!({ "force": 12 }));
+    let mut h = t.window();
+    open(&mut h, "Pen");
+    pick(&mut h, FINE);
+    assert_eq!(t.step().force, Some(12));
+}
+
+/// The open list marks the picked entry and the tool that is in; with a
+/// pen in the machine no blade is marked.
+#[test]
+fn the_open_list_marks_the_picked_and_the_tool_in() {
+    let t = setup();
+    let sixty = t.blade(60.0, 0.4);
+    t.pen(FINE, 5, 10);
+    t.set(json!({ "tool_id": sixty }));
+    let mut h = t.window();
+    open(&mut h, "Blade");
+    let on = |h: &AppHarness, text: &str| {
+        let n = h.get_by_role_and_label(Role::Button, text);
+        n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let first = "45° blade, set to 3, in the machine";
+    assert!(on(&h, "60° blade"));
+    assert!(!on(&h, first) && !on(&h, "Automatic"));
+    let card = "It is in the machine now.";
+    assert!(card_says(&mut h, Role::Button, first, card));
+    let asks = "The start check asks you to put it in.";
+    assert!(card_says(&mut h, Role::Button, "60° blade", asks));
+    drop(h);
+    t.put_in(FINE);
+    let mut h = t.window();
+    open(&mut h, "Blade");
+    assert!(!says(&h, "in the machine"));
+}
+
+#[test]
+fn a_pen_that_differs_only_in_speed_has_its_buttons() {
+    let t = setup();
+    let fine = t.pen(FINE, 5, 10);
+    t.set(json!({ "tool": "pen", "tool_id": fine }));
+    t.set(json!({ "speed": 6 }));
+    let h = t.window();
+    h.get_by_role_and_label(Role::Button, USE_PEN);
+    h.get_by_role_and_label(Role::Button, KEEP);
+}
+
+#[test]
+fn keep_is_dimmed_while_another_window_sends() {
+    let t = setup();
+    let fine = t.pen(FINE, 5, 10);
+    t.set(json!({ "tool": "pen", "tool_id": fine, "force": 12 }));
+    // A mark on disk is what makes this window look at the lock.
+    let mut all = Machines::read(t.dir.path()).unwrap();
+    all.set_marks(t.dir.path(), &t.m, false, Some(EjectReason::EndNotSeen))
+        .unwrap();
+    let _other = hold_sending_lock(t.dir.path(), &t.m);
+    {
+        let mut g = t.s.lock().unwrap();
+        g.machines = Machines::read(t.dir.path()).unwrap();
+    }
+    let mut h = t.window();
+    let keep = h.get_by_role_and_label(Role::Button, KEEP);
+    assert!(keep.accesskit_node().is_disabled());
+    let why = "A job is running on this machine.";
+    assert!(card_says(&mut h, Role::Button, KEEP, why));
+}
+
+/// Another window's sending lock on the machine `id`.
+fn hold_sending_lock(dir: &std::path::Path, id: &MachineId) -> std::fs::File {
+    let path = flatcraft_engine::locks::sending_lock_path(dir, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut open = std::fs::OpenOptions::new();
+    let f = open.write(true).create(true).truncate(false).open(&path);
+    let f = f.unwrap();
+    f.lock().unwrap();
+    f
 }
