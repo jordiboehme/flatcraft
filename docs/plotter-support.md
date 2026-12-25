@@ -4,7 +4,7 @@
 
 ## Why I ask
 
-FlatCraft talks to a plotter only from written facts with their sources. They live in [docs/protocol/](protocol/). I never copy from other drivers and I never read their code while I write mine. So I need facts about your machine, not code.
+FlatCraft talks to a plotter only from written facts with their sources. They live in [docs/protocol/](protocol/). I never copy or translate code from other drivers. So I need facts about your machine, not code.
 
 ## The USB id
 
