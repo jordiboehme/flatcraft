@@ -17,6 +17,7 @@ use kurbo::Point;
 use super::Action;
 use super::icons::{self, Icon};
 use super::rng::XorShift;
+use super::settings_handwriting::DUCTUS_URL;
 use super::theme;
 use super::theme::Tokens;
 
@@ -41,6 +42,26 @@ pub const GITHUB_URL: &str = "https://github.com/jordiboehme/flatcraft";
 pub const BUILT_WITH: &str =
     "Built with egui, kurbo, usvg, visioncortex and i_overlay. Set in IBM Plex, icons by Lucide.";
 pub const INSPIRED_BY: &str = "Inspired by PrusaSlicer, SolidCraft and ZigZag.";
+/// The thanks for the handwriting, as the README says them too.
+pub const HANDWRITING_THANKS: &str = "Handwriting stands on the amazing work of Daniel Yordanov (Ductus) and the researchers of the IAM On-Line Handwriting Database. Thank you!";
+pub const IAM_URL: &str = "https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database";
+/// [`HANDWRITING_THANKS`] as the two lines the dialog draws: the words
+/// before the link, the link and its address, the words after it. The space
+/// between the two lines is at the start of the second one.
+pub const HANDWRITING_LINES: [(&str, &str, &str, &str); 2] = [
+    (
+        "Handwriting stands on the amazing work of Daniel Yordanov (",
+        "Ductus",
+        DUCTUS_URL,
+        ")",
+    ),
+    (
+        " and the researchers of the ",
+        "IAM On-Line Handwriting Database",
+        IAM_URL,
+        ". Thank you!",
+    ),
+];
 /// The credit line after the heart: "Made with ❤️ for fellow makers by ...".
 pub const MADE_WITH: &str = "Made with";
 pub const MADE_FOR: &str = "for fellow makers by Jordi Böhme · MPL-2.0 ·";
@@ -752,6 +773,24 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
         ui.label(small(BUILT_WITH));
         ui.label(small(INSPIRED_BY));
     });
+    ui.scope(|ui| {
+        // The two lines of one sentence sit as close as the lines above.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (row, (before, link, url, after)) in HANDWRITING_LINES.into_iter().enumerate() {
+            centered_row(ui, ["thanks-1", "thanks-2"][row], |ui| {
+                // The words bring their own spaces.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(small(before));
+                if ui
+                    .link(RichText::new(link).font(metrics::secondary()))
+                    .clicked()
+                {
+                    actions.push(Action::OpenUrl(url.to_string()));
+                }
+                ui.label(small(after));
+            });
+        }
+    });
     centered_row(ui, "made-with", |ui| {
         ui.label(small(MADE_WITH));
         let heart = icons::texture_colored(ui.ctx(), Icon::Heart, metrics::ICON_SMALL, t.cut_ink);
@@ -1123,6 +1162,9 @@ mod tests {
             PITCH_LINES[1],
             BUILT_WITH,
             INSPIRED_BY,
+            HANDWRITING_THANKS,
+            HANDWRITING_LINES[0].0,
+            HANDWRITING_LINES[1].0,
             MADE_WITH,
             MADE_FOR,
             LICENSES,

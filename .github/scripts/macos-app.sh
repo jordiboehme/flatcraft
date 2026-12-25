@@ -2,13 +2,16 @@
 # Builds FlatCraft.app and its disk image (DMG) on a Mac.
 #
 # usage:
-#   macos-app.sh all [out dir]           build both architectures, merge them,
+#   macos-app.sh all [out dir]           fetch the handwriting model, build
+#                                        both architectures, merge them,
 #                                        then make the app and the DMG
 #                                        (default out dir: target/macos)
 #   macos-app.sh universal <arm> <x86> <out>
 #                                        merge two built binaries with lipo
 #   macos-app.sh app <binary> <out dir>  make <out dir>/FlatCraft.app around a
-#                                        built binary and sign it
+#                                        built binary and sign it; the
+#                                        handwriting model goes in, so
+#                                        handwriting-model.sh must have run
 #   macos-app.sh dmg <app> <dmg file>    make the disk image (the app and a
 #                                        link to Applications) and sign it
 #   macos-app.sh sign <path>...          codesign with retries
@@ -41,6 +44,8 @@ BIN_NAME=flatcraft
 # Homebrew cask (11.0 is Homebrew's own floor, so the cask needs no minimum).
 MIN_MACOS=11.0
 ICONS=assets/branding/icon/export
+# Fetched by handwriting-model.sh.
+MODEL=target/handwriting/ductus-base-1.fchw
 
 identity=${CODESIGN_IDENTITY:--}
 
@@ -96,6 +101,7 @@ universal() {
 app() {
   local bin=$1 out=$2
   [ -x "$bin" ] || die "$bin is not an executable"
+  [ -f "$MODEL" ] || die "$MODEL is missing, run .github/scripts/handwriting-model.sh first"
   local v app contents
   # A bundle version is numbers and dots only, so a pre-release such as
   # 0.2.0-rc.1 goes in as 0.2.0.
@@ -104,8 +110,10 @@ app() {
   app="$out/$APP_NAME.app"
   contents="$app/Contents"
   rm -rf "$app"
-  mkdir -p "$contents/MacOS" "$contents/Resources/licenses"
+  mkdir -p "$contents/MacOS" "$contents/Resources/licenses" "$contents/Resources/handwriting"
   cp "$bin" "$contents/MacOS/$BIN_NAME"
+  # Before signing: the signature seals it with the rest of the app.
+  cp "$MODEL" "$contents/Resources/handwriting/"
   cp "$ICONS/$APP_ID.icns" "$contents/Resources/$APP_ID.icns"
   # The same licence files as the Windows and Linux archives.
   cp LICENSE "$contents/Resources/licenses/LICENSE"
@@ -204,6 +212,8 @@ dmg() {
 
 all() {
   local out=${1:-target/macos} arch
+  # First, so a wrong or missing model stops before the long build.
+  bash .github/scripts/handwriting-model.sh
   for arch in aarch64 x86_64; do
     MACOSX_DEPLOYMENT_TARGET=$MIN_MACOS \
       cargo build --release --locked -p flatcraft --target "$arch-apple-darwin"

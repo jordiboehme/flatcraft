@@ -389,6 +389,9 @@ jobs:
           name: third-party-licenses
           path: licenses-out
 
+      - name: Fetch the handwriting model
+        run: bash .github/scripts/handwriting-model.sh
+
       - name: Pack
         run: bash .github/scripts/pack.sh target/release/flatcraft.exe "$NAME" zip licenses-out/THIRD-PARTY-LICENSES.txt
 
@@ -487,6 +490,9 @@ jobs:
           name: third-party-licenses
           path: licenses-out
 
+      - name: Fetch the handwriting model
+        run: bash .github/scripts/handwriting-model.sh
+
       - name: Pack
         run: bash .github/scripts/pack.sh target/release/flatcraft "$NAME" tar.gz licenses-out/THIRD-PARTY-LICENSES.txt
 
@@ -575,6 +581,11 @@ jobs:
       - name: Unsigned build
         if: ${{ env.SIGN != 'true' }}
         run: echo "::notice::No Apple secrets, so the macOS app and DMG are signed ad hoc only and not notarized. Gatekeeper will refuse them on another Mac."
+
+      # Data for the app, checked against its sum. It is fetched before the
+      # keychain holds the certificate, and nothing here runs it.
+      - name: Fetch the handwriting model
+        run: bash .github/scripts/handwriting-model.sh
 
       - name: Set up the signing keychain
         if: ${{ env.SIGN == 'true' }}

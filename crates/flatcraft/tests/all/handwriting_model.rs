@@ -80,3 +80,18 @@ fn a_program_that_does_not_know_its_place_has_no_model() {
         assert_eq!(named, Some("/some/model.fchw".into()));
     }
 }
+
+/// The script that fetches the model, the two packaging scripts and the
+/// program agree on the file's name.
+#[test]
+fn the_packages_ship_the_file_the_app_looks_for() {
+    let fetch = include_str!("../../../../.github/scripts/handwriting-model.sh");
+    let file = NAME.strip_prefix("handwriting/").unwrap();
+    assert!(fetch.contains(&format!("name={file}\n")), "{file}");
+    for script in [
+        include_str!("../../../../.github/scripts/pack.sh"),
+        include_str!("../../../../.github/scripts/macos-app.sh"),
+    ] {
+        assert!(script.contains(file), "{file}");
+    }
+}

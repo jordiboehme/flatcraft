@@ -153,6 +153,79 @@ fn the_buttons_open_the_right_links() {
 }
 
 #[test]
+fn about_thanks_the_makers_of_handwriting() {
+    assert_eq!(
+        about::HANDWRITING_THANKS,
+        "Handwriting stands on the amazing work of Daniel Yordanov (Ductus) and the researchers \
+         of the IAM On-Line Handwriting Database. Thank you!"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    open_about(&mut h);
+    // The sentence is drawn as two centred lines under "Inspired by".
+    let above = h.get_by_label(about::INSPIRED_BY).rect();
+    let first = h.get_by_role_and_label(Role::Link, "Ductus").rect();
+    let second = h
+        .get_by_role_and_label(Role::Link, "IAM On-Line Handwriting Database")
+        .rect();
+    assert!(first.top() >= above.bottom() - 1.0, "{above:?} {first:?}");
+    assert!(second.top() >= first.bottom() - 1.0, "{first:?} {second:?}");
+    let parts = about::HANDWRITING_LINES.map(|(before, _, _, after)| [before, after]);
+    for text in parts.concat() {
+        let r = h.get_by_label(text).rect();
+        assert!(r.left() >= 0.0 && r.width() > 0.0, "{text}: {r:?}");
+    }
+    for (link, url) in [
+        ("Ductus", "https://github.com/milar111/Ductus"),
+        (
+            "IAM On-Line Handwriting Database",
+            "https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database",
+        ),
+    ] {
+        let urls = common::capture(&mut h, |h| {
+            h.get_by_role_and_label(Role::Link, link).click();
+            h.step();
+        })
+        .urls();
+        assert_eq!(urls, vec![url.to_string()], "{link}");
+        h.run_plan();
+    }
+    // The README thanks them in the same words, with the same links.
+    let readme = include_str!("../../../../README.md");
+    let want = about::HANDWRITING_LINES
+        .map(|(before, link, url, after)| format!("{before}[{link}]({url}){after}"))
+        .concat();
+    assert!(readme.contains(&want), "README and About differ: {want}");
+}
+
+#[test]
+fn the_licence_list_names_the_model() {
+    let text = about::THIRD_PARTY.replace("\r\n", "\n");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "Handwriting model",
+        "Ductus by Daniel Yordanov",
+        "https://github.com/milar111/Ductus",
+        "commit 47efe98",
+        "not under FlatCraft's MPL",
+        "IAM On-Line Handwriting Database",
+        "https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database",
+        "non-commercial research",
+        // The MIT licence, whole.
+        "MIT License",
+        "Copyright (c) 2026 Daniel Yordanov",
+        "Permission is hereby granted, free of charge, to any person obtaining a copy",
+        "The above copyright notice and this permission notice shall be included in all \
+         copies or substantial portions of the Software.",
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND",
+        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE \
+         SOFTWARE.",
+    ] {
+        assert!(flat.contains(part), "{part}");
+    }
+}
+
+#[test]
 fn the_pitch_is_two_centred_lines() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);

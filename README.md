@@ -329,6 +329,8 @@ Super massive stability stuff, as Felix Schelhasse would say. Here's FlatCraft's
 - [SolidCraft](https://github.com/tangency-labs/solidcraft)
 - [ZigZag](https://github.com/simpsoka/zigzag)
 
+Handwriting stands on the amazing work of Daniel Yordanov ([Ductus](https://github.com/milar111/Ductus)) and the researchers of the [IAM On-Line Handwriting Database](https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database). Thank you!
+
 ## Broken, missing or your plotter?
 
 > "Every defect gets respect." - Laura Kampf
