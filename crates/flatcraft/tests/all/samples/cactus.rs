@@ -15,12 +15,12 @@ const LEFT: f64 = 85.0;
 const TOP: f64 = 25.0;
 
 /// The picture: 13 x 25 pixels, in three parts from top to bottom: the
-/// cactus with its spines, the rim of the pot and the pot with its face.
+/// cactus with its flower and spines, the rim of the pot and the pot with its face.
 const PLANT: [&str; 14] = [
     "....##.##....",
-    "....##.##....",
     "....#####....",
-    "...#######...",
+    ".....###.....",
+    "....#####....",
     "...##.####...",
     "##.#######.##",
     "##.####.##.##",
@@ -130,7 +130,8 @@ const DESCRIPTION: &str = "A pixel cactus in iron-on vinyl for a tote bag";
 
 const NOTES: &str = "A pixel cactus of 130 x 250 mm for a cotton tote bag, in iron-on vinyl.
 It needs a 12 x 12 inch mat.
-Mirror is set to Whole layout. FlatCraft flips the cut for you, so the cactus reads right on the bag.
+Mirror is set to Whole layout. You see it in the Mirror group of Prepare.
+FlatCraft flips the cut for you, so the cactus reads right on the bag.
 
 Cut
 1. Put the iron-on vinyl on the mat with the shiny side down.
@@ -200,4 +201,85 @@ fn no_two_cut_lines_of_the_cactus_lie_on_each_other() {
             );
         }
     }
+}
+
+/// The picture is the approved one, pixel for pixel: a pixel is vinyl when
+/// its middle lies inside an odd number of cut lines.
+#[test]
+fn the_cactus_is_the_approved_picture_pixel_for_pixel() {
+    const APPROVED: [&str; 25] = [
+        "....##.##....",
+        "....#####....",
+        ".....###.....",
+        "....#####....",
+        "...##.####...",
+        "##.#######.##",
+        "##.####.##.##",
+        "##.#######.##",
+        "#####.#######",
+        "#############",
+        "...####.##...",
+        "...#######...",
+        "...##.####...",
+        "...#######...",
+        ".............",
+        ".###########.",
+        ".###########.",
+        ".............",
+        "..#########..",
+        "..##.###.##..",
+        "..#########..",
+        "..##.###.##..",
+        "..##.....##..",
+        "..#########..",
+        "...#######...",
+    ];
+    let (_dir, s) = open("cactus-for-a-tote-bag");
+    let blade = BladeLines::of(&s);
+    let shown: Vec<String> = (0..APPROVED.len())
+        .map(|r| {
+            (0..13)
+                .map(|c| {
+                    let p = kurbo::Point::new(
+                        LEFT + PIXEL * (c as f64 + 0.5),
+                        TOP + PIXEL * (r as f64 + 0.5),
+                    );
+                    let around = blade
+                        .lines
+                        .iter()
+                        .filter(|l| inside(std::slice::from_ref(&l.points), p))
+                        .count();
+                    if around % 2 == 1 { '#' } else { '.' }
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(shown, APPROVED, "{shown:#?}");
+}
+
+/// Two squares that meet only at a corner leave a point of 0 mm. So no
+/// corner of the cut is passed twice.
+#[test]
+fn no_two_squares_of_the_cactus_meet_only_at_a_corner() {
+    let (_dir, s) = open("cactus-for-a-tote-bag");
+    let mut corners: Vec<(i64, i64)> = Vec::new();
+    for line in &BladeLines::of(&s).lines {
+        // Only where the line turns, rounded to a tenth of a millimetre.
+        let mut p = line.points.clone();
+        p.dedup_by(|a, b| a.distance(*b) < 0.05);
+        if p.len() > 1 && p[0].distance(p[p.len() - 1]) < 0.05 {
+            p.pop();
+        }
+        let n = p.len();
+        for i in 0..n {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            if (b - a).cross(c - b).abs() > 0.01 {
+                corners.push(((b.x * 10.0).round() as i64, (b.y * 10.0).round() as i64));
+            }
+        }
+    }
+    let all = corners.len();
+    corners.sort_unstable();
+    corners.dedup();
+    assert_eq!(corners.len(), all);
 }
