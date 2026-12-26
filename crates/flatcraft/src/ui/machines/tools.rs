@@ -902,7 +902,9 @@ fn dialog_field(
                     .desired_width(f32::INFINITY),
             );
             set_name(ui, &r, name);
-            card(&r, label, hint, None, false);
+            // A field under its choice has no label beside it.
+            let title = if label.is_empty() { name } else { label };
+            card(&r, title, hint, None, false);
             typed = r.changed();
             if let Some((_, why)) = problem.filter(|(f, _)| *f == field) {
                 ui.add(egui::Label::new(RichText::new(why).color(t.warn_text)).wrap());
