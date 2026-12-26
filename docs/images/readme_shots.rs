@@ -1075,6 +1075,9 @@ fn journal(theme: Theme, out: Out) {
                 material_type: e.material_id.clone(),
                 bounds: None,
                 material_colour: None,
+                cut_mm: None,
+                blade_cut_m: None,
+                blade_name: None,
             }];
             e
         };
@@ -3108,6 +3111,38 @@ fn line_styles_card(theme: Theme) {
         .min(seen.height() / (net.height() as f32 * 1.4));
     view_on(&mut h, net.center(), seen.center(), px);
     save_site_crop(&mut h, "line-styles", theme, crop);
+}
+
+/// The files of `assets/samples`, on the Start page or not yet, each opened
+/// in Layout as a person sees it first: all of them, or the ones named in
+/// `FLATCRAFT_SAMPLES`. Only for looking at a design; nothing in the
+/// repository changes.
+#[test]
+#[ignore = "renders the samples: cargo xtask sample-pictures"]
+fn sample_pictures() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let samples = root.join("assets/samples");
+    let wanted = std::env::var("FLATCRAFT_SAMPLES").unwrap_or_default();
+    let mut names: Vec<String> = wanted.split_whitespace().map(str::to_string).collect();
+    if names.is_empty() {
+        names = std::fs::read_dir(&samples)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter_map(|n| n.strip_suffix(".flatcraft").map(str::to_string))
+            .collect();
+    }
+    for name in names {
+        let file = samples.join(format!("{name}.flatcraft"));
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let dir = tempfile::tempdir().unwrap();
+        let s = shot_session(&dir, Theme::Light);
+        flatcraft_engine::commands::project::open_bytes(&mut s.lock().unwrap(), &bytes, &name)
+            .unwrap();
+        run(&s, "object.select", json!({ "ids": [] }));
+        let mut h = harness(&dir, s);
+        app_mut(&mut h).ui.workspace = Workspace::Layout;
+        save_to(&mut h, &root.join("target/sample-pictures"), &name);
+    }
 }
 
 #[test]

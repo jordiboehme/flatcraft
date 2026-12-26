@@ -79,6 +79,13 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   start check of the second step, nobody starts it, and it is cancelled after the shot. The rating
   shot cuts its job on the fake Cameo 2 to the end.
 
+## Looking at one sample
+
+`cargo xtask sample-pictures <name>` renders the window (light, Layout) with
+`assets/samples/<name>.flatcraft` open to `target/sample-pictures/<name>.png`, whether the sample
+has a card on the Start page or not. Without a name it renders all samples. It needs no ffmpeg and
+changes nothing in the repository.
+
 ## The shots
 
 | File | What it shows |
