@@ -38,6 +38,7 @@ mod plate_screws;
 mod plate_stitches;
 mod plate_wood_screws;
 mod solar_system;
+mod space_stickers;
 mod stencil;
 mod warning_signs;
 mod window_star;
@@ -75,6 +76,8 @@ struct Design {
     make: fn(&Session),
     /// See [`Design::with_small_letter_parts`].
     small_letter_parts: usize,
+    /// See [`Design::with_narrow_spots`].
+    narrow_spots: &'static [(&'static str, f64)],
 }
 
 impl Design {
@@ -83,7 +86,26 @@ impl Design {
             id,
             make,
             small_letter_parts: 0,
+            narrow_spots: &[],
         }
+    }
+
+    /// A design with places narrower than its material allows, which are
+    /// known and accepted: the name of the object and the width there, in mm.
+    /// Every other place, and a narrower one in these objects, still fails.
+    const fn with_narrow_spots(mut self, spots: &'static [(&'static str, f64)]) -> Self {
+        self.narrow_spots = spots;
+        self
+    }
+
+    /// `narrow` without the accepted places.
+    fn not_accepted(&self, mut narrow: Narrow) -> Narrow {
+        for &(name, width) in self.narrow_spots {
+            if narrow.get(name).is_some_and(|n| n.0 >= width - 0.01) {
+                narrow.remove(name);
+            }
+        }
+        narrow
     }
 
     /// A design whose outlined lettering has `n` parts too small to weed,
@@ -96,13 +118,14 @@ impl Design {
 }
 
 /// The designs of every file of this folder.
-const DESIGNS: [&[Design]; 19] = [
+const DESIGNS: [&[Design]; 20] = [
     make_something::DESIGNS,
     folded_star::DESIGNS,
     warning_signs::DESIGNS,
     isle_of_kerf::DESIGNS,
     solar_system::DESIGNS,
     jar_labels::DESIGNS,
+    space_stickers::DESIGNS,
     eat_sleep_make_repeat::DESIGNS,
     maker_quotes::DESIGNS,
     plate_screws::DESIGNS,
@@ -386,7 +409,7 @@ fn every_sample_loads_plans_without_warnings_and_fits_the_default_mat() {
 fn every_cut_stroke_and_gap_is_wide_enough_for_its_material() {
     each_design(|design| {
         let (_dir, s) = open(design.id);
-        let narrow = narrow_places(&BladeLines::of(&s));
+        let narrow = design.not_accepted(narrow_places(&BladeLines::of(&s)));
         assert!(narrow.is_empty(), "{}: {narrow:#?}", design.id);
     });
 }

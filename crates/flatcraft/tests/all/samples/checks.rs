@@ -544,3 +544,22 @@ pub fn shared_corners(blade: &BladeLines) -> Vec<(f64, f64)> {
         .map(|(x, y)| (x as f64 / 10.0, y as f64 / 10.0))
         .collect()
 }
+
+/// The closed lines that hold less than 4 mm2: a part that small, design or
+/// waste, is fiddly to weed. By the name of the object, with the area.
+pub fn smaller_than_4_mm2(blade: &BladeLines) -> Vec<(String, f64)> {
+    let area = |p: &[Point]| {
+        p.windows(2)
+            .map(|w| w[0].x * w[1].y - w[1].x * w[0].y)
+            .sum::<f64>()
+            .abs()
+            / 2.0
+    };
+    blade
+        .lines
+        .iter()
+        .filter(|l| l.closed && !l.dash)
+        .map(|l| (l.name.clone(), area(&l.points)))
+        .filter(|(_, a)| *a < 4.0 - ROUNDING_MM)
+        .collect()
+}
