@@ -184,6 +184,79 @@ pub fn check_table(id: &str, group: &str, rows: &[&[&str]]) {
     });
 }
 
+/// Every line of words in the group `group`, and every block of several
+/// lines as one, with the base line of its first line.
+pub fn lines_and_blocks(drawn: &Drawn, group: &str) -> Vec<WordLine> {
+    let lines = word_lines(drawn, group);
+    let mut out = lines.clone();
+    let mut rest = lines.iter();
+    for o in &drawn.objects {
+        let Some(h) = &o.handwriting else { continue };
+        let parent = drawn.groups.iter().find(|g| Some(g.id) == o.parent);
+        if !parent.is_some_and(|g| g.name.starts_with(group)) {
+            continue;
+        }
+        let block: Vec<_> = rest.by_ref().take(h.lines.len()).collect();
+        if block.len() > 1 {
+            let words: Vec<_> = block.iter().map(|w| w.words.as_str()).collect();
+            let ink = block.iter().map(|w| w.ink).reduce(|a, b| a.union(b));
+            out.push(WordLine {
+                words: words.join(" "),
+                ink: ink.unwrap(),
+                y: block[0].y,
+            });
+        }
+    }
+    out
+}
+
+/// Like [`check_table`] for tables with cells of several lines: every cell
+/// stands beside the name of its row and under the head of its column. The
+/// first of `rows` holds the corner and the heads.
+pub fn check_cells(id: &str, group: &str, rows: &[&[&str]]) {
+    each_sheet(id, |sheet, drawn| {
+        let words = lines_and_blocks(drawn, group);
+        let find = |text: &str| {
+            let found = words.iter().find(|w| w.words == text);
+            found.unwrap_or_else(|| panic!("{sheet:?}: no {text}"))
+        };
+        for row in &rows[1..] {
+            let name = find(row[0]).ink.center().y;
+            for (cell, head) in row[1..].iter().zip(&rows[0][1..]) {
+                let x = find(head).ink.center().x;
+                let there = words.iter().any(|w| {
+                    let at = w.ink.center();
+                    w.words == *cell && (at.x - x).abs() < 2.0 && (at.y - name).abs() < 2.0
+                });
+                assert!(there, "{sheet:?}: {} of {head} is not {cell}", row[0]);
+            }
+        }
+    });
+}
+
+/// The words of each of `stacks` stand below each other, for example a
+/// colour, its digit and its zeros.
+pub fn check_stacks(id: &str, group: &str, stacks: &[&[&str]]) {
+    each_sheet(id, |sheet, drawn| {
+        let words = lines_and_blocks(drawn, group);
+        let below = |a: &WordLine, b: &WordLine| {
+            let (dx, dy) = (a.ink.center().x - b.ink.center().x, b.y - a.y);
+            dx.abs() < 2.0 && 0.0 < dy && dy < 8.0
+        };
+        for stack in stacks {
+            let mut at: Vec<_> = words.iter().filter(|w| w.words == stack[0]).collect();
+            for text in &stack[1..] {
+                let next = words.iter().filter(|w| w.words == *text);
+                at = next.filter(|b| at.iter().any(|a| below(a, b))).collect();
+            }
+            assert!(
+                !at.is_empty(),
+                "{sheet:?}: {stack:?} do not belong together"
+            );
+        }
+    });
+}
+
 /// Every version says these words, complete and word for word, and nothing
 /// else. The groups `tables` are left out: [`check_table`] looks at them.
 pub fn check_says(id: &str, tables: &[&str], words: &[&str]) {
