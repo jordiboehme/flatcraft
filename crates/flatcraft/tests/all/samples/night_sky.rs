@@ -1,5 +1,4 @@
-//! Night sky on glass: a panel of 200 x 250 mm in vinyl with a frame, stars,
-//! a moon, the Big Dipper, mountains, hills with firs and a tent, two names
+//! Night sky on glass: a panel of 200 x 250 mm in vinyl with stars, a moon, the Big Dipper, mountains, hills with firs and a tent, two names
 //! and a date. All of it is cut out of the panel, which stays in one piece:
 //! what is weeded away lets the light through.
 
@@ -20,12 +19,10 @@ const LINE: f64 = 1.6;
 
 /// The names and the date, as they are in the example.
 const NAMES: &str = "ANNA & TOM";
-const DATE: &str = "14 JUNE 2024";
+const DATE: &str = "17 JULY 2027";
 
-/// The width of the bridges that hold the middles of the letters, in mm.
-const BRIDGE: f64 = 1.3;
 /// The object with the edge of the panel.
-const EDGE: &str = "Panel edge";
+const PANEL: &str = "Panel";
 
 /// A point of the panel, on the mat.
 fn at(u: f64, v: f64) -> (f64, f64) {
@@ -37,28 +34,6 @@ fn line(d: &str) -> String {
     format!(
         r##"<path d="{d}" transform="translate({LEFT} {TOP})" fill="none" stroke="#000" stroke-width="{LINE}" stroke-linejoin="miter" stroke-linecap="round"/>"##
     )
-}
-
-/// The frame: a line 8 mm inside the edge, open at the corners and in the
-/// middle of each side, where the panel inside holds on to its border.
-fn frame() -> String {
-    let (i, r, b) = (8.0, WIDE - 8.0, HIGH - 8.0);
-    let (corner, middle) = (7.0, 4.0);
-    let (mx, my) = (WIDE / 2.0, HIGH / 2.0);
-    let mut d = String::new();
-    for (x0, y0, x1, y1) in [
-        (i + corner, i, mx - middle, i),
-        (mx + middle, i, r - corner, i),
-        (i + corner, b, mx - middle, b),
-        (mx + middle, b, r - corner, b),
-        (i, i + corner, i, my - middle),
-        (i, my + middle, i, b - corner),
-        (r, i + corner, r, my - middle),
-        (r, my + middle, r, b - corner),
-    ] {
-        let _ = write!(d, "M{x0} {y0}L{x1} {y1}");
-    }
-    line(&d)
 }
 
 /// A star of five tips, `r` mm to them.
@@ -194,24 +169,24 @@ fn to(d: &mut String, points: &[(f64, f64)]) {
 
 /// The far mountains. Their line stops behind the firs.
 fn mountains() -> String {
-    line("M15 134L30 118L49 134L82 101L113 135L138 113L151 124")
+    line("M7 139L30 118L49 134L82 101L113 135L138 113L151 124M186 140L193 133")
 }
 
 /// The two hills with their firs, one line from side to side.
 fn hills() -> String {
-    let mut d = String::from("M15 164");
+    let mut d = String::from("M7 169");
     to(&mut d, &fir(27.0, 159.0, 9.0, 27.0, 3));
     to(&mut d, &fir(44.0, 153.0, 6.5, 17.0, 2));
     d.push_str("C55 148 61 146 69 146C86 146.5 100 153 112 161C124 154 134 150 148 150");
     to(&mut d, &fir(160.0, 150.0, 10.0, 33.0, 3));
     to(&mut d, &fir(178.0, 152.0, 7.0, 22.0, 2));
-    d.push_str("L185 156");
+    d.push_str("L185 156L193 163");
     line(&d)
 }
 
 /// The near ground, which goes up into a tent with an open door.
 fn tent() -> String {
-    let ground = line("M15 194Q48 180 82 180L100 164L118 180Q152 180 185 194");
+    let ground = line("M7 197Q48 180 82 180L100 164L118 180Q152 180 193 197");
     let door = [at(100.0, 170.0), at(105.0, 181.0), at(95.0, 181.0)];
     format!("{ground}{}", poly(&door))
 }
@@ -237,65 +212,22 @@ fn text(s: &Session, words: &str, size: f64, spacing: f64, v: f64) -> u64 {
         .unwrap()
 }
 
-/// Holds the middle of every letter, as the notes say to do it: with the
-/// edge hidden, else its weed border would count as one more part to hold.
-fn bridges(s: &Session) {
-    let edge = id_of(s, EDGE);
-    run(
-        s,
-        "object.set_visible",
-        json!({ "ids": [edge], "visible": false }),
-    );
-    run(s, "object.select", json!({ "ids": [] }));
-    run(
-        s,
-        "object.auto_bridges",
-        json!({ "width_mm": BRIDGE, "per_island": 1, "direction": "vertical" }),
-    );
-    run(
-        s,
-        "object.set_visible",
-        json!({ "ids": [edge], "visible": true }),
-    );
-}
-
 fn night_sky(s: &Session) {
     run(
         s,
         "job.set_material",
         json!({ "id": "adhesive-vinyl-permanent" }),
     );
-    // The edge of the panel, and 5 mm further out the edge of the weed
-    // border: peel the strip between them first.
     let panel = rounded_rect(LEFT, TOP, WIDE, HIGH, 6.0);
-    let border = rounded_rect(LEFT - 5.0, TOP - 5.0, WIDE + 10.0, HIGH + 10.0, 2.0);
-    import(s, EDGE, &format!("{}{}", poly(&border), poly(&panel)));
-    import(s, "Frame", &frame());
+    import(s, PANEL, &poly(&panel));
     import(s, "Moon", &moon());
     import(s, "Big Dipper", &big_dipper());
     import(s, "Stars", &twinkles());
     import(s, "Mountains", &mountains());
     import(s, "Hills with firs", &hills());
     import(s, "Tent", &tent());
-    text(s, NAMES, 16.0, 1.5, 209.0);
-    text(s, DATE, 10.0, 2.0, 229.5);
-    // Every part of the panel is a stencil: what is cut falls away and the
-    // sheet stays. So Auto bridges finds the middles of the letters.
-    let all: Vec<u64> = s
-        .lock()
-        .unwrap()
-        .doc()
-        .document
-        .objects
-        .iter()
-        .map(|o| o.id.0)
-        .collect();
-    run(
-        s,
-        "object.set_keep",
-        json!({ "ids": all, "keep": "stencil" }),
-    );
-    bridges(s);
+    text(s, NAMES, 16.0, 1.5, 211.0);
+    text(s, DATE, 10.0, 2.0, 232.0);
     run(
         s,
         "document.set_notes",
@@ -312,27 +244,20 @@ The sky is a drawing with the Big Dipper in it. It is not the real sky of your d
 It needs a 12 x 12 inch mat.
 
 Make it yours
-1. Double-click the names and type yours in capital letters.
+1. On the mat, double-click the names and type yours in capital letters.
 2. Double-click the date and type yours.
-3. In the Objects list, hide Panel edge with its eye button.
-4. Click an empty spot on the mat.
-5. Click the small arrow next to Bridge.
-6. Set Width to 1.3 mm.
-7. Set Bridges per island to 1.
-8. Set Direction to Vertical.
-9. Click OK.
-10. Show Panel edge again.
 
 Long names
-Make the name text smaller, down to 10 mm high. About 18 letters fit then.
+1. Click the names. Their settings show on the right.
+2. Make Size smaller, down to 10 mm. About 18 letters fit then.
 A 5, 6 or 9 has a very fine slit in this font. Weed it gently.
 B and G have one too when they are small.
 
 Cut and weed
 1. Cut the vinyl with the shiny side up.
-2. Peel off the thin border strip around the panel.
+2. Peel off the vinyl around the panel.
 3. Weed the shapes and letters with a hook.
-4. Leave the small bridges in the letters.
+4. Leave the middles of the letters in place.
 5. Put transfer tape on the whole panel and rub it down.
 6. Clean the glass with alcohol and let it dry.
 7. Stick the panel on the glass and rub it down.
@@ -347,48 +272,156 @@ fn id_of(s: &Session, name: &str) -> u64 {
     o.unwrap_or_else(|| panic!("no object {name}")).id.0
 }
 
-/// The lines that are not where a panel in one piece has them. The two
-/// largest are the edge of the weed border and the edge of the panel; every
-/// other one must be a hole right inside the panel. A line inside a hole is
-/// the edge of a part that is loose.
+/// The side of a cell of [`pieces`], mm.
+const CELL: f64 = 0.2;
+
+/// The vinyl that stays, as connected pieces, largest first: one point of
+/// each. The panel is filled on a grid, everything a cut shape covers is
+/// taken out (a hole of a shape stays), and what still touches is one piece.
+fn pieces(blade: &BladeLines) -> Vec<kurbo::Point> {
+    let (wide, high) = ((WIDE / CELL) as usize, (HIGH / CELL) as usize);
+    let mut names: Vec<&str> = blade.lines.iter().map(|l| l.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut vinyl = vec![false; wide * high];
+    // The panel first, then what is taken out of it.
+    names.sort_by_key(|&n| n != PANEL);
+    for name in names {
+        for row in 0..high {
+            let y = TOP + (row as f64 + 0.5) * CELL;
+            let mut cuts: Vec<f64> = Vec::new();
+            for line in blade.lines.iter().filter(|l| l.name == name) {
+                for w in line.points.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if (a.y > y) != (b.y > y) {
+                        cuts.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+                    }
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            for span in cuts.chunks_exact(2) {
+                let col = |x: f64| (((x - LEFT) / CELL - 0.5).ceil().max(0.0) as usize).min(wide);
+                for c in col(span[0])..col(span[1]) {
+                    vinyl[row * wide + c] = name == PANEL;
+                }
+            }
+        }
+    }
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for start in 0..vinyl.len() {
+        if !vinyl[start] {
+            continue;
+        }
+        let (mut size, mut todo) = (0, vec![start]);
+        vinyl[start] = false;
+        while let Some(i) = todo.pop() {
+            size += 1;
+            let (c, r) = (i % wide, i / wide);
+            let next = [
+                (c > 0).then(|| i - 1),
+                (c + 1 < wide).then(|| i + 1),
+                (r > 0).then(|| i - wide),
+                (r + 1 < high).then(|| i + wide),
+            ];
+            for n in next.into_iter().flatten() {
+                if vinyl[n] {
+                    vinyl[n] = false;
+                    todo.push(n);
+                }
+            }
+        }
+        found.push((size, start));
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found
+        .into_iter()
+        .map(|(_, i)| {
+            kurbo::Point::new(
+                LEFT + ((i % wide) as f64 + 0.5) * CELL,
+                TOP + ((i / wide) as f64 + 0.5) * CELL,
+            )
+        })
+        .collect()
+}
+
+/// The pieces that are not the panel and not the closed middle of a letter:
+/// transfer tape carries those middles along, like in any vinyl lettering.
 fn loose_parts(s: &Session) -> Vec<String> {
-    let blade = BladeLines::of(s);
-    let size = |points: &[kurbo::Point]| {
-        let first = kurbo::Rect::from_points(points[0], points[0]);
-        points.iter().fold(first, |r, p| r.union_pt(*p))
+    let texts: Vec<String> = {
+        let st = s.lock().unwrap();
+        let doc = &st.doc().document;
+        let texts = doc.objects.iter().filter(|o| o.text.is_some());
+        texts.map(|o| o.name.clone()).collect()
     };
-    let mut by_size: Vec<usize> = (0..blade.lines.len()).collect();
-    let area = |i: usize| size(&blade.lines[i].points).area();
-    by_size.sort_by(|&a, &b| area(b).total_cmp(&area(a)));
-    let (border, panel) = (by_size[0], by_size[1]);
-    let within =
-        |line: usize, p: kurbo::Point| inside(std::slice::from_ref(&blade.lines[line].points), p);
+    let blade = BladeLines::of(s);
     let mut loose = Vec::new();
-    for (i, l) in blade.lines.iter().enumerate() {
-        assert!(l.points.first() == l.points.last(), "{} is open", l.name);
-        let holes_around = (0..blade.lines.len())
-            .filter(|&j| j != i && j != border && j != panel && within(j, l.points[0]))
-            .count();
-        if i != border && i != panel && (holes_around > 0 || !within(panel, l.points[0])) {
-            let at = size(&l.points).center();
-            loose.push(format!("'{}' at {:.0}, {:.0}", l.name, at.x, at.y));
+    for p in pieces(&blade).into_iter().skip(1) {
+        // A middle lies inside a letter: in its outline and in its hole.
+        let middle = texts.iter().any(|name| {
+            let around = blade
+                .lines
+                .iter()
+                .filter(|l| &l.name == name && inside(std::slice::from_ref(&l.points), p));
+            around.count() >= 2
+        });
+        if !middle {
+            loose.push(format!("a piece at {:.0}, {:.0}", p.x, p.y));
         }
     }
     loose
 }
 
+/// The panel is one piece, and it is all the vinyl there is: no frame, no
+/// weed border, no bridges. Around the picture stays a rim of 6 mm.
 #[test]
 fn the_night_sky_stays_one_piece() {
     let (_dir, s) = open("night-sky-on-glass");
+    let names: Vec<String> = {
+        let st = s.lock().unwrap();
+        let doc = &st.doc().document;
+        doc.objects.iter().map(|o| o.name.clone()).collect()
+    };
+    assert_eq!(
+        names,
+        [
+            PANEL,
+            "Moon",
+            "Big Dipper",
+            "Stars",
+            "Mountains",
+            "Hills with firs",
+            "Tent",
+            NAMES,
+            DATE
+        ]
+    );
+    let (x0, y0, x1, y1) = bounds(&s, id_of(&s, PANEL));
+    assert!((x1 - x0 - WIDE).abs() < 0.1 && (y1 - y0 - HIGH).abs() < 0.1);
+    let blade = BladeLines::of(&s);
+    for line in &blade.lines {
+        assert!(
+            line.points.first() == line.points.last(),
+            "{} is open",
+            line.name
+        );
+        let rim = line.points.iter().all(|p| {
+            p.x >= LEFT + 6.0
+                && p.x <= LEFT + WIDE - 6.0
+                && p.y >= TOP + 6.0
+                && p.y <= TOP + HIGH - 6.0
+        });
+        assert!(
+            line.name == PANEL || rim,
+            "{} is too near the edge",
+            line.name
+        );
+    }
     let loose = loose_parts(&s);
     assert!(loose.is_empty(), "{loose:#?}");
-    // The panel is 200 x 250 mm.
-    let (x0, y0, x1, y1) = bounds(&s, id_of(&s, EDGE));
-    assert!((x1 - x0 - 210.0).abs() < 0.1 && (y1 - y0 - 260.0).abs() < 0.1);
 }
 
-/// New names and a new date: Auto bridges holds their middles again, the
-/// words stay inside the frame and everything can still be weeded.
+/// New names and a new date: the words stay inside the panel, the panel
+/// stays one piece and everything can still be weeded.
 #[test]
 fn other_names_and_another_date_stay_inside_and_in_one_piece() {
     let (_dir, s) = open("night-sky-on-glass");
@@ -407,7 +440,6 @@ fn other_names_and_another_date_stay_inside_and_in_one_piece() {
             json!({ "id": names, "text": who, "size_mm": size, "letter_spacing_mm": 0.8 }),
         );
         run(&s, "object.set_text", json!({ "id": date, "text": when }));
-        bridges(&s);
         for id in [names, date] {
             assert!(
                 size_mm(id) <= WIDE - 2.0 * 14.0,
