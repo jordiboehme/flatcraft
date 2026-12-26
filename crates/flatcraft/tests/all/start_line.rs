@@ -1153,8 +1153,12 @@ fn a_narrow_roll_has_the_band_alone() {
     let dir = tempfile::tempdir().unwrap();
     let s = jinka(&dir);
     run(&s, "job.set_roll_width", json!({ "width_mm": 50 }));
-    rect_at(&s, 10.0, 10.0, 20.0, 2900.0);
+    // The roll is 3 m long, the cut is not: Prepare simulates every mm of it.
+    rect_at(&s, 10.0, 10.0, 20.0, 20.0);
+    rect_at(&s, 10.0, 2890.0, 20.0, 20.0);
     let mut h = prepare(&dir, &s);
+    let area = snap(&mut h).area.expect("a roll");
+    assert!(area.height() > 2900.0, "{area:?}");
     let (Some(narrow), arrows) = band(&h) else {
         panic!("no band");
     };
