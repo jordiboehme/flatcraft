@@ -643,6 +643,14 @@ fn a_drop_that_lands_in_another_tab_says_what_failed_and_keeps_its_report() {
         "{toasts:?}"
     );
     assert!(common::app(&h).ui.prepare.report.is_none(), "no card on b");
+    // The same notice takes back a's arranging.
+    assert!(
+        common::app(&h).ui.toasts.iter().any(|t| matches!(
+            t.action,
+            Some(flatcraft::ui::toasts::ToastAction::OwnPlaces { doc_id, .. }) if doc_id == a
+        )),
+        "{toasts:?}"
+    );
     // Opening a's tab shows its report.
     s.lock()
         .unwrap()

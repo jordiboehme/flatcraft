@@ -2889,13 +2889,19 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare => match landed {
-                Some(d) if d != active => self.landed_elsewhere(command, d, &v),
-                _ => {
-                    self.after_command(command, &v);
-                    self.ui.workspace = Workspace::Layout;
+            long::Then::ImportToPrepare => {
+                let mut v = v;
+                if let Some(d) = landed {
+                    self.arrange_imported(d, &mut v);
                 }
-            },
+                match landed {
+                    Some(d) if d != active => self.landed_elsewhere(command, d, &v),
+                    _ => {
+                        self.after_command(command, &v);
+                        self.ui.workspace = Workspace::Layout;
+                    }
+                }
+            }
             long::Then::Export(path) => self.exported(&path, &v),
             long::Then::DebugReport(path) => self.debug_report_saved(&path, &v),
             long::Then::Open { path, replaces } => {
@@ -2923,6 +2929,43 @@ impl FlatCraftApp {
                 self.ui.workspace = Workspace::Layout;
             }
             long::Then::Recovered => self.recovered(&job.work, &v),
+        }
+    }
+
+    /// Puts the files of an import of several next to each other, as an undo
+    /// step of its own, so the places the files gave stay one Undo away.
+    /// The reply `v` then reports the new places, and says at which revision
+    /// under `arranged` when something moved. Fewer than two files are a
+    /// single import and stay.
+    fn arrange_imported(&mut self, doc_id: u64, v: &mut Value) {
+        let Some(ids) = v["imported"].as_array().filter(|ids| ids.len() > 1) else {
+            return;
+        };
+        let params = json!({ "ids": ids });
+        let (moved, done) = {
+            let mut s = lock(&self.session);
+            let revision = |s: &Session| s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            let before = revision(&s);
+            let done = s.execute_in(doc_id, "arrange.side_by_side", params, Origin::User);
+            (revision(&s).filter(|_| before != revision(&s)), done)
+        };
+        match done {
+            Ok(done) => {
+                if let (Ok(mut report), Ok(mut now)) = (
+                    serde_json::from_value::<flatcraft_engine::report::Report>(v["report"].clone()),
+                    serde_json::from_value::<flatcraft_engine::report::Report>(
+                        done["report"].clone(),
+                    ),
+                ) {
+                    report.issues.retain(|i| i.code.import_only());
+                    report.issues.append(&mut now.issues);
+                    v["report"] = report.to_json();
+                }
+                if let Some(revision) = moved {
+                    v["arranged"] = revision.into();
+                }
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
         }
     }
 
@@ -3032,7 +3075,17 @@ impl FlatCraftApp {
         } else {
             Toast::warning(text)
         };
-        self.toast(toast.with_detail("The report shows when you open its tab."));
+        let later = "The report shows when you open its tab.";
+        self.toast(match v["arranged"].as_u64() {
+            Some(revision) => toast
+                .with_detail(format!("{later} {}", toasts::OWN_PLACES_ASK))
+                .with_action(toasts::ToastAction::OwnPlaces {
+                    doc_id,
+                    revision,
+                    after: Some(later.into()),
+                }),
+            None => toast.with_detail(later),
+        });
         self.shape_resets(command, doc_id, v);
     }
 
@@ -3306,16 +3359,27 @@ impl FlatCraftApp {
                     .filter_map(|f| f["path"].as_str())
                     .map(|path| display_name(Path::new(path)))
                     .collect();
-                if let Some(first) = result["failed"].get(0) {
+                let failure = result["failed"].get(0).map(|first| {
                     let path = Path::new(first["path"].as_str().unwrap_or_default());
                     let one = unreadable(path, first["reason"].as_str().unwrap_or_default());
-                    self.toast(match (failed.len(), one.detail.clone()) {
+                    match (failed.len(), one.detail.clone()) {
                         (2.., Some(why)) => {
                             Toast::error(format!("Could not import {}.", failed.join(", ")))
                                 .with_detail(format!("The first one says: {why}"))
                         }
                         _ => one.with_reveal(path.to_path_buf()),
-                    });
+                    }
+                });
+                // One notice: the files that moved, and those that failed.
+                match result["arranged"].as_u64() {
+                    Some(revision) => {
+                        self.toast(arranged_notice(doc_id, revision, n, failure));
+                    }
+                    None => {
+                        if let Some(failure) = failure {
+                            self.toast(failure);
+                        }
+                    }
                 }
             }
             "object.import" => {
@@ -3706,7 +3770,11 @@ impl FlatCraftApp {
         let undoable = self.ui.toasts.iter().any(|t| {
             matches!(
                 t.action,
-                Some(toasts::ToastAction::Undo { .. } | toasts::ToastAction::ShowHint { .. })
+                Some(
+                    toasts::ToastAction::Undo { .. }
+                        | toasts::ToastAction::OwnPlaces { .. }
+                        | toasts::ToastAction::ShowHint { .. }
+                )
             )
         });
         if !undoable && self.ui.prepare.resets.is_empty() {
@@ -3720,6 +3788,20 @@ impl FlatCraftApp {
             }) = t.action
                 && doc(doc_id).is_none_or(|d| d.revision() != revision)
             {
+                t.action = None;
+            }
+        }
+        // The same for the way back to the files' places, and its question
+        // goes with it.
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::OwnPlaces {
+                doc_id,
+                revision,
+                after,
+            }) = &t.action
+                && doc(*doc_id).is_none_or(|d| d.revision() != *revision)
+            {
+                t.detail = after.clone();
                 t.action = None;
             }
         }
@@ -4894,8 +4976,7 @@ impl FlatCraftApp {
         // the files go into the document active when their import begins.
         let params = match files.as_slice() {
             [one] => json!({ "path": one }),
-            // Never a hidden stack of files.
-            _ => json!({ "paths": files, "apart": true }),
+            _ => json!({ "paths": files }),
         };
         self.run_long(long::LongJob {
             work: long::Work::Command {
@@ -5656,6 +5737,31 @@ fn unreadable(path: &Path, why: &str) -> Toast {
         why.push('.');
     }
     Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
+}
+
+/// The notice of `n` imported files that were put next to each other in
+/// document `doc_id` at `revision`, with the way back to the places the
+/// files gave. `failure` is the notice of the files that did not come in;
+/// both are one.
+fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>) -> Toast {
+    let mut title = format!("{n} files imported side by side");
+    let mut detail = toasts::OWN_PLACES_ASK.to_string();
+    let (mut after, mut toast) = (None, Toast::info(""));
+    if let Some(f) = failure {
+        title = format!("{title}. {}", f.text);
+        after = f.detail;
+        if let Some(why) = &after {
+            detail = format!("{why}\n{detail}");
+        }
+        toast = Toast::error("");
+    }
+    toast.text = title;
+    toast.detail = Some(detail);
+    toast.sticky().with_action(toasts::ToastAction::OwnPlaces {
+        doc_id,
+        revision,
+        after,
+    })
 }
 
 /// The text of a command error for a person. Missing things and refusals
@@ -6491,6 +6597,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 id,
                 toasts::ToastAction::Undo {
                     doc_id, revision, ..
+                }
+                | toasts::ToastAction::OwnPlaces {
+                    doc_id, revision, ..
                 },
             ) => {
                 // Only while nothing else changed: an agent's step may have
@@ -6499,8 +6608,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
-                if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id) {
-                    t.action = None;
+                if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
+                    && let Some(toasts::ToastAction::OwnPlaces { after, .. }) = t.action.take()
+                {
+                    t.detail = after;
                 }
                 // The notice names the change it takes back, so its Undo
                 // works in every workspace (the app bar's does not).

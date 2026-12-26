@@ -88,6 +88,15 @@ pub const UNDO_PLAIN_CARD: &str =
 pub const RESTORE_CARD: &str =
     "Puts the removed jobs back into the journal and into Jobs, with their ratings.";
 
+/// What the notice of several imported files asks, above [`OWN_PLACES`].
+pub const OWN_PLACES_ASK: &str = "Do they belong on top of each other, like one file per colour? Put them back where the files have them.";
+
+/// The button of that notice.
+pub const OWN_PLACES: &str = "Use their own places";
+
+/// The hover card of [`OWN_PLACES`].
+pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Each goes where its own file puts it, so layers of one design lie on each other again. Pictures have no place of their own and may pile up.";
+
 /// The button of a notice about a job: it shows the job in Jobs.
 pub const SHOW_JOB: &str = "Show in Jobs";
 
@@ -130,6 +139,14 @@ pub enum ToastAction {
         doc_id: u64,
         revision: u64,
         card: &'static str,
+    },
+    /// Takes back the arranging of several imported files (`edit.undo`), as
+    /// [`ToastAction::Undo`] does its step. The question above the button
+    /// goes with it: `after` is what the detail says then.
+    OwnPlaces {
+        doc_id: u64,
+        revision: u64,
+        after: Option<String>,
     },
     /// Gives machine `machine` its preset `preset` back
     /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
@@ -213,6 +230,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowJob(_) => SHOW_JOB,
             Self::ShowFile { .. } => super::files::show_in_label(),
+            Self::OwnPlaces { .. } => OWN_PLACES,
             Self::Undo { .. }
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
@@ -231,6 +249,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::OwnPlaces { .. } => OWN_PLACES_CARD,
             Self::ShowFile { card, .. } => card,
             Self::PresetBack { card, .. }
             | Self::ValuesBack { card, .. }

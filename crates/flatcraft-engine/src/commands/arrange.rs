@@ -1,5 +1,6 @@
 //! Arrange commands: align, distribute and Arrange once (packing).
 
+use flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
 use flatcraft_core::document::{Object, ObjectId};
 use kurbo::{Rect, Vec2};
 use serde::Deserialize;
@@ -651,6 +652,88 @@ command!(
     params: PlaceBesideParams,
     run: run_place_beside,
     description: "Moves objects as one block, keeping size and rotation, to the free spot of the cutting area nearest to where they are, in one undo step: the block keeps spacing_mm (default 5) from every other visible object (members of Auto-arrange and Auto-copy groups included) and from the frame of every Auto-arrange or Auto-copy group that keeps clear of other objects (around_others, see group.auto_arrange and group.auto_copy). Use it after an import that landed on the design. A block that already lies inside the cutting area and at least spacing_mm from everything stays where it is. Works on bounding boxes (as arrange.auto sees them); the spot is looked for on a 1 mm grid, the nearest top-left corner to the block's top-left (ties: nearer the top, then nearer the left). A whole group moves with the block and keeps its places; a whole Auto-arrange or Auto-copy group counts by its frame. A linked outline (see object.offset) moves with its sources. Hidden objects in the list move with the block but do not count in its box; when nothing in the list has a box (all hidden, or no shapes), the call is refused with \"There is nothing to place: these objects are hidden or have no shapes. Show them first, or pick others.\" An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be moved on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Without room, nothing moves and the call is refused with \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" An empty ids list means the current selection. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {ids, moved_by_mm: [dx, dy]}.",
+);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SideBySideParams {
+    /// The objects to lay out, in this order; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+}
+
+/// The top-left corners of boxes of `sizes` laid out in reading order from
+/// the top left of `area`, `gap` apart, a new row when the next one would
+/// pass its right edge. A box wider than the area has a row to itself. The
+/// rows go on below the area when it has no room for them.
+fn rows(sizes: &[kurbo::Size], area: Rect, gap: f64) -> Vec<kurbo::Point> {
+    const EPS: f64 = 1e-6;
+    let (mut x, mut y, mut height) = (area.x0, area.y0, 0.0_f64);
+    sizes
+        .iter()
+        .map(|size| {
+            if x > area.x0 && x + size.width > area.x1 + EPS {
+                (x, y, height) = (area.x0, y + height + gap, 0.0);
+            }
+            let at = kurbo::Point::new(x, y);
+            x += size.width + gap;
+            height = height.max(size.height);
+            at
+        })
+        .collect()
+}
+
+fn run_side_by_side(
+    s: &mut Session,
+    p: SideBySideParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let ids = resolve_ids(s, &p.ids)?;
+    let area = cutting_area(s)?;
+    let mw = knife_of(s);
+    let doc = &s.doc().document;
+    let units = units_named(doc, &p.ids, &ids);
+    refuse_members(doc, &units)?;
+    // What has a box, in the order given, with the objects that move for it.
+    let items: Vec<(Vec<ObjectId>, Rect)> = units
+        .iter()
+        .filter_map(|unit| {
+            let leaves = unit_leaves(doc, *unit);
+            let found = leaves
+                .iter()
+                .filter_map(|id| doc.get(*id))
+                .filter_map(|o| arrange_bounds(o, mw))
+                .reduce(|a, b| a.union(b))?;
+            Some((leaves, found))
+        })
+        .collect();
+    let sizes: Vec<kurbo::Size> = items.iter().map(|(_, b)| b.size()).collect();
+    let places = rows(&sizes, area, DEFAULT_SPACING_MM);
+    let doc = &mut s.doc_mut().document;
+    for ((leaves, from), to) in items.into_iter().zip(places) {
+        let d = to - from.origin();
+        // Already there, but for the last bits of a box: moving it would
+        // be an undo step that changes nothing a person can see.
+        if d.hypot() > 1e-3 {
+            for id in redirect(doc, &leaves) {
+                translate(object_mut(doc, id)?, d);
+            }
+        }
+    }
+    // The checks at the new places; what reading the files found is the
+    // import's to say.
+    let report = super::object::report_of(s, &ids, Vec::new());
+    Ok(json!({ "ids": ids_json(&ids), "report": report.to_json() }))
+}
+
+command!(
+    ArrangeSideBySide,
+    id: "arrange.side_by_side",
+    title: "Arrange imported files",
+    mutates: true,
+    params: SideBySideParams,
+    run: run_side_by_side,
+    description: "Puts objects next to each other in reading order, in one undo step: from the top left of the cutting area to the right, 5 mm apart, a new row when the row is full, in the order of ids. Rows the mat has no room for go on below it (the report says outside_area); a roll has the length for them. Other objects are not looked at. The window runs it after an import of several files, so one edit.undo gives each file the place object.import gave it. A group moves as one. Refused for an object inside an Auto-arrange or Auto-copy group. An empty ids list means the current selection. Units mm, origin the 0,0 of the grid printed on the mat, y down. Returns {ids, report: {shapes, issues}}: the checks of the objects at their new places.",
 );
 
 #[cfg(test)]

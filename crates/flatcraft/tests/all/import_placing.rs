@@ -1,11 +1,11 @@
-//! Where several imported files land: those with a place of their own on
-//! the page stay there, the others lie side by side.
+//! Several imported files lie side by side, in a second undo step that the
+//! notice can take back on its own.
 
 use std::path::{Path, PathBuf};
 
 use crate::common::{
-    AppHarness, FakeClipboard, FakePicker, RunPlan as _, app, harness, harness_with, session,
-    to_layout, undo_len, wait_for_clipboard, wait_for_long,
+    AppHarness, FakeClipboard, FakePicker, RunPlan as _, app, app_mut, harness, harness_with,
+    session, to_layout, undo_len, wait_for_clipboard, wait_for_long,
 };
 use crate::import_dialog::{drop_files, write_ring};
 use egui::accesskit::Role;
@@ -36,11 +36,10 @@ fn square_svg(
     path
 }
 
-/// `n` squares of `size` mm drawn far off any mat, so none has a place of
-/// its own there.
-fn loose(dir: &tempfile::TempDir, n: usize, size: u32) -> Vec<PathBuf> {
+/// `n` squares of `size` mm, all drawn at the same place of the same page.
+fn squares(dir: &tempfile::TempDir, n: usize, size: u32) -> Vec<PathBuf> {
     (0..n)
-        .map(|i| square_svg(dir, &format!("loose{i:02}.svg"), 2000, (1500, 1500), size))
+        .map(|i| square_svg(dir, &format!("part{i:02}.svg"), 100, (20, 30), size))
         .collect()
 }
 
@@ -139,45 +138,35 @@ fn pictures_lie_side_by_side_in_the_order_of_the_import() {
     let b = boxes(&s);
     assert_eq!(b.len(), 3);
     assert_apart(&b);
-    assert_eq!(b[0], alone(&files[0]), "the first lands as it does alone");
+    assert_near(b[0].x0, 5.0);
+    assert_near(b[0].y0, 5.0);
     for w in b.windows(2) {
         assert_near(w[1].x0, w[0].x1 + GAP);
         assert_near(w[1].y0, w[0].y0);
     }
 }
 
-/// One SVG per colour of the same page: the layers stay on each other.
+/// Layers of one page are no exception: the notice gives their places back.
 #[test]
-fn files_with_a_place_on_their_page_stay_there() {
+fn layers_of_one_page_lie_side_by_side_too() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let red = square_svg(&dir, "red.svg", 100, (20, 30), 40);
     let blue = square_svg(&dir, "blue.svg", 100, (30, 40), 10);
-    let _h = dropped(&dir, &s, &[red.clone(), blue.clone()]);
-    assert_eq!(boxes(&s), [alone(&red), alone(&blue)]);
-    assert_near(boxes(&s)[1].x0, 30.0);
-}
-
-#[test]
-fn loose_files_keep_clear_of_the_placed_ones_of_the_same_import() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let loose = loose(&dir, 2, 30);
-    // Right where the first loose file would go, and listed after it.
-    let placed = square_svg(&dir, "placed.svg", 100, (10, 10), 40);
-    let files = [loose[0].clone(), placed.clone(), loose[1].clone()];
-    let _h = dropped(&dir, &s, &files);
+    let _h = dropped(&dir, &s, &[red, blue]);
     let b = boxes(&s);
-    assert_eq!(b[1], alone(&placed));
     assert_apart(&b);
-    assert!(b[2].x0 > b[0].x0, "in the order of the import: {b:?}");
+    assert_near(b[0].x0, 5.0);
+    assert_near(b[0].y0, 5.0);
+    assert_near(b[1].x0, b[0].x1 + GAP);
+    assert_near(b[1].y0, b[0].y0);
 }
 
 #[test]
 fn a_full_row_wraps() {
     let dir = tempfile::tempdir().unwrap();
     let s = small_mat(&dir);
-    let _h = dropped(&dir, &s, &loose(&dir, 3, 40));
+    let _h = dropped(&dir, &s, &squares(&dir, 3, 40));
     let b = boxes(&s);
     assert_apart(&b);
     assert_near(b[1].y0, b[0].y0);
@@ -191,7 +180,7 @@ fn a_full_row_wraps() {
 fn what_the_mat_cannot_hold_goes_on_below_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = small_mat(&dir);
-    let h = dropped(&dir, &s, &loose(&dir, 8, 40));
+    let h = dropped(&dir, &s, &squares(&dir, 8, 40));
     let b = boxes(&s);
     assert_eq!(b.len(), 8);
     assert_apart(&b);
@@ -221,25 +210,207 @@ fn a_roll_has_the_length_for_more_rows() {
             .execute(command, params, Origin::User)
             .unwrap();
     }
-    let _h = dropped(&dir, &s, &loose(&dir, 7, 60));
+    let _h = dropped(&dir, &s, &squares(&dir, 7, 60));
     let b = boxes(&s);
     assert_apart(&b);
     assert!(b.iter().all(|r| r.x1 <= 200.0), "{b:?}");
     assert!(b[6].y0 > b[0].y1, "{b:?}");
 }
 
+const BUTTON: &str = "Use their own places";
+
+fn layers(dir: &tempfile::TempDir) -> Vec<PathBuf> {
+    vec![
+        square_svg(dir, "red.svg", 100, (20, 30), 40),
+        square_svg(dir, "blue.svg", 100, (30, 40), 10),
+    ]
+}
+
+fn pages_of(files: &[PathBuf]) -> Vec<Rect> {
+    files.iter().map(|f| alone(f)).collect()
+}
+
+/// What Cmd+Z and Ctrl+Z do. On macOS the key is the menu bar's, which a
+/// test window does not have, so the action goes in directly.
+fn undo_key(h: &mut AppHarness, s: &SharedSession) {
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::Undo(doc_id)]);
+    h.run_plan();
+}
+
+fn has_button(h: &AppHarness) -> bool {
+    h.query_by_role_and_label(Role::Button, BUTTON).is_some()
+}
+
+fn click_button(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, BUTTON).click();
+    h.run_plan();
+}
+
+fn titles(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
 #[test]
-fn one_undo_takes_all_of_them_away() {
+fn undo_gives_the_places_of_the_files_first_and_then_removes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = layers(&dir);
+    let undo = undo_len(&s);
+    let mut h = dropped(&dir, &s, &files);
+    assert_eq!(undo_len(&s), undo + 2);
+    undo_key(&mut h, &s);
+    assert_eq!(boxes(&s), pages_of(&files));
+    assert!(!has_button(&h), "nothing left to take back");
+    undo_key(&mut h, &s);
+    assert!(boxes(&s).is_empty());
+}
+
+#[test]
+fn the_button_gives_the_places_of_the_files_back_and_keeps_the_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = layers(&dir);
+    let undo = undo_len(&s);
+    let mut h = dropped(&dir, &s, &files);
+    assert_eq!(titles(&h), ["2 files imported side by side"]);
+    assert_eq!(app(&h).ui.toasts[0].lifetime(), None, "it stays");
+    assert_eq!(
+        app(&h).ui.toasts[0].detail.as_deref(),
+        Some(
+            "Do they belong on top of each other, like one file per colour? Put them back where the files have them."
+        )
+    );
+    click_button(&mut h);
+    assert_eq!(boxes(&s), pages_of(&files));
+    assert_eq!(undo_len(&s), undo + 1);
+    assert!(!has_button(&h));
+    assert_eq!(
+        app(&h).ui.toasts[0].detail,
+        None,
+        "no question without a button"
+    );
+}
+
+#[test]
+fn after_another_change_the_button_is_gone_and_the_notice_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &layers(&dir));
+    assert!(has_button(&h));
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [], "dx_mm": 1.0 }),
+            Origin::Agent,
+        )
+        .unwrap();
+    h.run_plan();
+    assert!(!has_button(&h));
+    assert_eq!(titles(&h), ["2 files imported side by side"]);
+}
+
+#[test]
+fn closing_the_design_takes_the_button_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &layers(&dir));
+    let doc_id = s.lock().unwrap().doc().id();
+    s.lock()
+        .unwrap()
+        .execute(
+            "document.close",
+            json!({ "doc_id": doc_id, "discard_changes": true }),
+            Origin::User,
+        )
+        .unwrap();
+    h.run_plan();
+    assert!(!has_button(&h));
+}
+
+#[test]
+fn with_another_design_in_front_the_button_acts_on_the_imports_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = layers(&dir);
+    let mut h = dropped(&dir, &s, &files);
+    let doc_id = s.lock().unwrap().doc().id();
+    s.lock()
+        .unwrap()
+        .execute("document.new", json!({}), Origin::User)
+        .unwrap();
+    h.run_plan();
+    click_button(&mut h);
+    assert!(boxes(&s).is_empty(), "the front design is left alone");
+    s.lock()
+        .unwrap()
+        .execute("document.switch", json!({ "doc_id": doc_id }), Origin::User)
+        .unwrap();
+    assert_eq!(boxes(&s), pages_of(&files));
+}
+
+#[test]
+fn one_file_alone_shows_no_such_notice() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let undo = undo_len(&s);
-    let _h = dropped(&dir, &s, &pictures(&dir, 3));
+    let h = dropped(&dir, &s, &pictures(&dir, 1));
+    assert!(!has_button(&h), "{:?}", titles(&h));
     assert_eq!(undo_len(&s), undo + 1);
-    s.lock()
-        .unwrap()
-        .execute("edit.undo", json!({}), Origin::User)
-        .unwrap();
-    assert!(boxes(&s).is_empty());
+}
+
+/// One of two fails: what is left is a single import.
+#[test]
+fn one_file_left_of_several_is_a_single_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let good = square_svg(&dir, "good.svg", 100, (20, 30), 40);
+    let bad = dir.path().join("bad.svg");
+    std::fs::write(&bad, "<svg").unwrap();
+    let undo = undo_len(&s);
+    let h = dropped(&dir, &s, &[good.clone(), bad]);
+    assert_eq!(boxes(&s), [alone(&good)]);
+    assert_eq!(undo_len(&s), undo + 1);
+    assert!(!has_button(&h));
+    assert_eq!(titles(&h), ["FlatCraft cannot read bad.svg."]);
+}
+
+#[test]
+fn a_failed_file_is_named_in_the_same_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut files = layers(&dir);
+    let bad = dir.path().join("bad.svg");
+    std::fs::write(&bad, "<svg").unwrap();
+    files.push(bad);
+    let mut h = dropped(&dir, &s, &files);
+    assert_eq!(
+        titles(&h),
+        ["2 files imported side by side. FlatCraft cannot read bad.svg."]
+    );
+    let detail = app(&h).ui.toasts[0].detail.clone().unwrap();
+    assert!(detail.contains("Do they belong on top"), "{detail}");
+    click_button(&mut h);
+    let left = app(&h).ui.toasts[0].detail.clone().expect("why it failed");
+    assert!(!left.contains("Do they belong"), "{left}");
+}
+
+/// Files that already lie as they would be put need no second step, and a
+/// button would undo the import.
+#[test]
+fn files_already_side_by_side_get_no_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = [
+        square_svg(&dir, "a.svg", 100, (5, 5), 20),
+        square_svg(&dir, "b.svg", 100, (30, 5), 20),
+    ];
+    let undo = undo_len(&s);
+    let h = dropped(&dir, &s, &files);
+    assert_eq!(undo_len(&s), undo + 1);
+    assert!(!has_button(&h), "{:?}", titles(&h));
 }
 
 #[test]

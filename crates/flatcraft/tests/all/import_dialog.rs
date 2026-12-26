@@ -449,7 +449,7 @@ fn dropped_svg_is_imported() {
     let mut h = harness(&dir, s.clone(), false);
     let undo = undo_len(&s);
     drop_files(&mut h, &[a, b]);
-    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+    assert_eq!(toast_texts(&h), ["2 files imported side by side"]);
     let names: Vec<String> = s
         .lock()
         .unwrap()
@@ -460,7 +460,7 @@ fn dropped_svg_is_imported() {
         .map(|o| o.name.clone())
         .collect();
     assert_eq!(names, ["a", "b"]);
-    assert_eq!(undo_len(&s), undo + 1, "one undo step for the whole drop");
+    assert_eq!(undo_len(&s), undo + 2, "the import, then the arranging");
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
@@ -484,6 +484,10 @@ fn dropped_files_that_fail_are_listed_in_one_toast() {
         toasts[0].text
     );
     assert_eq!(s.lock().unwrap().doc().document.objects.len(), 1);
+}
+
+fn toast_texts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
 }
 
 /// The names of the objects, in the order they were added.
@@ -518,7 +522,8 @@ fn click_import(h: &mut AppHarness) {
     common::wait_for_long(h);
 }
 
-/// Several chosen files come in as a drop of them does: one undo step, in
+/// Several chosen files come in as a drop of them does: the import and the
+/// arranging are one undo step each, in
 /// the order of their names, numbers counted as numbers.
 #[test]
 fn several_chosen_files_are_imported_in_one_undo_step() {
@@ -530,8 +535,8 @@ fn several_chosen_files_are_imported_in_one_undo_step() {
     let undo = undo_len(&s);
     click_import(&mut h);
     assert_eq!(names(&s), ["Lid", "part2", "part10"]);
-    assert_eq!(undo_len(&s), undo + 1, "one undo step for all files");
-    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+    assert_eq!(undo_len(&s), undo + 2, "the import, then the arranging");
+    assert_eq!(toast_texts(&h), ["3 files imported side by side"]);
     assert_eq!(*picker.kinds.lock().unwrap(), ["pick_files"]);
 }
 
