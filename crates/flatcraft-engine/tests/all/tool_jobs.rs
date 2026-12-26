@@ -2128,6 +2128,7 @@ fn a_job_from_before_the_list_asks_for_the_blade_of_then() {
 
 /// machines.toml cannot be read or written while a step starts: this window
 /// knows all the same what is in, until the person says something else.
+#[cfg(unix)]
 #[test]
 fn a_failed_write_does_not_forget_the_tool() {
     use std::os::unix::fs::PermissionsExt;
@@ -2775,7 +2776,10 @@ fn a_broken_machines_file_keeps_the_tools() {
     let sixty = a.blade(60.0, 0.38);
     let path = a.d.config.path().join("machines.toml");
     let text = std::fs::read_to_string(&path).unwrap();
-    for broken in ["", "[[machine]]\nid = ", &text[..text.len() / 2]] {
+    // Half written: it ends inside a number, so it is broken on every system.
+    // Half the length can end between two machines, which is a whole file.
+    let half = &text[..text.find("0.38").unwrap() + 2];
+    for broken in ["", "[[machine]]\nid = ", half] {
         std::fs::write(&path, broken).unwrap();
         for _ in 0..2 {
             assert_eq!(listed_offset(&mut a, &sixty), Some(0.38), "{broken:?}");
