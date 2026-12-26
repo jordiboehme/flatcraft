@@ -32,6 +32,15 @@ fn focused(h: &AppHarness, name: &str) -> bool {
         .is_focused()
 }
 
+/// Every text painted last frame, and where.
+fn placed_texts(h: &AppHarness) -> Vec<(String, egui::Rect)> {
+    let texts = painted(h).into_iter().filter_map(|s| match s {
+        egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
+        _ => None,
+    });
+    texts.collect()
+}
+
 /// The part of the window the cards of a row show in: as wide as the
 /// cards under "New".
 fn seen(h: &AppHarness, row: &Row) -> egui::Rect {
@@ -516,6 +525,49 @@ fn the_choice_on_a_card_opens_with_the_keyboard() {
     }
 }
 
+/// Every card says "Open" at its foot: before the choice, or as a button of
+/// its own, which takes no stop of the Tab key beside its card.
+#[test]
+fn every_card_says_open_at_its_foot() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = home(&dir, &s, 1400.0);
+    for x in ROWS[CUT].samples {
+        let area = seen(&h, &ROWS[CUT]);
+        while button(&h, x.title).right() > area.right() + 1.0 {
+            press(&mut h, NEXT, &ROWS[CUT]);
+        }
+        let card = button(&h, x.title);
+        let words = placed_texts(&h).into_iter();
+        let open = words
+            .filter(|(text, at)| text == samples::OPEN && card.contains_rect(*at))
+            .map(|(_, at)| at);
+        let open: Vec<_> = open.collect();
+        assert_eq!(open.len(), 1, "{}", x.title);
+        assert!(card.bottom() - open[0].bottom() < metrics::SPACE_24);
+        if x.files.len() > 1 {
+            let first = button(&h, &x.choice_title(&x.files[0]));
+            assert!(open[0].right() < first.left());
+            continue;
+        }
+        let at = button(&h, &samples::open_name(x)).center();
+        click_at(&mut h, at);
+        assert_eq!(opened(&mut h, &s), x.files[0].id);
+        back_home(&mut h);
+    }
+    let mut h = home(&dir, &s, 1400.0);
+    for _ in 0..80 {
+        if focused(&h, "Make something") {
+            break;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_plan();
+    }
+    h.key_press(egui::Key::Tab);
+    h.run_plan();
+    assert!(focused(&h, "Space stickers"));
+}
+
 /// Eight cards have a button "A4": a screen reader says of which.
 #[test]
 fn every_button_has_a_name_of_its_own() {
@@ -550,6 +602,9 @@ fn a_new_user_sees_both_rows() {
         let title = h.get_by_label(&row.title.to_uppercase()).rect();
         let card = button(&h, row.samples[0].title);
         assert!(above < title.top() && title.bottom() < card.top());
+        // "To cut" under the recent projects could mean what waits to be cut.
+        let note = h.get_by_label(row.note).rect();
+        assert!(note.left() > title.right() && title.y_range().contains(note.center().y));
         assert!(card.bottom() <= 1200.0);
         above = card.bottom();
     }

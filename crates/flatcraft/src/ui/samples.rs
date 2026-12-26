@@ -43,6 +43,9 @@ pub struct File {
 /// A row of cards.
 pub struct Row {
     pub title: &'static str,
+    /// The line beside the title: the title alone could mean projects that
+    /// wait to be cut.
+    pub note: &'static str,
     /// The hover card of the title.
     pub hint: &'static str,
     pub samples: &'static [Sample],
@@ -58,11 +61,13 @@ macro_rules! sample_bytes {
 pub const ROWS: [Row; 2] = [
     Row {
         title: "To cut",
+        note: "Samples for the blade. Each one opens as a copy.",
         hint: "Samples for the blade. Each one opens as a copy, so you can change all of it. Most of them have notes that say what to do, step by step.",
         samples: TO_CUT,
     },
     Row {
         title: "To draw with a pen",
+        note: "Samples for a pen in place of the blade. Each one opens as a copy.",
         hint: "Samples for a plotter with a pen in the holder in place of the blade. Nothing is cut. Each one opens as a copy, so you can change all of it. The notes say what to do, step by step.",
         samples: TO_DRAW,
     },
@@ -549,6 +554,15 @@ impl Sample {
     }
 }
 
+/// Before the choice on a card, and the button of a card without one.
+pub const OPEN: &str = "Open";
+
+/// The accessible name of the button "Open" on the card of a sample in one
+/// file: the card itself has the title alone.
+pub fn open_name(sample: &Sample) -> String {
+    format!("{OPEN} the sample {}", sample.title)
+}
+
 /// The larger side of the picture in a sample's file, in pixels: its room
 /// on the card, on a screen with two pixels a point.
 pub const PICTURE_PX: usize = 320;
@@ -575,8 +589,7 @@ pub(super) fn show(
         if i > 0 {
             ui.add_space(metrics::SPACE_24);
         }
-        let title = home::heading(ui, t, row.title);
-        groups::card(&title, row.title, row.hint, None, false);
+        heading(ui, t, row);
         let n = row.samples.len();
         card_row::show(ui, t, row.title, n, CARD_HEIGHT, PICTURE, |ui, i, size| {
             let sample = &row.samples[i];
@@ -587,7 +600,25 @@ pub(super) fn show(
     }
 }
 
-/// One card: the picture of the mat, the title, the sentence and the
+/// The heading of a row: its title and the dimmed line beside it.
+fn heading(ui: &mut Ui, t: &Tokens, row: &Row) {
+    ui.scope(|ui| {
+        // As low as a heading without a line beside it.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.spacing_mut().item_spacing.x = metrics::SPACE_8;
+        ui.horizontal(|ui| {
+            let title = home::title(ui, t, row.title);
+            let note = egui::RichText::new(row.note).font(metrics::secondary());
+            let note = ui.label(note.color(t.text_dim));
+            for part in [title, note] {
+                groups::card(&part, row.title, row.hint, None, false);
+            }
+        });
+    });
+    ui.add_space(metrics::SPACE_8);
+}
+
+/// One card: the picture of the sheet, the title, the sentence and the
 /// choice. Gives back its place when it, or a button on it, just got the
 /// keyboard focus.
 fn card(
@@ -608,24 +639,42 @@ fn card(
     if resp.clicked() {
         actions.push(Action::OpenSample(sample.files[0].id));
     }
-    if let [_, _, ..] = sample.files {
-        let row = Rect::from_min_max(
-            egui::pos2(
-                rect.left() + metrics::SPACE_12,
-                rect.bottom() - metrics::SPACE_12 - metrics::CONTROL,
-            ),
-            rect.right_bottom() - Vec2::splat(metrics::SPACE_12),
-        );
-        // A child of its own: the row goes on after the card, not after it.
-        let mut ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(row)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+    let row = Rect::from_min_max(
+        egui::pos2(
+            rect.left() + metrics::SPACE_12,
+            rect.bottom() - metrics::SPACE_12 - metrics::CONTROL,
+        ),
+        rect.right_bottom() - Vec2::splat(metrics::SPACE_12),
+    );
+    // A child of its own: the row goes on after the card, not after it.
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+    let button = |text| {
+        let text = egui::RichText::new(text).font(metrics::secondary());
+        egui::Button::new(text).min_size(Vec2::new(0.0, metrics::CONTROL))
+    };
+    if let [file] = sample.files {
+        // Without a stop of the Tab key: the card is one and does the same.
+        let b = ui.add(button(OPEN).sense(Sense::CLICK));
+        let name = open_name(sample);
+        super::settings::set_name(&ui, &b, &name);
+        groups::card(&b, &name, &sample.choice_hint(file), None, false);
+        if b.clicked() {
+            actions.push(Action::OpenSample(file.id));
+        }
+    } else {
+        // Only painted: the names of the buttons say the sample.
+        let word = ui
+            .painter()
+            .layout_no_wrap(OPEN.into(), metrics::secondary(), t.text_dim);
+        let (at, _) = ui.allocate_exact_size(word.size(), Sense::hover());
+        ui.painter().galley(at.min, word, t.text_dim);
         for file in sample.files {
-            let text = egui::RichText::new(file.choice).font(metrics::secondary());
-            let b = ui.add(egui::Button::new(text).min_size(Vec2::new(0.0, metrics::CONTROL)));
+            let b = ui.add(button(file.choice));
             let title = sample.choice_title(file);
             super::settings::set_name(&ui, &b, &title);
             groups::card(&b, &title, &sample.choice_hint(file), None, false);
@@ -707,6 +756,8 @@ mod tests {
         let mut out = ctx.run_ui(Default::default(), |_| {});
         out.textures_delta.clear();
         let width = card_row::CARD_MIN - 2.0 * metrics::SPACE_12;
+        // What a button adds to its text, with the gap before it.
+        let room = 2.0 * ctx.global_style().spacing.button_padding.x + metrics::SPACE_4;
         for x in all() {
             let size = |text: &str, font, width| {
                 ctx.fonts_mut(|f| f.layout(text.into(), font, Color32::WHITE, width).size())
@@ -719,11 +770,15 @@ mod tests {
                 x.title
             );
             let line = size(x.sentence, metrics::secondary(), width);
-            let mut used = metrics::SPACE_12 + title.y + metrics::SPACE_2 + line.y;
-            used += match x.files {
-                [_] => metrics::SPACE_8,
-                _ => metrics::SPACE_4 + metrics::CONTROL + metrics::SPACE_12,
+            let wide = |text| size(text, metrics::secondary(), f32::INFINITY).x;
+            let foot: f32 = match x.files {
+                [_] => 0.0,
+                files => files.iter().map(|f| wide(f.choice) + room).sum(),
             };
+            let foot = wide(OPEN) + foot;
+            assert!(foot <= width, "{}: {foot}", x.title);
+            let mut used = metrics::SPACE_12 + title.y + metrics::SPACE_2 + line.y;
+            used += metrics::SPACE_4 + metrics::CONTROL + metrics::SPACE_12;
             assert!(used <= CARD_HEIGHT - PICTURE - 1.0, "{}: {used}", x.title);
         }
         let mut out = ctx.run_ui(Default::default(), |_| {});
@@ -732,16 +787,18 @@ mod tests {
 
     #[test]
     fn the_texts_are_plain() {
+        let rows = ROWS.iter().flat_map(|r| [r.note, r.hint]);
+        let mut texts: Vec<String> = rows.map(String::from).collect();
         for x in all() {
-            let mut texts = vec![x.title.to_string(), x.sentence.to_string(), x.hint()];
+            texts.extend([x.title.into(), x.sentence.into(), x.hint(), open_name(x)]);
             texts.extend(x.files.iter().map(|f| x.choice_hint(f)));
-            for text in texts {
-                assert!(!text.contains('\u{2014}'), "{text}");
-                let words = text.replace("US Letter", "Letter").to_lowercase();
-                let words: Vec<&str> = words.split(|c: char| !c.is_alphabetic()).collect();
-                for word in ["we", "us", "our", "tried", "tested"] {
-                    assert!(!words.contains(&word), "{word}: {text}");
-                }
+        }
+        for text in texts {
+            assert!(!text.contains('\u{2014}'), "{text}");
+            let words = text.replace("US Letter", "Letter").to_lowercase();
+            let words: Vec<&str> = words.split(|c: char| !c.is_alphabetic()).collect();
+            for word in ["we", "us", "our", "tried", "tested"] {
+                assert!(!words.contains(&word), "{word}: {text}");
             }
         }
     }

@@ -186,13 +186,18 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
 
 /// A section heading: small, dim capitals.
 pub(super) fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
-    let resp = ui.label(
+    let resp = title(ui, t, text);
+    ui.add_space(metrics::SPACE_8);
+    resp
+}
+
+/// The words of a [`heading`], without the room under them.
+pub(super) fn title(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
+    ui.label(
         RichText::new(text.to_uppercase())
             .font(metrics::caption())
             .color(t.text_dim),
-    );
-    ui.add_space(metrics::SPACE_8);
-    resp
+    )
 }
 
 /// Lays out `n` cards in rows of `cols`, each `height` tall, filling
