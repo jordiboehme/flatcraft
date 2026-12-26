@@ -45,6 +45,7 @@ pub mod line_style;
 pub(crate) mod lines;
 pub mod long;
 pub mod machines;
+pub mod machines_notice;
 pub mod machines_panel;
 pub mod manage_machines;
 pub mod materials;
@@ -952,6 +953,8 @@ pub struct FlatCraftApp {
     pub revealer: Box<dyn files::Revealer>,
     /// `Preferences.hidden_tips` as this window last followed it.
     tips_seen: std::collections::BTreeSet<String>,
+    /// The notice about the machines file, if one was shown.
+    machines_notice: Option<machines_notice::Shown>,
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
     /// debounce and arrow-key bursts go by; tests replace it.
     pub clock: Clock,
@@ -1098,6 +1101,7 @@ impl FlatCraftApp {
             config_dir,
             ui,
             tips_seen: tips,
+            machines_notice: None,
             tokens,
             follows_system: theme == Theme::System,
             agent: false,
@@ -5804,6 +5808,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.cut.keep_offers(&open);
     guard_close(&ctx, app);
     refresh_prefs(&ctx, app);
+    app.follow_machines_problem(&ctx);
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
@@ -6351,6 +6356,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         match e {
             toasts::Event::Reveal(file) => app.apply(&ctx, vec![Action::Reveal(file)]),
             toasts::Event::Close(id) => app.ui.toasts.retain(|t| t.id != id),
+            toasts::Event::Action(_, toasts::ToastAction::ShowFile { file, .. }) => {
+                app.apply(&ctx, vec![Action::Reveal(file)]);
+                ctx.request_repaint();
+            }
             toasts::Event::Action(_, toasts::ToastAction::PickFolder(job)) => {
                 app.sends.ask_first(job);
                 ctx.request_repaint();

@@ -57,6 +57,7 @@ mod m1_end_to_end;
 mod m2_end_to_end;
 mod machine_tools;
 mod machines;
+mod machines_unreadable;
 mod machines_usb;
 mod mat_colour;
 mod material_data;

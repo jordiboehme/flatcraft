@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::machine_tools::MachineTool;
+use crate::machines_problem::{ProblemKind, ReadError};
 
 /// File name of the machines inside the config dir.
 pub const FILE_NAME: &str = "machines.toml";
@@ -701,12 +702,37 @@ impl Machines {
 
     /// Reads the file. A missing file is an error of kind `NotFound` inside
     /// the text, so callers use [`Machines::load`]; a file that cannot be
-    /// read or parsed is an error that names it.
+    /// read or parsed is an error that names it. An empty file is a broken
+    /// one: FlatCraft writes `machine = []` for no machines.
     pub fn read(config_dir: &Path) -> Result<Self, String> {
+        Self::read_checked(config_dir).map_err(|e| e.message(&config_dir.join(FILE_NAME)))
+    }
+
+    /// [`Machines::read`], saying what kind of thing is wrong.
+    pub(crate) fn read_checked(config_dir: &Path) -> Result<Self, ReadError> {
         let path = config_dir.join(FILE_NAME);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("{} is broken: {e}", path.display()))
+        let bytes = std::fs::read(&path).map_err(|e| {
+            let kind = match e.kind() {
+                io::ErrorKind::NotFound => return ReadError::Missing(e.to_string()),
+                _ if path.is_dir() => ProblemKind::Folder,
+                _ => ProblemKind::NoAccess,
+            };
+            ReadError::Unopened(kind, e.to_string())
+        })?;
+        let damaged = |reason: String| ReadError::Damaged {
+            reason,
+            bytes: bytes.clone(),
+        };
+        if bytes.is_empty() {
+            return Err(damaged("the file is empty".into()));
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|e| damaged(e.to_string()))?;
+        toml::from_str(text).map_err(|e| {
+            // The first line says where, the message what.
+            let shown = e.to_string();
+            let at = shown.lines().next().unwrap_or_default();
+            damaged(format!("{at}: {}", e.message().trim().replace('\n', ", ")))
+        })
     }
 
     /// Writes the seeded list (File Output with no folder yet) when there
@@ -721,16 +747,25 @@ impl Machines {
     }
 
     /// Loads the machines. A missing file is seeded first, so the ids are
-    /// stable across processes. A broken file gives the seeded list in
-    /// memory, with a warning on stderr.
+    /// stable across processes. A file that cannot be read gives the seeded
+    /// list in memory, with a warning on stderr.
     pub fn load(config_dir: &Path) -> Self {
+        Self::load_reporting(config_dir).0
+    }
+
+    /// [`Machines::load`], with what was wrong with a file that is there.
+    pub(crate) fn load_reporting(config_dir: &Path) -> (Self, Option<ReadError>) {
         if let Err(e) = Self::seed_if_missing(config_dir) {
             eprintln!("warning: cannot write {FILE_NAME}: {e}");
         }
-        Self::read(config_dir).unwrap_or_else(|e| {
-            eprintln!("warning: {e}. Using the default machines.");
-            Self::seeded(None)
-        })
+        match Self::read_checked(config_dir) {
+            Ok(machines) => (machines, None),
+            Err(e) => {
+                let why = e.message(&config_dir.join(FILE_NAME));
+                eprintln!("warning: {why}. Using the default machines.");
+                (Self::seeded(None), Some(e))
+            }
+        }
     }
 
     /// Writes the machines crash-safely, over whatever file is there. The
