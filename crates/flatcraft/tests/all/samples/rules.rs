@@ -207,3 +207,118 @@ fn a_mirrored_layout_reads_right_and_is_cut_flipped() {
     };
     assert!(middle(&top) > middle(&all), "the cut is flipped");
 }
+
+/// A panel with a slot and an O in it, and a ring whose middle falls out.
+fn panel_with_letters(s: &Session, ring: bool) {
+    let panel = [(40.0, 40.0), (200.0, 40.0), (200.0, 120.0), (40.0, 120.0)];
+    import(s, "Panel", &poly(&panel));
+    let slot = [(50.0, 50.0), (190.0, 50.0), (190.0, 53.0), (50.0, 53.0)];
+    import(s, "Slot", &poly(&slot));
+    if ring {
+        let body = format!("{}{}", circle(70.0, 90.0, 15.0), circle(70.0, 90.0, 8.0));
+        import(s, "Ring", &body);
+    }
+    run(
+        s,
+        "object.text",
+        json!({
+            "text": "O",
+            "font": { "family": "IBM Plex Sans", "style": "SemiBold" },
+            "size_mm": 30.0,
+            "align": "centre",
+            "draw": "outline",
+            "at": { "x": 140.0, "y": 100.0 },
+        }),
+    );
+}
+
+/// What stays in one piece: the panel. Only closed middles are pieces of
+/// their own, like that of an O, which transfer tape carries along, and the
+/// check sees any other piece that would come loose.
+#[test]
+fn a_panel_stays_one_piece_apart_from_closed_middles() {
+    for ring in [false, true] {
+        let (_dir, s) = opened(|s| panel_with_letters(s, ring));
+        let found = pieces(&BladeLines::of(&s), "Panel");
+        assert_eq!(found.len(), if ring { 3 } else { 2 }, "{found:?}");
+    }
+}
+
+/// Words changed in one of two linked groups change in the other too, and
+/// each stays where its group is.
+#[test]
+fn a_text_in_linked_copies_of_a_group_follows() {
+    let (_dir, s) = opened(|s| {
+        let rim = [(20.0, 20.0), (140.0, 20.0), (140.0, 60.0), (20.0, 60.0)];
+        let rim = import(s, "Rim", &poly(&rim));
+        let text = run(
+            s,
+            "object.text",
+            json!({
+                "text": "BERG",
+                "font": { "family": "IBM Plex Sans", "style": "SemiBold" },
+                "size_mm": 16.0,
+                "align": "centre",
+                "draw": "outline",
+                "at": { "x": 80.0, "y": 48.0 },
+            }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        let group = run(s, "object.group", json!({ "ids": [rim, text] }))["group_id"]
+            .as_u64()
+            .unwrap();
+        run(
+            s,
+            "object.copies",
+            json!({ "id": group, "count": 1, "gap_x_mm": 10.0, "linked": true }),
+        );
+    });
+    let texts = || -> Vec<(u64, String, f64)> {
+        let st = s.lock().unwrap();
+        let objects = &st.doc().document.objects;
+        objects
+            .iter()
+            .filter_map(|o| {
+                let t = o.text.as_ref()?;
+                Some((o.id.0, t.string.clone(), o.transform.center_mm.x))
+            })
+            .collect()
+    };
+    let before = texts();
+    assert_eq!(before.len(), 2);
+    run(
+        &s,
+        "object.set_text",
+        json!({ "id": before[0].0, "text": "TAL" }),
+    );
+    let after = texts();
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!(a.1, "TAL");
+        assert!((a.2 - b.2).abs() < 0.5, "{} moved to {}", b.2, a.2);
+    }
+}
+
+/// A pixel picture is cut around its pixels that touch, not one square each,
+/// so no two cut lines lie on each other and no corner is passed twice.
+#[test]
+fn pixels_that_touch_are_cut_as_one_outline() {
+    let (_dir, s) = opened(|s| {
+        let rows = ["###.", "#.#.", "###.", "...#"];
+        // The last pixel meets the others only at a corner: left out.
+        import(s, "Pixels", &pixel_outline(&rows[..3], (50.0, 50.0), 10.0));
+    });
+    let blade = BladeLines::of(&s);
+    // The border and the hole.
+    assert_eq!(blade.lines.len(), 2);
+    assert!(shared_corners(&blade).is_empty());
+    // Two squares drawn alone, corner to corner, are found.
+    let (_dir, s) = opened(|s| {
+        import(
+            s,
+            "Corner",
+            &format!("{}{}", square(50.0, 50.0, 10.0), square(60.0, 60.0, 10.0)),
+        );
+    });
+    assert_eq!(shared_corners(&BladeLines::of(&s)), [(60.0, 60.0)]);
+}

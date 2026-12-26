@@ -428,3 +428,119 @@ pub fn small_parts(blade: &BladeLines) -> Vec<String> {
     }
     out
 }
+
+/// The side of a cell of [`pieces`], mm.
+const CELL_MM: f64 = 0.2;
+
+/// What stays of the object `panel`, as connected pieces, largest first: one
+/// point of each. The object is filled on a grid, everything any other cut
+/// shape covers is taken out (a hole of a shape stays), and what still
+/// touches is one piece. The shapes of `panel` itself may hold holes.
+pub fn pieces(blade: &BladeLines, panel: &str) -> Vec<Point> {
+    let mut names: Vec<&str> = blade.lines.iter().map(|l| l.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    // The panel first, then what is taken out of it.
+    names.sort_by_key(|&n| n != panel);
+    let of_panel = blade.lines.iter().filter(|l| l.name == panel);
+    let mut around = of_panel.flat_map(|l| l.points.iter());
+    let first = *around
+        .next()
+        .unwrap_or_else(|| panic!("no lines of {panel}"));
+    let area = around.fold(kurbo::Rect::from_points(first, first), |r, p| {
+        r.union_pt(*p)
+    });
+    let wide = (area.width() / CELL_MM).ceil() as usize;
+    let high = (area.height() / CELL_MM).ceil() as usize;
+    let mut left = vec![false; wide * high];
+    for name in names {
+        for row in 0..high {
+            let y = area.y0 + (row as f64 + 0.5) * CELL_MM;
+            let mut cuts: Vec<f64> = Vec::new();
+            for line in blade.lines.iter().filter(|l| l.name == name) {
+                for w in line.points.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if (a.y > y) != (b.y > y) {
+                        cuts.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+                    }
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            for &[from, to] in cuts.as_chunks::<2>().0 {
+                let col =
+                    |x: f64| (((x - area.x0) / CELL_MM - 0.5).ceil().max(0.0) as usize).min(wide);
+                for c in col(from)..col(to) {
+                    left[row * wide + c] = name == panel;
+                }
+            }
+        }
+    }
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for start in 0..left.len() {
+        if !left[start] {
+            continue;
+        }
+        let (mut size, mut todo) = (0, vec![start]);
+        left[start] = false;
+        while let Some(i) = todo.pop() {
+            size += 1;
+            let (c, r) = (i % wide, i / wide);
+            let next = [
+                (c > 0).then(|| i - 1),
+                (c + 1 < wide).then(|| i + 1),
+                (r > 0).then(|| i - wide),
+                (r + 1 < high).then(|| i + wide),
+            ];
+            for n in next.into_iter().flatten() {
+                if left[n] {
+                    left[n] = false;
+                    todo.push(n);
+                }
+            }
+        }
+        found.push((size, start));
+    }
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found
+        .into_iter()
+        .map(|(_, i)| {
+            Point::new(
+                area.x0 + ((i % wide) as f64 + 0.5) * CELL_MM,
+                area.y0 + ((i / wide) as f64 + 0.5) * CELL_MM,
+            )
+        })
+        .collect()
+}
+
+/// The corners of the cut lines that are passed more than once: where two
+/// shapes meet only at a point, which is 0 mm of material.
+pub fn shared_corners(blade: &BladeLines) -> Vec<(f64, f64)> {
+    // To a tenth of a millimetre.
+    let mut corners: Vec<(i64, i64)> = Vec::new();
+    for line in &blade.lines {
+        let mut p = line.points.clone();
+        p.dedup_by(|a, b| a.distance(*b) < 0.05);
+        if p.len() > 1 && p[0].distance(p[p.len() - 1]) < 0.05 {
+            p.pop();
+        }
+        let n = p.len();
+        for i in 0..n {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            // Only where the line turns.
+            if (b - a).cross(c - b).abs() > 0.01 {
+                corners.push(((b.x * 10.0).round() as i64, (b.y * 10.0).round() as i64));
+            }
+        }
+    }
+    corners.sort_unstable();
+    let mut twice: Vec<(i64, i64)> = corners
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
+    twice.dedup();
+    twice
+        .into_iter()
+        .map(|(x, y)| (x as f64 / 10.0, y as f64 / 10.0))
+        .collect()
+}

@@ -130,3 +130,58 @@ pub fn inset(points: &[(f64, f64)], d: f64) -> Vec<(f64, f64)> {
         .filter(|p| p.0.is_finite() && p.1.is_finite())
         .collect()
 }
+
+/// The pixels `#` of `rows`, `side` mm each with the top left one at `at`,
+/// as the outlines around them: one closed line per border, holes too, so
+/// pixels that touch are one shape. No two pixels may touch at a corner only.
+pub fn pixel_outline(rows: &[&str], at: (f64, f64), side: f64) -> String {
+    let set = |c: i32, r: i32| {
+        r >= 0
+            && c >= 0
+            && rows
+                .get(r as usize)
+                .and_then(|row| row.as_bytes().get(c as usize))
+                == Some(&b'#')
+    };
+    // The sides of the pixels that have no neighbour, each from one corner to
+    // the next with the pixel on its right.
+    let mut next = std::collections::BTreeMap::new();
+    for r in 0..rows.len() as i32 {
+        for c in 0..rows[0].len() as i32 {
+            if !set(c, r) {
+                continue;
+            }
+            for (there, from, to) in [
+                ((c, r - 1), (c, r), (c + 1, r)),
+                ((c + 1, r), (c + 1, r), (c + 1, r + 1)),
+                ((c, r + 1), (c + 1, r + 1), (c, r + 1)),
+                ((c - 1, r), (c, r + 1), (c, r)),
+            ] {
+                if !set(there.0, there.1) {
+                    let twice = next.insert(from, to);
+                    assert!(twice.is_none(), "pixels touch at a corner: {from:?}");
+                }
+            }
+        }
+    }
+    let mm = |(c, r): (i32, i32)| (at.0 + side * f64::from(c), at.1 + side * f64::from(r));
+    let mut out = String::new();
+    while let Some((start, mut to)) = next.pop_first() {
+        let mut corners = vec![start];
+        while to != start {
+            corners.push(to);
+            to = next.remove(&to).unwrap();
+        }
+        // Only the turns stay, so a straight side is one line.
+        let n = corners.len();
+        let turns: Vec<(f64, f64)> = (0..n)
+            .filter(|&i| {
+                let (a, b, c) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+                (b.0 - a.0, b.1 - a.1) != (c.0 - b.0, c.1 - b.1)
+            })
+            .map(|i| mm(corners[i]))
+            .collect();
+        out.push_str(&poly(&turns));
+    }
+    out
+}

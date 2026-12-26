@@ -21,7 +21,6 @@ mod lettering;
 mod made_up_sheets;
 mod rules;
 
-mod cactus;
 mod folded_star;
 mod gift_tags;
 mod iron_on_shirt;
@@ -29,8 +28,6 @@ mod isle_of_kerf;
 mod jar_labels;
 mod make_something;
 mod maker_quotes;
-mod name_and_number;
-mod night_sky;
 mod pantry_labels;
 mod plate_3d_printing;
 mod plate_cutting_plotter;
@@ -96,16 +93,13 @@ impl Design {
 }
 
 /// The designs of every file of this folder.
-const DESIGNS: [&[Design]; 21] = [
+const DESIGNS: [&[Design]; 18] = [
     make_something::DESIGNS,
     folded_star::DESIGNS,
-    night_sky::DESIGNS,
     warning_signs::DESIGNS,
     isle_of_kerf::DESIGNS,
     solar_system::DESIGNS,
     jar_labels::DESIGNS,
-    name_and_number::DESIGNS,
-    cactus::DESIGNS,
     maker_quotes::DESIGNS,
     plate_screws::DESIGNS,
     plate_wood_screws::DESIGNS,
