@@ -20,10 +20,13 @@ use flatcraft_device::{
 };
 use flatcraft_engine::commands::job::NOTHING_SELECTED;
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
+use flatcraft_engine::jobs::again;
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::send::{Click, FALLBACK_MAT, click_for_file};
 use flatcraft_engine::jobs::state::ToolLine;
+use flatcraft_engine::jobs::stored::{self, Unusable};
 use flatcraft_engine::jobs::{FrozenJob, JobId, JobState, Payload, StepState, TransportFactory};
+use flatcraft_engine::journal::{self, EndKind, Filter, Sort};
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{Machine, MachineId, Machines, blade_cut_m};
 use flatcraft_engine::materials::recent_materials;
@@ -1784,4 +1787,144 @@ fn the_command_says_what_it_is_for() {
         assert!(text.contains(part), "{part}");
     }
     assert!(!c.mutates_document());
+}
+
+// ------------------------------------------------------------ older jobs
+
+const JINKA_XL: &str = "jinka-xl-pro-721";
+
+/// A Jinka with a job of one step, or two, that was sent and is in the
+/// journal; its entry's id and what the plotter got.
+fn sent(steps: usize) -> (Shop, String, Vec<Vec<u8>>) {
+    let mut b = shop(JINKA_XL);
+    if steps == 2 {
+        b.step("pen", 80.0);
+    }
+    let got = b.send();
+    let id = b.log().entries.last().unwrap().id.clone();
+    (b, id, got)
+}
+
+/// The bytes of then, also after the design, the blade and the machine are
+/// other ones.
+#[test]
+fn an_old_job_is_saved_as_it_was() {
+    let (mut b, id, got) = sent(1);
+    let sharp = b.blade(60.0, 0.23);
+    let what = json!({ "id": 1, "tool_id": sharp, "speed": 2, "force": 25, "passes": 3 });
+    run(&mut b.s, "steps.set", what);
+    let same = |b: Shop, name: &str| {
+        let old = save_file::stored(b.d.config.path(), &id).unwrap();
+        let to = b.d.out.path().join(name);
+        let (b, saved) = b.save(&old, &to, Taken::Refuse);
+        assert_eq!(read_all(&saved.unwrap().files), got, "{name}");
+        b
+    };
+    let mut b = same(b, "changed.plt");
+    b.s.machines.remove(&b.m);
+    b.s.machines.save(b.d.config.path()).unwrap();
+    let b = same(b, "removed.plt");
+    // A machine that is gone is not made again to remember the folder.
+    let all = Machines::read(b.d.config.path()).unwrap();
+    assert!(all.get(&b.m).is_none());
+}
+
+#[test]
+fn the_picked_step_alone() {
+    let (b, id, got) = sent(2);
+    let old = save_file::stored(b.d.config.path(), &id).unwrap();
+    assert_eq!(old.steps.len(), 2);
+    let one = save_file::step_of(&old, 1).unwrap();
+    assert!(one.name.ends_with(&old.steps[1].step.name), "{}", one.name);
+    let to = b.d.out.path().join("one.plt");
+    let (b, saved) = b.save(&one, &to, Taken::Refuse);
+    let files = saved.unwrap().files;
+    assert_eq!(files, [to]);
+    assert_eq!(read_all(&files), got[1..]);
+    assert!(save_file::step_of(&old, 2).is_err());
+    // What is kept of the one step saves again.
+    let e = b.log().entries.last().unwrap().clone();
+    assert_eq!(e.steps.len(), 1);
+    let again = save_file::stored(b.d.config.path(), &e.id).unwrap();
+    assert_eq!(again.steps.len(), 1);
+}
+
+#[test]
+fn it_names_where_it_came_from() {
+    let (b, id, _) = sent(1);
+    let old = save_file::stored(b.d.config.path(), &id).unwrap();
+    let to = b.d.out.path().join("again.plt");
+    let (b, saved) = b.save(&old, &to, Taken::Refuse);
+    let log = b.log();
+    let e = log.get(&saved.unwrap().entry_id.unwrap()).unwrap();
+    assert!(e.is_saved_file());
+    assert_eq!(e.again_of.as_deref(), Some(id.as_str()));
+    assert_eq!(e.document, log.get(&id).unwrap().document);
+}
+
+#[test]
+fn an_old_job_that_cannot_be_saved_says_why() {
+    let why = |b: &Shop, id: &str| match save_file::stored(b.d.config.path(), id) {
+        Err(CommandError::Refused(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let kept = |b: &Shop, id: &str| stored::path(b.d.config.path(), id).unwrap();
+
+    let (b, id, _) = sent(1);
+    std::fs::write(kept(&b, &id), b"not a job").unwrap();
+    assert_eq!(why(&b, &id), again::unusable(Unusable::Damaged));
+    std::fs::remove_file(kept(&b, &id)).unwrap();
+    assert_eq!(why(&b, &id), again::unusable(Unusable::Missing));
+
+    // Data that is not the job of this line of the journal.
+    let (mut b, first, _) = sent(1);
+    let what = json!({ "id": 1, "speed": 2, "force": 25, "passes": 3 });
+    run(&mut b.s, "steps.set", what);
+    b.send();
+    let second = b.log().entries.last().unwrap().id.clone();
+    std::fs::copy(kept(&b, &second), kept(&b, &first)).unwrap();
+    assert_eq!(why(&b, &first), again::unusable(Unusable::Damaged));
+
+    let (mut b, id, _) = sent(1);
+    b.s.remove_cut_entries(std::slice::from_ref(&id)).unwrap();
+    assert!(save_file::stored(b.d.config.path(), &id).is_err());
+    assert!(save_file::stored(b.d.config.path(), "nothing").is_err());
+
+    // A job of a machine that writes files already.
+    let d = dirs();
+    let mut s = session(&d);
+    let out = d.out.path().to_path_buf();
+    s.machines = Machines::seeded(Some(out));
+    s.machines.save(d.config.path()).unwrap();
+    square(&mut s, 40.0, 20.0);
+    let job = run(&mut s, "job.send", json!({}))["job_id"]
+        .as_u64()
+        .unwrap();
+    s.jobs.wait_finished(JobId(job)).unwrap();
+    let e = cutlog::read(d.config.path()).entries.pop().unwrap();
+    match save_file::stored(d.config.path(), &e.id) {
+        Err(CommandError::Refused(why)) => assert_eq!(why, save_file::WRITES_FILES),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A file did not end on a plotter, so "Done" leaves it out.
+#[test]
+fn a_saved_file_is_not_among_the_done_jobs() {
+    let (b, id, _) = sent(1);
+    let old = save_file::stored(b.d.config.path(), &id).unwrap();
+    let to = b.d.out.path().join("again.plt");
+    let (b, saved) = b.save(&old, &to, Taken::Refuse);
+    saved.unwrap();
+    let entries = b.log().entries;
+    let shown = |end: Option<EndKind>| {
+        let filter = Filter {
+            end,
+            ..Filter::default()
+        };
+        let (now, tz) = (jiff::Timestamp::now(), jiff::tz::TimeZone::UTC);
+        journal::select(&entries, &filter, Sort::default(), now, &tz).len()
+    };
+    assert_eq!(shown(None), 2);
+    assert_eq!(shown(Some(EndKind::Done)), 1);
 }

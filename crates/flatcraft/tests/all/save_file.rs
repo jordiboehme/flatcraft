@@ -14,11 +14,17 @@ use common::{
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::files::{FilePicker, FileRequest, show_in_label};
+use flatcraft::ui::jobs::again as ra;
+use flatcraft::ui::jobs::panel;
+use flatcraft::ui::jobs::tree::{CanRun, RowKey};
+use flatcraft::ui::jobs::{Pick, RATE};
 use flatcraft::ui::save_file::{
-    CARD, ITEM, NOT_EVERY_PLOTTER, SAVED, SILHOUETTE_UNKNOWN, saved_files,
+    CARD, ITEM, NOT_EVERY_PLOTTER, OLD_CARD, SAVED, SILHOUETTE_UNKNOWN, saved_files,
 };
 use flatcraft::ui::{Workspace, cut};
-use flatcraft_engine::cutlog;
+use flatcraft_engine::cutlog::{self, Target};
+use flatcraft_engine::jobs::JobState;
+use flatcraft_engine::jobs::{again, stored};
 use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -455,6 +461,228 @@ fn it_is_in_search() {
             hits.iter().any(|h| h.title() == ITEM),
             "{word}: {:?}",
             hits.iter().map(|h| h.title()).collect::<Vec<_>>()
+        );
+    }
+}
+
+// ------------------------------------------------------------ older jobs
+
+/// The entry of the newest job in the journal.
+fn newest(dir: &tempfile::TempDir) -> String {
+    cutlog::read(dir.path()).entries.last().unwrap().id.clone()
+}
+
+/// Jobs with the entry `entry` picked, or its step `step`.
+fn pick(h: &mut AppHarness, entry: &str, step: Option<usize>) {
+    app_mut(h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let key = RowKey::Entry(entry.into());
+    app_mut(h).ui.jobs.picked = Some(match step {
+        Some(step) => Pick::clicked(key, step),
+        None => Pick::new(key, None),
+    });
+    h.run_plan();
+    h.run_plan();
+}
+
+/// The name of "Save as file..." under a row of Recent, for `what`.
+fn under(what: &str) -> String {
+    panel::action_name(ITEM, what)
+}
+
+fn offered(h: &AppHarness, name: &str) -> bool {
+    h.query_by_role_and_label(Role::Button, name)
+        .is_some_and(|b| !b.accesskit_node().is_disabled())
+}
+
+/// A Jinka whose design was saved as a file once, with that file.
+fn saved_once(
+    dir: &tempfile::TempDir,
+    answers: &[&str],
+) -> (SharedSession, AppHarness, FakeRevealer, Vec<PathBuf>) {
+    let (s, _) = shop(dir, JINKA, "Jinka");
+    let to: Vec<PathBuf> = answers
+        .iter()
+        .map(|n| folder(dir, "stick").join(n))
+        .collect();
+    let (mut h, _, shown) = window(dir, &s, to.clone());
+    save(&mut h);
+    (s, h, shown, to)
+}
+
+#[test]
+fn a_saved_job_says_what_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, shown, to) = saved_once(&dir, &["fox.plt"]);
+    app_mut(&mut h).ui.toasts.clear();
+    let entry = newest(&dir);
+    pick(&mut h, &entry, None);
+    let row = app(&h).ui.jobs.picked_row().unwrap().clone();
+    assert_eq!(panel::state_word(&row).0, SAVED);
+    assert_eq!(panel::step_word(&row, &row.steps[0]).0, "Saved");
+    assert_eq!(row.file.as_ref(), Some(&to[0]));
+    assert!(!row.writes_file);
+    h.get_by_role_and_label(Role::Button, show_in_label())
+        .click();
+    h.run_plan();
+    assert_eq!(*shown.0.lock().unwrap(), to);
+
+    // "Run it again" cuts it on the plotter, after its start check.
+    let what = panel::action_name(ra::RUN_AGAIN, &row.name);
+    wait_until(&mut h, |a| {
+        a.ui.jobs
+            .picked_row()
+            .is_none_or(|r| r.can_run != CanRun::Yes)
+    });
+    h.run_plan();
+    assert!(offered(&h, &what));
+    h.get_by_role_and_label(Role::Button, &what).click();
+    h.step();
+    wait_until(&mut h, |_| {
+        let g = s.lock().unwrap();
+        !g.jobs
+            .jobs()
+            .iter()
+            .any(|j| matches!(j.state, JobState::Waiting(_)))
+    });
+
+    // The journal says the same.
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(SAVED).count() > 0);
+    assert_eq!(h.query_all_by_label("Done").count(), 0);
+}
+
+#[test]
+fn a_saved_job_can_be_rated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut h, ..) = saved_once(&dir, &["fox.plt"]);
+    let entry = newest(&dir);
+    pick(&mut h, &entry, None);
+    assert!(offered(&h, RATE));
+    // Nobody is asked how it went: nothing was cut yet.
+    assert_eq!(app(&h).ui.toasts.len(), 1, "{:?}", toasts(&h));
+    assert!(toasts(&h)[0].starts_with(SAVED));
+}
+
+#[test]
+fn an_older_job_is_saved_from_recent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    step(&s, "pen");
+    let stick = folder(&dir, "stick");
+    let to = vec![
+        stick.join("fox.plt"),
+        stick.join("old.plt"),
+        stick.join("one.plt"),
+    ];
+    let (mut h, picker, _) = window(&dir, &s, to);
+    save(&mut h);
+    let entry = newest(&dir);
+    let first = cutlog::read(dir.path()).entries.pop().unwrap();
+    pick(&mut h, &entry, None);
+    let row = app(&h).ui.jobs.picked_row().unwrap().clone();
+    let button = under(&row.name);
+    wait_until(&mut h, |a| {
+        a.ui.jobs
+            .picked_row()
+            .is_none_or(|r| r.can_run != CanRun::Yes)
+    });
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, &button).hover();
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(OLD_CARD).count() > 0);
+    h.get_by_role_and_label(Role::Button, &button).click();
+    h.step();
+    wait_until(&mut h, |a| a.file_save.busy() || log(&dir) < 2);
+    assert_eq!(picker.kinds.lock().unwrap().len(), 2);
+    let log_now = cutlog::read(dir.path());
+    let saved = log_now.entries.last().unwrap();
+    assert_eq!(saved.again_of.as_deref(), Some(entry.as_str()));
+    assert!(saved.is_saved_file(), "{first:?}");
+
+    // One step alone, from under that step.
+    app_mut(&mut h)
+        .ui
+        .jobs
+        .open
+        .insert(RowKey::Entry(entry.clone()));
+    pick(&mut h, &entry, Some(1));
+    let name = panel::step_name(&row.steps[1]);
+    wait_until(&mut h, |a| {
+        a.ui.jobs
+            .picked_row()
+            .is_none_or(|r| r.can_run != CanRun::Yes)
+    });
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, &under(&name)).click();
+    h.step();
+    wait_until(&mut h, |a| a.file_save.busy() || log(&dir) < 3);
+    let last = cutlog::read(dir.path()).entries.pop().unwrap();
+    assert_eq!(last.steps.len(), 1);
+    let Target::Saved { files } = last.target else {
+        panic!("{:?}", last.target);
+    };
+    assert_eq!(files, [stick.join("one.plt")]);
+}
+
+#[test]
+fn it_is_dimmed_with_a_reason() {
+    // The data is gone.
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut h, ..) = saved_once(&dir, &["fox.plt"]);
+    let entry = newest(&dir);
+    std::fs::remove_file(stored::path(dir.path(), &entry).unwrap()).unwrap();
+    pick(&mut h, &entry, None);
+    wait_until(&mut h, |a| {
+        a.ui.jobs
+            .picked_row()
+            .is_none_or(|r| r.can_run == CanRun::Looking)
+    });
+    h.run_plan();
+    let name = under(&app(&h).ui.jobs.picked_row().unwrap().name.clone());
+    assert!(!offered(&h, &name));
+    h.get_by_role_and_label(Role::Button, &name).hover();
+    h.run_plan();
+    let gone = again::whats_wrong(stored::Unusable::Missing);
+    assert!(h.query_all_by_label_contains(gone).count() > 0);
+
+    // A machine that writes files, and the simulator.
+    for (plotter, why) in [
+        (None, "This machine already writes files. Press Send."),
+        (
+            Some("simulator:silhouette-cameo-2"),
+            "The simulator only plays the job.",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        if let Some(id) = plotter {
+            run(&s, "job.set_plotter", json!({ "id": id }));
+        }
+        import_square(&s);
+        let (mut h, ..) = window(&dir, &s, Vec::new());
+        run(&s, "job.send", json!({}));
+        wait_until(&mut h, |_| {
+            let g = s.lock().unwrap();
+            g.jobs.jobs().iter().any(|j| j.state.is_active())
+        });
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        h.run_plan();
+        let key = app(&h).ui.jobs.rows[0].key.clone();
+        app_mut(&mut h).ui.jobs.picked = Some(Pick::new(key, None));
+        h.run_plan();
+        h.run_plan();
+        let name = under(&app(&h).ui.jobs.picked_row().unwrap().name.clone());
+        assert!(!offered(&h, &name), "{plotter:?}");
+        h.get_by_role_and_label(Role::Button, &name).hover();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(why).count() > 0,
+            "{plotter:?}"
         );
     }
 }

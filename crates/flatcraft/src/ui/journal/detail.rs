@@ -1,8 +1,10 @@
 //! The details beside the Journal's table: for one picked job its file,
 //! how it was made, how it ended, its rating, its recipe and its notes.
 
+use std::path::PathBuf;
+
 use egui::{Align, Layout, RichText, Ui, vec2};
-use flatcraft_engine::cutlog::{self, CutEntry, JobEnd};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
 use flatcraft_engine::journal as log_view;
 
 use super::{
@@ -11,17 +13,20 @@ use super::{
     NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL,
     NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
     RECIPE_CARD, RECIPE_HERE_OWN, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD,
-    REMOVED_WHY, RENAME, RENAME_CARD, SAME_NAME_WHY, SENT, SHOW_FILE, SHOW_FILE_CARD,
-    STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD, UNSAVED_CHANGES, USE, USE_CARD, USE_GONE,
-    USE_HERE, USE_HERE_EMPTY, USE_HERE_OWN, USE_NO_FILE, end_of, list_when, many_picked,
-    many_picked_rail, note_line_in, remove_note_name, sent_text, use_here_card,
+    REMOVED_WHY, RENAME, RENAME_CARD, SAME_NAME_WHY, SAVED_FROM, SAVED_ON, SAVED_TO, SENT,
+    SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD, UNSAVED_CHANGES,
+    UNSAVED_CHANGES_SAVED, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY, USE_HERE_OWN,
+    USE_NO_FILE, end_of, list_when, many_picked, many_picked_rail, note_line_in, remove_note_name,
+    sent_text, use_here_card,
 };
+use crate::ui::files::show_in_label;
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::jobs::again::FILE_LOOKING;
 use crate::ui::panel::Shown;
 use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::theme::Tokens;
+use crate::ui::toasts::SHOW_SAVED_CARD;
 use crate::ui::{FlatCraftApp, jobs, lock, metrics, outcome};
 
 /// The detail's text fields, for the picked entry they were filled for:
@@ -42,6 +47,36 @@ fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
     in_view_on_focus(&r);
     card(&r, label, hint, why, false);
     r.clicked()
+}
+
+/// The files of a job that was saved as one: where they went, and the button
+/// that shows the first.
+fn saved_files_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    st: &JournalState,
+    files: &[PathBuf],
+    out: &mut Vec<Do>,
+) {
+    let Some(first) = files.first() else { return };
+    ui.add_space(metrics::SPACE_8);
+    ui.label(SAVED_TO);
+    for file in files {
+        ui.add(
+            egui::Label::new(RichText::new(file.display().to_string()).color(t.text_dim))
+                .selectable(true)
+                .wrap(),
+        );
+    }
+    let why = match st.files.there(first) {
+        Some(true) => None,
+        Some(false) => Some(GONE),
+        None => Some(FILE_LOOKING),
+    };
+    ui.add_space(metrics::SPACE_4);
+    if button(ui, show_in_label(), SHOW_SAVED_CARD, why) {
+        out.push(Do::Reveal(first.clone()));
+    }
 }
 
 /// The detail area scrolls: a control that Tab reaches below or above
@@ -665,12 +700,19 @@ pub(super) fn detail_ui(
                     t,
                     None,
                     None,
-                    UNSAVED_CHANGES,
+                    if e.is_saved_file() {
+                        UNSAVED_CHANGES_SAVED
+                    } else {
+                        UNSAVED_CHANGES
+                    },
                     &[],
                     None,
                     crate::ui::inspector::blocks::Tone::Info,
                     &[],
                 );
+            }
+            if let Target::Saved { files } = &e.target {
+                saved_files_ui(ui, t, st, files, out);
             }
             ui.add_space(metrics::SPACE_12);
             egui::Grid::new("flatcraft-journal-facts")
@@ -678,7 +720,10 @@ pub(super) fn detail_ui(
                 .spacing(vec2(metrics::SPACE_12, metrics::SPACE_4))
                 .show(ui, |ui| {
                     for (what, value) in [
-                        (SENT, sent_text(&e.date, tz)),
+                        (
+                            if e.is_saved_file() { SAVED_ON } else { SENT },
+                            sent_text(&e.date, tz),
+                        ),
                         (PLOTTER, e.plotter.clone()),
                         (MACHINE, log_view::machine_name(e).to_string()),
                         (MAT, e.mat.clone()),
@@ -688,7 +733,12 @@ pub(super) fn detail_ui(
                         ui.end_row();
                     }
                     if let Some(earlier) = st.earlier(e) {
-                        ui.label(RichText::new(AGAIN_FROM).color(t.text_dim));
+                        let from = if e.is_saved_file() {
+                            SAVED_FROM
+                        } else {
+                            AGAIN_FROM
+                        };
+                        ui.label(RichText::new(from).color(t.text_dim));
                         earlier_ui(ui, t, earlier, tz, out);
                         ui.end_row();
                     }

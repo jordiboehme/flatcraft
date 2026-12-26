@@ -28,6 +28,8 @@ use super::{FlatCraftApp, lock, person_text};
 pub const ITEM: &str = "Save as file...";
 /// Its card in the Send menu.
 pub const CARD: &str = "Saves what FlatCraft would send to this plotter as a file, for example for a USB stick. Nothing is cut now. The blade offset and your preset are already in it.";
+/// The card of [`ITEM`] under an older job in Jobs.
+pub const OLD_CARD: &str = "Saves this job as a file, exactly as it was then. Nothing is cut now.";
 /// What the card adds for a plotter that is not known to cut such a file.
 pub const NOT_EVERY_PLOTTER: &str =
     "Not every plotter reads this file from a stick. Try a small one first.";
@@ -231,6 +233,27 @@ impl FlatCraftApp {
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
+    }
+
+    /// "Save as file..." of the older job of the journal's `entry`, or of its
+    /// `step` alone: the bytes of then ([`save_file::stored`]).
+    pub(crate) fn save_old_job(&mut self, ctx: &egui::Context, entry: String, step: Option<usize>) {
+        if self.file_save.busy() {
+            return;
+        }
+        let session = std::sync::Arc::clone(&self.session);
+        let config_dir = lock(&self.session).config_dir.clone();
+        self.plan_file(ctx, move || {
+            let mut job = save_file::stored(&config_dir, &entry)?;
+            if let Some(step) = step {
+                job = save_file::step_of(&job, step)?;
+            }
+            let last = lock(&session)
+                .machines
+                .get(&job.machine)
+                .and_then(|m| m.job_files.clone());
+            Ok((job, last))
+        });
     }
 
     /// Makes the job with `make` (with the folder of its machine's last

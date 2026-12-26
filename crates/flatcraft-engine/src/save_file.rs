@@ -22,11 +22,11 @@ use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
 use serde_json::{Value, json};
 
 use crate::cutlog::{self, JobEnd, Target};
-use crate::job::{is_reserved, sanitize_name};
-use crate::jobs::state::{FrozenJob, FrozenStep, Payload, StepState};
-use crate::jobs::{check, entry, stored};
+use crate::job::{display_name, is_reserved, sanitize_name};
+use crate::jobs::state::{Again, FrozenJob, FrozenStep, Payload, StepState, Then};
+use crate::jobs::{again, check, entry, stored};
 use crate::machines::{self, Machine, Machines};
-use crate::session::{CommandError, Origin, Session};
+use crate::session::{CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session};
 
 /// Why a machine that writes files already cannot save its job as one.
 pub const WRITES_FILES: &str = "This machine already writes files. Press Send.";
@@ -183,6 +183,70 @@ pub(crate) fn full_path(path: &Path) -> Result<(), CommandError> {
         ));
     }
     Ok(())
+}
+
+// ------------------------------------------------------------ older jobs
+
+/// The job of the journal's entry `entry_id` as it was then, for a file: the
+/// checked bytes of then, whatever happened to the machine or its preset
+/// since. Refused for data that is missing or damaged
+/// ([`again::unusable`]), for a job that left the journal and for one of a
+/// machine that saves none ([`can_save`]). It looks at the disk and needs no
+/// lock.
+pub fn stored(config_dir: &Path, entry_id: &str) -> Result<FrozenJob, CommandError> {
+    let refused = |text: &str| CommandError::Refused(text.into());
+    let kept = again::read(config_dir, entry_id).map_err(|why| refused(again::unusable(why)))?;
+    let log = cutlog::read(config_dir);
+    if log.removed.contains(entry_id) {
+        return Err(refused(REMOVED_FROM_JOURNAL));
+    }
+    let entry = log.get(entry_id).ok_or_else(|| refused(NOT_IN_JOURNAL))?;
+    if !again::is_of(&kept, entry) {
+        return Err(refused(again::unusable(stored::Unusable::Damaged)));
+    }
+    let was = &*kept.frozen;
+    can_save(&was.profile).map_err(refused)?;
+    // The design it names is the one of the log, not of the file.
+    let mut document = entry.document.clone();
+    stored::cut_name(&mut document);
+    Ok(FrozenJob {
+        document,
+        path: entry.path.clone(),
+        at_click: None,
+        again: Some(Again {
+            of: kept.entry_id.clone(),
+            unsaved_changes: kept.unsaved_changes,
+            then: Then {
+                profile: was.profile.clone(),
+                media: kept.media.clone(),
+            },
+        }),
+        ..was.clone()
+    })
+}
+
+/// The step `i` of the [`stored`] `job` alone, counted from 0, named like a
+/// run of that step.
+pub fn step_of(job: &FrozenJob, i: usize) -> Result<FrozenJob, CommandError> {
+    let Some(step) = job.steps.get(i) else {
+        return Err(CommandError::NotFound(format!(
+            "This job has no step {}.",
+            i + 1
+        )));
+    };
+    let mut one = job.clone();
+    if job.steps.len() == 1 {
+        return Ok(one);
+    }
+    one.name = display_name(&format!("{} - {}", job.name, step.step.name));
+    one.steps = vec![step.clone()];
+    if let Some(again) = &mut one.again {
+        again.then.media = again.then.media.get(i).cloned().into_iter().collect();
+    }
+    // Both speak of the whole job.
+    one.left_out.clear();
+    one.mirrored_twice = 0;
+    Ok(one)
 }
 
 // -------------------------------------------------------------- the names

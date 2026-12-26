@@ -5826,6 +5826,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_run_again(&ctx);
     app.pump_save_file(&ctx);
     app.ui.cut.file_busy = app.file_save.busy();
+    app.ui.jobs.file_busy = app.file_save.busy();
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();

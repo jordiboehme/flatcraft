@@ -259,7 +259,8 @@ fn passes(
         && f.material
             .as_deref()
             .is_none_or(|m| material_ids(e).contains(&m))
-        && f.end.is_none_or(|k| end_kind(e) == k)
+        // A job that was only saved as a file did not end on a plotter.
+        && f.end.is_none_or(|k| end_kind(e) == k && !e.is_saved_file())
         && f.rating.is_none_or(|k| rating_matches(e, k))
         && f.kind.is_none_or(|k| kind(e) == k)
         && (!f.recipes_only || e.recipe.is_some())

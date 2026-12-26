@@ -27,7 +27,9 @@ use egui::{RichText, Ui};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
-use super::tree::{Earlier, End, Group, JobRow, RowKey, StepRow, Swatch, mark_text, size_text};
+use super::tree::{
+    Earlier, End, Group, JobRow, RowKey, Source, StepRow, Swatch, mark_text, size_text,
+};
 use super::{
     Ask, CANCELLED_AT_PLOTTER, DONE, FAILED, JobsState, MISSING, NOT_QUEUED, NOT_RATED, Pick, RATE,
     RATE_HINT, STOPPED, again, cancelled_card, is_open,
@@ -38,12 +40,16 @@ use crate::ui::icons::Icon;
 use crate::ui::machines_panel::{self as mp, JobAsk, JobVerb, Marked, Status};
 use crate::ui::metrics;
 use crate::ui::rails::{self, Dot, Side, SidePanel, Summary};
+use crate::ui::save_file;
 use crate::ui::settings::set_name;
 use crate::ui::start_check::{self, StartChecks};
 use crate::ui::theme::Tokens;
 use crate::ui::{Action, IconLook, small_icon_button, toasts};
 
 // ---------------------------------------------------------------- texts
+
+/// The state word of a step of a job that was saved as a file.
+pub const SAVED_STEP: &str = "Saved";
 
 /// What the panel says while there is no job.
 pub const EMPTY: &str = "No jobs yet. Send one from Prepare, and it shows up here.";
@@ -190,6 +196,7 @@ pub fn state_word(row: &JobRow) -> (String, bool) {
     }
     let word = match &row.end {
         End::Active => PREPARING,
+        End::Done if row.saved => save_file::SAVED,
         End::Done => DONE,
         End::Failed(_) => FAILED,
         End::Stopped => STOPPED,
@@ -212,6 +219,7 @@ pub fn step_word(row: &JobRow, s: &StepRow) -> (String, bool) {
     }
     let word = match s.state {
         StepState::Running => mp::tool_word(s.tool),
+        StepState::Done if row.saved => SAVED_STEP,
         StepState::Done => DONE,
         StepState::Failed => FAILED,
         StepState::Stopped => STOPPED,
@@ -231,16 +239,17 @@ fn state_lines(live: Option<&JobView>, word: &str) -> String {
     }
 }
 
-/// The line that names the job a row was run again from, with its day
+/// The line that names the job a row was run or saved again from, with its day
 /// while the log has it: "Run again from Fox, 20 Dec 2026."
-pub fn earlier_line(of: &Earlier, tz: &jiff::tz::TimeZone) -> String {
+pub fn earlier_line(of: &Earlier, saved: bool, tz: &jiff::tz::TimeZone) -> String {
     let day = of
         .at
         .and_then(|at| jiff::Timestamp::from_second(at).ok())
         .map_or(String::new(), |at| {
             tz.to_datetime(at).strftime(", %-d %b %Y").to_string()
         });
-    format!("Run again from {}{day}.", of.name)
+    let how = if saved { "Saved" } else { "Run" };
+    format!("{how} again from {}{day}.", of.name)
 }
 
 /// The card of a job row: its machine, every material with its values,
@@ -282,7 +291,7 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
         lines.push(format!("Ended: {}", crate::ui::journal::sent_at(ts, tz)));
     }
     if let Some(of) = &row.earlier {
-        lines.push(earlier_line(of, tz));
+        lines.push(earlier_line(of, row.saved, tz));
     }
     if let Some((word, what)) = &row.rating {
         lines.push(format!("Rating: {word}. {what}"));
@@ -519,6 +528,8 @@ fn tree(
                 run_why: again::run_why(st),
                 use_why: again::use_why(st, row),
                 run: again::ask(st),
+                save_why: again::save_why(st, row),
+                save: again::ask_to_save(st),
             });
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
                 job_row(ui, t, row, open, stays, job_picked, tz, out);
@@ -532,7 +543,10 @@ fn tree(
                         if let Some(e) = ended.as_ref().filter(|e| e.step == Some(s.index)) {
                             // In a column with the buttons of the job.
                             indented(ui, metrics::ICON_BUTTON, spacing, |ui| {
-                                run_button(ui, row, &step_name(s), e, out);
+                                ui.horizontal_wrapped(|ui| {
+                                    run_button(ui, row, &step_name(s), e, out);
+                                    save_button(ui, row, &step_name(s), e, out);
+                                });
                             });
                         }
                         if let Some(j) = &row.live {
@@ -958,6 +972,9 @@ struct Ended {
     use_why: Option<&'static str>,
     /// What "Run it again" asks for.
     run: Option<Ask>,
+    /// Why "Save as file..." is dimmed, and what it asks for.
+    save_why: Option<String>,
+    save: Option<Ask>,
 }
 
 /// Why a job failed, then Rate..., the button that shows the file, "Run it
@@ -994,6 +1011,7 @@ fn ended_actions(ui: &mut Ui, t: &Tokens, row: &JobRow, e: &Ended, out: &mut Out
             }
             if e.step.is_none() {
                 run_button(ui, row, &row.name, e, out);
+                save_button(ui, row, &row.name, e, out);
             }
             let r = line_button(ui, again::USE, e.use_why.is_none());
             card(&r, again::USE, again::USE_CARD, e.use_why, false);
@@ -1021,6 +1039,22 @@ fn run_button(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
     card(&r, again::RUN_AGAIN, &what, e.run_why.as_deref(), false);
     if r.clicked() {
         out.asks.extend(e.run.clone());
+    }
+}
+
+/// "Save as file..." of the picked job `row` or its picked step, where "Run
+/// it again" is.
+fn save_button(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
+    let r = line_button(ui, save_file::ITEM, e.save_why.is_none());
+    set_name(ui, &r, &action_name(save_file::ITEM, name));
+    let profile = match &row.source {
+        Source::Live(job) | Source::Stored(job) => Some(job.made_for()),
+        Source::Logged => None,
+    };
+    let what = save_file::card_of(save_file::OLD_CARD, profile);
+    card(&r, save_file::ITEM, &what, e.save_why.as_deref(), false);
+    if r.clicked() {
+        out.asks.extend(e.save.clone());
     }
 }
 
