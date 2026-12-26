@@ -670,6 +670,7 @@ fn add_result_is_refused_for_an_export_machine() {
         profile_id: "cricut-design-space-svg".into(),
         save_to: None,
         remembered: Remembered::default(),
+        job_files: None,
         blade: None,
         new_blade_at: None,
         tools: Vec::new(),

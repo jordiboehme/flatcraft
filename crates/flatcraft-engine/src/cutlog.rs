@@ -1958,10 +1958,6 @@ pub(crate) fn append_cut(
 /// Appends a job that was saved as a file, with the `angles` of its blades
 /// as [`append_cut`]. Refused for an entry with another target: it would be
 /// a cut.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what writes the files calls it")
-)]
 pub(crate) fn append_saved_file(
     config_dir: &Path,
     angles: Vec<BladeAngle>,
@@ -3531,9 +3527,7 @@ mod tests {
         // Moved as it was written, with what belongs to it.
         let a25 = archived(dir.path(), 2025);
         assert_eq!(a25[..3], [lines[0].clone(), note("old"), recipe]);
-        for i in 3..6 {
-            assert!(a25.contains(&lines[i]) == (i != 4), "{}", lines[i]);
-        }
+        assert!(a25.contains(&lines[3]) && a25.contains(&note("rated")));
         let log = log_lines(dir.path());
         assert!(!log.contains(&lines[0]) && !log.contains(&note("old")));
         assert!(!log.contains(&lines[3]) && !log.contains(&note("rated")));

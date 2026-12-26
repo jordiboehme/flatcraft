@@ -1398,7 +1398,7 @@ impl Session {
     }
 
     /// Takes the machines as the file has them.
-    fn take_machines(&mut self, saved: Machines) {
+    pub(crate) fn take_machines(&mut self, saved: Machines) {
         let differs = saved.list.iter().any(|m| {
             self.machines.get(&m.id).is_some_and(|mine| {
                 (&mine.blade, &mine.pen_in, &mine.tools) != (&m.blade, &m.pen_in, &m.tools)

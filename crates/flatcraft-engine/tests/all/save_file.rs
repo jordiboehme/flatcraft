@@ -5,15 +5,31 @@
 use crate::common;
 use crate::cut_log::{LINE_0_1_0, LINE_0_2_0, LINE_0_3_0};
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::{Dirs, dirs, rate_all, run, session};
-use flatcraft_device::PresetInfo;
-use flatcraft_engine::cutlog::{self, CutEntry, Target};
-use flatcraft_engine::machines::{MachineId, Machines, blade_cut_m};
+use flatcraft_core::document::Tool;
+use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_device::{
+    PlotterProfile, PresetInfo, Protocol, RunControl, SendReport, Transport, TransportError,
+    TransportSpec,
+};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
+use flatcraft_engine::jobs::runner::OutputFolder;
+use flatcraft_engine::jobs::send::{Click, FALLBACK_MAT, click_for_file};
+use flatcraft_engine::jobs::state::ToolLine;
+use flatcraft_engine::jobs::{FrozenJob, JobId, JobState, Payload, StepState, TransportFactory};
+use flatcraft_engine::machine_tools::NewTool;
+use flatcraft_engine::machines::{Machine, MachineId, Machines, blade_cut_m};
 use flatcraft_engine::materials::recent_materials;
+use flatcraft_engine::mirror::CHOOSE_FIRST;
 use flatcraft_engine::registry;
-use flatcraft_engine::session::{Origin, Session};
+use flatcraft_engine::save_file::{self, Saved, Taken, can_save, file_names};
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::record::CutResult;
 use serde_json::{Value, json};
 
@@ -239,4 +255,904 @@ fn a_note_goes_to_the_newer_of_cut_and_file() {
     add(&d, &entry("cut-2", "2026-12-05T10:00:00Z", &m, Target::Usb));
     assert_eq!(note(&mut s), (json!("cut-2"), None));
     assert_eq!(note(&mut session(&d)), (json!("cut-2"), None));
+}
+
+// ------------------------------------------------- "Save as file..." itself
+
+/// Transports that open nothing and keep what they were given.
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<(usize, Vec<Vec<u8>>)>>, Option<PlotterProfile>);
+
+impl Fake {
+    /// How often a plotter was opened, and what it got.
+    fn got(&self) -> (usize, Vec<Vec<u8>>) {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Transport for Fake {
+    fn send_job(
+        &mut self,
+        job: &CheckedJob,
+        _name: &str,
+        _log: &mut ByteLog,
+        _ctl: &mut dyn RunControl,
+    ) -> Result<SendReport, TransportError> {
+        self.0.lock().unwrap().1.push(job.bytes.clone());
+        Ok(SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+            end_confirmed: true,
+        })
+    }
+}
+
+impl TransportFactory for Fake {
+    /// A job that runs again is compared with it.
+    fn profile_now(&self, _machine: &MachineId) -> Option<PlotterProfile> {
+        self.1.clone()
+    }
+
+    fn open(
+        &self,
+        _machine: &Machine,
+        _profile: &PlotterProfile,
+        _folder: Option<OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn Transport + Send>, TransportError> {
+        self.0.lock().unwrap().0 += 1;
+        Ok(Box::new(self.clone()))
+    }
+}
+
+const JINKA: &str = "jinka-xl-pro-721";
+
+/// A design with a square for one machine of a preset, on [`Fake`].
+struct Shop {
+    d: Dirs,
+    s: Session,
+    m: MachineId,
+    fake: Fake,
+}
+
+fn square(s: &mut Session, x: f64, size: f64) -> u64 {
+    let what = json!({ "kind": "rectangle", "center_mm": [x, 60],
+        "settings": { "width_mm": size, "height_mm": 20 } });
+    run(s, "object.add_basic_shape", what)["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Values of the step's own, so that every plotter has something to send.
+fn values(s: &mut Session, step: u64) {
+    let what = json!({ "id": step, "speed": 5, "force": 10, "passes": 1 });
+    run(s, "steps.set", what);
+}
+
+fn shop(preset: &str) -> Shop {
+    let d = dirs();
+    let mut s = session(&d);
+    let info = s.profiles.plotters().into_iter().find(|p| p.id == preset);
+    let m = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    let fake = Fake(Arc::default(), s.profiles.plotter(preset).ok());
+    s.use_transports(Box::new(fake.clone()));
+    run(&mut s, "job.set_plotter", json!({ "id": preset }));
+    square(&mut s, 40.0, 20.0);
+    values(&mut s, 1);
+    Shop { d, s, m, fake }
+}
+
+impl Shop {
+    /// Another step with a square of its own; its id.
+    fn step(&mut self, tool: &str, x: f64) -> u64 {
+        let last = self.s.doc().document.job.steps.last().unwrap().id.0;
+        let what = json!({ "tool": tool, "after": last });
+        let id = run(&mut self.s, "steps.add", what)["id"].as_u64().unwrap();
+        let object = square(&mut self.s, x, 20.0);
+        let to = json!({ "ids": [object], "step": id });
+        run(&mut self.s, "object.set_step", to);
+        values(&mut self.s, id);
+        id
+    }
+
+    fn blade(&mut self, angle_deg: f64, offset_mm: f64) -> String {
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg,
+            offset_mm,
+            name: format!("Blade {angle_deg}"),
+        };
+        self.s.add_tool(&self.m, new, Some(45.0)).unwrap()
+    }
+
+    fn click(&self) -> Result<Click, CommandError> {
+        let doc = self.s.doc().id();
+        click_for_file(&self.s, doc, None, None, None, Origin::User)
+    }
+
+    /// The job as the click for a file freezes it.
+    fn job(&self) -> FrozenJob {
+        self.click().unwrap().freeze(None).unwrap().into_job()
+    }
+
+    /// Saves `job` with the session of the shop.
+    fn save(self, job: &FrozenJob, to: &Path, taken: Taken) -> (Self, Result<Saved, CommandError>) {
+        let Shop { d, s, m, fake } = self;
+        let s = Mutex::new(s);
+        let saved = save_file::save(&s, job, to, taken, Origin::User);
+        let s = s.into_inner().unwrap();
+        (Shop { d, s, m, fake }, saved)
+    }
+
+    /// Runs what Send sends to its end; what the plotter got.
+    fn send(&mut self) -> Vec<Vec<u8>> {
+        let id = run(&mut self.s, "job.send", json!({}))["job_id"]
+            .as_u64()
+            .unwrap();
+        self.ends(JobId(id));
+        self.fake.got().1
+    }
+
+    /// Starts every step of the job until it is done.
+    fn ends(&self, id: JobId) {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let state = self.s.jobs.get(id).unwrap().state;
+            match state {
+                JobState::Done => break,
+                JobState::Waiting(_) => {
+                    let _ = self.s.jobs.start(id, Origin::User, false);
+                }
+                _ => assert!(state.is_active(), "{state:?}"),
+            }
+            assert!(Instant::now() < until, "{state:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.s.jobs.wait_finished(id).unwrap();
+    }
+
+    fn machine(&self) -> Machine {
+        let all = Machines::read(self.d.config.path()).unwrap();
+        all.get(&self.m).unwrap().clone()
+    }
+
+    fn log(&self) -> cutlog::CutLog {
+        cutlog::read(self.d.config.path())
+    }
+}
+
+/// The names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = files
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn read_all(files: &[PathBuf]) -> Vec<Vec<u8>> {
+    files.iter().map(|f| std::fs::read(f).unwrap()).collect()
+}
+
+/// `job` with `n` steps, all like its first one.
+fn with_steps(job: &FrozenJob, n: usize) -> FrozenJob {
+    FrozenJob {
+        steps: vec![job.steps[0].clone(); n],
+        ..job.clone()
+    }
+}
+
+#[test]
+fn the_file_is_what_usb_gets() {
+    let d = dirs();
+    let mut all = session(&d).profiles.plotters();
+    all.retain(|p| {
+        let plotter = session(&d).profiles.plotter(&p.id).unwrap();
+        matches!(plotter.transport, TransportSpec::Usb { .. })
+    });
+    assert!(all.len() > 5, "{}", all.len());
+    for preset in all {
+        for steps in [1, 3] {
+            let mut b = shop(&preset.id);
+            if steps == 3 {
+                let (wide, sharp) = (b.blade(45.0, 0.38), b.blade(60.0, 0.23));
+                b.step("pen", 70.0);
+                let last = b.step("blade", 100.0);
+                for (step, tool) in [(1, wide), (last, sharp)] {
+                    run(
+                        &mut b.s,
+                        "steps.set",
+                        json!({ "id": step, "tool_id": tool }),
+                    );
+                    values(&mut b.s, step);
+                }
+            }
+            let to = b.d.out.path().join("fox.x");
+            let job = b.job();
+            assert_eq!(job.steps.len(), steps, "{}", preset.id);
+            let (mut b, saved) = b.save(&job, &to, Taken::Refuse);
+            let files = saved.unwrap().files;
+            assert_eq!(files.len(), steps);
+            let ending = match job.profile.protocol {
+                Protocol::Hpgl { .. } => ".plt",
+                _ => ".gpgl",
+            };
+            assert!(files.iter().all(|f| f.to_str().unwrap().ends_with(ending)));
+            assert!(read_all(&files) == b.send(), "{} {steps}", preset.id);
+        }
+    }
+}
+
+#[test]
+fn nothing_else_happens() {
+    let mut b = shop(CAMEO);
+    let (first, _) = (b.blade(45.0, 0.45), b.blade(60.0, 0.6));
+    run(&mut b.s, "steps.set", json!({ "id": 1, "tool_id": first }));
+    values(&mut b.s, 1);
+    let sheet = run(
+        &mut b.s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    );
+    let doc = b.s.doc().document.clone();
+    let pattern = doc.objects.iter().find(|o| o.test_pattern.is_some());
+    let only = BTreeSet::from([pattern.unwrap_or_else(|| panic!("{sheet}")).id]);
+    let before = Machines::read(b.d.config.path()).unwrap();
+    let out = b.d.out.path().to_path_buf();
+    for only in [None, Some(only)] {
+        let id = b.s.doc().id();
+        let click = click_for_file(&b.s, id, None, None, only, Origin::User).unwrap();
+        let job = click.freeze(None).unwrap().into_job();
+        let (after, saved) = b.save(&job, &out.join("fox.gpgl"), Taken::NextFree);
+        b = after;
+        saved.unwrap();
+    }
+    assert!(b.s.jobs.jobs().is_empty());
+    assert_eq!(b.fake.got().0, 0, "no plotter was opened");
+    let same = format!("{:?}", b.s.doc().document) == format!("{doc:?}");
+    assert!(same, "no pattern is cut alone");
+    // Of the machine only the folder.
+    let mut now = Machines::read(b.d.config.path()).unwrap();
+    let m = now.list.iter_mut().find(|m| m.id == b.m).unwrap();
+    assert_eq!(m.job_files.take(), Some(out.clone()));
+    assert_eq!(now, before);
+    assert_eq!(b.s.machines.get(&b.m).unwrap().job_files, Some(out));
+    // A machine that never saved one has nothing of it in its file.
+    let text = toml::to_string(&before).unwrap();
+    assert!(!text.contains("job_files"), "{text}");
+}
+
+#[test]
+fn one_file_per_step() {
+    let mut b = shop(JINKA);
+    let second = b.step("blade", 80.0);
+    run(
+        &mut b.s,
+        "steps.set",
+        json!({ "id": second, "name": "Rot / Gold" }),
+    );
+    let mut job = b.job();
+    job.steps
+        .iter_mut()
+        .for_each(|s| s.material = "Vinyl".into());
+    job.machine_name = "Jinka 721".into();
+    let to = b.d.out.path().join("sticker.plt");
+    let (_b, saved) = b.save(&job, &to, Taken::Refuse);
+    let files = saved.unwrap().files;
+    let names: Vec<&str> = files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sticker_1_vinyl_Blade_Jinka-721.plt",
+            "sticker_2_Rot-Gold_vinyl_Blade_Jinka-721.plt"
+        ]
+    );
+    let bytes = |i: usize| match &job.steps[i].payload {
+        Payload::Commands(c) => c.bytes.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(read_all(&files), [bytes(0), bytes(1)]);
+    assert_ne!(bytes(0), bytes(1));
+}
+
+#[test]
+fn ten_files_sort_right() {
+    let job = shop(JINKA).job();
+    for (n, first, last) in [(9, "fox_1_", "fox_9_"), (10, "fox_01_", "fox_10_")] {
+        let names = file_names(&with_steps(&job, n), "fox");
+        assert!(names[0].starts_with(first), "{}", names[0]);
+        assert!(names[n - 1].starts_with(last), "{}", names[n - 1]);
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(sorted, names);
+    }
+}
+
+const RED: [u8; 3] = [0xD0, 0x20, 0x20];
+
+/// The names say which vinyl and which tool to put in, like those of
+/// PrusaSlicer.
+#[test]
+fn names_say_what_to_load() {
+    let mut plain = shop(JINKA).job();
+    plain.machine_name = "Jinka 721".into();
+    let blade = |name: Option<&str>| ToolLine::Blade {
+        setting: None,
+        name: name.map(str::to_string),
+    };
+    let pen = |name: Option<&str>| ToolLine::Pen {
+        name: name.map(str::to_string),
+    };
+    let long = "A very long name of a step that says nothing at all about it";
+    let named = Some("Blade 45");
+    let rows = [
+        (
+            "Step 1",
+            "Vinyl",
+            Some(RED),
+            blade(named),
+            "sticker_red-vinyl_Blade-45_Jinka-721",
+        ),
+        (
+            "Step 1",
+            "Vinyl",
+            None,
+            blade(named),
+            "sticker_vinyl_Blade-45_Jinka-721",
+        ),
+        (
+            "Step 1",
+            "Vinyl",
+            Some(RED),
+            blade(None),
+            "sticker_red-vinyl_Blade_Jinka-721",
+        ),
+        // The material says its colour itself.
+        (
+            "Step 1",
+            "Vinyl Red",
+            Some(RED),
+            blade(named),
+            "sticker_vinyl-red_Blade-45_Jinka-721",
+        ),
+        (
+            "Step 1",
+            "",
+            None,
+            blade(named),
+            "sticker_Blade-45_Jinka-721",
+        ),
+        // The colour of a pen step is the pen's, never the paper's.
+        (
+            "Step 1",
+            "Paper",
+            Some(RED),
+            pen(Some("Fineliner")),
+            "sticker_paper_red-Fineliner_Jinka-721",
+        ),
+        (
+            "Step 1",
+            "Paper",
+            Some(RED),
+            pen(Some("Red pen")),
+            "sticker_paper_Red-pen_Jinka-721",
+        ),
+        (
+            "Step 1",
+            "Paper",
+            Some(RED),
+            pen(None),
+            "sticker_paper_red-Pen_Jinka-721",
+        ),
+        (
+            "Step 1",
+            "Paper",
+            None,
+            pen(None),
+            "sticker_paper_Pen_Jinka-721",
+        ),
+        (
+            "Eyes",
+            "Vinyl",
+            Some(RED),
+            blade(named),
+            "sticker_Eyes_red-vinyl_Blade-45_Jinka-721",
+        ),
+        (
+            "Left_eye / 2",
+            "Vinyl",
+            None,
+            blade(named),
+            "sticker_Left-eye-2_vinyl_Blade-45_Jinka-721",
+        ),
+        // Nothing twice, and no name that FlatCraft gave.
+        (
+            "Red",
+            "Vinyl",
+            Some(RED),
+            blade(named),
+            "sticker_red-vinyl_Blade-45_Jinka-721",
+        ),
+        (
+            "Red vinyl",
+            "Vinyl",
+            Some(RED),
+            blade(named),
+            "sticker_red-vinyl_Blade-45_Jinka-721",
+        ),
+        (
+            "Step 2",
+            "Vinyl",
+            Some(RED),
+            blade(named),
+            "sticker_red-vinyl_Blade-45_Jinka-721",
+        ),
+        (
+            "Große Äpfel",
+            "Größe Café",
+            None,
+            blade(Some("Ölmesser 45°")),
+            "sticker_Grosse-Aepfel_groesse-cafe_Oelmesser-45_Jinka-721",
+        ),
+        (
+            "日本",
+            "Vinyl",
+            None,
+            blade(named),
+            "sticker_vinyl_Blade-45_Jinka-721",
+        ),
+        // Too long: without the plotter, then the name of the step.
+        (
+            long,
+            "Vinyl",
+            Some(RED),
+            blade(named),
+            "sticker_A-very-long-name-of-a-step-that-says-nothing-at-a_red-vinyl_Blade-45",
+        ),
+        // The tool has at most 24 characters.
+        (
+            "Step 1",
+            "Vinyl",
+            None,
+            blade(Some("The blade with the very long name")),
+            "sticker_vinyl_The-blade-with-the-very_Jinka-721",
+        ),
+    ];
+    for (step, material, colour, tool, name) in rows {
+        let mut job = plain.clone();
+        let s = &mut job.steps[0];
+        s.step.name = step.into();
+        s.material = material.into();
+        s.step.material_colour = colour;
+        s.tool = tool;
+        assert_eq!(file_names(&job, "sticker"), [format!("{name}.plt")]);
+    }
+    // The same parts twice: the number tells them apart.
+    let two = file_names(&with_steps(&plain, 2), "a_b");
+    assert!(two[0].starts_with("a_b_1_") && two[1].starts_with("a_b_2_"));
+    assert_eq!(two[0].replacen("_1_", "_2_", 1), two[1]);
+
+    // However long everything is: 80 characters, the same start, and always
+    // the number and the tool.
+    let mut job = with_steps(&plain, 12);
+    for (i, s) in job.steps.iter_mut().enumerate() {
+        s.step.name = long.repeat(i % 3);
+        s.material = "Heat transfer vinyl with glitter ".repeat(i % 4);
+        s.tool = blade(Some("The blade with the very long name"));
+    }
+    let names = file_names(&job, &"stem".repeat(30));
+    let start = names[0].split('_').next().unwrap();
+    assert!(start.len() > 40, "{start}");
+    for (i, name) in names.iter().enumerate() {
+        assert!(name.len() <= 80, "{name}");
+        assert!(
+            name.starts_with(&format!("{start}_{:02}_", i + 1)),
+            "{name}"
+        );
+        assert!(name.contains("_The-blade-with-the-very"), "{name}");
+    }
+}
+
+#[test]
+fn file_output_keeps_its_names() {
+    let mut b = shop(CAMEO);
+    b.step("blade", 80.0);
+    let file = b.s.machines.file_output(&b.s.profiles).unwrap().id.clone();
+    run(
+        &mut b.s,
+        "job.set_plotter",
+        json!({ "id": "file-output-gpgl-cameo2" }),
+    );
+    b.s.use_transports(Box::new(flatcraft_engine::jobs::runner::DeviceTransports));
+    let what = json!({ "machine_id": file, "name": "Rot / Gold" });
+    run(&mut b.s, "job.send", what);
+    let names = names_in(b.d.out.path());
+    let jobs: Vec<&String> = names.iter().filter(|n| n.ends_with(".gpgl")).collect();
+    assert_eq!(
+        jobs,
+        ["Rot___Gold-1-Step_1.gpgl", "Rot___Gold-2-Step_2.gpgl"]
+    );
+}
+
+/// The last move of a job in the Jinka form.
+fn goes_back(file: &Path) -> bool {
+    let text = String::from_utf8(std::fs::read(file).unwrap()).unwrap();
+    text.ends_with(";PU0,0;PG;\r\n")
+}
+
+#[test]
+fn same_sheet_names_the_files() {
+    // (tool, does the sheet stay in after it), and the runs of files.
+    type Row<'a> = (&'a [(&'a str, bool)], &'a [&'a [usize]]);
+    let rows: [Row; 6] = [
+        (&[("blade", true)], &[]),
+        (&[("pen", true), ("blade", true)], &[&[1, 2]]),
+        (&[("blade", false), ("blade", false), ("blade", false)], &[]),
+        (
+            &[("blade", false), ("pen", true), ("blade", true)],
+            &[&[2, 3]],
+        ),
+        (
+            &[("pen", true), ("pen", true), ("blade", false)],
+            &[&[1, 2, 3]],
+        ),
+        (
+            &[
+                ("pen", true),
+                ("blade", false),
+                ("pen", true),
+                ("blade", true),
+            ],
+            &[&[1, 2], &[3, 4]],
+        ),
+    ];
+    for (steps, runs) in rows {
+        let mut b = shop(JINKA);
+        run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+        let mut ids = vec![1];
+        for (i, (tool, _)) in steps.iter().enumerate().skip(1) {
+            ids.push(b.step(tool, 40.0 + 30.0 * i as f64));
+        }
+        // A step with nothing to cut gets no file and moves no number.
+        run(&mut b.s, "steps.add", json!({ "after": 1 }));
+        for (id, (tool, stays)) in ids.iter().zip(steps) {
+            let what = json!({ "id": id, "tool": tool, "mat_stays_loaded": stays });
+            run(&mut b.s, "steps.set", what);
+            values(&mut b.s, *id);
+        }
+        let to = b.d.out.path().join("fox.plt");
+        let job = b.job();
+        let (_b, saved) = b.save(&job, &to, Taken::Refuse);
+        let saved = saved.unwrap();
+        assert_eq!(saved.files.len(), steps.len());
+        assert_eq!(saved.same_sheet, runs, "{steps:?}");
+        // All but the last one of a run go back to the start for the next.
+        for (i, file) in saved.files.iter().enumerate() {
+            let another = |r: &&[usize]| r.contains(&(i + 1)) && r.contains(&(i + 2));
+            assert_eq!(goes_back(file), runs.iter().any(another), "{steps:?} {i}");
+        }
+    }
+}
+
+#[test]
+fn a_taken_set_moves_as_a_whole() {
+    let mut b = shop(JINKA);
+    b.step("pen", 80.0);
+    let job = b.job();
+    let out = b.d.out.path().to_path_buf();
+    let second = out.join(&file_names(&job, "fox")[1]);
+    std::fs::write(&second, "old").unwrap();
+    // Nobody was asked about these names, so Replace replaces nothing.
+    let mut sets = Vec::new();
+    for taken in [Taken::NextFree, Taken::Replace] {
+        let (after, saved) = b.save(&job, &out.join("fox.plt"), taken);
+        b = after;
+        sets.push(saved.unwrap().files);
+    }
+    for (files, start) in sets.iter().zip(["fox-2_", "fox-3_"]) {
+        for (i, f) in files.iter().enumerate() {
+            let name = f.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(&format!("{start}{}_", i + 1)), "{name}");
+        }
+    }
+    assert_eq!(std::fs::read(&second).unwrap(), b"old");
+    assert_eq!(names_in(&out).len(), 5, "{:?}", names_in(&out));
+
+    let entries = b.log().entries.len();
+    let (b, saved) = b.save(&job, &out.join("fox.plt"), Taken::Refuse);
+    let text = format!(
+        "{} is there already, so nothing was saved. Pick another name.",
+        second.display()
+    );
+    assert_eq!(saved, Err(CommandError::Refused(text)));
+    assert_eq!(names_in(&out).len(), 5);
+    assert_eq!(b.log().entries.len(), entries);
+}
+
+#[test]
+fn the_ending_is_added() {
+    let b = shop(JINKA);
+    let job = b.job();
+    for (typed, first, second) in [
+        ("Fox", "Fox.plt", "Fox-2.plt"),
+        ("Fox.v2", "Fox.v2.plt", "Fox.v2-2.plt"),
+        ("fox.svg", "fox.svg.plt", "fox.svg-2.plt"),
+        ("Größe 5.plt", "Größe 5.plt", "Größe 5-2.plt"),
+        ("fox.PLT", "fox.PLT", "fox-2.PLT"),
+        (".plt", ".plt.plt", ".plt-2.plt"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let to = d.path().join(typed);
+        for name in [first, second] {
+            let files = save_file::write(&job, &to, Taken::NextFree).unwrap();
+            assert_eq!(files, [d.path().join(name)]);
+        }
+        // A name the person did not see is never replaced.
+        std::fs::write(d.path().join(first), "old").unwrap();
+        let files = save_file::write(&job, &to, Taken::Replace).unwrap();
+        let replaced = std::fs::read(d.path().join(first)).unwrap() != b"old";
+        assert_eq!(replaced, typed == first, "{typed}");
+        assert_eq!(files[0] == d.path().join(first), typed == first);
+    }
+    // Several steps: the ending goes, the rest starts the names.
+    let two = with_steps(&job, 2);
+    for (typed, start) in [
+        ("Fox.v2", "Fox.v2_1_"),
+        ("Größe 5.plt", "Groesse_5_1_"),
+        ("fox.PLT", "fox_1_"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        save_file::write(&two, &d.path().join(typed), Taken::Refuse).unwrap();
+        let names = names_in(d.path());
+        assert!(names[0].starts_with(start), "{names:?}");
+        assert!(names.iter().all(|n| n.ends_with(".plt")), "{names:?}");
+    }
+}
+
+#[test]
+fn replace_replaces_whole() {
+    let b = shop(JINKA);
+    let job = b.job();
+    let to = b.d.out.path().join("fox.plt");
+    std::fs::write(&to, vec![b'x'; 100_000]).unwrap();
+    let files = save_file::write(&job, &to, Taken::Replace).unwrap();
+    assert_eq!(files, std::slice::from_ref(&to));
+    let Payload::Commands(c) = &job.steps[0].payload else {
+        panic!("no commands")
+    };
+    assert_eq!(std::fs::read(&to).unwrap(), c.bytes);
+    assert_eq!(names_in(b.d.out.path()), ["fox.plt"]);
+}
+
+/// What a real folder can refuse; what a disk can is in the unit tests.
+#[test]
+fn a_folder_that_is_gone_is_not_made() {
+    let b = shop(JINKA);
+    let job = b.job();
+    let gone = b.d.out.path().join("STICK");
+    let (b, saved) = b.save(&job, &gone.join("fox.plt"), Taken::NextFree);
+    let text = format!(
+        "The folder {} is not there, so nothing was saved. Plug in its drive, or pick another folder.",
+        gone.display()
+    );
+    assert_eq!(saved, Err(CommandError::Failed(text)));
+    assert!(!gone.exists());
+    assert!(b.log().entries.is_empty());
+    assert_eq!(b.machine().job_files, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_one_may_not_write_into_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = shop(JINKA);
+    let job = b.job();
+    let out = b.d.out.path().to_path_buf();
+    let to = out.join("fox.plt");
+    std::fs::write(&to, "old").unwrap();
+    let mode = |m| std::fs::set_permissions(&out, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let root = std::fs::write(out.join("probe"), "").is_ok();
+    let results = [Taken::Replace, Taken::NextFree].map(|t| save_file::write(&job, &to, t));
+    mode(0o755);
+    if root {
+        return; // root writes everywhere
+    }
+    let text = format!(
+        "{} could not be saved: FlatCraft may not write there. Nothing was saved.",
+        to.display()
+    );
+    for r in results {
+        assert_eq!(r, Err(CommandError::Failed(text.clone())));
+    }
+    assert_eq!(std::fs::read(&to).unwrap(), b"old");
+    assert_eq!(names_in(&out), ["fox.plt"]);
+}
+
+#[test]
+fn a_blocked_job_is_not_saved() {
+    // What stops Send because of the job stops the file, in its words.
+    let same = |b: &mut Shop, what: &str| {
+        let file = b.click().and_then(|c| c.freeze(None)).map(|_| ());
+        let send = b.s.execute("job.send", json!({}), Origin::User).map(|_| ());
+        assert_eq!(file, send, "{what}");
+        match file {
+            Err(CommandError::Refused(text)) => text,
+            other => panic!("{what}: {other:?}"),
+        }
+    };
+    let mut b = shop(CAMEO);
+    b.s.doc_mut().document.job.media_id = "a-mat-nobody-has".into();
+    assert_eq!(same(&mut b, "mat"), FALLBACK_MAT);
+
+    let mut b = shop(CAMEO);
+    b.s.machines.list.retain(|m| m.id != b.m);
+    assert!(same(&mut b, "machine").starts_with("No machine uses the plotter preset"));
+
+    let mut b = shop(CAMEO);
+    run(
+        &mut b.s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl-glitter" }),
+    );
+    assert_eq!(same(&mut b, "mirror"), CHOOSE_FIRST);
+
+    let mut b = shop(JINKA);
+    run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+    square(&mut b.s, 400.0, 1500.0);
+    same(&mut b, "too large");
+
+    // Not what is only about the machine: an agent may save without being
+    // allowed to cut.
+    let b = shop(CAMEO);
+    let doc = b.s.doc().id();
+    let agent = |f: fn(&Session, u64) -> bool| f(&b.s, doc);
+    assert!(agent(|s, id| {
+        click_for_file(s, id, None, None, None, Origin::Agent).is_ok()
+    }));
+    assert!(agent(|s, id| {
+        flatcraft_engine::jobs::send::click(s, id, None, None, None, Origin::Agent).is_err()
+    }));
+}
+
+#[test]
+fn machines_that_write_files_say_so() {
+    let writes = "This machine already writes files. Press Send.";
+    let plays = "The simulator only plays the job.";
+    let d = dirs();
+    let s = session(&d);
+    let test = PresetInfo {
+        id: "test-machine".into(),
+        name: "Bench".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: true,
+        import_hint: None,
+    };
+    for p in s.profiles.plotters().iter().chain([&test]) {
+        let profile = s.profiles.plotter(&p.id).unwrap();
+        let want = match profile.transport {
+            TransportSpec::Usb { .. } => Ok(()),
+            TransportSpec::Simulator => Err(plays),
+            TransportSpec::File { .. } | TransportSpec::Test => Err(writes),
+        };
+        assert_eq!(can_save(&profile), want, "{}", p.id);
+    }
+    // The click says it, and a job of such a machine is not written either.
+    let mut b = shop(CAMEO);
+    let simulator = b.s.profiles.plotters().into_iter().find(|p| p.simulator);
+    for (id, text) in [
+        ("file-output-gpgl-cameo2".to_string(), writes),
+        ("cricut-design-space-svg".to_string(), writes),
+        (simulator.unwrap().id, plays),
+    ] {
+        run(&mut b.s, "job.set_plotter", json!({ "id": id }));
+        let e = b.click().map(|_| ()).unwrap_err();
+        assert_eq!(e, CommandError::Refused(text.into()), "{id}");
+    }
+    let b = shop(CAMEO);
+    let mut job = b.job();
+    job.profile = b.s.profiles.plotter("file-output-gpgl-cameo2").unwrap();
+    let e = save_file::write(&job, &b.d.out.path().join("a"), Taken::NextFree);
+    assert_eq!(e, Err(CommandError::Refused(writes.into())));
+    assert!(names_in(b.d.out.path()).is_empty());
+}
+
+#[test]
+fn an_agent_stays_out_of_the_config_folder() {
+    let b = shop(CAMEO);
+    let job = b.job();
+    let config = b.d.config.path().to_path_buf();
+    let before = names_in(&config);
+    let s = Mutex::new(b.s);
+    let to = config.join("fox.gpgl");
+    let e = save_file::save(&s, &job, &to, Taken::NextFree, Origin::Agent).unwrap_err();
+    assert!(
+        matches!(&e, CommandError::Refused(t) if t.contains("config")),
+        "{e}"
+    );
+    assert_eq!(names_in(&config), before);
+}
+
+#[test]
+fn the_log_has_the_files() {
+    let mut b = shop(JINKA);
+    let blade = b.blade(60.0, 0.23);
+    run(&mut b.s, "steps.set", json!({ "id": 1, "tool_id": blade }));
+    values(&mut b.s, 1);
+    b.step("pen", 80.0);
+    let job = b.job();
+    let to = b.d.out.path().join("fox.plt");
+    let (b, saved) = b.save(&job, &to, Taken::Refuse);
+    let saved = saved.unwrap();
+    assert_eq!(saved.log_error, None);
+    let id = saved.entry_id.unwrap();
+    let log = b.log();
+    assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+    assert_eq!(log.entries.len(), 1);
+    let e = log.get(&id).unwrap();
+    assert_eq!(
+        e.target,
+        Target::Saved {
+            files: saved.files.clone()
+        }
+    );
+    assert!(!e.was_cut());
+    assert_eq!(e.end, Some(JobEnd::Done));
+    assert_eq!(e.machine_id.as_ref(), Some(&b.m));
+    assert_eq!(e.machine, Some(b.machine().name));
+    assert_eq!(e.document, job.document);
+    assert_eq!((e.speed, e.passes), (5, 1));
+    assert_eq!(e.language, cutlog::CutLanguage::Hpgl);
+    let bytes: usize = read_all(&saved.files).iter().map(Vec::len).sum();
+    assert_eq!(e.size.bytes, bytes);
+    let steps: Vec<_> = e
+        .steps
+        .iter()
+        .map(|s| (s.tool, s.state, s.blade.is_some(), s.blade_name.as_deref()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (Tool::Blade, StepState::Done, true, Some("Blade 60")),
+            (Tool::Pen, StepState::Done, false, None)
+        ]
+    );
+    // The angle of the blade, as for a cut.
+    let used = e.steps[0].blade.as_deref().unwrap();
+    assert_eq!(log.blade_angle(&b.m.0, used), Some(60.0));
+    let picture = cutlog::thumbnail_path(b.d.config.path(), e).unwrap();
+    assert!(picture.is_file());
+    // Its data is kept: it can run again on the plotter, byte for byte.
+    let Shop { d, s, m, fake } = b;
+    let s = Mutex::new(s);
+    let again = flatcraft_engine::unlocked::run_again(&s, &id, None).unwrap();
+    let s = s.into_inner().unwrap();
+    let b = Shop { d, s, m, fake };
+    b.ends(again);
+    assert_eq!(b.fake.got().1, read_all(&saved.files));
+    let cut = b.log().entries.last().unwrap().clone();
+    assert_eq!((cut.target, cut.again_of), (Target::Usb, Some(id)));
+}
+
+#[test]
+fn a_log_that_cannot_be_written_keeps_the_file() {
+    let b = shop(JINKA);
+    let job = b.job();
+    std::fs::create_dir(cutlog::path(b.d.config.path())).unwrap();
+    let to = b.d.out.path().join("fox.plt");
+    let (_b, saved) = b.save(&job, &to, Taken::Refuse);
+    let saved = saved.unwrap();
+    assert_eq!(saved.files, std::slice::from_ref(&to));
+    assert!(to.is_file());
+    assert_eq!(saved.entry_id, None);
+    let text = saved.log_error.unwrap();
+    let start = "The file was saved, but the cut log could not be written: ";
+    assert!(text.starts_with(start), "{text}");
 }

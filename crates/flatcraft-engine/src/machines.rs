@@ -162,6 +162,11 @@ pub struct Machine {
     pub save_to: Option<SaveTo>,
     #[serde(default)]
     pub remembered: Remembered,
+    /// Where the last job of the machine was saved as a file
+    /// ([`crate::save_file`]): the next one starts there. New in 0.5.0;
+    /// `None` (and then not written) for a machine that never saved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_files: Option<PathBuf>,
     /// The blade that was last in the machine, by blade id; `None` means
     /// the first blade of [`Machine::tools`], or without a list the machine
     /// file's first blade.
@@ -690,6 +695,7 @@ impl Machines {
             profile_id: SEED_PROFILE.into(),
             save_to: Some(SaveTo::Remember(folder)),
             remembered: Remembered::default(),
+            job_files: None,
             blade: None,
             new_blade_at: None,
             tools: Vec::new(),
@@ -856,6 +862,7 @@ impl Machines {
             profile_id: profile.id.clone(),
             save_to: saves_files.then_some(SaveTo::Remember(None)),
             remembered: Remembered::default(),
+            job_files: None,
             blade: None,
             new_blade_at: None,
             tools: Vec::new(),
