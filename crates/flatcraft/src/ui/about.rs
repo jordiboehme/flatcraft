@@ -23,7 +23,7 @@ use super::theme;
 use super::theme::Tokens;
 
 /// The release motto under the version. It is set per release.
-pub const MOTTO: &str = "Super massive stability stuff";
+pub const MOTTO: &str = "Number 5 Is Alive!";
 
 pub const TAGLINE: &str = "Your plotter, leveled up.";
 

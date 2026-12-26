@@ -78,7 +78,7 @@ fn about_shows_the_credits() {
     ] {
         h.get_by_label(text);
     }
-    assert_eq!(about::MOTTO, "Super massive stability stuff");
+    assert_eq!(about::MOTTO, "Number 5 Is Alive!");
     assert!(about::MADE_FOR.contains("Jordi Böhme"));
     assert!(about::MADE_FOR.contains("MPL-2.0"));
     h.get_by_role_and_label(Role::Link, about::LICENSES);
