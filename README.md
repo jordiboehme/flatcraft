@@ -212,8 +212,14 @@ Your machine is not here? The [compatibility notes](docs/protocol/research/compa
 
 ### Coming up
 
-- **A calibration and mat assistant** that measures your mat's grid for you.
+No dates. It ships when it cuts clean.
+
+- **Cut jobs together:** pick several jobs in Jobs, say how many you need of each, and FlatCraft packs them on one mat or roll and cuts them in one go. You will be able to send a selection straight from Layout, too.
+- **A calibration and mat assistant** that measures your mat's grid for you and knows the mats of different brands.
 - **Know your blade:** a test cut assistant that finds your blade's real offset.
+- **Short hover cards** for people who already know their way around.
+- **Print it:** send a design to your normal printer, on one page or in true size over several pages to glue together, like a sewing pattern.
+- **Print and cut:** your printer puts the colours on the sheet, then your plotter cuts it out.
 - **Machine plugins:** new machines come as plugins, so you don't have to wait for the next FlatCraft.
 - **Wi-Fi for USB plotters:** [Maker Uplink](https://github.com/jordiboehme/maker-uplink), a small ESP32 board, plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
 
