@@ -26,10 +26,10 @@ are closed when the lettering is outlined, since vinyl has no ink to trap.
 
 Each file is a FlatCraft project: a zip archive with `project.json`, the sources
 and a `thumbnail.png` that the Start page shows. The files are written by the
-test `regenerate_samples` in `crates/flatcraft/tests/all/samples.rs`, which holds the
-designs:
+test `regenerate_samples` in `crates/flatcraft/tests/all/samples/`, which holds the
+designs, one file per example:
 
-    cargo nextest run -p flatcraft --test all samples:: --run-ignored only
+    cargo nextest run --workspace --locked -E 'test(/^samples::regenerate_samples$/)' --run-ignored only
 
 The test `the_bundled_samples_are_the_designs_of_this_file` fails when the
 `project.json` of a file and its design no longer agree. A sample always opens as a new untitled copy; the
