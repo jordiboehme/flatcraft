@@ -21,6 +21,7 @@ mod lettering;
 mod made_up_sheets;
 mod rules;
 
+mod eat_sleep_make_repeat;
 mod folded_star;
 mod gift_tags;
 mod iron_on_shirt;
@@ -93,13 +94,14 @@ impl Design {
 }
 
 /// The designs of every file of this folder.
-const DESIGNS: [&[Design]; 18] = [
+const DESIGNS: [&[Design]; 19] = [
     make_something::DESIGNS,
     folded_star::DESIGNS,
     warning_signs::DESIGNS,
     isle_of_kerf::DESIGNS,
     solar_system::DESIGNS,
     jar_labels::DESIGNS,
+    eat_sleep_make_repeat::DESIGNS,
     maker_quotes::DESIGNS,
     plate_screws::DESIGNS,
     plate_wood_screws::DESIGNS,
