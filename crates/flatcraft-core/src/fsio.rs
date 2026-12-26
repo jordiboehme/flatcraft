@@ -194,6 +194,12 @@ impl Dir {
         Ok(())
     }
 
+    /// Puts the names of this folder on the disk, after renames of the
+    /// caller's own ([`Dir::write_atomic`] does it itself). Best effort.
+    pub fn sync_names(&self) {
+        self.sync();
+    }
+
     /// Writes `bytes` to a new temp file for `name` in this folder
     /// (`.<name>.<pid>.<n>.tmp`, created new, synced) and returns its name,
     /// for a caller that renames it into place itself

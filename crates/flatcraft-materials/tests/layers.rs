@@ -270,7 +270,7 @@ fn own_ids_get_a_slug_and_a_suffix() {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
     let id = new_own_id(c, "  Größe: Ärger & Öl!! ", &[]).unwrap();
-    assert!(id.starts_with("own-grosse-arger-ol-"), "{id}");
+    assert!(id.starts_with("own-groesse-aerger-oel-"), "{id}");
     assert!(
         new_own_id(c, "???", &[])
             .unwrap()

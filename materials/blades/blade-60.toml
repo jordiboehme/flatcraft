@@ -1,0 +1,10 @@
+# The offset is from one distributor's manual of the XL Pro and the XL Pro 2
+# (docs/protocol/research/jinka.md, "Vendor knife offset and overcut").
+id = "blade-60"
+name = "60° blade"
+angle_deg = 60.0
+
+[[offsets]]
+profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351"]
+offset_mm = 0.23
+source = "From the manual of the Jinka XL Pro."

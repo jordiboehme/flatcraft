@@ -27,7 +27,7 @@ use flatcraft_device::{
     KnifeCompensation, Media, PlotterProfile, Protocol,
 };
 use flatcraft_materials::ValueSource;
-use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM};
+use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM, arc_cut_mm};
 use flatcraft_path::{Toolpath, ToolpathKind};
 use kurbo::{Line, ParamCurveNearest, Point, Rect};
 
@@ -37,10 +37,12 @@ use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
 use crate::job::{display_name, slowest_corner, slows_at_corners};
+use crate::machine_tools::FIRST_BLADE;
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
 use crate::sheet::{OnSheet, on_the_sheet_of};
+use crate::step_tools::{tool_note_today, values_note_today};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in Jobs and press Use these settings to make it again for the plotter you have.";
@@ -557,6 +559,8 @@ pub(crate) fn is_of(stored: &StoredJob, entry: &CutEntry) -> bool {
                     == (s.tool.tool(), s.speed, s.force, s.passes)
                 && is(&l.material_id, &s.step.material_id)
                 && (l.blade_depth.is_none() || l.blade_depth == s.blade_depth)
+                && l.cut_mm
+                    .is_none_or(|mm| (mm - s.summary.cut_mm).abs() <= 0.001)
                 && (l.bounds.is_none() || same_box(l.bounds, s.bounds))
         })
 }
@@ -568,6 +572,8 @@ pub struct Today {
     pub profile: PlotterProfile,
     pub previous: Setup,
     pub blade_cut_m: Option<f64>,
+    /// The metres of the blade of each step of the stored job.
+    pub steps_cut_m: Vec<Option<f64>>,
 }
 
 /// The machine of `stored` with its preset as they are now. Refused when
@@ -587,9 +593,12 @@ pub fn today(s: &Session, stored: &StoredJob, origin: Origin) -> Result<Today, C
     // not have speaks of the open project.
     fits(stored, &profile)?;
     let machine = send::refusals(s, Some(machine.clone()), &profile, &job.mat_id, origin)?;
+    let log = s.cut_log();
+    let age = |step| freeze::age_of_blade(&log, &machine, step);
     Ok(Today {
         previous: freeze::previous_setup(s, &machine, &profile),
-        blade_cut_m: machines::blade_cut_m(&s.cut_log(), &machine),
+        blade_cut_m: freeze::age_for_the_job(&log, &machine, &job.steps),
+        steps_cut_m: job.steps.iter().map(age).collect(),
         machine,
         profile,
     })
@@ -640,14 +649,25 @@ pub fn rebuild(
             )));
         }
     };
-    let steps = &was.steps[run.clone()];
-    for s in steps {
+    let steps: Vec<FrozenStep> = was.steps[run.clone()]
+        .iter()
+        .zip(run.clone())
+        .map(|(s, i)| FrozenStep {
+            blade_cut_m: today.steps_cut_m.get(i).copied().flatten(),
+            ..with_its_blade(s.clone(), &today.machine)
+        })
+        .collect();
+    for s in &steps {
         if let Payload::Commands(c) = &s.payload {
             runs_on(c, &was.profile, &today.profile, &was.mat_id)
                 .map_err(|m| refused(&m.text(When::First)))?;
         }
     }
     let alone = only.is_some() && several;
+    let blade_cut_m = match &steps[0] {
+        first if first.tool.tool() == Tool::Blade => first.blade_cut_m,
+        _ => today.blade_cut_m,
+    };
     let name = if alone {
         format!("{} - {}", was.name, steps[0].step.name)
     } else {
@@ -658,10 +678,11 @@ pub fn rebuild(
         document: was.document.clone(),
         path: was.path.clone(),
         machine: today.machine.id.clone(),
+        machine_name: today.machine.name.clone(),
         thumbnail: was.thumbnail.clone(),
         mat_id: was.mat_id.clone(),
         mat: was.mat.clone(),
-        steps: steps.to_vec(),
+        steps,
         origin: Origin::User,
         folder: match today.machine.saving() {
             SaveTo::Remember(folder) => folder,
@@ -678,7 +699,7 @@ pub fn rebuild(
             was.left_out.clone()
         },
         mirrored_twice: if alone { 0 } else { was.mirrored_twice },
-        blade_cut_m: today.blade_cut_m,
+        blade_cut_m,
         at_click: None,
         roll_width_mm: was.roll_width_mm,
         again: Some(Again {
@@ -693,7 +714,112 @@ pub fn rebuild(
         on_its_own: false,
         part_of_a_job: false,
         without_a_test: false,
+        goes_back: false,
     })
+}
+
+/// `step` with the blade of `machine` it was cut with, for a job from before
+/// the machine had a list of tools: the start check then asks for it when
+/// another one is in. A blade that is not in the list any more has its old id
+/// and no name. A step that names its tool keeps it.
+pub(super) fn with_its_blade(mut step: FrozenStep, machine: &Machine) -> FrozenStep {
+    if !lacks_its_blade(&step, machine) {
+        return step;
+    }
+    match machines::blade_of_cuts(machine, step.blade.as_deref()) {
+        Some(blade) => {
+            step.tool_id = Some(blade.id.clone());
+            step.tool = step.tool.named(Some(blade.name.clone()));
+        }
+        None => {
+            let id = step.blade.clone();
+            step.tool_id = Some(id.unwrap_or_else(|| FIRST_BLADE.into()));
+        }
+    }
+    step
+}
+
+/// What the start check calls the tool of `step` today: the name `machine`
+/// has for it now. A tool that is gone keeps its name, and says that it is
+/// gone when another tool has that name, so nobody takes that one. `None`
+/// when the frozen name still counts.
+pub(super) fn name_today(step: &FrozenStep, machine: &Machine) -> Option<String> {
+    let id = step.tool_id.as_deref()?;
+    let was = step.tool.name()?;
+    let now = match machine.tool(id) {
+        Some(tool) => tool.name.clone(),
+        None => (machine.tools.iter())
+            .any(|t| crate::step_tools::plain(&t.name) == crate::step_tools::plain(was))
+            .then(|| format!("{was} that is no longer in the list of this machine"))?,
+    };
+    (now != was).then_some(now)
+}
+
+/// The notes of `step` with the names its tools have on `machine` now. `then`
+/// is the name its tool was frozen with; `step` has the one of today.
+pub(super) fn notes_today(step: &mut FrozenStep, then: Option<&str>, machine: &Machine) {
+    let (Some(then), Some(now)) = (then, step.tool.name().map(str::to_string)) else {
+        return;
+    };
+    let mut typed = step.step.clone();
+    if step.ladder.is_some() {
+        // The ladder sets the force, so the note says nothing of it.
+        typed.force = None;
+    }
+    let was = typed.values_for.as_deref().and_then(|id| machine.tool(id));
+    let was = was.map(|t| t.name.as_str());
+    let today = |note: &String| values_note_today(note, &typed, was, &now);
+    if let Some(note) = step.values_note.as_ref().and_then(today) {
+        step.values_note = Some(note);
+    }
+    let today = |note: &String| tool_note_today(note, &typed.tool_name, then, &now);
+    if let Some(note) = step.tool_note.as_ref().and_then(today) {
+        step.tool_note = Some(note);
+    }
+}
+
+/// Whether the person took the numbered cap from the blade of `step` since it
+/// was frozen with a number for it.
+pub(super) fn lost_its_cap(step: &FrozenStep, machine: &Machine) -> bool {
+    let tool = step.tool_id.as_deref().and_then(|id| machine.tool(id));
+    step.tool.setting().is_some() && tool.is_some_and(|t| t.has_no_cap())
+}
+
+/// Whether [`with_its_blade`] has something to say of `step`.
+pub(super) fn lacks_its_blade(step: &FrozenStep, machine: &Machine) -> bool {
+    step.tool_id.is_none() && step.tool.tool() == Tool::Blade && machine.blade_tool().is_some()
+}
+
+/// The line of a step whose blade is not in the list of `machine` any more.
+pub(super) fn blade_gone(step: &FrozenStep, machine: &Machine) -> Option<String> {
+    let id = step.tool_id.as_deref()?;
+    let gone = step.tool.tool() == Tool::Blade
+        && machine.blade_tool().is_some()
+        && machine.tool(id).is_none();
+    let name = step.tool.name().unwrap_or("blade");
+    gone.then(|| format!("The {name} of this job is not in the list of tools any more. Put it in to run the job as it was, or press Use these settings instead."))
+}
+
+/// The offset a blade had `then`, and the line that it has another one `now`
+/// (`None` when that is the same number). `None` when FlatCraft does not
+/// correct the blade itself then or now.
+pub(super) fn blade_offset(
+    then: &PlotterProfile,
+    now: &PlotterProfile,
+) -> Option<(f64, Option<String>)> {
+    let mm = |p: &PlotterProfile| match p.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+        _ => None,
+    };
+    let (was, is) = (mm(then)?, mm(now)?);
+    let mut words = (format!("{was:.2}"), format!("{is:.2}"));
+    if words.0 == words.1 {
+        words = (was.to_string(), is.to_string());
+    }
+    let (a, b) = words;
+    let line = (was != is)
+        .then(|| format!("The blade offset was {a} mm and is {b} mm now. This job keeps {a} mm."));
+    Some((was, line))
 }
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {
@@ -714,7 +840,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
 
 /// Whether all parts of the file say the same as its bytes. A job FlatCraft
 /// froze itself must always pass: `every_fresh_job_passes_its_own_checks`
-/// (`tests/run_again.rs`) builds many kinds of them.
+/// (`tests/all/run_again.rs`) builds many kinds of them.
 fn is_sound(stored: &StoredJob) -> bool {
     let job = &*stored.frozen;
     let Some(mat) = medium_of(&job.profile, &job.mat_id) else {
@@ -975,23 +1101,49 @@ fn the_rest(
     let [cut, design @ ..] = paths else {
         return None;
     };
-    let d = drawn::least_host_offset_mm(s, then)?;
-    let [a, b] = aligns_well(cut, design, beside, d, m.is_roll().then_some(then))?;
+    let clear_of = drawn::least_host_offset_mm(s, then)?;
+    let size_of = drawn::host_offset_mm(s, then)?;
+    let roll = m.is_roll().then_some(then);
+    if !aligns_well(cut, design, beside, [clear_of, size_of], roll) {
+        return None;
+    }
     let line = f.first_line.as_ref()?;
-    // The planner puts an end on one of the units round it.
-    let is = |p: Point, (x, y): (u32, u32)| {
-        let off = grid.to_units(p) - Point::new(x.into(), y.into());
-        off.x.abs().max(off.y.abs()) <= 1.0 + drawn::MOVE_OFF_MM * grid.units_per_mm
+    let planned: Vec<Point> = cut.points.iter().map(|p| grid.to_units(*p)).collect();
+    let sent: Vec<Point> = line
+        .points
+        .iter()
+        .map(|(x, y)| Point::new((*x).into(), (*y).into()))
+        .collect();
+    // The planner puts a point on one of the units round it, and leaves out
+    // one that falls together with the next.
+    let off = 1.0 + drawn::MOVE_OFF_MM * grid.units_per_mm;
+    let same = |p: Option<&Point>, q: Option<&Point>| {
+        let (Some(p), Some(q)) = (p, q) else {
+            return false;
+        };
+        (p.x - q.x).abs().max((p.y - q.y).abs()) <= off
     };
-    line.rest.filter(|_| is(a, line.from) && is(b, line.to))
+    let along = |points: &[Point], way: &[Point]| {
+        points.iter().all(|p| {
+            way.windows(2)
+                .any(|w| Line::new(w[0], w[1]).nearest(*p, 0.0).distance_sq <= 2.0 * off * off)
+        })
+    };
+    line.rest.filter(|_| {
+        same(planned.first(), sent.first())
+            && same(planned.last(), sent.last())
+            && along(&planned, &sent)
+            && along(&sent, &planned)
+    })
 }
 
-/// The ends of the alignment cut `cut`, when it is one as
-/// `flatcraft_path::align` makes them before the paths `design` with a blade
-/// offset of `d` mm: one short straight cut near the first path and clear of
-/// every path, also of those `beside` it from other steps. On the roll of a
-/// preset (`roll`) it may lie anywhere before the job instead, where the cut
-/// starts ([`before_the_job`]).
+/// Whether `cut` is an alignment cut as `flatcraft_path::align` makes them
+/// before the paths `design`: one short cut, straight or with an arc, near the
+/// first path and clear of every path, also of those `beside` it from other
+/// steps. `offsets` are the smallest blade offset, which the room is measured
+/// with, and the largest, which gives an arc its size. On the roll of a preset
+/// (`roll`) it may lie anywhere before the job instead, where the cut starts
+/// ([`before_the_job`]).
 ///
 /// The file does not say which side of a line is kept. So a cut inside the
 /// finished piece passes when it is clear of the lines.
@@ -999,34 +1151,45 @@ fn aligns_well(
     cut: &Toolpath,
     design: &[Toolpath],
     beside: &[&Toolpath],
-    d: f64,
+    offsets: [f64; 2],
     roll: Option<&PlotterProfile>,
-) -> Option<[Point; 2]> {
-    let [a, b] = cut.points[..] else {
-        return None;
+) -> bool {
+    let (Some(first), Some(end)) = (
+        design.first().and_then(|t| t.points.first()),
+        cut.points.last(),
+    ) else {
+        return false;
     };
-    let first = design.first()?.points.first()?;
-    let clear = ALIGN_CLEAR_MM + d;
-    let good = cut.kind == ToolpathKind::Alignment
+    let moves = || cut.points.windows(2).map(|w| Line::new(w[0], w[1]));
+    let longest = match cut.points.len() {
+        2 => ALIGN_MM,
+        3..=MAX_ALIGN_POINTS => arc_cut_mm(offsets[1]),
+        _ => return false,
+    };
+    let clear = ALIGN_CLEAR_MM + offsets[0];
+    let long: f64 = moves().map(|l| l.p0.distance(l.p1)).sum();
+    cut.kind == ToolpathKind::Alignment
         && !cut.closed
         && cut.pass == 1
-        && a != b
-        && a.distance(b) <= ALIGN_MM + drawn::MOVE_OFF_MM
-        && (b.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
-            || roll.is_some_and(|p| before_the_job([a, b], design, beside, p)))
+        && moves().all(|l| l.p0 != l.p1)
+        && long <= longest + drawn::MOVE_OFF_MM * moves().count() as f64
+        && (end.distance(*first) <= ALIGN_REACH_MM + drawn::MOVE_OFF_MM
+            || roll.is_some_and(|p| before_the_job(&cut.points, design, beside, p)))
         && design.iter().chain(beside.iter().copied()).all(|t| {
             t.kind != ToolpathKind::Alignment
                 && t.points
                     .windows(2)
-                    .all(|w| apart_mm(Line::new(a, b), Line::new(w[0], w[1])) >= clear)
-        });
-    good.then_some([a, b])
+                    .all(|w| moves().all(|l| apart_mm(l, Line::new(w[0], w[1])) >= clear))
+        })
 }
+
+/// No alignment cut has more points.
+const MAX_ALIGN_POINTS: usize = 64;
 
 /// Whether the line `cut` lies between a start edge of the roll of `then` and
 /// everything the job cuts (`flatcraft_path::StartStrip`).
 fn before_the_job(
-    [a, b]: [Point; 2],
+    cut: &[Point],
     design: &[Toolpath],
     beside: &[&Toolpath],
     then: &PlotterProfile,
@@ -1039,7 +1202,13 @@ fn before_the_job(
     else {
         return false;
     };
-    let cut = Rect::from_points(a, b);
+    let Some(cut) = cut
+        .iter()
+        .map(|p| Rect::from_points(*p, *p))
+        .reduce(|x, y| x.union(y))
+    else {
+        return false;
+    };
     let across = if then.axis.mirror_x {
         cut.x0 > job.x1
     } else {

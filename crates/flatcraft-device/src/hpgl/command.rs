@@ -4,7 +4,8 @@
 //! section 4 (`FS`, `FC`, `ZO`, `TO`, `PR`, `ESC`, `@`), so no code path can
 //! build them. Relative moves do not exist here either. The combined moves
 //! `PU<x>,<y>` and `PD<x>,<y>` belong to the Jinka page form only; in the
-//! other forms the one combined form is the job end `PU0,0;`.
+//! other forms the one combined form is the job end, `PU0,0;` or on a roll the end behind the last
+//! cut.
 
 use crate::profile::HpglVariant;
 
@@ -32,6 +33,9 @@ pub enum HpglCommand {
     PlotAbsolute(Vec<HpPoint>),
     /// `PU0,0;`: lift and go back to 0,0, the job end.
     EndAtOrigin,
+    /// `PU0,<feed>;`, or `PU<feed>,0;` with swapped axes: lift and stop behind the last cut, the
+    /// job end on a roll (hpgl.md section 5).
+    EndBehindLastCut(HpPoint),
     /// `PU<x>,<y>;`: lift and move to one point. Jinka page form only.
     PenUpTo(HpPoint),
     /// `PD<x>,<y>;`: lower the tool and cut to one point. Jinka page form only.
@@ -56,7 +60,9 @@ impl HpglCommand {
                 format!("PA{}", list.join(","))
             }
             HpglCommand::EndAtOrigin => "PU0,0".to_string(),
-            HpglCommand::PenUpTo(p) => format!("PU{},{}", p.x, p.y),
+            HpglCommand::EndBehindLastCut(p) | HpglCommand::PenUpTo(p) => {
+                format!("PU{},{}", p.x, p.y)
+            }
             HpglCommand::PenDownTo(p) => format!("PD{},{}", p.x, p.y),
             HpglCommand::Page => return b"PG;\r\n".to_vec(),
         }
@@ -78,6 +84,7 @@ impl HpglCommand {
             HpglCommand::PenDown => "Lower the tool".into(),
             HpglCommand::PlotAbsolute(_) => "Move to the points".into(),
             HpglCommand::EndAtOrigin => "Lift and go back to 0,0".into(),
+            HpglCommand::EndBehindLastCut(_) => "Lift and stop behind the last cut".into(),
             HpglCommand::PenUpTo(_) => "Lift and move".into(),
             HpglCommand::PenDownTo(_) => "Cut to".into(),
             HpglCommand::Page => "End the page (Jinka)".into(),
@@ -125,6 +132,9 @@ mod tests {
         assert_eq!(text(HpglCommand::PenDownTo(at), j), "PD700,1300;");
         assert_eq!(text(HpglCommand::EndAtOrigin, j), "PU0,0;");
         assert_eq!(text(HpglCommand::Page, j), "PG;\r\n");
+        let end = HpglCommand::EndBehindLastCut(HpPoint { x: 0, y: 1900 });
+        assert_eq!(text(end.clone(), p), "PU0,1900;");
+        assert_eq!(text(end, HpglVariant::LinePerCommandCrLf), "PU0,1900;\r\n");
     }
 
     #[test]

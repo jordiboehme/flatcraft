@@ -22,6 +22,7 @@ use egui::{Rect, RichText, Sense, Ui, Vec2};
 use egui::{Role, WidgetInfo};
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, Target};
 use flatcraft_engine::journal;
+use flatcraft_engine::session::{DocState, Session};
 use flatcraft_engine::unlocked::Landed;
 
 use super::groups;
@@ -465,6 +466,16 @@ fn recipe_row(
 
 // ---------------------------------------------------------------- app
 
+/// The open document of the file `path`; of several tabs of it the active
+/// one, else the first. It asks no disk.
+pub(super) fn doc_of_file<'a>(s: &'a Session, path: &Path) -> Option<&'a DocState> {
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.into());
+    let wanted = absolute(path);
+    std::iter::once(s.doc())
+        .chain(&s.docs)
+        .find(|d| d.path.as_deref().is_some_and(|p| absolute(p) == wanted))
+}
+
 impl FlatCraftApp {
     /// "All recipes (n)": the Journal, with only the recipes listed.
     pub(crate) fn open_recipes(&mut self) {
@@ -478,14 +489,9 @@ impl FlatCraftApp {
     /// another name is found when the work runs
     /// ([`super::long::Work::Design`]).
     pub(crate) fn open_doc_of(&self, path: &std::path::Path) -> Option<(u64, bool)> {
-        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.into());
-        let wanted = absolute(path);
         let s = lock(&self.session);
         let active = s.doc().id();
-        std::iter::once(s.doc())
-            .chain(&s.docs)
-            .find(|d| d.path.as_deref().is_some_and(|p| absolute(p) == wanted))
-            .map(|d| (d.id(), d.id() == active))
+        doc_of_file(&s, path).map(|d| (d.id(), d.id() == active))
     }
 
     /// Why Make it again of `e` is dimmed now: its file is open and a job

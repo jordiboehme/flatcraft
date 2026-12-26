@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use flatcraft_core::document::{Object, ObjectId};
+use flatcraft_core::document::Object;
 use flatcraft_engine::commands::offset::{NOT_TRACED, NOTHING_TO_OUTLINE, OffsetParams};
 use flatcraft_engine::offset::{self, Input, Outline, Params};
 use serde_json::Value;
@@ -338,7 +338,7 @@ pub fn key(snap: &Snapshot, p: &ArrangePanel) -> Option<PreviewKey> {
 /// The objects a unit's outline is made from, as `object.offset` takes
 /// them: the object itself, or every object of the group except its
 /// linked outlines whose sources all lie in the group.
-fn sources_of_unit(snap: &Snapshot, unit: u64) -> Vec<u64> {
+pub(super) fn sources_of_unit(snap: &Snapshot, unit: u64) -> Vec<u64> {
     let leaves = snap.leaves_of(unit);
     if !snap.is_group(unit) {
         return leaves;
@@ -384,7 +384,8 @@ fn settings(op: &OffsetParams) -> Option<Params> {
             distance_mm: op.distance_mm,
             side: op.side.into(),
             corners: op.corners.into(),
-            fill_holes: op.fill_holes,
+            ends: op.ends.map(Into::into),
+            fill_holes: op.fill_holes.unwrap_or(true),
         })
 }
 
@@ -413,12 +414,7 @@ pub fn request(snap: &Snapshot, p: &ArrangePanel) -> Option<Request> {
             sources: sources_of_unit(snap, u)
                 .iter()
                 .filter_map(|id| snap.object(*id))
-                .map(|o| {
-                    let mut x =
-                        Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
-                    x.id = ObjectId(o.id);
-                    x
-                })
+                .map(super::offset_card::object_of)
                 .collect(),
         })
         .collect();

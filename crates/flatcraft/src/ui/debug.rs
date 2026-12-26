@@ -46,7 +46,7 @@ pub const EXPORT: &str = "Export...";
 /// The card of Copy.
 pub const COPY_CARD: &str = "Copies the rows to the clipboard as plain text: one row per line, the columns split by tabs (time, direction, the full hex and what it means). Pick rows first to copy only those: click, Shift-click for a range, Cmd-click or Ctrl-click to add one. Pastes neatly into an issue or a spreadsheet. Serial numbers stay out.";
 /// The card of Export...
-pub const EXPORT_CARD: &str = "Saves the rows to a file: Text (the same as Copy), CSV for a spreadsheet, or JSONL in the shape File Output writes as .bytelog.jsonl, so our tools can read it. With a job picked, only that job goes in. Serial numbers stay out of the file.";
+pub const EXPORT_CARD: &str = "Saves the rows to a file: Text (the same as Copy), CSV for a spreadsheet, or JSONL in the shape File Output writes as .bytelog.jsonl, so the tools of FlatCraft can read it. With a job picked, only that job goes in. Serial numbers stay out of the file.";
 /// The card of the Text item of Export...
 pub const TEXT_CARD: &str = "A plain text file, the same as Copy: one row per line, the columns split by tabs. Good for reading or pasting into an issue.";
 /// The card of the CSV item of Export...
@@ -86,11 +86,11 @@ pub const LISTING_CLEARED: &str = "Cleared. The next send shows up here.";
 /// The button that saves a debug report.
 pub const SAVE_REPORT: &str = "Save debug report...";
 /// The card of Save debug report...
-pub const SAVE_REPORT_CARD: &str = "Packs everything we need to chase a plotter bug into one zip: version, system, your machine and its preset, the material, the USB devices FlatCraft sees, the byte log, the last listing, the status timeline and the newest cut log entries. Serial numbers and your home folder are left out, and your own names for machines, presets and materials are swapped for placeholders. Job and document names stay in, so we can tell the jobs apart. Attach the zip to a bug report on GitHub.";
+pub const SAVE_REPORT_CARD: &str = "Packs everything I need to chase a plotter bug into one zip: version, system, your machine and its preset, the material, the USB devices FlatCraft sees, the byte log, the last listing, the status timeline and the newest cut log entries. Serial numbers and your home folder are left out, and your own names for machines, presets and materials are swapped for placeholders. Job and document names stay in, so I can tell the jobs apart. Attach the zip to a bug report on GitHub.";
 /// The box that puts the design into the report.
 pub const ADD_DESIGN: &str = "Add the design file";
 /// The card of Add the design file.
-pub const ADD_DESIGN_CARD: &str = "Puts the open document into the report as design.flatcraft, so we can cut exactly what you cut. It shows your design, so only tick it if you are happy to share it.";
+pub const ADD_DESIGN_CARD: &str = "Puts the open document into the report as design.flatcraft, so I can cut exactly what you cut. It shows your design, so only tick it if you are happy to share it.";
 /// The second half of the card of Add the design file: what the report
 /// cleans inside the design file (`debug_report::DESIGN_PICTURES_NOTE`
 /// says it in the report, after the fact).

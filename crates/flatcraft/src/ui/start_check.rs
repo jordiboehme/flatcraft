@@ -98,6 +98,20 @@ pub const BLADE_SUB: &str = "turn the blade cap before loading";
 pub const BLADE_ANY: &str = "No setting named for this material";
 /// The Pen line.
 pub const PEN_LINE: &str = "Put the pen in the holder";
+/// The Blade line: the blade's name on a machine with a list of tools, and
+/// the number to turn its cap to.
+pub fn blade_line(name: Option<&str>, setting: Option<&str>) -> String {
+    match (name, setting) {
+        (Some(name), Some(n)) => format!("{name}, set to {n}"),
+        (Some(name), None) => name.to_string(),
+        (None, Some(n)) => format!("Set to {n}"),
+        (None, None) => BLADE_ANY.to_string(),
+    }
+}
+/// The Pen line of a named pen.
+pub fn pen_line(name: &str) -> String {
+    format!("Put {name} in the holder")
+}
 /// Under the lines.
 pub const FOOTER: &str = "Ticking the boxes is optional; they are there to help.";
 /// The button that keeps the job waiting.
@@ -123,11 +137,11 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// again ran ([`Check::changed_since`]).
 pub const CHANGED: &str = "Changed since then";
 /// The hover card of [`CHANGED`].
-pub const CHANGED_CARD: &str = "The settings of your plotter or its mat are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
+pub const CHANGED_CARD: &str = "The settings of your plotter, its mat or its blades are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
 /// The start button of a job on a changed machine.
 pub const AS_THEN: &str = "Run it as then";
 /// The hover card of [`AS_THEN`].
-pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter and its mat. On a plotter it moves right away.";
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter, its mat and its blades. On a plotter it moves right away.";
 /// The other way for such a job.
 pub const USE_INSTEAD: &str = "Use these settings instead";
 /// The hover card of [`USE_INSTEAD`].
@@ -227,7 +241,7 @@ pub fn start_label(c: &Check) -> String {
         return AS_THEN.into();
     }
     match (&c.reason, &c.tool) {
-        (_, ToolLine::Pen) => "Start drawing".into(),
+        (_, ToolLine::Pen { .. }) => "Start drawing".into(),
         (CheckReason::NextStep, _) => format!("Start step {}", c.step_index + 1),
         _ => "Start cutting".into(),
     }
@@ -239,7 +253,7 @@ pub fn start_hint(c: &Check) -> &'static str {
         return AS_THEN_CARD;
     }
     match c.tool {
-        ToolLine::Pen => {
+        ToolLine::Pen { .. } => {
             "Sends this to the machine: the pen starts drawing now. Check the lines above first."
         }
         ToolLine::Blade { .. } => {
@@ -263,8 +277,8 @@ pub fn is_start_check(c: &Check) -> bool {
 }
 
 /// Which check of a job: the same job waits again at a later step or a
-/// resume, and that check shows again. The same check with other lines
-/// ([`Check::changed_since`]) has the same key but gets a new card.
+/// resume, and that check shows again. A job that asks again at the same
+/// step has the same key but another [`Check::number`], and gets a new card.
 pub type Key = (JobId, usize, &'static str);
 
 pub(crate) fn key(id: JobId, c: &Check) -> Key {
@@ -1209,7 +1223,7 @@ pub(crate) fn body(
         } else {
             super::recall::USE_CHECK_CARD
         };
-        use_clicked = super::recall::show(ui, t, recalls, card, use_why);
+        use_clicked = super::recall::show(ui, t, recalls, card, use_why, false);
     }
     if !c.machine_changes.is_empty() {
         space(ui);
@@ -1218,9 +1232,17 @@ pub(crate) fn body(
             egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text)).wrap(),
         );
     }
-    for line in &c.info {
+    // The lines about the blade or pen first, easy to notice: values set
+    // for another blade can spoil the cut. No frame, so "Do this now" stays
+    // the loudest.
+    for (i, line) in c.info.iter().enumerate() {
         space(ui);
-        ui.add(egui::Label::new(RichText::new(line).color(t.text_dim)).wrap());
+        let ink = if i < c.tool_notes {
+            t.warn_text
+        } else {
+            t.text_dim
+        };
+        ui.add(egui::Label::new(RichText::new(line).color(ink)).wrap());
     }
     space(ui);
     ui.vertical(|ui| {
@@ -1277,7 +1299,7 @@ pub(crate) fn body(
             let swatch = c.material_colour.map(Swatch::named);
             let (sheet, pen) = match c.tool {
                 ToolLine::Blade { .. } => (swatch, None),
-                ToolLine::Pen => (None, swatch),
+                ToolLine::Pen { .. } => (None, swatch),
             };
             // A mirrored cut says so, for material cut from the back.
             let numbers = match (values, flatcraft_engine::mirror::line(c.mirror)) {
@@ -1295,24 +1317,26 @@ pub(crate) fn body(
                 |_| {},
             );
             match &c.tool {
-                ToolLine::Pen => {
+                ToolLine::Pen { name } => {
                     let colour = pen.as_ref().map(|s| format!("Colour: {}", s.material));
+                    let value = name
+                        .as_ref()
+                        .map_or_else(|| PEN_LINE.to_string(), |n| pen_line(n));
                     line_with(
                         ui,
                         t,
                         tool,
                         "Pen",
-                        (PEN_LINE, None),
+                        (&value, None),
                         (colour.as_deref(), pen.as_ref()),
                         |_| {},
                     );
                 }
-                ToolLine::Blade { setting } => {
-                    let value = match setting {
-                        Some(n) => format!("Set to {n}"),
-                        None => BLADE_ANY.to_string(),
-                    };
-                    line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
+                ToolLine::Blade { setting, name } => {
+                    let value = blade_line(name.as_deref(), setting.as_deref());
+                    // A named blade without a cap has none to turn.
+                    let sub = (name.is_none() || setting.is_some()).then_some(BLADE_SUB);
+                    line(ui, t, tool, "Blade", &value, sub, |_| {});
                 }
             }
         }
@@ -1537,12 +1561,7 @@ impl super::FlatCraftApp {
         }
         let s = super::lock(&self.session);
         let log = s.cut_log();
-        let name = |id: &str| {
-            s.materials
-                .data
-                .blade(id)
-                .map_or_else(|| id.to_string(), |b| b.name.clone())
-        };
+        let name = |id: &str| s.blade_name(Some(&job.machine), id);
         if let Some(here) = s.cuts_of(&job.profile, Some(&job.machine)) {
             check.recall = flatcraft_engine::recall::recall(&log, &here, &now, &name);
         }
@@ -1773,9 +1792,10 @@ impl super::FlatCraftApp {
                 .into_iter()
                 .map(|(id, c)| {
                     let k = key(id, &c);
-                    // With other lines it is another check: what the person
-                    // saw and did on the card belongs to the old one.
-                    let same = |o: &StartCheck| o.check.changed_since == c.changed_since;
+                    // The job asks again, because its preset or the tool in
+                    // the machine changed: what the person saw and did on the
+                    // card belongs to the check of before.
+                    let same = |o: &StartCheck| o.check.number == c.number;
                     old.remove(&k).filter(same).unwrap_or_else(|| {
                         new.push(k);
                         self.build_check(&runner, id, c)
@@ -1990,6 +2010,7 @@ impl super::FlatCraftApp {
         if let Some(target) = card.offer.as_ref().and_then(OfferState::target) {
             let after = After::Start {
                 job,
+                number: c.number,
                 step_index: c.step_index,
                 reason: c.reason.clone(),
             };
@@ -2018,24 +2039,31 @@ impl super::FlatCraftApp {
                 job.0
             );
         }
-        self.start_job(runner, job, c.step_index, &c.reason, &c.changed_since);
+        self.start_job(
+            runner,
+            job,
+            (c.number, c.step_index),
+            &c.reason,
+            &c.changed_since,
+        );
     }
 
-    /// The person's start of job `job` at its check `step_index`, `reason`
+    /// The person's start of job `job` at its check `number` of the step
+    /// `step_index` for `reason`
     /// that showed `lines` of what changed on the machine: with other lines
     /// by now nothing starts and the new card shows.
     pub(in crate::ui) fn start_job(
         &mut self,
         runner: &JobRunner,
         job: JobId,
-        step_index: usize,
+        (number, step_index): (u64, usize),
         reason: &CheckReason,
         lines: &[String],
     ) {
         let started = if lines.is_empty() {
-            runner.start_if(job, step_index, reason, Origin::User, false)
+            runner.start_if(job, number, step_index, reason, Origin::User, false)
         } else {
-            runner.start_as_then(job, step_index, reason, lines, Origin::User)
+            runner.start_as_then(job, number, step_index, reason, lines, Origin::User)
         };
         match started {
             // Gone at once: no second press reaches it before the next
@@ -2071,9 +2099,10 @@ impl super::FlatCraftApp {
         match after {
             After::Start {
                 job,
+                number,
                 step_index,
                 reason,
-            } => self.saved_for_start(job, step_index, &reason, saved),
+            } => self.saved_for_start(job, (number, step_index), &reason, saved),
             After::Send { doc_id, material } => self.saved_for_send(ctx, doc_id, material, saved),
         }
         ctx.request_repaint();
@@ -2151,7 +2180,7 @@ impl super::FlatCraftApp {
     fn saved_for_start(
         &mut self,
         job: JobId,
-        step_index: usize,
+        at: (u64, usize),
         reason: &CheckReason,
         saved: Saved,
     ) {
@@ -2179,7 +2208,7 @@ impl super::FlatCraftApp {
                 }
                 if go {
                     // A job with a design to save repeats none.
-                    self.start_job(&runner, job, step_index, reason, &[]);
+                    self.start_job(&runner, job, at, reason, &[]);
                 }
             }
             Err(e) => {

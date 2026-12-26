@@ -9,11 +9,14 @@
 //! `touching` finds the outlines drawn as several open lines.
 //! `rings` holds the ring direction, entry candidates and exit
 //! states the order uses, and `strategy` what the order optimises for.
+//! `skeleton` finds the middle of a thin shape, and `redraw` draws the
+//! skeleton of a letter again from its edges.
 
 pub mod align;
 pub mod clean;
 pub mod containment;
 mod curve;
+pub mod dots;
 pub mod feed;
 pub mod flatten;
 pub mod grid;
@@ -24,6 +27,7 @@ pub mod overcut;
 pub mod passes;
 pub mod plan;
 pub mod quantize;
+pub mod redraw;
 pub mod rings;
 pub mod skeleton;
 pub mod speed;
@@ -34,6 +38,7 @@ pub mod weed;
 pub use align::{Alignment, OtherStep, StartStrip};
 pub use clean::Polyline;
 pub use containment::{KeepMode, KeptMaterial, Region, RegionHit, Regions, keep_for};
+pub use dots::PenDots;
 pub use knife::{Compensation, CornerMode, HostSettings};
 pub use plan::{
     ASSUMED_START_HEADING, AlignmentStroke, AppliedCompensation, AxisRun, CORNER_DEG, CutPlan,

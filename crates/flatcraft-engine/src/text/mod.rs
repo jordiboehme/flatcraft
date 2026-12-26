@@ -31,7 +31,7 @@ pub const TOO_MANY_CHARS: &str = "A text holds at most 2000 characters.";
 pub const NOT_A_TEXT: &str = "{id} is not a text";
 /// Why Convert to paths refuses objects that are neither texts nor basic
 /// shapes.
-pub const NOT_A_TEXT_OR_SHAPE: &str = "{id} is not a text or a shape";
+pub const NOT_A_TEXT_OR_SHAPE: &str = "{id} is not a text, handwriting or a shape";
 pub const NO_SUCH_FONT: &str =
     "No installed font is called {name}. fonts.list names the fonts on this computer.";
 pub const STILL_LOOKING: &str =
@@ -281,7 +281,7 @@ pub fn rescale_error(why: &'static str) -> crate::session::CommandError {
 /// set again at the new size (shaping does not depend on the size, so
 /// nothing moves, and curves stay smooth). With the font missing the saved
 /// geometry and its `text.svg` are scaled. An object that is no text is
-/// left as it is.
+/// left as it is, and so is a text that keeps its size.
 ///
 /// # Errors
 ///
@@ -295,6 +295,10 @@ pub fn rescale(o: &mut Object, f: f64, lib: &FontLibrary) -> Result<(), &'static
     let size_mm = snap_size(old.size_mm * f);
     if !(f.is_finite() && f > 0.0 && SIZE_MM.contains(&size_mm)) {
         return Err(SIZE_RANGE);
+    }
+    // The same size: a text of an older FlatCraft keeps its lines.
+    if size_mm == old.size_mm {
+        return Ok(());
     }
     let t = Text {
         size_mm,

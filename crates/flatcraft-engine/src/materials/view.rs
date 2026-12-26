@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use flatcraft_core::document::{ObjectId, Step, Tool};
+use flatcraft_core::document::{ObjectId, Step, StepId, Tool};
 use flatcraft_core::test_pattern::{Ladder, PatternSize, PatternTest, TestPattern};
 use flatcraft_device::profile::PlotterProfile;
 use flatcraft_materials::facts::{Band, CutIntent, MatTack, MaterialGroup};
@@ -78,6 +78,10 @@ pub struct Row {
     pub type_id: String,
     pub type_name: String,
     pub group: MaterialGroup,
+    /// The name of the blade the numbers are for
+    /// ([`Session::blade_of_material`]), on a machine with several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
     /// "Your setting" on the machine.
     pub setting: Option<Setting>,
     /// FlatCraft's suggestion on the machine (main pool).
@@ -125,6 +129,10 @@ pub struct Detail {
     pub tips: String,
     /// The person's notes on it.
     pub notes: String,
+    /// The name of the blade the numbers are for
+    /// ([`Session::blade_of_material`]), on a machine with several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
     /// "Your setting" on the machine.
     pub setting: SettingState,
     /// A product without a setting whose type has one: "You have a setting
@@ -199,6 +207,14 @@ pub(super) fn worked_here(
         })
 }
 
+/// The blade the rows and the details of the material `id` on `machine` are
+/// for ([`Session::blade_of_material`]). `None` when FlatCraft has no numbers
+/// for it.
+pub fn blade_shown(s: &Session, id: &str, machine: &MachineId) -> Option<super::MaterialBlade> {
+    let to = view_of(s, Some(machine)).ok()?;
+    s.blade_of_material(id, &to.plotter, to.machine_id())
+}
+
 /// The rows of the list for `q`, in the order of the window: the type
 /// groups in their order, then the type, the type before its products,
 /// then brand and product. Linked own products are left out: they count
@@ -208,8 +224,7 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
     let to = view_of(s, q.machine.as_ref()).ok();
     let machine = to.as_ref().and_then(Destination::machine_id);
     let plotter = to.as_ref().map(|to| &to.plotter);
-    let target = plotter.and_then(|p| s.target(p, machine));
-    let own_id = target.as_ref().and_then(|t| t.own.clone());
+    let own_id = plotter.and_then(|p| s.target(p, machine)?.own);
     let log = s.cut_log();
     let types = data.types();
     let brand = q.brand.as_deref().map(flatcraft_materials::layers::fold);
@@ -228,9 +243,9 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
         })
         .filter(|m| data.matches(&m.id, &q.query))
         .map(|m| {
-            let setting = own_id
-                .as_ref()
-                .map(|o| s.your_setting(&m.id, o, None))
+            let target = plotter.and_then(|p| s.material_target(&m.id, p, machine));
+            let setting = (target.as_ref())
+                .and_then(|t| Some(s.setting_with(&m.id, t.own.as_ref()?, &t.blade, None)))
                 .and_then(|st| match st {
                     SettingState::Active(set) => Some(set),
                     _ => None,
@@ -253,6 +268,7 @@ pub fn rows(s: &Session, q: &RowQuery) -> Vec<Row> {
                 type_id: m.type_id,
                 type_name,
                 group: m.group,
+                blade: target.as_ref().and_then(|t| s.name_among_several(t)),
                 setting,
                 suggestion,
             }
@@ -394,7 +410,8 @@ impl Session {
 
 /// One material on the person's `machine` (else the machine of the active
 /// document's plotter): its facts, tips and notes, "Your setting", the
-/// suggestion per pool and the rated cuts. On an export plotter only the
+/// suggestion per pool and the rated cuts, all for the blade a job without a
+/// picked one cuts it with. On an export plotter only the
 /// facts, tips and notes.
 pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Detail, CommandError> {
     let data = &s.materials.data;
@@ -420,6 +437,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
             .cloned()
             .unwrap_or_default(),
         material,
+        blade: None,
         setting: SettingState::None,
         type_hint: None,
         pools: Vec::new(),
@@ -428,16 +446,17 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         cuts: Vec::new(),
         hidden: 0,
     };
-    let Some(t) = s.target(plotter, machine) else {
+    let Some(t) = s.material_target(id, plotter, machine) else {
         return Ok(d);
     };
+    d.blade = s.name_among_several(&t);
     let Some(fm) = s.fit_material(id) else {
         return Ok(d);
     };
     let log = s.cut_log();
     let own_id = t.own.as_ref().map_or("", |o| o.0.as_str());
     if let Some(o) = &t.own {
-        d.setting = s.your_setting(id, o, None);
+        d.setting = s.setting_with(id, o, &t.blade, None);
     }
     if d.material.kind == Kind::Product && !matches!(d.setting, SettingState::Active(_)) {
         let type_name = data
@@ -454,7 +473,8 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
     let main = s.pool_of(&fm, &t, None, None);
     d.pools
         .push((main.clone(), s.suggestion_in(&fm, &t, &main)));
-    let input = s.fit_input(&log, &t);
+    let known = s.known(&log, &fm, &t);
+    let input = s.fit_input(&known, &t);
     for (key, _) in pool_weights(&input, &fm, &t.blade, fm.facts.cut_intent) {
         if key != main {
             let sug = s.suggestion_in(&fm, &t, &key);
@@ -463,7 +483,7 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
     }
     let ctx = ObsContext {
         materials: data,
-        own: log.records(),
+        own: &known.records,
         hidden: &data.own.hidden,
         this_machine_id: own_id,
         this_model: &t.file.id,
@@ -514,11 +534,13 @@ pub fn envelopes(s: &Session, machine: Option<&MachineId>) -> Vec<(String, Vec<(
             let rects: Vec<EnvelopeRect> = members
                 .filter_map(|m| {
                     let fm = s.fit_material(&m.id)?;
+                    let t = s.material_target(&m.id, &to.plotter, to.machine_id())?;
                     let key = s.pool_of(&fm, &t, None, None);
                     let sug = s.suggestion_in(&fm, &t, &key)?;
+                    let known = s.known(&log, &fm, &t);
                     let ctx = ObsContext {
                         materials: data,
-                        own: log.records(),
+                        own: &known.records,
                         hidden: &data.own.hidden,
                         this_machine_id: own_id,
                         this_model: &t.file.id,
@@ -625,7 +647,8 @@ pub fn ladder_page(
 
 /// Adds a force ladder for the material `id` to the active document: a new
 /// step named "Force ladder" at the end, with this material and no
-/// overrides, holding a test pattern with the force ladder alone (test
+/// overrides, its blade picked when the machine has several (the forces are
+/// made for it), holding a test pattern with the force ladder alone (test
 /// 10) at `place`. The ladder is [`Ladder::around`] the suggestion on the
 /// person's `machine` (else the machine of the active document's plotter);
 /// without one, [`Ladder::default_for`] the middle of the force range, cut
@@ -665,10 +688,14 @@ pub fn add_force_ladder(
     step.name = LADDER_STEP.into();
     crate::commands::profiles::put_label(&mut step, &label);
     step.tool = Tool::Blade;
+    ladder_tool(s, &mut step);
+    crate::commands::steps::pick_used_blade(s, &mut step)?;
     step.speed = speed;
     step.force = None;
     step.passes = None;
     step.blade_setting = None;
+    // The speed is FlatCraft's own for the ladder's blade.
+    step.values_for = s.typed_for(&step).filter(|_| step.speed.is_some());
     let step_id = step.id;
     let active = doc.active_step();
     let st = s.doc_mut();
@@ -687,6 +714,99 @@ pub fn add_force_ladder(
     Ok((new, ladder))
 }
 
+/// Gives the step `ladder` of a force ladder its blade: the one the person
+/// picked for the active step when that one cuts the same material, else none,
+/// so its material leads to one ([`Session::tool_of`]).
+fn ladder_tool(s: &Session, ladder: &mut Step) {
+    let doc = &s.doc().document;
+    let active = doc.job.step(doc.active_step());
+    let data = &s.materials.data;
+    let same =
+        |step: &Step| data.canonical(&step.material_id) == data.canonical(&ladder.material_id);
+    let picks = |step: &Step| step.tool == Tool::Blade && step.tool_id.is_some();
+    match active.filter(|step| picks(step) && same(step)) {
+        Some(from) => ladder.take_tool(from),
+        None => ladder.forget_tool(),
+    }
+}
+
+/// The blade id a force ladder of the material `id` in the active document on
+/// the person's `machine` is for. Caches of [`super::narrow_ladder`] key on
+/// it.
+pub fn ladder_blade(s: &Session, id: &str, machine: &MachineId) -> Option<String> {
+    let plotter = s.plan_plotter().ok()?;
+    ladder_target(s, id, &plotter, Some(machine)).map(|t| t.blade)
+}
+
+/// The name of the blade of [`ladder_blade`] when the numbers of the material
+/// are for another one ([`Session::blade_of_material`]).
+pub fn ladder_other_blade(s: &Session, id: &str, machine: &MachineId) -> Option<String> {
+    let plotter = s.plan_plotter().ok()?;
+    let t = ladder_target(s, id, &plotter, Some(machine))?;
+    let shown = s.material_target(id, &plotter, Some(machine))?;
+    (t.blade != shown.blade)
+        .then(|| s.name_among_several(&t))
+        .flatten()
+}
+
+/// A blade a result the person types in can be of ([`result_blades`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultBlade {
+    /// By the id its cuts have.
+    pub id: String,
+    pub name: String,
+    /// It has no numbered cap to turn.
+    pub without_cap: bool,
+    /// What FlatCraft suggests for the material with it.
+    pub suggestion: Option<Suggestion>,
+}
+
+/// The blades of `machine` a result of the material `id` can be of, in the
+/// order of its list. Without a list the one that is there.
+pub fn result_blades(s: &Session, id: &str, machine: &MachineId) -> Vec<ResultBlade> {
+    let Ok(to) = view_of(s, Some(machine)) else {
+        return Vec::new();
+    };
+    let Some(fm) = s.fit_material(id) else {
+        return Vec::new();
+    };
+    let listed = s.machines.get(machine).into_iter().flat_map(|m| &m.tools);
+    let mut picks: Vec<Option<String>> = listed
+        .filter(|t| t.is_blade())
+        .map(|t| Some(t.id.clone()))
+        .collect();
+    if picks.is_empty() {
+        picks.push(None);
+    }
+    picks
+        .into_iter()
+        .filter_map(|pick| {
+            let mut step = Step::new(StepId(0), "", id);
+            step.tool_id = pick;
+            let t = s.target_of(&step, &to.plotter, to.machine_id())?;
+            Some(ResultBlade {
+                name: s.blade_name(Some(machine), &t.blade),
+                without_cap: s.cap_range(Some(machine), &t.blade).is_none(),
+                suggestion: s.suggestion_in(&fm, &t, &s.pool_of(&fm, &t, None, None)),
+                id: t.blade,
+            })
+        })
+        .collect()
+}
+
+/// Where the values of a force ladder of the material `id` come from: the
+/// machine with the blade the ladder is cut with ([`ladder_tool`]).
+pub(super) fn ladder_target<'a>(
+    s: &'a Session,
+    id: &str,
+    plotter: &PlotterProfile,
+    machine: Option<&MachineId>,
+) -> Option<Target<'a>> {
+    let mut step = Step::new(StepId(0), LADDER_STEP, id);
+    ladder_tool(s, &mut step);
+    s.target_of(&step, plotter, machine)
+}
+
 /// The ladder for [`add_force_ladder`] and [`ladder_page`].
 fn plan_ladder(
     s: &Session,
@@ -698,7 +818,7 @@ fn plan_ladder(
     let plotter = ladder_plotter(s, machine)?;
     let goes = s.goes_to(s.doc().id());
     let machine = machine.or(goes.machine.as_ref());
-    let Some(t) = s.target(&plotter, machine) else {
+    let Some(t) = ladder_target(s, &label.id, &plotter, machine) else {
         return Err(CommandError::Refused(LADDER_NEEDS_MACHINE.into()));
     };
     let force = t.file.force.as_ref().and_then(|a| Mapping::force(a).ok());
@@ -712,7 +832,11 @@ fn plan_ladder(
             .ok_or_else(|| CommandError::Refused(super::NOTHING_TO_NARROW.into()))?;
         (ladder, None)
     } else {
-        match (s.suggestion(&label.id, machine, &plotter, None), force) {
+        let suggestion = s.fit_material(&label.id).and_then(|m| {
+            let key = s.pool_of(&m, &t, None, None);
+            s.suggestion_in(&m, &t, &key)
+        });
+        match (suggestion, force) {
             (Some(sug), Some(map)) => {
                 let (lo, hi) = ladder_bounds(sug.grams.ln(), &map);
                 (
@@ -760,6 +884,8 @@ pub struct JobCardLines {
     /// The person's machine of `plotter`; `None` on a plotter FlatCraft
     /// does not drive (an export) or without a machine.
     pub machine: Option<MachineId>,
+    /// The blade of the step there, by the id its cuts have.
+    pub blade: Option<String>,
 }
 
 /// [`JobCardLines`] of `step` on `plotter`, resolved as
@@ -777,17 +903,19 @@ pub fn job_card_lines(
         suggestion: None,
         type_hint: None,
         machine: None,
+        blade: None,
     };
     let Some(m) = crate::materials::step_material(data, step, &s.prefs.default_material) else {
         return out;
     };
-    let Some(t) = s.target(plotter, machine) else {
+    let Some(t) = s.target_of(step, plotter, machine) else {
         return out;
     };
     out.machine = t.own.clone();
+    out.blade = t.own.as_ref().map(|_| t.blade.clone());
     let plain = crate::materials::plain_step(step);
     if let Some(own) = &t.own {
-        out.setting = s.your_setting(&m.id, own, Some(&plain));
+        out.setting = s.setting_with(&m.id, own, &t.blade, Some(&plain));
     }
     let key = s.pool_of(&m, &t, None, None);
     out.suggestion = s.suggestion_in(&m, &t, &key);
@@ -808,23 +936,28 @@ pub fn job_card_lines(
 }
 
 /// "Your setting" (only while it is active) and the suggestion (main pool)
-/// of the material `id` on the person's `machine`, else the machine of
-/// `plotter`. Both `None` on a plotter without a material machine.
+/// of the material `id` with the blade of `step` on the person's `machine`,
+/// else the machine of `plotter`. Both `None` on a plotter without a material machine.
 pub fn setting_and_suggestion(
     s: &Session,
     id: &str,
+    step: &Step,
     plotter: &PlotterProfile,
     machine: Option<&MachineId>,
 ) -> (Option<Setting>, Option<Suggestion>) {
-    let Some(t) = s.target(plotter, machine) else {
+    let Some(t) = s.target_of(step, plotter, machine) else {
         return (None, None);
     };
     let setting = t
         .own
         .as_ref()
-        .and_then(|o| match s.your_setting(id, o, None) {
+        .and_then(|o| match s.setting_with(id, o, &t.blade, None) {
             SettingState::Active(set) => Some(set),
             _ => None,
         });
-    (setting, s.suggestion(id, machine, plotter, None))
+    let suggestion = s.fit_material(id).and_then(|m| {
+        let key = s.pool_of(&m, &t, None, None);
+        s.suggestion_in(&m, &t, &key)
+    });
+    (setting, suggestion)
 }

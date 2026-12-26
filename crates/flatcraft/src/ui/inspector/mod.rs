@@ -15,6 +15,8 @@ pub mod basic_shape;
 pub mod blocks;
 pub mod bridge;
 pub mod font_picker;
+pub mod handwriting;
+pub mod hide;
 pub mod job;
 pub mod object;
 pub mod offset;
@@ -43,7 +45,11 @@ pub enum InspectorView {
 }
 
 /// The ids of every tip a person can hide (`Preferences.hidden_tips`).
-pub const KNOWN_TIPS: &[&str] = &[super::materials::TEST_CUT_TIP];
+pub const KNOWN_TIPS: &[&str] = &[
+    super::materials::TEST_CUT_TIP,
+    super::recall::LAST_GOOD_TIP,
+    super::machines::tools::ANGLE_TIP,
+];
 
 /// Whether the Job panel shows over a selection (the job line is "open").
 pub fn job_over_selection(st: &PrepareState, snap: &Snapshot) -> bool {
@@ -59,6 +65,7 @@ pub fn follow_selection(st: &mut PrepareState, snap: &Snapshot) {
         st.inspector = InspectorView::Selection;
         st.inspector_key = Some(key);
     }
+    st.handwriting.follow(snap);
 }
 
 /// The line under "Job": nothing selected, and over a selection (the
@@ -193,6 +200,8 @@ fn scroll(
                 if st.bridge_tool.is_some() && snap.selection.is_empty() {
                     bridge::new_bridges(ui, snap, actions);
                 }
+                // A new handwriting that waits at its marker comes first.
+                handwriting::section(ui, st, snap, t, actions);
                 job::panel(ui, st, snap, t, actions);
             }
             // Room under the last row, so it scrolls clear of Go to Prepare.

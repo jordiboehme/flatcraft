@@ -28,7 +28,7 @@ use super::inspector::tool_card::{
 use super::prepare::{ObjView, PrepareState, Snapshot};
 use super::theme::Tokens;
 use super::tools::{self, Act, Tool};
-use super::{bridge_preview, offset_preview};
+use super::{bridge_preview, offset_card, offset_preview};
 
 // ---------------------------------------------------------------- cards
 
@@ -121,6 +121,14 @@ impl PanelKind {
         }
     }
 
+    /// [`PanelKind::description`] for what the card was opened on.
+    fn description_of(self, around: offset_card::Around) -> &'static str {
+        match (self, around) {
+            (PanelKind::Offset, offset_card::Around::Lines) => offset_card::LINES_DESCRIPTION,
+            _ => self.description(),
+        }
+    }
+
     /// The title's hover card.
     pub fn title_card(self) -> &'static str {
         match self {
@@ -184,7 +192,10 @@ impl ArrangePanel {
             .or_else(|| snap.units().first().copied());
         // A whole Auto-arrange group of one object is named by its id.
         let named = super::auto_group::named_ids(snap, &ids);
-        let out = (card.command(), card.params(&named, unit));
+        let mut out = (card.command(), card.params(&named, unit));
+        if self.kind == PanelKind::Offset {
+            offset_card::trim(card.around, &mut out.1);
+        }
         *self.cache.0.borrow_mut() = Some((key, out.clone()));
         out
     }
@@ -208,6 +219,9 @@ impl ArrangePanel {
 pub fn open(st: &mut PrepareState, snap: &Snapshot, kind: PanelKind) {
     let mut card = CardState::new(kind.commands(), kind.mode(), &st.panel_last);
     card.load_prefs(st, snap);
+    if kind == PanelKind::Offset {
+        offset_card::open(&mut card, snap);
+    }
     card.sync(snap);
     st.panel = Some(ArrangePanel {
         doc_id: snap.doc_id,
@@ -797,12 +811,34 @@ pub const SPECIALS: &[Special] = &[
         store: None,
     },
     Special {
+        name: "offset_rows",
+        command: "object.offset",
+        paths: &["distance_mm", "side", "corners", "ends", "fill_holes"],
+        labels: &["Distance", "Side", "Corners", "Ends", "Fill holes"],
+        owner: offset_card::LINES,
+        draw: offset_card::draw_rows,
+        sync: Some(offset_card::sync),
+        load: None,
+        store: None,
+    },
+    Special {
         name: "one_outline",
         command: "object.offset",
         paths: &["one_outline"],
         labels: &[ONE_OUTLINE_LABEL],
         owner: "object.offset",
-        draw: draw_one_outline,
+        draw: offset_card::draw_one_outline,
+        sync: None,
+        load: None,
+        store: None,
+    },
+    Special {
+        name: "cut_original",
+        command: "object.offset",
+        paths: &["cut_original"],
+        labels: &["Cut the original too"],
+        owner: "object.offset",
+        draw: offset_card::draw_cut_original,
         sync: None,
         load: None,
         store: None,
@@ -841,17 +877,6 @@ fn draw_about(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
     };
     let why = (snap.units().len() < 2)
         .then_some("Select 2 or more objects first. One object always turns about its own centre.");
-    tool_card::field_row(ui, &s, card, why);
-}
-
-/// "One outline around all": the switch, dimmed for one object (or one
-/// whole group), which gets one outline anyway.
-fn draw_one_outline(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
-    let Some(s) = tool_card::spec("object.offset", "one_outline") else {
-        return;
-    };
-    let why = (snap.units().len() < 2)
-        .then_some("Only one object is selected, so it gets one outline anyway.");
     tool_card::field_row(ui, &s, card, why);
 }
 
@@ -1082,7 +1107,7 @@ pub fn card_ui(
         description: if working {
             offset_preview::WORKING
         } else {
-            p.kind.description()
+            p.kind.description_of(p.card.around)
         },
         note: note.as_deref(),
         ok_why: why.as_deref(),
@@ -1104,6 +1129,7 @@ pub fn card_ui(
                     .filter(|(k, _)| !loaded_by_a_special(k))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
+                let remembered = offset_card::remembered(p.kind, &p.card, remembered);
                 st.panel_last.extend(remembered.clone());
                 actions.push(Action::RememberCards(remembered));
             } else {

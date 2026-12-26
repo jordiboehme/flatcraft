@@ -3,7 +3,7 @@
 //! The README and the website (`site/index.html`) hold the list between
 //! [`START`] and [`END`].
 //! `cargo run -p flatcraft --example machine_list` rewrites it, and
-//! `tests/supported_machines.rs` fails when it is out of date.
+//! `tests/all/supported_machines.rs` fails when it is out of date.
 
 use flatcraft_device::presets::{Connection, summaries};
 
@@ -125,7 +125,7 @@ pub fn rows_to_readme(rows: &[MachineRow]) -> String {
     let mut out = format!(
         "Tested means someone cut with it. Untested means FlatCraft speaks its language, \
          but nobody has cut with it yet: start with a test cut and \
-         [tell us how it went]({PLOTTER_FORM}).\n\n\
+         [tell me how it went]({PLOTTER_FORM}).\n\n\
          | Brand | Model | Connection | Status |\n\
          | --- | --- | --- | --- |\n"
     );
@@ -220,7 +220,7 @@ pub fn rows_to_site(rows: &[MachineRow]) -> String {
         "<p class=\"machine-list-note\">A name without a note is tested: someone cut with it. \
          Untested means FlatCraft speaks its language, but nobody \
          has cut with it yet. Start with a test cut and \
-         <a href=\"{PLOTTER_FORM}\">tell us how it went</a>.</p>"
+         <a href=\"{PLOTTER_FORM}\">tell me how it went</a>.</p>"
     ));
     out
 }

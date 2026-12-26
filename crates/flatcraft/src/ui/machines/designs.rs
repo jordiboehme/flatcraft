@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use flatcraft_core::document::JobSettings;
-use flatcraft_engine::in_use::LeftOut;
+use flatcraft_engine::in_use::{Instead, LeftOut};
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines};
 use flatcraft_engine::session::Session;
 
@@ -87,22 +87,33 @@ pub fn values_left_out(design: &str, old: &str) -> String {
 }
 
 /// The notice for exactly what was left out: [`values_left_out`], and by name
-/// while the design keeps other values of its own.
+/// while the design keeps other values of its own. A picked pen draws with
+/// its own values then, not with those of the material.
 fn left_out_text(design: &str, left: &LeftOut) -> String {
     let what = match left.values.as_slice() {
         [one] if left.others => (*one).to_string(),
         [all @ .., last] if left.others => format!("{} and {last}", all.join(", ")),
         _ => "values".to_string(),
     };
+    let pen = left.instead == Instead::Pen;
+    let now = match left.instead {
+        Instead::Material => format!("{design} cuts with the {what} of its material now"),
+        Instead::Pen => format!("{design} draws with the {what} of its pen now"),
+        Instead::Both => format!("{design} takes the {what} of its pen and its material now"),
+    };
     match &left.from {
-        Some(on) if left.not_allowed => format!(
-            "{design} cuts with the {what} of its material now. The plotter preset of {on} does not allow what you had set."
-        ),
+        Some(on) if left.not_allowed && pen => {
+            format!("{now}, as far as the plotter preset of {on} allows.")
+        }
+        Some(on) if left.not_allowed => {
+            format!("{now}. The plotter preset of {on} does not allow what you had set.")
+        }
         Some(old) if !left.others => values_left_out(design, old),
-        Some(old) => format!(
-            "{design} cuts with the {what} of its material now. What you had set was for the blade that was in {old}."
-        ),
-        None => format!("{design} cuts with the {what} of its material now."),
+        Some(old) if pen => format!("{now}. What you had set was for {old}."),
+        Some(old) => {
+            format!("{now}. What you had set was for the blade that was in {old}.")
+        }
+        None => format!("{now}."),
     }
 }
 

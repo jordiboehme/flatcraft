@@ -34,19 +34,34 @@ use super::calc;
 use super::icons::{self, Icon};
 use super::profiles_window;
 use super::settings::set_name;
+use super::settings_handwriting as hand;
 use super::theme::{self, Tokens};
 use super::tools::Setting;
 use super::{Action, FlatCraftApp, Toast, fonts, help, lock};
 
 /// The card of Restore page defaults.
 pub const RESTORE: &str = "Puts the settings of this page back to how a new install has them. Other pages keep their values. Apply or OK stores it.";
-/// Its card on the General page, which holds the hidden tips.
-pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and shows your hidden tips again. Other pages keep their values. Apply or OK stores it.";
+/// Its card on the General page, which holds the hints.
+pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and turns every hint on again. Other pages keep their values. Apply or OK stores it.";
 
-/// The button that shows the hidden tips again.
-pub const SHOW_TIPS: &str = "Show hidden tips again";
+/// The button that turns every hint on again.
+pub const SHOW_ALL: &str = "Show all hints";
+/// Its card.
+pub const SHOW_ALL_CARD: &str = "Turns every hint of this list on again. Apply or OK stores it.";
 /// Why it is dimmed.
-pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its top right corner.";
+pub const ALL_SHOWN: &str = "Every hint is on already.";
+/// The line under the hint checkboxes.
+pub const WARNINGS_NOTE: &str = "Warnings about a design can only be hidden in that project.";
+/// The group of the advice and its card.
+const TIPS_GROUP: (&str, &str) = (
+    "Tips",
+    "Advice that is true for every design. A ticked tip shows where it belongs. The X on a tip unticks it here.",
+);
+/// The group of the hints about a design that can be switched off.
+const KNOW_GROUP: (&str, &str) = (
+    "Good to know",
+    "Hints about a design that leave nothing out of the cut. Untick one to switch that kind off in every project.",
+);
 
 /// The switch that lets Tab reach the start check's start button.
 pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
@@ -72,16 +87,18 @@ pub enum Page {
     Appearance,
     Panels,
     Cutting,
+    Handwriting,
     Agents,
     Shortcuts,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::General,
         Page::Appearance,
         Page::Panels,
         Page::Cutting,
+        Page::Handwriting,
         Page::Agents,
         Page::Shortcuts,
     ];
@@ -92,6 +109,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Panels => "Panels",
             Page::Cutting => "Jobs",
+            Page::Handwriting => "Handwriting",
             Page::Agents => "Agents",
             Page::Shortcuts => "Shortcuts",
         }
@@ -102,7 +120,7 @@ impl Page {
         match self {
             Page::General => "GENERAL",
             Page::Appearance | Page::Panels => "LOOK",
-            Page::Cutting | Page::Agents => "WORK",
+            Page::Cutting | Page::Handwriting | Page::Agents => "WORK",
             Page::Shortcuts => "INPUT",
         }
     }
@@ -122,6 +140,7 @@ impl Page {
             Page::Appearance => Icon::Palette,
             Page::Panels => Icon::Panels,
             Page::Cutting => Icon::Jobs,
+            Page::Handwriting => Icon::Handwriting,
             Page::Agents => Icon::Bot,
             Page::Shortcuts => Icon::Keyboard,
         }
@@ -131,7 +150,7 @@ impl Page {
     pub fn purpose(self) -> &'static str {
         match self {
             Page::General => {
-                "Your hidden tips, what FlatCraft does when a file changes on disk, and the developer switch."
+                "The hints you see, what FlatCraft does when a file changes on disk, and the developer switch."
             }
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
@@ -140,6 +159,7 @@ impl Page {
             Page::Cutting => {
                 "What new documents start with, how arranging treats a selection, how dragging snaps, and how a job starts."
             }
+            Page::Handwriting => hand::PURPOSE,
             Page::Agents => {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
             }
@@ -233,22 +253,87 @@ const fn other(
     }
 }
 
+/// A checkbox of Settings > General > Hints: its id is the id in
+/// `Preferences.hidden_tips` that switches the hint off.
+const fn hint_row(
+    id: &'static str,
+    label: &'static str,
+    card: &'static str,
+    words: &'static str,
+) -> Row {
+    Row {
+        id,
+        page: Page::General,
+        section: "Hints",
+        label,
+        card: Card::Text(card),
+        words,
+        field: Some("hidden_tips"),
+    }
+}
+
 /// The default distance on a roll, in Rolls.
 pub const ROLL_GAP: &str = "Distance from the edge on a roll";
 pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 31] = [
-    pref(
-        "hidden_tips",
+pub const ROWS: [Row; 42] = [
+    hint_row(
+        super::materials::TEST_CUT_TIP,
+        "Start with a test cut",
+        "A card in the Plan panel for a material you have not cut yet. For example: You have not cut Kraft paper yet. Cut the peel test first, then the design.",
+        "tip test cut peel material first hint hide hidden show again",
+    ),
+    hint_row(
+        super::recall::LAST_GOOD_TIP,
+        "Different from your last good cut",
+        "A card in the Plan panel when your values differ from your last cut of this material that you rated Worked. For example: Force 18 (last good: 14).",
+        "tip recall worked last time values force speed hint hide hidden show again",
+    ),
+    hint_row(
+        super::machines::tools::ANGLE_TIP,
+        "How a blade angle is counted",
+        "A line in Add a tool under a blade angle you type. It says that the angle is counted from the material, so 60° is the steep blade.",
+        "tip angle blade tool hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.strokes_cut_once",
+        "Strokes cut once",
+        "A hint about strokes that are cut once along their middle. For example: 'Logo': 3 strokes are thinner than 1.5 mm, so they are cut once along their middle.",
+        "good to know stroke width middle line hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.objects_overlap",
+        "Objects overlap",
+        "A hint about two objects that cross or lie on each other. For example: 'Star' and 'Moon' overlap, so the knife cuts through both.",
+        "good to know overlap pair hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.group_objects_close",
+        "Close objects in a group",
+        "A hint about parts of one group that sit very close, like letters. For example: 3 pairs of objects in 'Title' are very close or overlap.",
+        "good to know group letters kerning near hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.weld_split",
+        "Merged outline in pieces",
+        "A hint about a merged outline that comes out as separate pieces. For example: The merged outline of 'Logo' has parts that meet only along a strip too thin to cut around.",
+        "good to know weld merge pieces hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.offset_band_thin",
+        "Thin band",
+        "A hint about a two-sided outline with a narrow band. For example: The band of 'Logo' is 0.8 mm wide.",
+        "good to know outline offset band narrow hint hide hidden show again",
+    ),
+    other(
+        "show_all_hints",
         Page::General,
-        "Tips",
-        "Hidden tips",
-        Card::Text(
-            "Tips you hid with the X in their corner stay hidden for every material and document. Show hidden tips again brings them all back; Apply or OK stores it.",
-        ),
-        "hint tip hide hidden show again dismiss test cut",
+        "Hints",
+        SHOW_ALL,
+        Card::Text(SHOW_ALL_CARD),
+        "tip hint hide hidden show again reset dismiss",
     ),
     pref(
         "auto_reload",
@@ -486,6 +571,30 @@ pub const ROWS: [Row; 31] = [
         "save file project journal unsaved changes copy new file before send start offer",
     ),
     pref(
+        "handwriting",
+        Page::Handwriting,
+        hand::MODEL,
+        hand::MODEL,
+        Card::Text(hand::MODEL_CARD),
+        hand::SEARCH,
+    ),
+    other(
+        "handwriting_file",
+        Page::Handwriting,
+        hand::MODEL,
+        hand::FILE,
+        Card::Text(hand::FILE_CARD),
+        hand::SEARCH,
+    ),
+    other(
+        "handwriting_sample",
+        Page::Handwriting,
+        hand::MODEL,
+        hand::SAMPLE,
+        Card::Text(hand::SAMPLE_CARD),
+        hand::SEARCH,
+    ),
+    pref(
         "allow_agent_cuts",
         Page::Agents,
         "Agent jobs",
@@ -599,6 +708,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
         "roll_start_gap_mm" => to.roll_start_gap_mm = from.roll_start_gap_mm,
+        "handwriting" => to.handwriting.clone_from(&from.handwriting),
         "snap" => to.snap.distance_px = from.snap.distance_px,
         _ => {}
     }
@@ -634,15 +744,43 @@ fn fields() -> impl Iterator<Item = &'static str> {
 /// those, so a preference stored meanwhile by someone else is kept.
 pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
     for f in fields() {
-        if differs(f, draft, base) {
+        if !differs(f, draft, base) {
+            continue;
+        }
+        if f == "hidden_tips" {
+            // One by one: a tip hidden or shown with an X meanwhile stays.
+            for id in draft.hidden_tips.difference(&base.hidden_tips) {
+                into.hidden_tips.insert(id.clone());
+            }
+            for id in base.hidden_tips.difference(&draft.hidden_tips) {
+                into.hidden_tips.remove(id);
+            }
+        } else {
             copy_field(f, draft, into);
         }
     }
 }
 
+/// What Restore page defaults gives in place of `d`. The model the person
+/// picked stays, only the built-in one writes again: they may not have the
+/// original file any more.
+fn defaults_for(d: &Preferences) -> Preferences {
+    let mut def = Preferences::default();
+    def.handwriting.model.clone_from(&d.handwriting.model);
+    // Ids of hidden tips this version does not know stay.
+    def.hidden_tips = d.hidden_tips.clone();
+    show_all(&mut def.hidden_tips);
+    def
+}
+
+/// Turns every hint this version knows on again.
+fn show_all(hidden: &mut BTreeSet<String>) {
+    hidden.retain(|id| !super::inspector::hide::known(id));
+}
+
 /// Whether any preference of `page` differs from the defaults.
 fn page_differs(page: Page, d: &Preferences) -> bool {
-    let def = Preferences::default();
+    let def = defaults_for(d);
     ROWS.iter()
         .filter(|r| r.page == page)
         .filter_map(|r| r.field)
@@ -651,7 +789,7 @@ fn page_differs(page: Page, d: &Preferences) -> bool {
 
 /// Puts the preferences of `page` back to their defaults in `d`.
 pub fn restore_page(page: Page, d: &mut Preferences) {
-    let def = Preferences::default();
+    let def = defaults_for(d);
     for f in ROWS
         .iter()
         .filter(|r| r.page == page)
@@ -691,6 +829,8 @@ pub struct SettingsState {
     collapsed: BTreeSet<String>,
     /// The staged theme, shown while the window is open.
     pub preview_theme: Option<Theme>,
+    /// The Handwriting page: the file it checks and its sample.
+    pub handwriting: hand::HandwritingPage,
     focus_search: bool,
 }
 
@@ -700,6 +840,21 @@ impl SettingsState {
         match (&self.draft, &self.base) {
             (Some(d), Some(b)) => fields().any(|f| differs(f, d, b)),
             _ => false,
+        }
+    }
+
+    /// The tips `ids` were hidden (or shown again) and stored while the
+    /// window is open: its staged preferences follow, and keep what the
+    /// person changed.
+    pub fn tips_stored(&mut self, ids: &BTreeSet<String>, hidden: bool) {
+        for p in [&mut self.draft, &mut self.base].into_iter().flatten() {
+            for id in ids {
+                if hidden {
+                    p.hidden_tips.insert(id.clone());
+                } else {
+                    p.hidden_tips.remove(id);
+                }
+            }
         }
     }
 
@@ -716,9 +871,11 @@ impl SettingsState {
     fn reset(&mut self) {
         let page = self.page;
         let collapsed = std::mem::take(&mut self.collapsed);
+        let handwriting = std::mem::take(&mut self.handwriting);
         *self = Self {
             page,
             collapsed,
+            handwriting,
             ..Self::default()
         };
     }
@@ -757,6 +914,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
+        app.ui.settings.handwriting.follow(&app.config_dir, &p);
         app.ui.settings.base = Some(p.clone());
         app.ui.settings.draft = Some(p);
     }
@@ -771,6 +929,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let idle = ctx.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ctx)
         && calc::editing(ctx).is_none();
+    let env = hand::Env {
+        config_dir: &app.config_dir,
+        handwriter: std::sync::Arc::clone(&lock(&app.session).handwriter),
+    };
     let st = &mut app.ui.settings;
     let active = st
         .highlight
@@ -781,6 +943,10 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let lit = active.map(|(id, _)| id);
 
     let mut draft = st.draft.take().unwrap_or_default();
+    if st.handwriting.poll(ctx, env.config_dir, &mut draft) {
+        lock(&app.session).follow_hand();
+    }
+    let checking = st.handwriting.checking();
     let base = st.base.clone().unwrap_or_default();
     let dirty = fields().any(|f| differs(f, &draft, &base));
     let size = window_size(ctx.content_rect().size());
@@ -820,14 +986,15 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 |ui| {
                     ui.set_clip_rect(content);
                     if st.search.trim().is_empty() {
-                        page_ui(ui, st, &mut draft, &choices, lit, &t, actions);
+                        page_ui(ui, st, &mut draft, &choices, &env, lit, &t, actions);
                     } else {
                         results(ui, st, now, &t);
                     }
                 },
             );
-            footer = footer_ui(ui, foot, st.page, &draft, dirty, &t);
+            footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, &t);
         });
+    st.handwriting.drawn();
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
@@ -871,6 +1038,7 @@ fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
 }
 
 fn close(app: &mut FlatCraftApp) {
+    app.ui.settings.handwriting.close(&app.config_dir);
     app.ui.settings.reset();
     app.ui.show_settings = false;
 }
@@ -893,6 +1061,14 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     };
     if result.is_ok() && differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
+    }
+    if result.is_ok() {
+        // The model that was picked is in use now, and the one before is not
+        // needed any more.
+        st.handwriting.follow(&app.config_dir, &fresh);
+        if differs("handwriting", &draft, &base) {
+            hand::sweep(app.config_dir.clone(), Vec::new());
+        }
     }
     st.draft = Some(fresh.clone());
     st.base = Some(fresh.clone());
@@ -1105,6 +1281,7 @@ fn footer_ui(
     page: Page,
     draft: &Preferences,
     dirty: bool,
+    checking: bool,
     t: &Tokens,
 ) -> Option<Footer> {
     let mut out = None;
@@ -1137,7 +1314,8 @@ fn footer_ui(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (fill, ink) = t.prepare_button();
-                let ok = ui.add(
+                let ok = ui.add_enabled(
+                    !checking,
                     egui::Button::new(RichText::new("OK").color(ink).strong())
                         .fill(fill)
                         .min_size(vec2(metrics::BUTTON_MIN_W, 0.0)),
@@ -1146,7 +1324,7 @@ fn footer_ui(
                     &ok,
                     "OK",
                     "Store your changes and close Settings.",
-                    None,
+                    checking.then_some(hand::OK_WAITS),
                     false,
                 );
                 if calc::click(ui, &ok) {
@@ -1184,8 +1362,8 @@ fn footer_ui(
 // ---------------------------------------------------------------- pages
 
 /// What a preference page draws with.
-struct Cx<'a> {
-    t: &'a Tokens,
+pub(super) struct Cx<'a> {
+    pub(super) t: &'a Tokens,
     page: Page,
     lit: Option<&'static str>,
     scroll_to: &'a mut Option<&'static str>,
@@ -1200,6 +1378,7 @@ fn page_ui(
     st: &mut SettingsState,
     draft: &mut Preferences,
     choices: &profiles_window::Choices,
+    env: &hand::Env<'_>,
     lit: Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -1241,6 +1420,9 @@ fn page_ui(
                 Page::Appearance => appearance(ui, &mut cx, draft),
                 Page::Panels => panels(ui, &mut cx, draft),
                 Page::Cutting => cutting(ui, &mut cx, draft, choices, actions),
+                Page::Handwriting => {
+                    hand::page(ui, &mut cx, &mut st.handwriting, draft, env, actions)
+                }
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
             }
@@ -1248,7 +1430,12 @@ fn page_ui(
 }
 
 /// A section: an uppercase heading with a rule, folded with its chevron.
-fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, &mut Cx<'_>)) {
+pub(super) fn section(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    title: &str,
+    add: impl FnOnce(&mut Ui, &mut Cx<'_>),
+) {
     let key = format!("{}/{title}", cx.page.name());
     let open = !cx.collapsed.contains(&key);
     let t = cx.t;
@@ -1305,7 +1492,7 @@ fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, 
 
 /// A row: the label with its ⓘ on the left, the control on the right. The
 /// control's response gets the row's card.
-fn row_ui(
+pub(super) fn row_ui(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     id: &'static str,
@@ -1355,24 +1542,7 @@ fn row_ui(
         };
         super::groups::card(&resp, r.label, &text, None, false);
     }
-    let rect = inner.response.rect;
-    if cx.lit == Some(id) {
-        let rr = rect.expand(4.0);
-        ui.painter().set(
-            bg,
-            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12)),
-        );
-        ui.painter().rect_stroke(
-            rr,
-            t.ribbon_radius,
-            egui::Stroke::new(1.5, t.accent_layout),
-            egui::StrokeKind::Outside,
-        );
-    }
-    if *cx.scroll_to == Some(id) {
-        ui.scroll_to_rect(rect, Some(Align::Center));
-        *cx.scroll_to = None;
-    }
+    light(ui, cx, id, inner.response.rect, bg);
     ui.add_space(metrics::ROW_GAP);
 }
 
@@ -1412,10 +1582,45 @@ fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str, &str)],
     explain: bool,
 ) {
+    segmented_with(ui, t, row, value, options, explain, None);
+}
+
+/// [`segmented`] with one option that cannot be picked now, and why.
+pub(super) fn segmented_with<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    row: &Row,
+    value: &mut T,
+    options: &[(T, &str, &str)],
+    explain: bool,
+    dimmed: Option<(T, &str)>,
+) {
+    let choices: Vec<(T, &str)> = options.iter().map(|(v, label, _)| (*v, *label)).collect();
+    segments(ui, t, row.label, row.card.text(), value, &choices, dimmed);
+    if !explain {
+        return;
+    }
+    if let Some((_, _, why)) = options.iter().find(|(v, _, _)| *v == *value) {
+        ui.add(egui::Label::new(RichText::new(*why).color(t.text_dim)).wrap());
+    }
+}
+
+/// The buttons of [`segmented`] alone, named "<name>: <option>", each with
+/// the card `hint`; `dimmed` cannot be picked now, and why. True while one of
+/// them has the keyboard focus.
+pub(crate) fn segments<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    hint: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    dimmed: Option<(T, &str)>,
+) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, label, _)| {
+        .map(|(_, label)| {
             ui.painter()
                 .layout_no_wrap(label.to_string(), font.clone(), t.text)
                 .size()
@@ -1426,20 +1631,30 @@ fn segmented<T: Copy + PartialEq>(
     let total: f32 = widths.iter().sum();
     let (rect, _) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
     let mut x = rect.left();
-    for (i, ((v, label, _), w)) in options.iter().zip(&widths).enumerate() {
+    let mut focused = false;
+    let mut ring = None;
+    for (i, ((v, label), w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         x += w;
-        let resp = ui.interact(
-            r,
-            egui::Id::unique(("flatcraft-segment", row.id, i)),
-            Sense::click(),
-        );
+        let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+        let sense = match why {
+            Some(_) => Sense::hover(),
+            None => Sense::click(),
+        };
+        let id = egui::Id::unique(("flatcraft-segment", name, i));
+        let resp = ui.interact(r, id, sense);
         let on = *value == *v;
-        let name = format!("{}: {label}", row.label);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &name));
+        let full = format!("{name}: {label}");
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, why.is_none(), on, &full)
+        });
+        focused |= resp.has_focus();
+        if resp.has_focus() {
+            ring = Some(r);
+        }
         let fill = if on {
             t.accent_layout.gamma_multiply(0.25)
-        } else if resp.hovered() {
+        } else if resp.hovered() && why.is_none() {
             t.surface
         } else {
             Color32::TRANSPARENT
@@ -1450,14 +1665,18 @@ fn segmented<T: Copy + PartialEq>(
             ui.painter()
                 .vline(r.left(), r.y_range(), egui::Stroke::new(1.0, t.border));
         }
-        let ink = if on { t.text } else { t.text_dim };
+        let ink = match why {
+            Some(_) => ui.visuals().disable(t.text_dim),
+            None if on => t.text,
+            None => t.text_dim,
+        };
         let f = if on {
             fonts::semibold(font.size)
         } else {
             font.clone()
         };
         paint(ui, r.center(), egui::Align2::CENTER_CENTER, label, f, ink);
-        super::groups::card(&resp, row.label, row.card.text(), None, false);
+        super::groups::card(&resp, name, hint, why, false);
         if resp.clicked() {
             *value = *v;
         }
@@ -1468,44 +1687,125 @@ fn segmented<T: Copy + PartialEq>(
         egui::Stroke::new(1.0, t.border),
         egui::StrokeKind::Inside,
     );
-    if !explain {
-        return;
+    // The keyboard sees where it is.
+    if let Some(r) = ring {
+        ui.painter().rect_stroke(
+            r,
+            t.ribbon_radius,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
     }
-    if let Some((_, _, why)) = options.iter().find(|(v, _, _)| *v == *value) {
-        ui.add(egui::Label::new(RichText::new(*why).color(t.text_dim)).wrap());
+    focused
+}
+
+/// A checkbox per hint that can be switched off, on = it shows, in two
+/// groups, then Show all hints.
+fn hints(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
+    let t = *cx.t;
+    let rows = ROWS
+        .iter()
+        .filter(|r| r.section == "Hints" && r.field.is_some());
+    let mut group = "";
+    for r in rows {
+        let tips = super::inspector::KNOWN_TIPS.contains(&r.id);
+        let (name, card) = if tips { TIPS_GROUP } else { KNOW_GROUP };
+        let first = group != name;
+        if first && !group.is_empty() {
+            ui.add_space(metrics::SPACE_8);
+        }
+        group = name;
+        hint_line(ui, cx, r.id, first.then_some((name, card)), |ui| {
+            let mut on = !d.hidden_tips.contains(r.id);
+            let c = ui.checkbox(&mut on, r.label);
+            super::groups::card(&c, r.label, r.card.text(), None, false);
+            if !c.changed() {
+                return;
+            }
+            if on {
+                // A folded card opens up again too.
+                let folded = format!("{}.folded/", r.id);
+                d.hidden_tips
+                    .retain(|id| id != r.id && !id.starts_with(&folded));
+            } else {
+                d.hidden_tips.insert(r.id.to_string());
+            }
+        });
+    }
+    ui.add_space(metrics::SPACE_4);
+    hint_line(ui, cx, "show_all_hints", None, |ui| {
+        let off = d
+            .hidden_tips
+            .iter()
+            .any(|id| super::inspector::hide::known(id));
+        let b = ui.add_enabled(off, egui::Button::new(SHOW_ALL));
+        let why = (!off).then_some(ALL_SHOWN);
+        super::groups::card(&b, SHOW_ALL, SHOW_ALL_CARD, why, false);
+        if b.clicked() {
+            show_all(&mut d.hidden_tips);
+        }
+    });
+    ui.add_space(metrics::SPACE_8);
+    hint_line(ui, cx, "", None, |ui| {
+        ui.add(egui::Label::new(RichText::new(WARNINGS_NOTE).color(t.text_dim)).wrap());
+    });
+}
+
+/// A line of the Hints section: the group's name (with its card) in the
+/// label column of its first line, the control beside it. A search jumps
+/// to the line `id` and lights it.
+fn hint_line(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    id: &'static str,
+    group: Option<(&str, &str)>,
+    control: impl FnOnce(&mut Ui),
+) {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = ui.horizontal_top(|ui| {
+        let (lr, _) = ui.allocate_exact_size(vec2(LABEL_W, metrics::CONTROL), Sense::hover());
+        if let Some((name, card)) = group {
+            let mut label = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(lr)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let r = label.label(name);
+            super::groups::card(&r, name, card, None, false);
+        }
+        ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width().min(520.0));
+            control(ui);
+        });
+    });
+    light(ui, cx, id, inner.response.rect, bg);
+}
+
+/// Lights the line `id` in `rect` and scrolls to it after a search jumped
+/// there.
+fn light(ui: &Ui, cx: &mut Cx<'_>, id: &'static str, rect: Rect, bg: egui::layers::ShapeIdx) {
+    let t = cx.t;
+    if cx.lit == Some(id) {
+        let rr = rect.expand(4.0);
+        ui.painter().set(
+            bg,
+            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12)),
+        );
+        ui.painter().rect_stroke(
+            rr,
+            t.ribbon_radius,
+            egui::Stroke::new(1.5, t.accent_layout),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if *cx.scroll_to == Some(id) {
+        ui.scroll_to_rect(rect, Some(Align::Center));
+        *cx.scroll_to = None;
     }
 }
 
 fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
-    section(ui, cx, "Tips", |ui, cx| {
-        let t = *cx.t;
-        row_ui(ui, cx, "hidden_tips", |ui| {
-            // Only tips this version has count: an id of a tip that is
-            // gone hides nothing.
-            let n = super::inspector::KNOWN_TIPS
-                .iter()
-                .filter(|id| d.hidden_tips.contains(**id))
-                .count();
-            let note = match n {
-                0 => "No tips are hidden.".to_string(),
-                1 => "1 tip is hidden.".to_string(),
-                n => format!("{n} tips are hidden."),
-            };
-            ui.label(RichText::new(note).color(t.text_dim));
-            let r = ui.add_enabled(n > 0, egui::Button::new(SHOW_TIPS));
-            super::groups::card(
-                &r,
-                SHOW_TIPS,
-                "Shows every tip you hid again, like Start with a test cut. Apply or OK stores it.",
-                (n == 0).then_some(NO_HIDDEN_TIPS),
-                false,
-            );
-            if r.clicked() {
-                d.hidden_tips.clear();
-            }
-            None
-        });
-    });
+    section(ui, cx, "Hints", |ui, cx| hints(ui, cx, d));
     section(ui, cx, "Files", |ui, cx| {
         let t = cx.t;
         row_ui(ui, cx, "auto_reload", |ui| {
@@ -2093,10 +2393,20 @@ fn results(ui: &mut Ui, st: &mut SettingsState, now: Instant, t: &Tokens) {
 mod tests {
     use super::*;
 
+    fn own_model() -> flatcraft_engine::prefs::OwnModel {
+        flatcraft_engine::prefs::OwnModel {
+            file: "0123456789ab.fchw".into(),
+            name: "mine".into(),
+            passed: 37,
+            tries: 40,
+        }
+    }
+
     /// Every key of the preferences file, from the defaults with every
     /// optional field set.
     fn pref_keys() -> Vec<String> {
-        let p = Preferences::default();
+        let mut p = Preferences::default();
+        p.handwriting.model = Some(own_model());
         let table: toml::Table = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         table.keys().cloned().collect()
     }
@@ -2110,7 +2420,8 @@ mod tests {
             // the panels, changed by a click on them; the tool card values
             // are what the cards last ran with, kept by the cards themselves;
             // the snapping switches are kept by the ribbon; the last save
-            // folder is where a save went (history).
+            // folder is where a save went (history); the pins' version says
+            // which new buttons they have seen.
             if matches!(
                 key.as_str(),
                 "recent_projects"
@@ -2118,6 +2429,7 @@ mod tests {
                     | "panel_sections"
                     | "tool_cards"
                     | "last_save_folder"
+                    | "ribbon_pins_version"
             ) {
                 continue;
             }
@@ -2154,6 +2466,7 @@ mod tests {
             rotate_each: true,
             show_material_colours: false,
             ribbon_pins: Vec::new(),
+            ribbon_pins_version: 1,
             tool_cards: Default::default(),
             panel_objects: PanelUser::Open,
             panel_settings: PanelUser::Collapsed,
@@ -2177,6 +2490,10 @@ mod tests {
             offer_save: false,
             last_save_folder: None,
             roll_start_gap_mm: 12.0,
+            handwriting: flatcraft_engine::prefs::HandwritingPrefs {
+                own: true,
+                model: Some(own_model()),
+            },
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");

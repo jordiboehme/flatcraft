@@ -1105,6 +1105,7 @@ mod tests {
             start: p(5.0, 5.0),
             direction: Vec2::new(1.0, 0.0),
             length_mm: 4.0,
+            arc: None,
         });
         let plan = planned(&[square(20.0, 20.0, 5.0)], &s);
         assert_eq!(plan.toolpaths[0].kind, ToolpathKind::Alignment);

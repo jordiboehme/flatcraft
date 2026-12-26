@@ -44,7 +44,7 @@ pub const TEXT_HINT: &str =
 pub const TEST_PATTERN_CARD: &str = "Adds the quick-check test pattern to this project, at the first free spot on the mat. Cut it before a real job to check the blade, the force and the size.";
 
 /// The hover card of the Create group.
-pub const CREATE_CARD: &str = "Make new things on the mat: text in your own fonts, shapes from a line to a heart, the test sheet, and bridges that hold the middle of an O in a stencil.";
+pub const CREATE_CARD: &str = "Make new things on the mat: text in your own fonts, handwriting for a pen, shapes from a line to a heart, the test sheet, and bridges that hold the middle of an O in a stencil.";
 
 /// Shown while the fonts of this computer are still loading.
 pub const LOOKING: &str = "Looking for your fonts...";
@@ -522,6 +522,7 @@ pub fn start_tool(st: &mut PrepareState) {
     st.keep_pick = None;
     st.bridge_tool = None;
     st.shape_tool = None;
+    super::handwriting::tool::leave(st);
     st.text_tool = true;
 }
 

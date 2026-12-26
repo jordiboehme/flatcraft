@@ -1,0 +1,103 @@
+{
+  "file-output-gpgl-cameo2": {
+    "blade": "a445695322b9cabe94cbdb6e16a6203a5e99461fda4fff63e27a7c4047300df9",
+    "pen": "3713a1f8ff550d06885abc75c789f25ae90fdc205123f6ff1d68c91ce4eaab92"
+  },
+  "file-output-hpgl": {
+    "blade": "4ff62bfcd87ef1275cd1e3ca87173ef66115c804ff035441594506e844692c40",
+    "pen": "28c04abb48317f7a31edc3af7f23200f3e455c4f80477249c74231e592cf0079",
+    "blade_curved_warm_up": "4e5e94fda55698f838bb4502a54d45c94862773260cc94caf9f4c82adc94c5bb"
+  },
+  "file-output-hpgl-lines": {
+    "blade": "7bb032e3c1b253a0944f38e04489e5a0edef2cf21579103abb6d9b14908dfff5",
+    "pen": "af8a478f428e926241b197c76f0fdcebde1d09602eac3bcf9cd6b934ae18f373",
+    "blade_curved_warm_up": "aca2eff27997e6da07fd1cf6e907105da205399f01bab2dcb4b23174a5ab5e60"
+  },
+  "file-output-hpgl-pen-select": {
+    "blade": "5c51829d995c019489c1411ddf2e26a31ecce582a6c3bd6c973fa44d18e67f50",
+    "pen": "ac434ef1cbf69aa7df3677100d8e48dfcb24746033afc045017c5d4f44562514",
+    "blade_curved_warm_up": "c45108197bb488589b72b8aeac24795c30ef7663a49ef8ca62ce53ecdbe140fe"
+  },
+  "jinka-xl-pro-1351": {
+    "blade": "2ffb3ea057a30b9ea78f9c55567deaf9c9d037d8825a308311a00832a9229db0",
+    "pen": "abfd4e079a03ebc0b096bc6cde49b0d5fda652db1baaacc03a67be6bbbf146fb",
+    "blade_curved_warm_up": "9197324835e305a6bb5a6b8ccadfb380cc2a0d6d203da84feb857c78b19be64b"
+  },
+  "jinka-xl-pro-721": {
+    "blade": "2ffb3ea057a30b9ea78f9c55567deaf9c9d037d8825a308311a00832a9229db0",
+    "pen": "abfd4e079a03ebc0b096bc6cde49b0d5fda652db1baaacc03a67be6bbbf146fb",
+    "blade_curved_warm_up": "9197324835e305a6bb5a6b8ccadfb380cc2a0d6d203da84feb857c78b19be64b"
+  },
+  "silhouette-cameo-1": {
+    "blade": "69f76ae82d20095e6ee0bd6e70023641b1291fbeaa60078529e70b577b2bd7c4",
+    "pen": "7fd98f3ecbff95a878175a84511767c9266b63061288d5dd8f6240e60274de7c"
+  },
+  "silhouette-cameo-2": {
+    "blade": "a445695322b9cabe94cbdb6e16a6203a5e99461fda4fff63e27a7c4047300df9",
+    "pen": "3713a1f8ff550d06885abc75c789f25ae90fdc205123f6ff1d68c91ce4eaab92"
+  },
+  "silhouette-cameo-3": {
+    "blade": "d0df7b8dd85840b10a8e9690f1e296ac6f8066b5cc41a2f85a3f4e141d01d573",
+    "pen": "1c7060c7b360fd483559de01a2f6351fff1b0cf1b050aa91b69c240a85fcbaa4"
+  },
+  "silhouette-cameo-4": {
+    "blade": "0984417cec64fad6dc090ace60cd3b7b27281342de98e9db385c2e10622772a1",
+    "pen": "c6adc8f788cbf586ba99541b64a786d3569c3e3fbd20d363283821c7b27370f2"
+  },
+  "silhouette-cameo-4-plus": {
+    "blade": "ea248d8852a30d9027407aef40d344d8c8ddf8c13b32117643abfbd9e8afdc85",
+    "pen": "064c2160769ce8ca4f6826c80728efe4769b4f0f384f3d1cd95dd2fa513aa369"
+  },
+  "silhouette-cameo-4-pro": {
+    "blade": "080b0d89af38faa92bac1c512d9bfab17657f822f409d6d903516725590f4e17",
+    "pen": "f79fb5665aadb9eba40033ed6be49edd7ebc2fc3226bd0b6f4f48e6ea0538060"
+  },
+  "silhouette-cameo-5": {
+    "blade": "0984417cec64fad6dc090ace60cd3b7b27281342de98e9db385c2e10622772a1",
+    "pen": "c6adc8f788cbf586ba99541b64a786d3569c3e3fbd20d363283821c7b27370f2"
+  },
+  "silhouette-cameo-5-alpha": {
+    "blade": "0ebe586d5676168c31187f9d0b66d649e33ebe2a60543ad8c07f2378c81f596f",
+    "pen": "3c31eb9aa029234f4912d68c8f69166376b58dcd62be4a0477ed0011ea131099"
+  },
+  "silhouette-cameo-5-alpha-plus": {
+    "blade": "6c0d7b906cea4476b1018e6092452bffcafe3b894c0f7ac7edf8c56c1503d4bb",
+    "pen": "35765c978877505e1e72c8f5fa46d7efe9c9d23381eb5032f3628a794f91b8a1"
+  },
+  "silhouette-cameo-pro-mk2": {
+    "blade": "080b0d89af38faa92bac1c512d9bfab17657f822f409d6d903516725590f4e17",
+    "pen": "f79fb5665aadb9eba40033ed6be49edd7ebc2fc3226bd0b6f4f48e6ea0538060"
+  },
+  "silhouette-portrait-1": {
+    "blade": "8dd8ec7682da4639d4a79933f5bd8c603c51d4b32000f431d31f8b647136562f",
+    "pen": "7108fea5a47f983b9135eaeafe972ead4ed166a468174528a21deb2779a472c6"
+  },
+  "silhouette-portrait-3": {
+    "blade": "ae30ad7d99c6b7e3d19e549b101cf8274626085c5c7829026b80e8971e68c5f1",
+    "pen": "3030e50a34913bc05f997254ac622416590869b8f4f117a2d07ec3608482aaf3"
+  },
+  "silhouette-portrait-4": {
+    "blade": "626c84c613bfe143b470d2cafe62e3b9bad9b2cace67e55ede2074a21d576fcb",
+    "pen": "88adb6cd5652a8a3aa448b1cb9bc16fe878f3390897bd3ceaa0872752a85a153"
+  },
+  "skycut-makercraft": {
+    "blade": "4ff62bfcd87ef1275cd1e3ca87173ef66115c804ff035441594506e844692c40",
+    "pen": "28c04abb48317f7a31edc3af7f23200f3e455c4f80477249c74231e592cf0079",
+    "blade_curved_warm_up": "4e5e94fda55698f838bb4502a54d45c94862773260cc94caf9f4c82adc94c5bb"
+  },
+  "uscutter-mh-mk2": {
+    "blade": "7bb032e3c1b253a0944f38e04489e5a0edef2cf21579103abb6d9b14908dfff5",
+    "pen": "af8a478f428e926241b197c76f0fdcebde1d09602eac3bcf9cd6b934ae18f373",
+    "blade_curved_warm_up": "aca2eff27997e6da07fd1cf6e907105da205399f01bab2dcb4b23174a5ab5e60"
+  },
+  "vevor-eh-720ts": {
+    "blade": "776b61d59c1289b9d58950f5e5154ebd18b5e882acd91db282da359d2b86a82d",
+    "pen": "f9827bc4c663e442be477934813f0764e711a37da7d306070bb189163daaf84d",
+    "blade_curved_warm_up": "1f46a88951f52212340fe004ef7b4811990dc695e44ae30e5d66cb1232eec079"
+  },
+  "vevor-sk-720t": {
+    "blade": "5a92c0639f37918db6c348ff0265581c4db06b82f9dbcdbda9446765a4214d94",
+    "pen": "7697f6ab5097ae80cae5178d428dcdd507ce4cc781ce1292626653297003c185",
+    "blade_curved_warm_up": "a0f793268b51db1bf7064a98c09bf45efaa8c083b51263a00cef31600345367c"
+  }
+}

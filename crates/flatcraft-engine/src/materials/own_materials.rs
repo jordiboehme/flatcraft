@@ -215,14 +215,15 @@ impl Session {
     }
 
     /// The own layer as it is on disk now, for a change of `file`
-    /// (`notes.toml`, `links.toml`): refused while that file does not
-    /// read, so a change never writes over what it could not see.
-    fn own_on_disk(&self, file: &str, what: &str) -> Result<OwnLayer, String> {
+    /// (`notes.toml`, `links.toml`, `hidden.toml`, a material's own file):
+    /// refused while that file does not read, so a change never writes over
+    /// what it could not see.
+    pub(super) fn own_on_disk(&self, file: &str, what: &str) -> Result<OwnLayer, String> {
         let fresh = OwnLayer::load(&self.config_dir);
         let path = format!("{}/{file}", own::OWN_DIR);
         if let Some(d) = fresh.diagnostics.iter().find(|d| d.starts_with(&path)) {
             return Err(format!(
-                "Your {what} file could not be read, so FlatCraft leaves it alone. {d}"
+                "Your {what} file could not be read, so FlatCraft leaves it alone. Repair it or put back a copy, then try again. {d}"
             ));
         }
         Ok(fresh)
@@ -329,6 +330,13 @@ impl Session {
         let brand = brand_of(&f);
         check_person_facts(&f.facts)?;
         let facts = plain_facts(&f.facts);
+        // The file is written from memory: not over one that does not read
+        // any more, and before anything else changes.
+        let folder = match m.kind {
+            Kind::Product => "products",
+            Kind::Type => "types",
+        };
+        self.own_on_disk(&format!("{folder}/{own_id}.toml"), "material")?;
         match m.kind {
             Kind::Product => {
                 let t = self.closest_type(&f.type_id)?;

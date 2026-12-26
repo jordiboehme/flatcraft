@@ -90,6 +90,8 @@ pub enum Cmd {
     /// File > Send Selected Only: the Send menu's one-off send of the
     /// selection.
     SendSelected,
+    /// File > Save as File...: the Send menu's file for a USB stick.
+    SaveFile,
     Undo,
     Redo,
     /// Edit > Cut, Copy and Paste: the text of a focused text field, else
@@ -153,6 +155,7 @@ impl Cmd {
             Cmd::Close => "close",
             Cmd::SendToFile => "send",
             Cmd::SendSelected => "send-selected",
+            Cmd::SaveFile => "save-file",
             Cmd::Undo => "undo",
             Cmd::Redo => "redo",
             Cmd::Cut => "cut",
@@ -232,6 +235,7 @@ impl Cmd {
             Cmd::Close,
             Cmd::SendToFile,
             Cmd::SendSelected,
+            Cmd::SaveFile,
             Cmd::Undo,
             Cmd::Redo,
             Cmd::Cut,
@@ -398,6 +402,8 @@ pub struct MenuInput<'a> {
     pub send_ready: bool,
     /// Send selected only can run (`cut::selected_gate`).
     pub selected_ready: bool,
+    /// Save as file... can run (`cut::file_gate`).
+    pub file_ready: bool,
     pub recent: &'a [PathBuf],
     /// A dialog owns the keyboard (see `ui::modal_open`): only Quit, and
     /// the Edit items of a focused text field, stay enabled. A dimmed
@@ -743,6 +749,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 import,
                 // The Create group: things made on the mat.
                 tool_item("text", inp),
+                tool_item("handwriting", inp),
                 tool_item("test_pattern", inp),
                 tool_item("bridge", inp),
                 tool_item("bridge.auto", inp),
@@ -757,6 +764,12 @@ fn file_menu(inp: &MenuInput) -> Sub {
                     Cmd::SendSelected,
                     "Send Selected Only",
                     inp.workspace == Workspace::Prepare && inp.selected_ready && !inp.text_focused,
+                    None,
+                ),
+                item(
+                    Cmd::SaveFile,
+                    "Save as File...",
+                    inp.workspace == Workspace::Prepare && inp.file_ready && !inp.text_focused,
                     None,
                 ),
             ],

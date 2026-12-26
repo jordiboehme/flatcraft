@@ -41,8 +41,11 @@ pub mod text;
 use std::sync::Arc;
 
 use egui::{Rect, Ui};
+use flatcraft_engine::machine_tools::MachineTool;
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
-use flatcraft_engine::materials::{self, CutValues, Detail, HiddenPoint, NarrowWhy, Row, RowQuery};
+use flatcraft_engine::materials::{
+    self, CutValues, Detail, HiddenPoint, MaterialBlade, NarrowWhy, Row, RowQuery,
+};
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::test_project::{MatTest, TestRoom};
 use flatcraft_materials::facts::MaterialGroup;
@@ -220,12 +223,15 @@ struct DetailData {
     known: bool,
     /// Why "Narrow it down" has no ladder; `None`: it has one.
     narrow: Option<NarrowWhy>,
+    /// The blade a force ladder uses, when it is not the one the numbers are
+    /// for.
+    ladder_blade: Option<String>,
     type_name: String,
     canonical: String,
     /// Own products linked to it: id and name.
     linked: Vec<(String, String)>,
     /// Worked ladder squares that cannot become the setting for the
-    /// machine's blade now, by record id, and why.
+    /// blade the numbers are for, by record id, and why.
     save_cut_why: std::collections::BTreeMap<String, String>,
     /// The built-in product an own product matches: id and name.
     offer: Option<(String, String)>,
@@ -241,9 +247,13 @@ struct DetailKey {
     profiles: u64,
     plotter: String,
     machine: Option<MachineId>,
-    blade: Option<String>,
-    /// When the machine got its new blade.
-    new_blade_at: Option<String>,
+    /// The blade the numbers are for.
+    blade: Option<MaterialBlade>,
+    /// The machine's list: other materials may lead to another blade of it.
+    tools: Vec<MachineTool>,
+    /// The blade a force ladder is for: that of the active step, when one
+    /// is picked there for this material, else the one the material leads to.
+    ladder_blade: Option<String>,
 }
 
 impl DetailKey {
@@ -252,7 +262,6 @@ impl DetailKey {
             && self.plotter == other.plotter
             && self.machine == other.machine
             && self.blade == other.blade
-            && self.new_blade_at == other.new_blade_at
     }
 }
 
@@ -263,8 +272,10 @@ struct Key {
     profiles: u64,
     /// The active document's plotter: the machine a `None` machine means.
     plotter: String,
-    /// The blade in the machine now: "Your setting" is per blade.
+    /// The blade in the machine now and the list it is on: the numbers are
+    /// per blade.
     blade: Option<String>,
+    tools: Vec<MachineTool>,
     query: RowQuery,
     sort: Option<(Column, bool)>,
 }
@@ -614,6 +625,7 @@ fn refresh(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         profiles: s.profiles.revision(),
         plotter: s.goes_to(s.doc().id()).preset,
         blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
+        tools: tools_of(s, f),
         query,
         sort: st.sort,
     };
@@ -652,6 +664,8 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         Some(m) => materials::narrow_ladder(s, &key.id, m).err(),
         None => Some(NarrowWhy::NoData),
     };
+    let ladder_blade =
+        (f.machine.as_ref()).and_then(|m| materials::ladder_other_blade(s, &key.id, m));
     let type_name = detail.as_ref().map_or_else(String::new, |d| {
         data.material_ref(&d.material.type_id)
             .map_or_else(|| d.material.type_id.clone(), |t| t.name)
@@ -681,6 +695,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
         detail: detail.map(Arc::new),
         known,
         narrow,
+        ladder_blade,
         type_name,
         canonical,
         linked,
@@ -690,20 +705,26 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     });
 }
 
+/// The list of tools of the window's machine.
+fn tools_of(s: &Session, f: &Frame) -> Vec<MachineTool> {
+    let m = f.machine.as_ref().and_then(|m| s.machines.get(m));
+    m.map_or_else(Vec::new, |m| m.tools.clone())
+}
+
 /// What the details of `id` on the window's machine are built from.
 fn detail_key(s: &Session, id: String, f: &Frame) -> DetailKey {
+    let machine = f.machine.as_ref();
+    let ladder_blade = machine.and_then(|m| materials::ladder_blade(s, &id, m));
+    let blade = machine.and_then(|m| materials::blade_shown(s, &id, m));
     DetailKey {
         id,
         materials: s.materials_revision(),
         profiles: s.profiles.revision(),
         plotter: s.goes_to(s.doc().id()).preset,
         machine: f.machine.clone(),
-        blade: f.machine.as_ref().and_then(|m| s.machine_blade(m)),
-        new_blade_at: f
-            .machine
-            .as_ref()
-            .and_then(|m| s.machines.get(m))
-            .and_then(|m| m.new_blade_at.clone()),
+        blade,
+        tools: tools_of(s, f),
+        ladder_blade,
     }
 }
 
@@ -736,7 +757,7 @@ fn refresh_graph(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
 }
 
 /// The worked ladder squares of `d` that cannot become the setting for
-/// the blade in the machine now (F19): cut with another blade, or before
+/// the blade the numbers are for (F19): cut with another blade, or before
 /// the new blade went in. By record id, with the reason.
 fn save_cut_why(
     s: &Session,
@@ -746,9 +767,9 @@ fn save_cut_why(
     use flatcraft_materials::observe::ObsSource;
     use flatcraft_materials::record::{CutResult, RecordOrigin};
     let log = s.cut_log();
-    let since = key
-        .new_blade_at
-        .as_deref()
+    let blade = key.blade.as_ref();
+    let since = blade
+        .and_then(|b| b.new_at.as_deref())
         .and_then(|t| t.parse::<jiff::Timestamp>().ok());
     let mut out = std::collections::BTreeMap::new();
     for c in &d.cuts {
@@ -761,20 +782,21 @@ fn save_cut_why(
         let Some(r) = log.records().iter().find(|r| &r.local.id == record_id) else {
             continue;
         };
-        let why = if key.blade.as_deref() != Some(r.record.blade.as_str()) {
-            Some(text::CUT_OTHER_BLADE)
+        let why = if blade.map(|b| b.id.as_str()) != Some(r.record.blade.as_str()) {
+            let several = blade.and_then(|b| b.name.as_deref());
+            Some(several.map_or_else(|| text::CUT_OTHER_BLADE.into(), text::cut_other_blade))
         } else if let Some(since) = since
             && r.local
                 .at
                 .parse::<jiff::Timestamp>()
                 .is_ok_and(|at| at < since)
         {
-            Some(text::CUT_OLD_BLADE)
+            Some(text::CUT_OLD_BLADE.to_string())
         } else {
             None
         };
         if let Some(why) = why {
-            out.insert(record_id.clone(), why.to_string());
+            out.insert(record_id.clone(), why);
         }
     }
     out
@@ -806,6 +828,21 @@ fn job_context(
                     .plotter(&id)
                     .map_or_else(|_| id.clone(), |p| p.name.clone())
             }),
+        blade: (s.destination(doc_id).ok())
+            .and_then(|to| s.blade_of_step(st, &to.plotter, to.machine_id())),
+        other_blade: s.destination(doc_id).ok().and_then(|to| {
+            let shown = s
+                .blade_of_material(&m.id, &to.plotter, doc_machine.as_ref())?
+                .id;
+            let step = s.blade_of_step(st, &to.plotter, to.machine_id())?;
+            let machine = doc_machine.as_ref();
+            let (shown, step) = s.two_blades((machine, &shown), (machine, &step))?;
+            Some(text::other_blade(&shown, &step))
+        }),
+        save_why: s.destination(doc_id).ok().and_then(|to| {
+            let unsettled = s.unsettled_values(st, &to.plotter, to.machine_id())?;
+            Some(unsettled.save_why())
+        }),
         machine: doc_machine,
         values: CutValues {
             speed: st.speed.unwrap_or(m.speed),
@@ -1114,6 +1151,9 @@ impl FlatCraftApp {
             .materials
             .detail()
             .map(|d| (d.material.id.clone(), d.material.display_name()));
+        // The blade its numbers are for.
+        let shown_blade = (self.ui.materials.cache.detail.as_ref())
+            .and_then(|d| Some(d.key.blade.as_ref()?.id.clone()));
         for a in asked {
             if a.reads_the_job() && !self.still_aimed(&a, now, snap) {
                 self.click_missed();
@@ -1164,7 +1204,13 @@ impl FlatCraftApp {
                         let from = materials::SaveFrom::Job {
                             force_typed: j.force_typed,
                         };
-                        let r = lock(&self.session).save_as_my_setting(id, m, j.values, from);
+                        let r = lock(&self.session).save_step_setting(
+                            id,
+                            m,
+                            j.blade.as_deref(),
+                            j.values,
+                            from,
+                        );
                         actions.push(match r {
                             Ok(_) => Action::Info(text::saved_setting(name)),
                             Err(e) => Action::Error(e),
@@ -1174,7 +1220,13 @@ impl FlatCraftApp {
                 Do::SaveCut(v, record) => {
                     if let (Some(m), Some((id, name))) = (&f.machine, &shown) {
                         let from = materials::SaveFrom::Cut { record };
-                        let r = lock(&self.session).save_as_my_setting(id, m, v, from);
+                        let r = lock(&self.session).save_step_setting(
+                            id,
+                            m,
+                            shown_blade.as_deref(),
+                            v,
+                            from,
+                        );
                         actions.push(match r {
                             Ok(_) => Action::Info(text::saved_setting(name)),
                             Err(e) => Action::Error(e),

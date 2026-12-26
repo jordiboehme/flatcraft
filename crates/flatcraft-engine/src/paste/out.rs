@@ -81,7 +81,10 @@ pub fn snapshot(s: &Session, ids: &[u64]) -> Result<CopySnapshot, CommandError> 
     // texts do not, as export leaves them out.
     let words = copied()
         .filter(|o| o.visible && !crate::offset::links::skipped_by_person(o))
-        .filter_map(|o| o.text.as_ref().map(|t| t.string.clone()))
+        .filter_map(|o| match (&o.text, &o.handwriting) {
+            (Some(t), _) => Some(t.string.clone()),
+            (None, h) => h.as_ref().map(|h| h.words()),
+        })
         .collect();
     Ok(CopySnapshot {
         input: JobInput::of_the_design(s).ok(),

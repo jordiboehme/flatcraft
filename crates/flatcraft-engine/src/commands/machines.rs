@@ -124,6 +124,7 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             .filter(|j| j.machine == m.id && j.state.is_active())
             .count();
         list.push(json!({
+            "tools": tools_json(s, m),
             "id": m.id,
             "name": m.name,
             "kind": kind.map_or("unknown", kind_name),
@@ -145,7 +146,41 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             "queue": queue,
         }));
     }
-    Ok(json!({ "machines": list }))
+    let mut reply = json!({ "machines": list });
+    if let Some(problem) = s.machines_problem() {
+        reply["file_problem"] = json!(problem.for_agent());
+    }
+    Ok(reply)
+}
+
+/// The `tools` of a machine in `machines.list`.
+fn tools_json(s: &Session, m: &machines::Machine) -> Vec<Value> {
+    let is_in = m.holds().and_then(|t| t.id);
+    let unpicked = m.blade_tool().map(|t| t.id.as_str());
+    (m.tools.iter())
+        .map(|t| {
+            let mut row = json!({
+                "id": t.id,
+                "kind": t.kind,
+                "name": t.name,
+                "angle_deg": t.angle_deg,
+                "offset_mm": t.offset_mm,
+                "numbered_cap": t.is_blade().then(|| s.has_numbered_cap(m, t)),
+                "speed": t.speed,
+                "force": t.force,
+                "in_machine": is_in.as_deref().is_some_and(|id| id == t.id),
+                "for_unpicked_step": unpicked == Some(t.id.as_str()),
+            });
+            if !t.is_known() {
+                row["note"] = json!(if t.needs_newer() {
+                    "This tool needs a newer FlatCraft."
+                } else {
+                    "This tool is damaged in the machines file."
+                });
+            }
+            row
+        })
+        .collect()
 }
 
 command!(
@@ -155,7 +190,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). An agent cannot change a machine's plotter preset; the person picks it in Machines. Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now can run without anything else from you. A file or export machine: its remembered folder exists, and it has no start check. The test machine: always. A USB plotter: it is connected, does not need a reset, has no Eject mark and no other FlatCraft is sending to it, and its start check still comes first. A USB send can still be refused when the plotter is busy with another job or needs a reset. job.send then says why), connected (usb: the plotter FlatCraft would send to was found, by a listing at most 2 seconds old; null for the others), plotter (usb: why connected is false, or why a connected plotter is not ready: \"not found\" (not plugged in or not switched on), \"several\" (several plotters of the model, and the machine has no saved serial: the person picks one in Machines), \"other serial\" (only another plotter of the model is there), \"sending elsewhere\" (another FlatCraft window or another agent is sending a job to it right now: wait until that job ends); null when it was found and for the others), needs_reset (usb: a write to the plotter failed or broke off, so it may hold half a command, and FlatCraft sends nothing more to that plotter until the person has switched it off and on and said so in the window. An agent cannot clear this and cannot point the machine at another plotter; only the person can. null for the others), eject (usb: the Eject mark, null when there is none: end_not_seen (the plotter had the whole job, but FlatCraft never saw it finish), cancelled_at_plotter (someone cancelled the job on the touchscreen) or stopped_before_home (a job was stopped before the plotter got all of it). Press Eject on the plotter and load the mat again before the next job; the start check asks, and jobs.start confirms it when the person allowed agents to start jobs. needs_reset wins over it: switch the plotter off and on first. null for the others), tested (usb: false means the plotter model says \"Untested\": nobody has cut with it yet, so suggest a test cut first; true: it was tested on hardware; null for the others), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
+    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). An agent cannot change a machine's plotter preset; the person picks it in Machines. Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now can run without anything else from you. A file or export machine: its remembered folder exists, and it has no start check. The test machine: always. A USB plotter: it is connected, does not need a reset, has no Eject mark and no other FlatCraft is sending to it, and its start check still comes first. A USB send can still be refused when the plotter is busy with another job or needs a reset. job.send then says why), connected (usb: the plotter FlatCraft would send to was found, by a listing at most 2 seconds old; null for the others), plotter (usb: why connected is false, or why a connected plotter is not ready: \"not found\" (not plugged in or not switched on), \"several\" (several plotters of the model, and the machine has no saved serial: the person picks one in Machines), \"other serial\" (only another plotter of the model is there), \"sending elsewhere\" (another FlatCraft window or another agent is sending a job to it right now: wait until that job ends); null when it was found and for the others), needs_reset (usb: a write to the plotter failed or broke off, so it may hold half a command, and FlatCraft sends nothing more to that plotter until the person has switched it off and on and said so in the window. An agent cannot clear this and cannot point the machine at another plotter; only the person can. null for the others), eject (usb: the Eject mark, null when there is none: end_not_seen (the plotter had the whole job, but FlatCraft never saw it finish), cancelled_at_plotter (someone cancelled the job on the touchscreen) or stopped_before_home (a job was stopped before the plotter got all of it). Press Eject on the plotter and load the mat again before the next job; the start check asks, and jobs.start confirms it when the person allowed agents to start jobs. needs_reset wins over it: switch the plotter off and on first. null for the others), tested (usb: false means the plotter model says \"Untested\": nobody has cut with it yet, so suggest a test cut first; true: it was tested on hardware; null for the others), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished), tools (the blades and pens of the machine; empty while it has one blade and no pen of its own, and nothing is to pick then. Only the person adds, changes and removes them, in the window; an agent picks one for a step with steps.set tool_id): [{id, kind (blade or pen; any other is from a newer FlatCraft and is never used), name, angle_deg (a blade's angle, null when nobody said it), offset_mm (a blade's own offset, null: it uses that of the plotter preset; null for a pen), numbered_cap (true: the blade has a cap with numbers that sets how deep it cuts, so a step takes a blade_setting for it; false: it has none; null for a pen), speed, force (a pen's; null for a blade, whose values come from the material), in_machine (true: FlatCraft takes this one to be in the machine now), for_unpicked_step (true on one blade: a blade step without a picked tool cuts with it, unless its material was cut well with another blade here: uses_tool_id in steps.list says which one a step takes. The start check asks for that blade when another tool is in), note (only on a tool that cannot be used: why)}]}]}. While the file with the machines cannot be read, the reply also has file_problem (text): why, and which machines these are instead. Tell the person.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

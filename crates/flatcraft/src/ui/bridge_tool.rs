@@ -91,6 +91,7 @@ impl Drawing {
 /// tool and the keep picker end, so only one tool owns the pointer.
 pub fn start(st: &mut PrepareState) {
     super::text_edit::end_tool(st);
+    super::handwriting::tool::leave(st);
     super::shape_tool::end(st);
     st.frame_tool = None;
     st.keep_pick = None;

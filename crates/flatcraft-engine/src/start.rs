@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use flatcraft_core::document::{
-    CutMode, CutOptions, Document, JobSettings, KeepMode, Object, ObjectId, StepId, Tool,
+    CutMode, CutOptions, Document, JobSettings, KeepMode, Object, ObjectId, Step, StepId, Tool,
     WeedSettings,
 };
 use flatcraft_core::geometry::CutPath;
@@ -369,23 +369,24 @@ fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
     crate::cutgeom::cut_bounds(&lines, knife)
 }
 
+/// The blade steps of `doc` that cut something.
+pub(crate) fn blade_steps(doc: &Document) -> Vec<&Step> {
+    let left = left_out(doc);
+    let cuts = |s: &&Step| {
+        let mut own = doc.objects.iter().filter(|o| o.step == s.id);
+        s.tool == Tool::Blade && own.any(|o| counts(o, &left))
+    };
+    doc.job.steps.iter().filter(cuts).collect()
+}
+
 /// How far the holder of a steered blade runs outside the cut, `None`
-/// when no such step is cut.
+/// when no such step is cut. The `plotter` of the whole job has the largest
+/// offset of its blades ([`crate::session::Session::plotter_of_job`]).
 fn holder_mm(doc: &Document, plotter: &PlotterProfile) -> Option<f64> {
     let KnifeCompensation::Host { offset_mm, .. } = plotter.knife_compensation else {
         return None;
     };
-    let left = left_out(doc);
-    doc.objects
-        .iter()
-        .any(|o| {
-            counts(o, &left)
-                && doc
-                    .job
-                    .step(o.step)
-                    .is_some_and(|step| step.tool == Tool::Blade)
-        })
-        .then_some(offset_mm)
+    (!blade_steps(doc).is_empty()).then_some(offset_mm)
 }
 
 /// How far the machine's path runs ahead of the cut: the host blade offset
@@ -1108,7 +1109,7 @@ pub fn on_roll(
 /// [`on_roll`] of the active document of `s`.
 pub fn on_roll_now(s: &crate::session::Session) -> Option<OnRoll> {
     let doc = &s.doc().document;
-    let p = s.plan_plotter().ok()?;
+    let p = s.placing_plotter().ok()?;
     let knife = crate::commands::knife_of_plotter(&p);
     on_roll(doc, &p, knife, s.prefs.roll_start_gap())
 }
@@ -1133,7 +1134,8 @@ impl CutPlace {
     }
 }
 
-/// How the cut of `doc` lies on `plotter`. `doc` is the whole document,
+/// How the cut of `doc` lies on `plotter`, the preset of the whole job
+/// ([`crate::session::Session::plotter_of_job`]). `doc` is the whole document,
 /// before a one-off send narrows it. An export machine writes its file as
 /// Layout has it.
 pub fn cut_place(
@@ -1163,7 +1165,8 @@ pub fn cut_place(
 /// narrowed from, and `place` is [`cut_place`] of that one. A whole that fits
 /// gives the part its own move, so later parts fit beside it. The part of a
 /// whole that is too large starts at the origin on its own (`true`), when it
-/// fits, and so does a part with a test the whole left out.
+/// fits, and so does a part with a test the whole left out. `plotter` is that
+/// of the job of `part`.
 pub fn part_place(
     place: CutPlace,
     whole: &Document,
@@ -1234,7 +1237,7 @@ pub fn start_json(
 /// [`start_json`] of the active document of `s`.
 pub fn state_json(s: &crate::session::Session) -> Value {
     let doc = &s.doc().document;
-    s.plan_plotter().map_or(Value::Null, |p| {
+    s.placing_plotter().map_or(Value::Null, |p| {
         let knife = crate::commands::knife_of_plotter(&p);
         let flip = cut_flip(doc, &MirrorFacts::from_session(doc, s), knife);
         start_json(doc, &p, knife, s.prefs.roll_start_gap(), flip.as_ref())

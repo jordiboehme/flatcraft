@@ -1540,6 +1540,7 @@ pub fn show(
         // Text tool.
         st.drag = None;
         super::text_edit::end_tool(st);
+        st.handwriting_tool = false;
     }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
@@ -1579,6 +1580,7 @@ pub fn show(
     // picker) ends the Text tool: only one waits for the click.
     if st.frame_tool.is_some() || st.keep_pick.is_some() {
         super::text_edit::end_tool(st);
+        super::handwriting::tool::leave(st);
         super::bridge_tool::end(st);
         super::shape_tool::end(st);
     }
@@ -1591,16 +1593,18 @@ pub fn show(
     {
         canvas_snap::forget(st);
     }
-    // The Text tool (its button while typing) starts afresh: the typing
-    // ends first.
-    if st.text_tool && st.typing.is_some() {
+    // The Text tool (its button while typing) and the Handwriting tool
+    // start afresh: the typing ends first.
+    if (st.text_tool || st.handwriting_tool) && st.typing.is_some() {
         super::text_edit::stop(st, snap, actions);
     }
     let framing = st.frame_tool.is_some();
     let typing_tool = st.text_tool;
     let bridging = st.bridge_tool.is_some();
     let shaping = st.shape_tool.is_some();
-    let picking = st.keep_pick.is_some() || framing || typing_tool || bridging || shaping;
+    let writing_tool = st.handwriting_tool;
+    let picking =
+        st.keep_pick.is_some() || framing || typing_tool || writing_tool || bridging || shaping;
     if shaping {
         // A shape tool owns the pointer: a drag draws the shape, a click
         // drops one; the view still pans and zooms.
@@ -1639,6 +1643,18 @@ pub fn show(
         });
         scroll(&resp, &mut st.view, wheels, zoom, hover);
         super::text_edit::tool_pointer(ui, &resp, snap, st, actions);
+    } else if writing_tool {
+        // The Handwriting tool owns the pointer: a click sets where the
+        // first line starts; the view still pans and zooms.
+        let (wheels, zoom, hover) = ui.input(|i| {
+            (
+                wheel_events(&i.raw.events),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        scroll(&resp, &mut st.view, wheels, zoom, hover);
+        super::handwriting::tool::pointer(ui, &resp, snap, st, actions);
     } else if framing {
         // The frame tool owns the pointer: a drag draws the frame, a
         // click takes the suggestion; the view still pans and zooms.
@@ -1763,6 +1779,9 @@ pub fn show(
         ..r
     });
     let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, roll, &view, st.show_grid, t);
+    // The finished lines of the handwriting being written stand in for the
+    // old writing and its outline.
+    let writing = st.handwriting.preview(snap);
     // The keep picker shows what a click under the pointer would keep,
     // whatever the View toggle says.
     if let (Some(pick), Some(job), Some(area)) = (&mut st.keep_pick, cut.job(), snap.area) {
@@ -1779,9 +1798,12 @@ pub fn show(
         );
     } else if !picking
         // The plan is rebuilt only without a drag or a nudge burst, so the
-        // overlay waits for them to end. Without a plan the picker's bar
+        // overlay waits for them to end, and it is that of the old writing
+        // while handwriting is written. Without a plan the picker's bar
         // says why.
         && st.show_kept_waste
+        && super::cut::kept_why(snap).is_none()
+        && writing.is_none()
         && st.drag.is_none()
         && st.nudge.is_none()
         && let (Some(job), Some(area)) = (cut.job(), snap.area)
@@ -1791,11 +1813,13 @@ pub fn show(
             .draw(ui.ctx(), &painter, &plan, &job, area, mat_rgb, t);
     } else if !picking
         && st.show_kept_waste
+        && super::cut::kept_why(snap).is_none()
         && matches!(cut.plan, Some(Err(_)))
         // The frame tool's prompt and the Text tool's hint take the
         // same corner: only one shows.
         && st.frame_tool.is_none()
         && !st.text_tool
+        && !st.handwriting_tool
     {
         painter.text(
             rect.left_top() + Vec2::splat(RULER + metrics::SPACE_8),
@@ -1811,8 +1835,11 @@ pub fn show(
     // The copies a frame resize will remove, faint while it lasts.
     uncut.extend(auto_group::copies_going(snap));
     let layer = ObjectLayer::Prepare(snap.cut.as_deref());
+    let mut hidden = writing.as_ref().map_or_else(Vec::new, |w| w.hidden.clone());
     let strengths = Strengths::new(snap, t, layer, &uncut, |id| {
-        drag_preview(st.drag.as_ref(), snap, id).is_some()
+        // An outline left out takes no weld with it, as one that is
+        // dragged alone.
+        hidden_or_dragged(writing.as_ref(), st.drag.as_ref(), snap, id)
     });
     // The steps' material colours, over the mat and the overlay and under
     // every line. Not while the keep picker shows which part stays: a
@@ -1821,8 +1848,9 @@ pub fn show(
         Some(Drag::PatternSize { id, .. }) => Some(*id),
         _ => None,
     };
+    hidden.extend(sized);
     if st.show_material_colours && st.keep_pick.is_none() {
-        let fills = material_fills_of(snap, &strengths, sized, &mut st.fills, |id| {
+        let fills = material_fills_of(snap, &strengths, &hidden, &mut st.fills, |id| {
             drag_preview(st.drag.as_ref(), snap, id)
         });
         draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
@@ -1855,10 +1883,15 @@ pub fn show(
         1.0,
         layer,
         &strengths,
-        sized,
+        &hidden,
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
     );
+    if let Some(w) = &writing {
+        super::handwriting::preview::draw(&painter, snap, &view, t, mat_rgb, w, |id| {
+            drag_preview(st.drag.as_ref(), snap, id)
+        });
+    }
     // The Auto bridges card's last plan for this document and selection
     // (an older one only while the next is made).
     let auto_plan = st.panel.as_ref().and_then(|p| {
@@ -1958,7 +1991,13 @@ pub fn show(
         t,
     );
     auto_group::draw_drop_target(&painter, snap, &view, st.drag.as_ref(), t);
-    st.related_outlined = draw_related(&painter, snap, &view, rgb(selection_colour(mat_rgb)));
+    st.related_outlined = draw_related(
+        &painter,
+        snap,
+        &view,
+        rgb(selection_colour(mat_rgb)),
+        &hidden,
+    );
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {
@@ -1971,6 +2010,8 @@ pub fn show(
         auto_group::draw_tool(&painter, rect, &view, tool, t);
     } else if st.text_tool {
         super::text_edit::draw_hint(&painter, rect, t);
+    } else if st.handwriting_tool {
+        super::handwriting::tool::draw_hint(&painter, rect, t);
     } else if st.bridge_tool.is_some() {
         let hover = super::bridge_tool::pointer_mm(ui, snap, st, &view);
         if let Some(d) = &st.bridge_tool {
@@ -1989,6 +2030,12 @@ pub fn show(
             }
             super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
+    }
+    // The first line of a new handwriting takes the place of its marker.
+    if writing.is_none() || !st.handwriting.writes_new(snap.doc_id) {
+        super::handwriting::tool::draw_marker(&painter, snap, st, &view, t, mat_rgb);
+    } else {
+        st.handwriting.marker = None;
     }
     // The words being typed: caret, selection and composition, over the
     // objects.
@@ -2327,11 +2374,11 @@ impl FillMeshes {
 /// finished piece; in document order within a step. `extra` places them
 /// like [`draw_objects`] does, and each is as strong as its lines there
 /// ([`Strengths`]). In Layout a hidden step is left out; Prepare fills
-/// every step. `hidden` is left out, as there.
+/// every step. `hidden` are left out, as there.
 pub(crate) fn material_fills_of(
     snap: &Snapshot,
     strengths: &Strengths<'_>,
-    hidden: Option<u64>,
+    hidden: &[u64],
     meshes: &mut FillMeshes,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
 ) -> Vec<MaterialFill> {
@@ -2350,7 +2397,7 @@ pub(crate) fn material_fills_of(
             .objects
             .iter()
             .filter(|o| o.step == step.id && o.is_cut() && !o.is_bridge())
-            .filter(|o| Some(o.id) != hidden && !(strengths.layout && o.step_hidden))
+            .filter(|o| !hidden.contains(&o.id) && !(strengths.layout && o.step_hidden))
         {
             let m = meshes.of(o);
             if m.mesh.vertices.is_empty() {
@@ -2654,29 +2701,98 @@ fn draw_roll(
     ));
 }
 
-/// The colours under object `o`, moved by `drag`, which its lines contrast
-/// with: the mat's. Around a roll that is only a guide the canvas
-/// background's when it lies wholly beside it, and both when it sticks out.
-fn grounds_of(
-    snap: &Snapshot,
-    o: &ObjView,
-    drag: Option<kurbo::Affine>,
-    t: &Tokens,
+/// The colours under an object, which its lines contrast with.
+#[derive(Clone, Copy)]
+pub(crate) struct Ground {
     mat_rgb: [u8; 3],
-) -> ([u8; 3], Option<[u8; 3]>) {
-    let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
-        return (mat_rgb, None);
-    };
-    let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
-    let [red, green, blue, _] = t.bg.to_array();
-    let canvas = [red, green, blue];
-    if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
-        (canvas, None)
-    } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
-        (mat_rgb, Some(canvas))
-    } else {
-        (mat_rgb, None)
+    beside: Option<[u8; 3]>,
+}
+
+/// The tints of colours that have to read on two grounds, each worked out
+/// once for all objects of a frame.
+#[derive(Default)]
+pub(crate) struct Tints(std::cell::RefCell<Vec<([[u8; 3]; 3], Color32)>>);
+
+impl Ground {
+    /// The ground of `o`, moved by `drag`: the mat. Around a roll that is
+    /// only a guide the canvas background when it lies wholly beside it, and
+    /// both when it sticks out.
+    pub(crate) fn of(
+        snap: &Snapshot,
+        o: &ObjView,
+        drag: Option<kurbo::Affine>,
+        t: &Tokens,
+        mat_rgb: [u8; 3],
+    ) -> Self {
+        let on = |mat_rgb, beside| Self { mat_rgb, beside };
+        let (Some(roll), Some(b)) = (snap.roll.filter(|_| snap.roll_is_guide()), o.bounds()) else {
+            return on(mat_rgb, None);
+        };
+        let b = drag.map_or(b, |a| a.transform_rect_bbox(b));
+        let [red, green, blue, _] = t.bg.to_array();
+        let canvas = [red, green, blue];
+        if b.x1 <= 0.0 || b.x0 >= roll.width_mm || b.y1 <= 0.0 {
+            on(canvas, None)
+        } else if b.x0 < 0.0 || b.x1 > roll.width_mm || b.y0 < 0.0 {
+            on(mat_rgb, Some(canvas))
+        } else {
+            on(mat_rgb, None)
+        }
     }
+
+    /// `c` so that it reads here: a line that leaves the roll reads on both
+    /// sides of its edge.
+    fn reads(&self, c: [u8; 3], tints: &Tints) -> Color32 {
+        let Some(canvas) = self.beside else {
+            return rgb(c);
+        };
+        let key = [c, self.mat_rgb, canvas];
+        let mut tints = tints.0.borrow_mut();
+        if let Some((_, tint)) = tints.iter().find(|(k, _)| *k == key) {
+            return *tint;
+        }
+        let tint = rgb(reads_on_all(c, &[self.mat_rgb, canvas]));
+        tints.push((key, tint));
+        tint
+    }
+
+    /// The colour of a line of `o`, the one rule for [`draw_objects`] and
+    /// for handwriting while it is written: its step's when it is `cut`,
+    /// else the line's `own`.
+    pub(crate) fn line_colour(
+        &self,
+        snap: &Snapshot,
+        o: &ObjView,
+        t: &Tokens,
+        tints: &Tints,
+        cut: bool,
+        own: Option<[u8; 3]>,
+    ) -> Color32 {
+        let colour = if cut {
+            let step = step_rgb(t, snap.step_colour(o.step), self.mat_rgb);
+            let [red, green, blue, _] = step.to_array();
+            [red, green, blue]
+        } else {
+            object_colour(own, self.mat_rgb)
+        };
+        self.reads(colour, tints)
+    }
+}
+
+/// An open line of an object that is not cut: dashed.
+pub(crate) fn uncut_line(pts: &[Pos2], stroke: Stroke) -> Vec<egui::Shape> {
+    egui::Shape::dashed_line(pts, stroke, 5.0, 4.0)
+}
+
+/// Whether object `id` is not drawn with the others now: a drag moves it,
+/// or the lines of `writing` stand in for it.
+fn hidden_or_dragged(
+    writing: Option<&super::handwriting::Preview>,
+    drag: Option<&Drag>,
+    snap: &Snapshot,
+    id: u64,
+) -> bool {
+    writing.is_some_and(|w| w.hidden.contains(&id)) || drag_preview(drag, snap, id).is_some()
 }
 
 /// Where [`draw_objects`] draws.
@@ -2695,8 +2811,9 @@ pub(crate) enum ObjectLayer<'a> {
 /// extra affine (a drag preview). `alpha` fades them (the Prepare workspace
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
-/// at all under the toolpaths. `hidden` is left out (a test pattern being
-/// sized: its tests are drawn where they go). `strengths` says how strong
+/// at all under the toolpaths. `hidden` are left out (a test pattern being
+/// sized: its tests are drawn where they go; handwriting while its new
+/// lines are drawn in its place). `strengths` says how strong
 /// each is, made for the same `layer`.
 /// `shape_drag` moves the lines of the given base rings of the object
 /// inside by its affine (a drag of picked shapes, see
@@ -2720,7 +2837,7 @@ pub(crate) fn draw_objects(
     alpha: f32,
     layer: ObjectLayer<'_>,
     strengths: &Strengths<'_>,
-    hidden: Option<u64>,
+    hidden: &[u64],
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
     shape_drag: Option<&(Vec<usize>, kurbo::Affine)>,
 ) -> super::cutview::Drawn {
@@ -2736,37 +2853,19 @@ pub(crate) fn draw_objects(
         cut_colour: cut_rgb,
         ..Default::default()
     };
-    // The tint of a colour that has to read on two grounds, worked out once
-    // for all objects of this frame.
-    type Tint = ([[u8; 3]; 3], Color32);
-    let tints: std::cell::RefCell<Vec<Tint>> = Default::default();
+    let tints = Tints::default();
     // A bridge cuts nothing of its own: the Layout canvas draws its band
     // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in in_step_order(snap)
         .filter(|o| o.visible && (cut_preview || !o.step_hidden))
-        .filter(|o| Some(o.id) != hidden && !o.is_bridge())
+        .filter(|o| !hidden.contains(&o.id) && !o.is_bridge())
     {
         if cut_preview && !o.is_cut() {
             continue;
         }
         let drag = extra(o.id);
-        let (mat_rgb, beside) = grounds_of(snap, o, drag, t, mat_rgb);
-        // A line that leaves the roll reads on both sides of its edge.
-        let reads = |c: [u8; 3]| match beside {
-            Some(canvas) => {
-                let key = [c, mat_rgb, canvas];
-                let mut tints = tints.borrow_mut();
-                if let Some((_, tint)) = tints.iter().find(|(k, _)| *k == key) {
-                    return *tint;
-                }
-                let tint = rgb(reads_on_all(c, &[mat_rgb, canvas]));
-                tints.push((key, tint));
-                tint
-            }
-            None => rgb(c),
-        };
-        let [red, green, blue, _] = step_rgb(t, snap.step_colour(o.step), mat_rgb).to_array();
-        let cut_rgb = reads([red, green, blue]);
+        let ground = Ground::of(snap, o, drag, t, mat_rgb);
+        let cut_rgb = ground.line_colour(snap, o, t, &tints, true, None);
         // The colour of the last line: most lines of an object share one.
         let mut own: Option<(Option<[u8; 3]>, Color32)> = None;
         let strength = strengths.of(o);
@@ -2872,7 +2971,7 @@ pub(crate) fn draw_objects(
                 match own {
                     Some((of, c)) if of == line.colour => c,
                     _ => {
-                        let c = reads(object_colour(line.colour, mat_rgb));
+                        let c = ground.line_colour(snap, o, t, &tints, false, line.colour);
                         own = Some((line.colour, c));
                         c
                     }
@@ -2912,7 +3011,7 @@ pub(crate) fn draw_objects(
                 {
                     pts.push(first);
                 }
-                painter.extend(egui::Shape::dashed_line(&pts, stroke, 5.0, 4.0));
+                painter.extend(uncut_line(&pts, stroke));
             } else {
                 painter.add(super::lines::line(pts, line.closed, stroke));
             }
@@ -3600,14 +3699,16 @@ pub fn related(snap: &Snapshot) -> Vec<u64> {
 
 /// Outlines the [`related`] objects of the selection faintly and dashed
 /// in the selection colour `pick`, so the person sees what follows what
-/// across steps. Returns their ids.
+/// across steps, but for the `hidden` ones. Returns their ids.
 fn draw_related(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
     pick: Color32,
+    hidden: &[u64],
 ) -> Vec<u64> {
-    let ids = related(snap);
+    let mut ids = related(snap);
+    ids.retain(|id| !hidden.contains(id));
     let stroke = Stroke::new(1.0, pick.gamma_multiply(0.5));
     for o in ids.iter().filter_map(|id| snap.object(*id)) {
         let place = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
@@ -4748,6 +4849,21 @@ fn click_at(
             super::text_edit::start_on(st, snap, id, [at.x, at.y], actions);
             return;
         }
+        // One on handwriting goes to its words in the inspector.
+        let written = match hit {
+            Hit::Object(id) => Some(id),
+            _ => super::handwriting::under(snap, at),
+        }
+        .filter(|id| edits_handwriting(snap, st, *id));
+        if let Some(id) = written {
+            actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
+            activate_step_of(snap, id, actions);
+            super::handwriting::open_words(st, id);
+            return;
+        }
+        if hit == Hit::Nothing && super::handwriting::tool::double_click(st, snap, p) {
+            return;
+        }
         match hit {
             Hit::Object(id) if goes_inside(snap, st, id) => {
                 actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
@@ -4802,6 +4918,14 @@ fn edits_words(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
     let parent = snap.tree.parent(ObjectId(id)).map(|g| g.0);
     (parent.is_none() || parent == entered(snap, st))
         && snap.object(id).is_some_and(|o| o.text.is_some())
+}
+
+/// A double-click on object `id` goes to its words in the inspector: it is
+/// handwriting in no group, or in the group entered.
+fn edits_handwriting(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
+    let parent = snap.tree.parent(ObjectId(id)).map(|g| g.0);
+    (parent.is_none() || parent == entered(snap, st))
+        && snap.object(id).is_some_and(|o| o.handwriting.is_some())
 }
 
 /// A double-click on object `id` goes inside it: it is in no group, or

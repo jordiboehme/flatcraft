@@ -11,10 +11,10 @@
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_engine::cutlog::CutEntry;
+use flatcraft_core::document::Tool;
 use flatcraft_engine::patterns::peel_page;
 use flatcraft_engine::test_project::{TestRoom, room_for};
-use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, Symptom};
+use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, LastGood, Symptom};
 
 use super::Action;
 use super::dialog::{Dialog, Kind};
@@ -26,6 +26,9 @@ use super::theme::Tokens;
 pub const LABEL: &str = "It didn't cut right...";
 /// The dialog's title.
 pub const TITLE: &str = "It didn't cut right?";
+/// The button and the title for a pen step.
+pub const LABEL_PEN: &str = "It didn't draw right...";
+pub const TITLE_PEN: &str = "It didn't draw right?";
 /// The card of the button that opens the helper.
 pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong and get a list of what to check, in order. Its buttons change only this job, and Undo takes each one back.";
 /// The card of the list's Cut the test: what it does, and where.
@@ -63,7 +66,7 @@ struct Key {
     step: u32,
     plotter: Option<flatcraft_device::PlotterProfile>,
     material: Option<flatcraft_materials::MaterialProfile>,
-    last_good: Option<CutEntry>,
+    last_good: Option<LastGood>,
 }
 
 impl Key {
@@ -155,6 +158,15 @@ impl TroubleshootState {
     }
 }
 
+/// The words of the button and the title, for the tool of the active step.
+pub fn words(snap: &Snapshot) -> (&'static str, &'static str) {
+    if super::cut::draws(snap) {
+        (LABEL_PEN, TITLE_PEN)
+    } else {
+        (LABEL, TITLE)
+    }
+}
+
 /// The most characters of a step's name in the title: two lines, clear of
 /// the close button.
 const MAX_NAME: usize = 40;
@@ -163,10 +175,11 @@ const MAX_NAME: usize = 40;
 /// about, "It didn't cut right? - Kiss cut", and steps of the same name by
 /// their place in the job, "Kiss cut (2 of 3)".
 pub fn title(snap: &Snapshot) -> String {
+    let (_, title) = words(snap);
     let steps = &snap.steps;
     let at = steps.iter().position(|s| s.id == snap.active_step.0);
     let Some(i) = at.filter(|_| steps.len() > 1) else {
-        return TITLE.to_string();
+        return title.to_string();
     };
     let name = &steps[i].name;
     let shown = match name.char_indices().nth(MAX_NAME) {
@@ -174,9 +187,9 @@ pub fn title(snap: &Snapshot) -> String {
         None => name.clone(),
     };
     if steps.iter().filter(|s| &s.name == name).count() == 1 {
-        format!("{TITLE} - {shown}")
+        format!("{title} - {shown}")
     } else {
-        format!("{TITLE} - {shown} ({} of {})", i + 1, steps.len())
+        format!("{title} - {shown} ({} of {})", i + 1, steps.len())
     }
 }
 
@@ -199,9 +212,11 @@ pub fn show(
     let answer = dialog.show(ctx, t, |ui| {
         ui.add_space(metrics::SPACE_4);
         ui.horizontal_wrapped(|ui| {
+            let tool = snap.step().tool;
             for s in Symptom::ALL {
-                let r = ui.add(egui::Button::new(s.label()).selected(st.symptom == Some(s)));
-                card(&r, s.label(), s.description(), None, false);
+                let label = s.label_for(tool);
+                let r = ui.add(egui::Button::new(label).selected(st.symptom == Some(s)));
+                card(&r, label, s.description_for(tool), None, false);
                 if r.clicked() {
                     st.symptom = Some(s);
                 }
@@ -297,10 +312,12 @@ fn item_row(
             RichText::new(format!("Cut on {}", super::outcome::day(&g.date))).color(t.text_dim),
         );
     }
+    // What Materials knows about force is for cutting.
+    let opens_materials = it.check == Check::Force && list.settings.tool == Tool::Blade;
     let buttons = !it.fixes.is_empty()
         || !it.blocked.is_empty()
         || !it.object_ids.is_empty()
-        || it.check == Check::Force;
+        || opens_materials;
     if !buttons {
         return false;
     }
@@ -339,7 +356,7 @@ fn item_row(
                 false,
             );
         }
-        if it.check == Check::Force {
+        if opens_materials {
             use super::materials_window::text::{TROUBLESHOOT_OPEN, TROUBLESHOOT_OPEN_HINT};
             let r = ui.button(TROUBLESHOOT_OPEN);
             card(&r, TROUBLESHOOT_OPEN, TROUBLESHOOT_OPEN_HINT, None, false);

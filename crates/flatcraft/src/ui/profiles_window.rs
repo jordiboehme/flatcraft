@@ -13,6 +13,7 @@
 use super::tools::Setting;
 use crate::ui::metrics;
 use egui::{Color32, Response, RichText, Sense, Ui, vec2};
+use flatcraft_core::names::plain_letters;
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
@@ -301,6 +302,8 @@ pub(crate) struct View {
     /// The Settings default mat colours of the light and the dark theme:
     /// what a mat without a colour of its own is painted in.
     mat_default: ([u8; 3], [u8; 3]),
+    /// No blade cuts with the offset of the preset that shows any more.
+    offset_unused: bool,
 }
 
 impl View {
@@ -364,10 +367,11 @@ pub fn new_preset_id(name: &str, taken: &[&str]) -> String {
 }
 
 /// A preset id from a name: lowercase letters and digits, words joined by
-/// single hyphens ("My Cameo 2" -> "my-cameo-2").
+/// single hyphens ("My Cameo 2" -> "my-cameo-2"), a letter with a mark as
+/// plain ones ("Küche" -> "kueche").
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
+    for c in plain_letters(name).chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             out.push(c);
         } else if !out.is_empty() && !out.ends_with('-') {
@@ -791,6 +795,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
         plotters,
         diagnostics: s.profiles.diagnostics().to_vec(),
         mat_default: (s.prefs.mat_color_light, s.prefs.mat_color_dark),
+        offset_unused: (st.plotter.as_ref()).is_some_and(|d| s.preset_offset_unused(&d.id)),
     }
 }
 
@@ -830,8 +835,6 @@ struct Form<'a, T, P> {
     /// The name of the built-in preset `base` is of; `None` when it is what
     /// is stored.
     of: Option<&'a str>,
-    /// Why every row is dimmed: an export has no plotter values.
-    locked: Option<&'a str>,
     /// What is wrong, under the row of each value.
     problems: &'a [(P, String)],
 }
@@ -955,9 +958,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
         let mut reset = false;
         ui.horizontal(|ui| {
             label_cell(ui, text, back.as_ref().map(|_| self.t.changed));
-            let r = ui
-                .add_enabled_ui(self.locked.is_none(), |ui| add(ui, v))
-                .inner;
+            let r = add(ui, v);
             let name = match back {
                 Some(_) => format!("{label} (modified)"),
                 None => label.to_string(),
@@ -995,7 +996,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
             Some(kind) => calc::with_hint(&base, kind),
             None => base,
         };
-        super::groups::card(r, label, &text, self.locked.or(extra.reason), false);
+        super::groups::card(r, label, &text, extra.reason, false);
     }
 
     /// A value nobody changes, as plain text. For a screen reader it is a
@@ -1661,18 +1662,23 @@ fn plotter_form(
     wrong: &[(Option<Value>, String)],
     t: &Tokens,
 ) {
+    // The whole form means nothing here: the reason stands in its place.
+    // An own one keeps its rows: its name and its file ending do count.
+    if d.system && matches!(d.edit.protocol, Protocol::Export { .. }) {
+        ui.add(egui::Label::new(RichText::new(EXPORT_NO_VALUES).color(t.text_dim)).wrap());
+        ui.add_space(metrics::SPACE_16);
+        return;
+    }
     let of = root_name(d, view);
     let wrong: Vec<(Value, String)> = wrong
         .iter()
         .filter_map(|(v, text)| Some(((*v)?, text.clone())))
         .collect();
-    let export = matches!(d.edit.protocol, Protocol::Export { .. });
     let base = d.base().clone();
     let f = Form {
         t,
         base: Some(&base),
         of: of.as_deref(),
-        locked: (export && d.system).then_some(EXPORT_NO_VALUES),
         problems: &wrong,
     };
     let system = d.system;
@@ -1685,7 +1691,10 @@ fn plotter_form(
             ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(TEXT_W))
         });
     }
-    group(ui, Group::Blade, "", &wrong, |ui| blade_rows(ui, &f, p));
+    let unused = view.offset_unused.then_some(OFFSET_UNUSED);
+    group(ui, Group::Blade, "", &wrong, |ui| {
+        blade_rows(ui, &f, p, unused);
+    });
     group(ui, Group::Speed, "", &wrong, |ui| speed_rows(ui, &f, p));
     group(ui, Group::Size, "", &wrong, |ui| {
         f.row(ui, "Scale x", Value::ScaleX, Setting::ScaleX, p, |ui, p| {
@@ -1718,6 +1727,9 @@ fn plotter_form(
     });
 }
 
+/// Why the offsets of a preset are dimmed.
+pub const OFFSET_UNUSED: &str = "Your blades have their own offset. Change it on the Machine tab.";
+
 /// The width of a text field of a page (a fixed size, see
 /// docs/design/ui-rules.md).
 const TEXT_W: f32 = 176.0;
@@ -1732,12 +1744,12 @@ fn root_name(d: &Draft<PlotterProfile>, view: &View) -> Option<String> {
 
 type PlotterForm<'a> = Form<'a, PlotterProfile, Value>;
 
-fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
-    knife(ui, f, p);
+fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Option<&str>) {
+    knife(ui, f, p, unused);
     // An offset of 0 is a pen, and then the limits are its own.
     let separate = p.detail_offset_mm.is_some() && p.blade_offset_mm != 0.0;
     let extra = CardExtra {
-        reason: None,
+        reason: unused,
         note: Some(if separate {
             BLADE_ALONE
         } else {
@@ -1751,7 +1763,10 @@ fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
         Setting::BladeOffset,
         extra,
         p,
-        |ui, p| num(ui, true, &mut p.blade_offset_mm, 3, NumKind::Length),
+        |ui, p| {
+            let on = unused.is_none();
+            num(ui, on, &mut p.blade_offset_mm, 3, NumKind::Length)
+        },
     );
     corners(ui, f, p);
 }
@@ -2080,7 +2095,7 @@ fn sent_speed(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
 /// The speed Send speed (VS) starts with.
 const HPGL_SPEED_DEFAULT: u16 = 20;
 
-fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
+fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Option<&str>) {
     #[derive(Clone, Copy, PartialEq)]
     enum K {
         Firmware,
@@ -2148,13 +2163,17 @@ fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
                 } => Some(pivot_threshold_deg),
                 _ => None,
             };
-            f.row(
+            f.row_dimmed(
                 ui,
                 "Host offset (mm)",
                 Value::HostOffset,
                 Setting::HostOffset,
+                unused,
                 p,
-                |ui, p| num(ui, true, offset(p).unwrap_or(&mut 0.0), 3, NumKind::Length),
+                |ui, p| {
+                    let on = unused.is_none();
+                    num(ui, on, offset(p).unwrap_or(&mut 0.0), 3, NumKind::Length)
+                },
             );
             f.row(
                 ui,
@@ -2456,7 +2475,6 @@ fn mats(
         t,
         base: base(&id),
         of: of.as_deref(),
-        locked: None,
         problems: &wrong,
     };
     let grid_before = (m.grid.width_mm, m.grid.height_mm);
@@ -3166,6 +3184,8 @@ mod tests {
         assert_eq!(slug("My Cameo"), "my-cameo");
         assert_eq!(slug("  Cameo 2 -- fast!! "), "cameo-2-fast");
         assert_eq!(slug("!!!"), "");
+        assert_eq!(slug("Cameo Küche, groß"), "cameo-kueche-gross");
+        assert_eq!(slug("Ku\u{308}che Atelier Zoé"), "kueche-atelier-zoe");
         assert_eq!(new_preset_id("Vellum", &["vellum"]), "user-vellum");
         assert_eq!(
             new_preset_id("Vellum", &["user-vellum", "user-vellum-2"]),

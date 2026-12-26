@@ -23,6 +23,7 @@ use kurbo::{Point, Rect, Vec2};
 use crate::cutgeom::{self, CutGeometry, CutPiece};
 use crate::job::{JOIN_TOLERANCE_MM, JobInput, JobObject, Moved, place_pieces, plan_area};
 use crate::line_styles::RingStyles;
+use crate::step_tools::StepOffsets;
 use crate::steps::{CutFrom, surely_another_sheet};
 
 /// The settings of a step that say what it cuts, and on which sheet.
@@ -122,7 +123,8 @@ impl Part {
         out
     }
 
-    /// The part as a job of its own on the plotter of `input`.
+    /// The part as a job of its own on the plotter of `input`, with the
+    /// offset of its own blade.
     fn input(&self, input: &JobInput) -> JobInput {
         let mut one = input.without_objects();
         let step = one.job.primary_mut();
@@ -131,6 +133,10 @@ impl Part {
         step.weed = self.step.weed;
         one.objects = self.objects.clone();
         one.cut.set_moved(self.moved.clone());
+        let own = input.sheet.offsets.as_ref();
+        if let Some(mm) = own.and_then(|o| o.get(&self.step.id)) {
+            one.plotter = one.plotter.with_blade_offset(Some(*mm));
+        }
         one
     }
 }
@@ -173,12 +179,16 @@ pub struct Sheet {
     flip: Option<Arc<BTreeMap<ObjectId, f64>>>,
     /// The move of a job that starts at the origin, after the flip.
     by: Vec2,
+    /// The blade offset of each blade step, when they are not all that of
+    /// the preset: a weed box keeps that far from the edge.
+    offsets: Option<Arc<StepOffsets>>,
 }
 
 impl PartialEq for Sheet {
     fn eq(&self, other: &Self) -> bool {
         self.flip == other.flip
             && self.by == other.by
+            && self.offsets == other.offsets
             && self.layouts.len() == other.layouts.len()
             && self
                 .layouts
@@ -202,7 +212,16 @@ impl Sheet {
             layouts: vec![Arc::new(Layout { parts })],
             flip: None,
             by: Vec2::ZERO,
+            offsets: None,
         }
+    }
+
+    /// The sheets with the offset each blade step is cut with; nothing
+    /// changes for no offsets and on an empty sheet.
+    pub(crate) fn with_offsets(mut self, offsets: &StepOffsets) -> Self {
+        let any = !offsets.is_empty() && !self.layouts.is_empty();
+        self.offsets = any.then(|| Arc::new(offsets.clone()));
+        self
     }
 
     /// Adds the runs of a job that cuts something else than the document as
@@ -598,4 +617,86 @@ fn lines(job: &JobInput, piece: &CutPiece) -> Vec<Polyline> {
         Polyline { points, closed }
     });
     lines.filter(|l| l.points.len() > 1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use flatcraft_path::ToolpathKind;
+    use serde_json::json;
+
+    use super::*;
+    use crate::machine_tools::NewTool;
+    use crate::session::{Origin, Session};
+
+    /// The weed lines of another step lie where that step cuts them: its own
+    /// blade says how near the edge they go.
+    #[test]
+    fn a_weed_box_beside_a_step_is_that_of_its_own_blade() {
+        // A mat: on a roll the room of the whole job holds for all steps.
+        let dir = tempfile::tempdir().unwrap();
+        let presets = dir.path().join("plotters");
+        std::fs::create_dir_all(&presets).unwrap();
+        std::fs::write(
+            presets.join("mine.toml"),
+            "id = \"mine\"\nname = \"mine\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.45, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.45\n",
+        )
+        .unwrap();
+        let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
+        let id = "mine";
+        let mut machines = crate::machines::Machines::seeded(None);
+        machines.list[0].profile_id = id.into();
+        let m = machines.list[0].id.clone();
+        machines.save(dir.path()).unwrap();
+        let prefs = crate::prefs::Preferences::default();
+        let mut s = Session::new(profiles, prefs, false, dir.path().into());
+        let mut run = |id: &str, what| s.execute(id, what, Origin::User).unwrap();
+        run("job.set_plotter", json!({ "id": id }));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>"#;
+        for _ in 0..2 {
+            run("object.import_svg", json!({ "svg": svg, "name": "a" }));
+        }
+        let step = run("steps.add", json!({}))["id"].clone();
+        let weed = json!({ "box": true, "margin_mm": 50.0, "lines": "both", "spacing_mm": 20.0 });
+        run("steps.set", json!({ "id": step, "weed": weed }));
+        let last = s.doc().document.objects.last().unwrap().id.0;
+        let what = json!({ "ids": [last], "step": step });
+        s.execute("object.set_step", what, Origin::User).unwrap();
+        let blade = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 1.8,
+            name: "60".into(),
+        };
+        let blade = s.add_tool(&m, blade, None).unwrap();
+
+        // The lines as the second step cuts them, and as the first sees them.
+        let boxes = |s: &Session| {
+            let machine = s.machines.get(&m).unwrap();
+            let job = crate::jobs::freeze(s, s.doc().id(), machine, None, None).unwrap();
+            let cut = job.steps[1].result.as_ref().unwrap();
+            let input = JobInput::of_step(s, job.steps[0].step.id).unwrap();
+            let (media, _) = crate::commands::effective_media(&input.plotter, &input.job).unwrap();
+            let area = plan_area(&input, media).unwrap();
+            let seen = others(&input, area, true);
+            [weed_box(&cut.plan.toolpaths), weed_box(&seen[0].paths)]
+        };
+        let [cut, seen] = boxes(&s);
+        assert!(near(cut, seen), "{cut:?} {seen:?}");
+        s.doc_mut().document.job.steps[1].tool_id = Some(blade);
+        let [far, seen] = boxes(&s);
+        assert!(far.y0 > cut.y0 + 1.0, "{far:?} {cut:?}");
+        assert!(near(far, seen), "{far:?} {seen:?}");
+    }
+
+    fn weed_box(paths: &[flatcraft_path::Toolpath]) -> Rect {
+        let weeds = paths.iter().filter(|t| t.kind == ToolpathKind::Weed);
+        let points = weeds.flat_map(|t| &t.points);
+        let of = |p: &Point| Rect::from_points(*p, *p);
+        points.map(of).reduce(|a, b| a.union(b)).unwrap()
+    }
+
+    fn near(a: Rect, b: Rect) -> bool {
+        let d = [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1];
+        d.iter().all(|mm| mm.abs() < 0.02)
+    }
 }

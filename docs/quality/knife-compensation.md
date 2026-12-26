@@ -1,7 +1,7 @@
 # Knife compensation: the numbers behind the knobs
 
 A drag knife is a tiny caster wheel with a blade on it. The tip trails the
-holder axis by the blade offset `d` (0.45 mm on the Cameo 2 we
+holder axis by the blade offset `d` (0.45 mm on the Cameo 2 I
 measured; the runs below use 0.25 and 0.3 mm), so a plotter that
 drives the axis along your drawing cuts a slightly different shape: corners
 get rounded, starts get a hook, and a closed shape may not quite close. Host
@@ -509,7 +509,7 @@ little off. The test sheet below was planned for 0.3 mm and cut (in the
 simulator, on the Cameo 2 device grid) by blades of 0.27, 0.3 and 0.33 mm:
 10 % too small, right, and 10 % too large. The numbers are the largest
 distance of the cut from the drawn line, in mm, per pattern of the sheet
-(`crates/flatcraft-engine/tests/quality_golden.rs`,
+(`crates/flatcraft-engine/tests/all/quality_golden.rs`,
 `offset_sensitivity_table`).
 
 | pattern | blade 0.27 | blade 0.30 | blade 0.33 |

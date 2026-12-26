@@ -8,25 +8,26 @@ use flatcraft_core::document::{
     CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, Step, StepId, Tool,
     WeedSettings,
 };
-use flatcraft_core::geometry::CutPath;
+use flatcraft_core::geometry::{Cap, CutPath};
+use flatcraft_core::names::plain_letters;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::command::speed_range;
 use flatcraft_device::gpgl::{
-    CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
+    CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job_ending,
 };
 use flatcraft_device::{
-    HPGL_SPEED_RANGE, KnifeCompensation, PlotterProfile, Protocol, SendReport, TransportError,
+    HPGL_SPEED_RANGE, JobEnd, KnifeCompensation, PlotterProfile, Protocol, SendReport,
+    TransportError,
 };
 use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
     Alignment, AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan,
-    HostSettings, PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath,
-    ToolpathKind, plan_with_regions,
+    HostSettings, PathRef, PenDots, PipelineSettings, PlacedPath, PlanError, StrategySettings,
+    Toolpath, ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
-use unicode_normalization::UnicodeNormalization as _;
 
 use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
@@ -532,7 +533,8 @@ fn emit_paths(plan: &CutPlan, objects: &[JobObject], cut: &CutGeometry) -> Vec<E
 /// compensation: a plan that does not is refused before anything is
 /// emitted. The emitter then refuses geometry that does not fit the
 /// plotter's knife compensation. `objects` and the pieces of `cut` name
-/// the toolpaths in the listing.
+/// the toolpaths in the listing. `end` is where the head stops after the
+/// last cut of a roll ([`JobInput::end`]); on a mat it changes nothing.
 pub fn emit_plan(
     plan: &CutPlan,
     objects: &[JobObject],
@@ -540,6 +542,7 @@ pub fn emit_plan(
     plotter: &PlotterProfile,
     media_id: &str,
     settings: &CutSettings,
+    end: JobEnd,
 ) -> Result<EmittedJob, CommandError> {
     let host = matches!(
         plan.compensation,
@@ -556,12 +559,12 @@ pub fn emit_plan(
     match plotter.protocol {
         // HPGL has no speed, force or passes commands: `settings` is not used.
         Protocol::Hpgl { .. } => {
-            flatcraft_device::hpgl::emit_job(&paths, geometry, plotter, media_id)
+            flatcraft_device::hpgl::emit_job_ending(&paths, geometry, plotter, media_id, end)
                 .map_err(|e| emit_error(e, "HPGL"))
         }
         // An export machine reaches the GPGL emitter, which refuses it.
         Protocol::Gpgl { .. } | Protocol::Export { .. } => {
-            emit_job(&paths, geometry, plotter, media_id, settings)
+            emit_job_ending(&paths, geometry, plotter, media_id, settings, end)
                 .map_err(|e| emit_error(e, "GPGL"))
         }
     }
@@ -668,6 +671,8 @@ pub struct JobObject {
     /// True for a text ([`flatcraft_core::document::Object::text`]): its
     /// shapes are not edited, so the hints do not offer Edit shapes.
     pub text: bool,
+    /// Whether it is handwriting: its strokes are for a pen.
+    pub handwriting: bool,
     /// True for a basic shape
     /// ([`flatcraft_core::document::Object::basic_shape`]): its shapes are
     /// not edited before it is converted to paths, so the hints do not
@@ -778,6 +783,7 @@ impl PartialEq for JobObject {
             && self.shapes == other.shapes
             && same_shapes(self.hidden_shapes.as_ref(), other.hidden_shapes.as_ref())
             && self.text == other.text
+            && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
             && self.bridge == other.bridge
             && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
@@ -811,6 +817,9 @@ pub struct JobInput {
     /// The top-level groups whose close-members hint is turned off
     /// (`Document::ignored_groups`).
     pub ignored_groups: Vec<ObjectId>,
+    /// The other hints the person hid (`Document::hidden_issues`). Only the
+    /// report reads these three: nothing that is cut depends on them.
+    pub hidden_issues: Vec<flatcraft_core::document::HiddenIssue>,
     /// The name of every group, for the hints that name one.
     pub group_names: std::collections::BTreeMap<ObjectId, String>,
     /// The layout of every Auto-arrange group, for the hint about objects
@@ -840,6 +849,9 @@ pub struct JobInput {
     /// the whole job. `None` elsewhere: the input's own objects give the
     /// roll's length.
     pub roll_end_mm: Option<f64>,
+    /// Where the head stops after the last cut of a roll
+    /// ([`crate::roll::end_of_step`]); on a mat always the origin.
+    pub end: JobEnd,
     /// What else lies on the sheet, for the alignment cut
     /// ([`crate::sheet`]). Empty for a step that gets none, so another step
     /// changes nothing here.
@@ -847,6 +859,9 @@ pub struct JobInput {
     /// Set once [`JobInput::moved`] moved the objects to the origin of the
     /// roll. Such an input is the cut's, never the document's.
     pub start: Option<Start>,
+    /// The blade offset the room of the whole job on a roll is worked out
+    /// with ([`JobInput::in_job_on`]), `None` for that of `plotter`.
+    pub placing_offset_mm: Option<f64>,
     /// The whole job is larger than the roll, so no part of it is built.
     pub too_large: Option<Oversize>,
 }
@@ -1341,6 +1356,7 @@ impl JobInput {
                     .filter(|b| !b.hidden.is_empty())
                     .map(|b| b.hidden.clone()),
                 text: o.text.is_some(),
+                handwriting: o.handwriting.is_some(),
                 basic_shape: o.basic_shape.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
                 line_styles: crate::line_styles::resolve(o),
@@ -1436,9 +1452,12 @@ impl JobInput {
         let doc = &st.document;
         let step = doc.job.primary();
         let material = session.resolve_material(step, &to.plotter, to.machine_id())?;
-        Ok(Self::from_parts(doc, to.plotter, &material)
+        let plotter = session.plotter_of_step(step, &to.plotter, to.machine_id());
+        Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
-            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session)))
+            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session))
+            .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+            .in_job_on(&session.plotter_of_job(doc, &to.plotter, to.machine_id())))
     }
 
     /// This input of a whole design about its step `step`, which cuts with
@@ -1472,15 +1491,19 @@ impl JobInput {
             .step(step)
             .ok_or_else(|| crate::steps::missing(step))?;
         let facts = crate::mirror::MirrorFacts::from_session(doc, session);
+        let placing = session.placing_plotter()?;
+        let gap = session.prefs.roll_start_gap();
         if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
-            return Ok(Self::of(session)?.for_cut(doc, &facts, session.prefs.roll_start_gap()));
+            return Ok(Self::of(session)?.for_cut(doc, &facts, &placing, gap));
         }
         let to = session.destination(st.id())?;
         let material = session.resolve_material(own, &to.plotter, to.machine_id())?;
         let whole = Self::of(session)?.cut_geometry();
-        Ok(Self::for_step(doc, step, to.plotter, &material)
+        let plotter = session.plotter_of_step(own, &to.plotter, to.machine_id());
+        Ok(Self::for_step(doc, step, plotter, &material)
             .with_seed(Some(whole))
-            .for_cut(doc, &facts, session.prefs.roll_start_gap()))
+            .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+            .for_cut(doc, &facts, &placing, gap))
     }
 
     /// The input of the step `step` of `doc` (the plotter of `doc.job`
@@ -1532,7 +1555,7 @@ impl JobInput {
             one.objects
                 .retain(|o| o.step == step && !(pen && o.bridge.is_some()));
             one.normalize_groups();
-            one.prune_ignored_pairs();
+            one.prune_hidden_issues();
         }
         if pen {
             // Every path of every object is drawn as it is (All lines):
@@ -1554,6 +1577,8 @@ impl JobInput {
         let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
         let mut input =
             Self::with_nowhere(&one, plotter, material, nowhere).with_roll_end(roll_end_mm);
+        // The step alone does not know that another one follows.
+        input.end = crate::roll::end_of_step(doc, own, &input.plotter);
         if input.steers_a_blade() {
             input.sheet = sheet.map_or_else(|| Sheet::of(doc), Sheet::clone);
         }
@@ -1606,6 +1631,14 @@ impl JobInput {
         self
     }
 
+    /// The input in a job whose blade steps are cut with `offsets`
+    /// ([`Session::offsets_of_steps`]), for what the other steps have on the
+    /// sheet. Call it once the input has its sheet.
+    pub fn with_offsets_of(mut self, offsets: &crate::step_tools::StepOffsets) -> Self {
+        self.sheet = self.sheet.with_offsets(offsets);
+        self
+    }
+
     /// Whether FlatCraft steers the blade of this input's step itself.
     pub fn steers_a_blade(&self) -> bool {
         !self.pen()
@@ -1627,6 +1660,7 @@ impl JobInput {
             material: self.material.clone(),
             ignored_pairs: Vec::new(),
             ignored_groups: Vec::new(),
+            hidden_issues: Vec::new(),
             group_names: Default::default(),
             auto_layouts: Default::default(),
             auto_waiting: Default::default(),
@@ -1637,8 +1671,10 @@ impl JobInput {
             cut_mirror: self.cut_mirror,
             cut_nowhere: Vec::new(),
             roll_end_mm: self.roll_end_mm,
+            end: self.end,
             sheet: Sheet::default(),
             start: self.start,
+            placing_offset_mm: self.placing_offset_mm,
             too_large: self.too_large.clone(),
         }
     }
@@ -1679,6 +1715,7 @@ impl JobInput {
             crate::auto_group::taken_frames(&doc.tree(), |l| doc.get(l).is_some_and(|o| o.visible))
         };
         let roll_end_mm = crate::roll::mirror_end(doc, &plotter);
+        let end = crate::roll::end_of_step(doc, primary, &plotter);
         Self {
             objects: Self::objects_of(doc),
             job: doc.job.clone(),
@@ -1686,6 +1723,7 @@ impl JobInput {
             material,
             ignored_pairs: doc.ignored_pairs.clone(),
             ignored_groups: doc.ignored_groups.clone(),
+            hidden_issues: doc.hidden_issues.clone(),
             group_names: doc.groups.iter().map(|g| (g.id, g.name.clone())).collect(),
             auto_layouts,
             auto_waiting,
@@ -1695,8 +1733,10 @@ impl JobInput {
             cut_mirror: None,
             cut_nowhere,
             roll_end_mm,
+            end,
             sheet: Sheet::default(),
             start: None,
+            placing_offset_mm: None,
             too_large: None,
         }
     }
@@ -1705,6 +1745,16 @@ impl JobInput {
     /// its snapshot, worked out with every step's material).
     pub fn with_mirror(mut self, facts: crate::mirror::MirrorFacts) -> Self {
         self.mirror = facts;
+        self
+    }
+
+    /// The input in a job whose room on a roll is that of `placing`, the
+    /// preset of the whole job ([`Session::plotter_of_job`]).
+    pub fn in_job_on(mut self, placing: &PlotterProfile) -> Self {
+        self.placing_offset_mm = match placing.knife_compensation {
+            KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+            _ => None,
+        };
         self
     }
 
@@ -1775,16 +1825,20 @@ impl JobInput {
     }
 
     /// The input as the cut of the whole document `doc` lies with the
-    /// mirror `facts` ([`crate::start::cut_place`]). `default_mm` is
+    /// mirror `facts` ([`crate::start::cut_place`]). `placing` is the preset
+    /// of the whole job ([`Session::plotter_of_job`]), `default_mm` is
     /// `Preferences::roll_start_gap()`.
     pub fn for_cut(
         self,
         doc: &Document,
         facts: &crate::mirror::MirrorFacts,
+        placing: &PlotterProfile,
         default_mm: f64,
     ) -> Self {
-        let place = crate::start::cut_place(doc, facts, &self.plotter, self.knife(), default_mm);
-        self.with_mirror(facts.clone()).placed(&place)
+        let place = crate::start::cut_place(doc, facts, placing, self.knife(), default_mm);
+        self.with_mirror(facts.clone())
+            .in_job_on(placing)
+            .placed(&place)
     }
 
     /// What a free spot keeps clear of: the cut-aware box of every object
@@ -1805,6 +1859,12 @@ impl JobInput {
     /// whole document it was narrowed from.
     pub fn with_roll_end(mut self, end: Option<f64>) -> Self {
         self.roll_end_mm = end;
+        self
+    }
+
+    /// The input with the head stopping at `end` ([`JobInput::end`]).
+    pub fn ending(mut self, end: JobEnd) -> Self {
+        self.end = end;
         self
     }
 
@@ -1972,11 +2032,41 @@ pub(crate) fn pipeline_settings(
         settings.keep_modes.clear();
         settings.weed = WeedSettings::default();
         settings.reverse_alternate_passes = false;
+        // What is too short for a step is still a dot on paper: the dot of
+        // an i, a full stop.
+        settings.dots = Some(PenDots {
+            step_mm: 1.0 / (plotter.units_per_mm * plotter.scale_x.min(plotter.scale_y)),
+            length_mm: PEN_DOT_MM,
+            no_length: Default::default(),
+        });
     }
     // One short cut in the waste turns the blade before the first path.
     // The caller says what else is on the sheet (`crate::sheet`).
     settings.align = matches!(settings.compensation, Compensation::Host(_));
     Ok(settings)
+}
+
+/// How long a pen moves for a dot, mm: three steps of a Silhouette and six of
+/// an HPGL plotter. In any direction and at any place at least two of them are
+/// left after rounding, so the pen surely moves. And it is half the width of a
+/// thin pen (0.3 mm), so it still looks like a dot and not like a dash.
+pub const PEN_DOT_MM: f64 = 0.15;
+
+/// The pieces, by object and piece index, whose lines without length are dots:
+/// SVG draws them when the ends of the stroke are round or square, and
+/// nothing when they are flat.
+fn dots_of_svg(objects: &[JobObject], cut: &CutGeometry) -> BTreeSet<(ObjectId, usize)> {
+    let mut out = BTreeSet::new();
+    for o in objects {
+        for (i, piece) in cut.pieces(o.id).iter().enumerate() {
+            let path = piece.source.and_then(|s| o.geometry.get(s));
+            let stroke = path.and_then(|p| p.paint.stroke);
+            if !piece.dash && stroke.is_some_and(|s| s.cap != Cap::Butt) {
+                out.insert((o.id, i));
+            }
+        }
+    }
+    out
 }
 
 /// One step of the GPGL speed, mm/s. Measured on the Cameo 2 (gpgl.md
@@ -2323,6 +2413,9 @@ pub(crate) fn build_planned_with(
     if !input.pen() {
         pipeline.piece_overcuts = input.piece_overcuts();
     }
+    if let Some(dots) = &mut pipeline.dots {
+        dots.no_length = dots_of_svg(objects, &cut);
+    }
     if let Some(start) = &input.start {
         hold_inside(&mut placed, room_of_cuts(input, start));
     }
@@ -2425,7 +2518,9 @@ pub(crate) fn build_planned_with(
         plotter
     };
     let emit_for = &on_media(emit_for, media);
-    let mut emitted = emit_plan(&cut_plan, objects, &cut, emit_for, &media.id, &settings)?;
+    let mut emitted = emit_plan(
+        &cut_plan, objects, &cut, emit_for, &media.id, &settings, input.end,
+    )?;
     let simulation_only = units == PlanUnits::Float;
     if simulation_only {
         // Emitted only to learn which paths collapse, so the float run
@@ -2602,41 +2697,20 @@ pub fn display_name(name: &str) -> String {
 }
 
 /// `name` reduced to `[A-Za-z0-9._-]`: a letter with a mark becomes plain
-/// (ä ae, ß ss, é e, ł l) and any other character `_`; without leading
+/// ([`plain_letters`]) and any other character `_`; without leading
 /// dots, at most 100 characters; empty gives `flatcraft-job`, and a name
 /// Windows keeps for a device gets a `_`.
 pub fn sanitize_name(name: &str) -> String {
-    let mut mapped = String::with_capacity(name.len());
-    for c in name.nfc() {
-        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-            mapped.push(c);
-            continue;
-        }
-        match c {
-            'ä' => mapped.push_str("ae"),
-            'ö' => mapped.push_str("oe"),
-            'ü' => mapped.push_str("ue"),
-            'Ä' => mapped.push_str("Ae"),
-            'Ö' => mapped.push_str("Oe"),
-            'Ü' => mapped.push_str("Ue"),
-            'ß' | 'ẞ' => mapped.push_str("ss"),
-            'æ' => mapped.push_str("ae"),
-            'Æ' => mapped.push_str("Ae"),
-            'œ' => mapped.push_str("oe"),
-            'Œ' => mapped.push_str("Oe"),
-            'ł' => mapped.push('l'),
-            'Ł' => mapped.push('L'),
-            'ø' => mapped.push('o'),
-            'Ø' => mapped.push('O'),
-            'đ' => mapped.push('d'),
-            'Đ' => mapped.push('D'),
-            'ı' => mapped.push('i'),
-            _ => {
-                let plain = std::iter::once(c).nfd().next();
-                mapped.push(plain.filter(char::is_ascii_alphanumeric).unwrap_or('_'));
+    let mapped: String = plain_letters(name)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+                c
+            } else {
+                '_'
             }
-        }
-    }
+        })
+        .collect();
     let trimmed: String = mapped
         .trim_start_matches('.')
         .chars()
@@ -2645,12 +2719,19 @@ pub fn sanitize_name(name: &str) -> String {
     if trimmed.is_empty() {
         return DEFAULT_NAME.to_string();
     }
-    // Windows keeps some names for devices, with any ending.
-    let stem = trimmed.split('.').next().unwrap_or_default();
-    match RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
-        true => format!("{stem}_{}", &trimmed[stem.len()..]),
+    match is_reserved(&trimmed) {
+        true => {
+            let stem = trimmed.split('.').next().unwrap_or_default();
+            format!("{stem}_{}", &trimmed[stem.len()..])
+        }
         false => trimmed,
     }
+}
+
+/// Whether Windows keeps the name `file` for a device, with any ending.
+pub(crate) fn is_reserved(file: &str) -> bool {
+    let stem = file.split('.').next().unwrap_or_default().trim_end();
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem))
 }
 
 /// The names Windows gives no file.
@@ -2806,7 +2887,7 @@ pub fn restrict(
         o.cut_alone = false;
     }
     doc.normalize_groups();
-    doc.prune_ignored_pairs();
+    doc.prune_hidden_issues();
     let left = crate::offset::links::left_out(doc);
     let cut: Vec<&flatcraft_core::document::Object> = doc
         .objects

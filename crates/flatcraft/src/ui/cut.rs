@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
-use flatcraft_device::TransportSpec;
+use flatcraft_device::{PlotterProfile, TransportSpec};
 use flatcraft_engine::CommandError;
 use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
@@ -143,7 +143,7 @@ pub const PLANNING_SEND: &str =
     "Wait a moment: FlatCraft is still planning the cut for your latest change.";
 
 /// The error card of a plan whose build crashed.
-pub const PLAN_CRASHED: &str = "FlatCraft hit an internal error while it planned this cut, so there is nothing to send. Change something to plan it again; if it keeps happening, restart FlatCraft and tell us on GitHub.";
+pub const PLAN_CRASHED: &str = "FlatCraft hit an internal error while it planned this cut, so there is nothing to send. Change something to plan it again; if it keeps happening, restart FlatCraft and tell me on GitHub.";
 
 /// Builds a plan; tests replace it with a slow one.
 pub type PlanBuilder = Arc<dyn Fn(&JobInput) -> Result<JobResult, BuildFailure> + Send + Sync>;
@@ -203,8 +203,9 @@ pub type EstimateKey = (u64, u64, u64, u64, u64, Goes);
 /// What the place of a cut is worked out from: the document, its revision
 /// (the mirror answer is in it), the profiles' revision, the materials
 /// revision (which materials are cut from the back), the default distance
-/// on a roll ([`Snapshot::roll_gap`]) and the plotter.
-pub type PlaceKey = (u64, u64, u64, u64, u64, String);
+/// on a roll ([`Snapshot::roll_gap`]) and where the job goes
+/// ([`Snapshot::goes`]: the blades of the machine say how much room it needs).
+pub type PlaceKey = (u64, u64, u64, u64, u64, Goes);
 
 /// What the Plan panel's "what differs from the last good cut" was worked
 /// out from: the document, its revision, the profiles' revision, the
@@ -616,6 +617,8 @@ pub struct CutState {
     /// The window's one save worker is busy (copied every frame before
     /// the workspace draws): an area that would save waits ([`SAVE_BUSY`]).
     pub save_busy: bool,
+    /// A "Save as file..." is being made or written, as this frame has it.
+    pub file_busy: bool,
     /// "Offer to save before sending" (copied every frame before the
     /// workspace draws): the area shows, and holds Send back, only then.
     pub offer_on: bool,
@@ -810,6 +813,7 @@ impl Default for CutState {
             test_send: None,
             saving: None,
             save_busy: false,
+            file_busy: false,
             offer_on: false,
             offers: HashMap::new(),
             offer_drawn: HashMap::new(),
@@ -1321,8 +1325,8 @@ fn compact_send(
                     // A fixed slot, so the button does not jump when the
                     // line wraps differently.
                     send_line(ui, &line, &compact_lines(), w, &t);
-                    let selected = selected_gate(&app.ui.cut, snap);
-                    send_button(ui, snap, gate, selected, w, &t, actions);
+                    let gates = SendGates::of(&app.ui.cut, snap, gate);
+                    send_button(ui, snap, gates, w, &t, actions);
                     if app.ui.cut.sim_view {
                         let b = ui.add(
                             egui::Button::new(BACK_TO_JOB).min_size(Vec2::new(w, metrics::CONTROL)),
@@ -1436,7 +1440,7 @@ pub fn issue_cards(
             &issue.message,
             &[],
             detail,
-            blocks::Tone::of(issue.severity),
+            blocks::Tone::of(issue),
             &buttons,
         );
         match clicked {
@@ -1554,11 +1558,38 @@ const PLAN_ROW_CARDS: [&str; 4] = [
     "How far the head moves with the blade up, between cuts.",
 ];
 
+/// The plan rows of a pen step: it cuts nothing.
+const PEN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Drawn length", "Travel length"];
+
+/// The cards of [`PEN_ROWS`].
+const PEN_ROW_CARDS: [&str; 4] = [
+    "How many paths the pen draws.",
+    PLAN_ROW_CARDS[1],
+    "How far the pen draws with its tip down.",
+    "How far the pen moves up, between lines.",
+];
+
+/// Whether the active step draws with a pen.
+pub fn draws(snap: &Snapshot) -> bool {
+    snap.step().tool == flatcraft_core::document::Tool::Pen
+}
+
+/// The names and the cards of the plan rows, for the tool of the active
+/// step.
+fn plan_texts(snap: &Snapshot) -> [(&'static str, &'static str); 4] {
+    let (names, cards) = if draws(snap) {
+        (PEN_ROWS, PEN_ROW_CARDS)
+    } else {
+        (PLAN_ROWS, PLAN_ROW_CARDS)
+    };
+    std::array::from_fn(|i| (names[i], cards[i]))
+}
+
 /// The name of the row of the alignment cut. It shows while FlatCraft steers
 /// the blade, with or without such a cut.
 pub const WARM_UP: &str = "Warm-up cut";
 /// Its card.
-pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It gives the tip of the blade a chance to turn before the real work starts. It counts in Cut length, but not in Paths.";
+pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It is a small curve, so the tip of the blade turns the right way before the real work starts, wherever it pointed. The larger the offset of the blade, the larger the curve. In a tight spot it is a short straight cut. It counts in Cut length, but not in Paths.";
 /// The value of that row when there is no such cut.
 pub const NO_WARM_UP: &str = "no free spot";
 /// What its card adds then.
@@ -1633,9 +1664,9 @@ fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
         mm_text(job.plan.cut_mm),
         mm_text(job.plan.travel_mm),
     ];
-    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
+    for (i, (name, card)) in plan_texts(snap).into_iter().enumerate() {
         let dim = if i == 1 { why } else { None };
-        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], &values[i], dim);
+        blocks::data_row(ui, name, card, &values[i], dim);
     }
     warm_up_row(ui, Some(job), snap);
 }
@@ -1643,8 +1674,8 @@ fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
 /// The plan rows while the plan of the latest change is built: the same
 /// rows (so nothing jumps), dimmed with "..." for every number.
 fn planning_rows(ui: &mut Ui, snap: &Snapshot) {
-    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
-        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "...", Some(PLANNING_CARD));
+    for (name, card) in plan_texts(snap) {
+        blocks::data_row(ui, name, card, "...", Some(PLANNING_CARD));
     }
     warm_up_row(ui, None, snap);
 }
@@ -2132,7 +2163,7 @@ fn recall_card(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    if snap.recall.is_empty() {
+    if snap.recall.is_empty() || blocks::tip_hidden(ui.ctx(), super::recall::LAST_GOOD_TIP) {
         return;
     }
     let why = app.recall_use_why(snap.doc_id, &snap.recall);
@@ -2146,7 +2177,7 @@ fn recall_card(
     } else {
         super::recall::USE_CARD
     };
-    if super::recall::show(ui, t, &snap.recall, card, why)
+    if super::recall::show(ui, t, &snap.recall, card, why, true)
         && why.is_none()
         && let Some(params) = flatcraft_engine::recall::use_params(&snap.recall)
     {
@@ -2166,6 +2197,10 @@ fn recall_card(
 fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     mirror_cards(ui, snap, &t, actions);
+    if snap.tool.has_lines() {
+        super::step_tool::lines(ui, snap, &t, actions);
+        ui.add_space(metrics::SPACE_8);
+    }
     recall_card(ui, app, snap, &t, actions);
     let st = &app.ui.cut;
     match shown_plan(st) {
@@ -2452,14 +2487,14 @@ fn details_section(
         live,
         true,
         |ui| {
-            blocks::labels(ui, &PLAN_ROWS);
+            blocks::labels(ui, &plan_texts(snap).map(|(name, _)| name));
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
                 None if planning => planning_rows(ui, snap),
                 // An export machine: the rows stay, dimmed, with why.
                 None if export => {
-                    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
-                        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "-", Some(EXPORT_NO_PLAN));
+                    for (name, card) in plan_texts(snap) {
+                        blocks::data_row(ui, name, card, "-", Some(EXPORT_NO_PLAN));
                     }
                 }
                 None => {
@@ -2470,22 +2505,18 @@ fn details_section(
             if let Some(job) = &job {
                 sub_title(ui, "Legend", LEGEND_CARD, t);
                 legend(ui, snap, job, t);
-                blocks::note(
-                    ui,
-                    "Numbers show the cut order, dots the starts and arrows the direction.",
-                    t.text_dim,
-                );
+                let order = if draws(snap) {
+                    "Numbers show the order, dots the starts and arrows the direction."
+                } else {
+                    "Numbers show the cut order, dots the starts and arrows the direction."
+                };
+                blocks::note(ui, order, t.text_dim);
             }
             send_notes(ui, snap, t);
             ui.add_space(metrics::SPACE_8);
-            let r = ui.button(super::troubleshoot::LABEL);
-            super::groups::card(
-                &r,
-                super::troubleshoot::TITLE,
-                super::troubleshoot::OPEN_HINT,
-                None,
-                false,
-            );
+            let (label, title) = super::troubleshoot::words(snap);
+            let r = ui.button(label);
+            super::groups::card(&r, title, super::troubleshoot::OPEN_HINT, None, false);
             if r.clicked() {
                 actions.push(Action::Troubleshoot);
             }
@@ -2607,6 +2638,20 @@ pub const SEND_REST: std::time::Duration = std::time::Duration::from_secs(1);
 /// by the start check and the Machines panel, not here.
 pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     save_gate(st, snap)?;
+    let p = job_gate(st, snap)?;
+    if let Some(why) = snap.send_rest {
+        return Err(why);
+    }
+    if p.transport != TransportSpec::Simulator && snap.choice.machine.is_none() {
+        return Err(NO_MACHINE);
+    }
+    Ok(())
+}
+
+/// The part of [`send_gate`] that is about the job: a plotter, a mat and a
+/// material, the mirror answer and a plan of the latest change without a
+/// problem. Returns the plotter.
+fn job_gate<'a>(st: &CutState, snap: &'a Snapshot) -> Result<&'a PlotterProfile, &'static str> {
     let Some(p) = &snap.plotter else {
         return Err(NO_PLOTTER);
     };
@@ -2647,10 +2692,24 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     if !shown {
         return Err(PLANNING_SEND);
     }
-    if let Some(why) = snap.send_rest {
-        return Err(why);
+    Ok(p)
+}
+
+/// Why the job cannot be saved as a file now, or `Ok` when it can: the
+/// reasons of the job that dim Send, and a machine that saves no file of a
+/// plotter. What the plotter does right now (off, a reset, a job in line)
+/// and the save area above Send hold nothing back.
+pub fn file_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    let Some(p) = &snap.plotter else {
+        return Err(NO_PLOTTER);
+    };
+    // The plotter the job is made for: the machine's, as the click has it.
+    flatcraft_engine::save_file::can_save(snap.choice.cut_plotter.as_ref().unwrap_or(p))?;
+    job_gate(st, snap)?;
+    if st.file_busy {
+        return Err(super::save_file::SAVING_FILE);
     }
-    if p.transport != TransportSpec::Simulator && snap.choice.machine.is_none() {
+    if snap.choice.machine.is_none() {
         return Err(NO_MACHINE);
     }
     Ok(())
@@ -2730,9 +2789,9 @@ pub const STEP_PROBLEM: &str =
 pub const READY_FILE: &str = "Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.";
 pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
-pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
+pub const READY_PLOTTER: &str = "Ready. Load the mat. Make it so.";
 /// [`READY_PLOTTER`] on a roll.
-pub const READY_ROLL: &str = "Ready. Load the roll and punch it, Chewie.";
+pub const READY_ROLL: &str = "Ready. Load the roll. Make it so.";
 
 /// The line under Send for a machine with no folder to save into (it
 /// always asks, has none yet, or its folder is gone).
@@ -2833,7 +2892,7 @@ fn send_block(
     let w = ui.available_width();
     send_line(ui, &line, &SEND_LINES, w, t);
     ui.add_space(metrics::SPACE_4);
-    send_button(ui, snap, gate, selected_gate(st, snap), w, t, actions);
+    send_button(ui, snap, SendGates::of(st, snap, gate), w, t, actions);
     if let Some(build) = offer {
         save_area(ui, st, snap, t, w, build);
     }
@@ -2983,21 +3042,42 @@ fn compact_lines() -> Vec<&'static str> {
     SEND_LINES.iter().map(|l| compact_reason(l)).collect()
 }
 
+/// Why the three things the Send button offers cannot run now.
+#[derive(Debug, Clone, Copy)]
+pub struct SendGates {
+    /// [`send_gate`], of the main part.
+    pub send: Result<(), &'static str>,
+    /// [`selected_gate`].
+    pub selected: Result<(), &'static str>,
+    /// [`file_gate`].
+    pub file: Result<(), &'static str>,
+}
+
+impl SendGates {
+    /// The gates now, with the one of Send as the caller has it.
+    fn of(st: &CutState, snap: &Snapshot, send: Result<(), &'static str>) -> Self {
+        Self {
+            send,
+            selected: selected_gate(st, snap),
+            file: file_gate(st, snap),
+        }
+    }
+}
+
 /// The Send button itself, `w` wide: the workspace's one filled button,
 /// in the cut magenta with dark text while it can be pressed, a plain
 /// dimmed button with its reason in the card while it cannot. The Plan
 /// panel and the compact Send of a narrow window both use it.
 ///
-/// It is a split button: the main part sends (`gate`), the chevron part
-/// on its right opens the Send menu ([`send_menu`], `selected` is Send
-/// selected only's gate). The chevron is filled like the main part while
-/// either can be pressed, and it always opens, so a dimmed item still
-/// says why. Returns the main part.
+/// It is a split button: the main part sends, the chevron part on its right
+/// opens the Send menu ([`send_chevron`]) with Send selected only and Save as
+/// file... (`gates` says which of the three can run). The chevron is filled
+/// like the main part while Send or Send selected only can be pressed, and it
+/// always opens, so a dimmed item still says why. Returns the main part.
 pub fn send_button(
     ui: &mut Ui,
     snap: &Snapshot,
-    gate: Result<(), &'static str>,
-    selected: Result<(), &'static str>,
+    gates: SendGates,
     w: f32,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -3016,9 +3096,9 @@ pub fn send_button(
         |ui| {
             // The two parts touch: one button to the eye.
             ui.spacing_mut().item_spacing.x = 0.0;
-            let main = send_main(ui, snap, gate, w - metrics::SPLIT_CHEVRON, t, actions);
+            let main = send_main(ui, snap, gates.send, w - metrics::SPLIT_CHEVRON, t, actions);
             let height = main.rect.height();
-            send_chevron(ui, snap, gate, selected, height, t, actions);
+            send_chevron(ui, snap, gates, height, t, actions);
             main
         },
     )
@@ -3028,8 +3108,9 @@ pub fn send_button(
 /// The name of the Send button's chevron part, which opens the Send menu.
 pub const SEND_MENU: &str = "Send menu";
 /// Its card.
-pub const SEND_MENU_CARD: &str = "More ways to send: send only the selection.";
-/// The Send menu's one item.
+pub const SEND_MENU_CARD: &str =
+    "More ways to send: only the selection, or as a file for a USB stick.";
+/// The Send menu's first item.
 pub const CUT_SELECTED: &str = "Send selected only";
 
 /// Why Send selected only is dimmed while all it would cut waits under the
@@ -3212,6 +3293,27 @@ fn cut_selected_item(
     }
 }
 
+/// "Save as file..." under Send selected only, dimmed with [`file_gate`]'s
+/// reason.
+fn save_file_item(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    file: Result<(), &'static str>,
+    actions: &mut Vec<Action>,
+) {
+    use super::save_file::{CARD, ITEM, card_of};
+    let r = ui.add_enabled(file.is_ok(), egui::Button::new(ITEM));
+    let plotter = snap.choice.cut_plotter.as_ref().or(snap.plotter.as_ref());
+    super::groups::card(&r, ITEM, &card_of(CARD, plotter), file.err(), true);
+    settings::set_name(ui, &r, ITEM);
+    if r.clicked() {
+        actions.push(Action::SaveFile {
+            doc_id: snap.doc_id,
+            plotter_id: Some(snap.job.plotter_id.clone()),
+        });
+    }
+}
+
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
 /// `height` tall (the main part's height), joined to the main part. In
 /// the cut magenta while Send (`gate`) or Send selected only (`selected`)
@@ -3220,12 +3322,16 @@ fn cut_selected_item(
 fn send_chevron(
     ui: &mut Ui,
     snap: &Snapshot,
-    gate: Result<(), &'static str>,
-    selected: Result<(), &'static str>,
+    gates: SendGates,
     height: f32,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
+    let SendGates {
+        send: gate,
+        selected,
+        file,
+    } = gates;
     let filled = gate.is_ok() || selected.is_ok();
     let dimmed = gate.is_err();
     let (fill, ink) = t.cut_button();
@@ -3259,6 +3365,7 @@ fn send_chevron(
         .style(super::theme::tight_menu)
         .show(|ui| {
             cut_selected_item(ui, snap, selected, actions);
+            save_file_item(ui, snap, file, actions);
         });
 }
 
@@ -3371,6 +3478,15 @@ pub const LEGEND_CUT: (&str, &str) = (
     "Cut",
     "Solid lines are the cuts of your design. The blade goes down and cuts along them.",
 );
+/// The two rows that name the tool, for a pen step.
+pub const LEGEND_DRAWN: (&str, &str) = (
+    "Drawn",
+    "Solid lines are the lines of your design. The pen goes down and draws along them.",
+);
+pub const LEGEND_PEN_TRAVEL: (&str, &str) = (
+    "Travel",
+    "Dotted lines are where the pen moves up, from the end of one line to the start of the next. Nothing is drawn there.",
+);
 pub const LEGEND_WEED: (&str, &str) = (
     "Weed box and lines",
     "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Prepare bar's Weeding group.",
@@ -3392,6 +3508,15 @@ pub const LEGEND_WASTE: (&str, &str) = (
 /// Why the weed row of the legend and the weed path count are dimmed.
 pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Prepare bar's Weeding group.";
 
+/// Why the kept and waste rows and switches are dimmed on a pen step.
+pub const PEN_CUTS_NOTHING: &str =
+    "This step draws with a pen. Nothing is cut out, so there is nothing to keep or to throw away.";
+
+/// [`PEN_CUTS_NOTHING`] while the active step draws with a pen.
+pub fn kept_why(snap: &Snapshot) -> Option<&'static str> {
+    draws(snap).then_some(PEN_CUTS_NOTHING)
+}
+
 /// True when the shared sheet is kept (an object set to Stencil or Both
 /// with a closed cut): the plan's own rule when the plan is current for
 /// `snap`, else the document's guess ([`settings::sheet_kept`]).
@@ -3402,11 +3527,13 @@ pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
     }
 }
 
-/// Why the weed row and the weed path count are dimmed, if they are:
-/// weeding is off, or an object keeps the sheet so nothing is waste to
-/// weed.
+/// Why the weed row and the weed path count are dimmed, if they are: the step
+/// draws with a pen, weeding is off, or an object keeps the sheet so nothing
+/// is waste to weed.
 pub fn weed_why(snap: &Snapshot, sheet_kept: bool) -> Option<&'static str> {
-    if !snap.step().weed.any() {
+    if draws(snap) {
+        super::cut_bar::pen_why(snap)
+    } else if !snap.step().weed.any() {
         Some(WEEDING_OFF)
     } else if sheet_kept {
         Some(settings::SHEET_KEPT_NO_WEEDING)
@@ -3439,32 +3566,34 @@ pub type LegendRow<'a> = ((&'a str, &'a str), LegendSample, Color32, Option<&'a 
 
 /// A small legend of the Path view: a short line of each kind, drawn on
 /// the mat colour with the canvas's own strokes and colours. The weed row
-/// is dimmed, with the reason, while weeding is off.
+/// is dimmed, with the reason, while weeding is off, and the kept and waste
+/// rows while the step draws with a pen.
 fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
     use LegendSample as S;
     let mat = canvas::mat_rgb(snap);
     let contrast = canvas::rgb(canvas::contrast_colour(mat));
     let weed_why = weed_why(snap, job.plan.kept.sheet_kept_besides(|_| false));
+    let kept_why = kept_why(snap);
+    let (line, travel) = if draws(snap) {
+        (LEGEND_DRAWN, LEGEND_PEN_TRAVEL)
+    } else {
+        (LEGEND_CUT, LEGEND_TRAVEL)
+    };
     let rows = [
-        (
-            LEGEND_CUT,
-            S::Solid,
-            canvas::rgb(canvas::cut_colour(mat)),
-            None,
-        ),
+        (line, S::Solid, canvas::rgb(canvas::cut_colour(mat)), None),
         (LEGEND_WEED, S::Dashed, canvas::weed_rgb(mat, t), weed_why),
         (
-            LEGEND_TRAVEL,
+            travel,
             S::Dotted,
             plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast)),
             None,
         ),
-        (LEGEND_KEPT, S::Kept, t.kept_paper, None),
+        (LEGEND_KEPT, S::Kept, t.kept_paper, kept_why),
         (
             LEGEND_WASTE,
             S::Waste,
             super::kept::hatch_colour(mat, t),
-            None,
+            kept_why,
         ),
     ];
     legend_rows(ui, mat, contrast, &rows);
@@ -3996,7 +4125,7 @@ pub fn default_gap(mm: f64) -> String {
 }
 
 /// Its card, and why it is dimmed.
-pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings, Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
+pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings > Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
 pub const DEFAULT_GAP_NOW: &str = "The job has this distance already.";
 
 /// The menu of a right click on the band: the switch, the default distance,
@@ -4238,8 +4367,10 @@ fn cut_canvas(
         canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
-    // the Show group hides it (the simulation always shows it).
-    if let (Some(job), Some(area), true) = (st.job(), snap.area, st.show.kept || sim_view) {
+    // the Show group hides it (the simulation always shows it). A pen cuts
+    // nothing out: a hatched mat would say that all of it is waste.
+    let kept = (st.show.kept || sim_view) && !draws(snap);
+    if let (Some(job), Some(area), true) = (st.job(), snap.area, kept) {
         // Where the held band cuts the roll off, the picture ends too.
         let sheet = match (&st.start_drag, roll) {
             (Some(_), Some(r)) => {
@@ -4262,7 +4393,7 @@ fn cut_canvas(
     // The steps' material colours, where the cut puts the shapes. Not in
     // the simulation: a fill would hide which part is kept.
     if show_material_colours && !sim_view {
-        let fills = canvas::material_fills_of(snap, &strengths, None, &mut st.fills, |id| {
+        let fills = canvas::material_fills_of(snap, &strengths, &[], &mut st.fills, |id| {
             placed_at(snap, id)
         });
         canvas::draw_material_fills(&painter, &view, &fills, &mut st.fills.painted);
@@ -4308,7 +4439,7 @@ fn cut_canvas(
         faded,
         layer,
         &strengths,
-        None,
+        &[],
         |id| placed_at(snap, id),
         None,
     );

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, KeepMode, ObjectId, WeedSettings};
 use flatcraft_core::transform::Transform;
-use flatcraft_device::{KnifeCompensation, TransportSpec};
+use flatcraft_device::{JobEnd, KnifeCompensation, TransportSpec};
 use flatcraft_path::feed::BAND_MM;
 use flatcraft_path::{
     AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, OtherStep,
@@ -190,12 +190,17 @@ pub fn prepare(
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
     let material = s.resolve_material(doc.job.primary(), &plotter, machine.as_ref())?;
-    let input = JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
+    // The tiles are simulated for the blade of the step.
+    let blade = s.plotter_of_step(doc.job.primary(), &plotter, machine.as_ref());
+    let input = JobInput::from_parts(doc, blade, &material)
+        .with_seed(st.cached_cut_geometry())
+        .with_offsets_of(&s.offsets_of_steps(doc, &plotter, machine.as_ref()));
     // The row lies beside the design where a cut puts it on the roll. It
     // is never mirrored, and neither is the design for it.
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let gap = s.prefs.roll_start_gap();
-    let start = crate::start::cut_place(doc, &facts, &input.plotter, input.knife(), gap).start;
+    let placing = s.plotter_of_job(doc, &plotter, machine.as_ref());
+    let start = crate::start::cut_place(doc, &facts, &placing, input.knife(), gap).start;
     Ok(SeriesInput {
         input: match start {
             Some(start) => input.moved(&start),
@@ -356,6 +361,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 shapes: None,
                 hidden_shapes: None,
                 text: false,
+                handwriting: false,
                 basic_shape: false,
                 bridge: None,
                 line_styles: None,
@@ -532,7 +538,20 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let merged = merge(&tiles, area);
     let settings = job::cut_settings(job_input);
     let emit_for = job::on_media(plotter, media);
-    let emitted = job::emit_plan(&merged, &objects, &cut, &emit_for, &media.id, &settings)?;
+    // The design is cut beside the row afterwards, from the same origin.
+    // Without a design nothing has to fit the row.
+    let design_follows = job_input
+        .objects
+        .iter()
+        .any(|o| o.cut_enabled && !o.cut_alone);
+    let end = if design_follows {
+        JobEnd::Origin
+    } else {
+        crate::roll::end_of_job(plotter, media, &job_input.job)
+    };
+    let emitted = job::emit_plan(
+        &merged, &objects, &cut, &emit_for, &media.id, &settings, end,
+    )?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     warnings.extend(job::plan_warnings(&merged, false, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);

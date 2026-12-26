@@ -129,8 +129,11 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         profile_id: profile.id.clone(),
         save_to: None,
         remembered: Default::default(),
+        job_files: None,
         blade: None,
         new_blade_at: None,
+        tools: Vec::new(),
+        pen_in: None,
         serial: None,
         needs_reset: false,
         eject: None,
@@ -218,6 +221,23 @@ pub(super) fn refusals(
     {
         return Err(CommandError::Refused(reason));
     }
+    let machine = on_a_mat_of(machine, profile, media_id)?;
+    match &profile.transport {
+        TransportSpec::Usb { .. } | TransportSpec::Simulator | TransportSpec::Test => Ok(machine),
+        TransportSpec::File { .. } => {
+            file_folder(s, &machine, origin)?;
+            Ok(machine)
+        }
+    }
+}
+
+/// The part of [`refusals`] that is about the job, not about cutting now: a
+/// preset without a machine, and a mat the plotter does not have.
+fn on_a_mat_of(
+    machine: Option<Machine>,
+    profile: &PlotterProfile,
+    media_id: &str,
+) -> Result<Machine, CommandError> {
     let machine = machine.ok_or_else(|| no_machine(profile))?;
     // Another mat has another grid origin: the knife would cut elsewhere
     // than the person placed the design.
@@ -228,13 +248,7 @@ pub(super) fn refusals(
     {
         return Err(CommandError::Refused(FALLBACK_MAT.into()));
     }
-    match &profile.transport {
-        TransportSpec::Usb { .. } | TransportSpec::Simulator | TransportSpec::Test => Ok(machine),
-        TransportSpec::File { .. } => {
-            file_folder(s, &machine, origin)?;
-            Ok(machine)
-        }
-    }
+    Ok(machine)
 }
 
 /// A send that passed the click: the machine, and a snapshot of the
@@ -268,15 +282,48 @@ pub fn click(
     only: Option<BTreeSet<ObjectId>>,
     origin: Origin,
 ) -> Result<Click, CommandError> {
+    click_to(s, doc_id, machine_id, name, only, origin, false)
+}
+
+/// [`click`] for a job that is saved as a file ([`crate::save_file`]): with
+/// all refusals because of the job, but without the gate for agents' cuts,
+/// since nothing moves. A machine that writes files itself and the simulator
+/// are refused ([`crate::save_file::can_save`]).
+pub fn click_for_file(
+    s: &Session,
+    doc_id: u64,
+    machine_id: Option<&str>,
+    name: Option<String>,
+    only: Option<BTreeSet<ObjectId>>,
+    origin: Origin,
+) -> Result<Click, CommandError> {
+    click_to(s, doc_id, machine_id, name, only, origin, true)
+}
+
+fn click_to(
+    s: &Session,
+    doc_id: u64,
+    machine_id: Option<&str>,
+    name: Option<String>,
+    only: Option<BTreeSet<ObjectId>>,
+    origin: Origin,
+    for_file: bool,
+) -> Result<Click, CommandError> {
     let index = s.doc_index(doc_id)?;
     let (machine, profile) = pick(s, doc_id, machine_id)?;
+    if for_file {
+        crate::save_file::can_save(&profile).map_err(|why| CommandError::Refused(why.into()))?;
+    }
     if only.is_some() && profile.transport == TransportSpec::Simulator {
         return Err(CommandError::Refused(
             crate::unlocked::SIMULATOR_WHOLE.into(),
         ));
     }
     let media_id = s.docs[index].document.job.media_id.clone();
-    let machine = refusals(s, machine, &profile, &media_id, origin)?;
+    let machine = match for_file {
+        true => on_a_mat_of(machine, &profile, &media_id)?,
+        false => refusals(s, machine, &profile, &media_id, origin)?,
+    };
     // A one-off send is checked on what it cuts, with the knife of the
     // preset the machine cuts with (as freeze plans it), which may be a
     // copy of the document's preset.
@@ -288,7 +335,7 @@ pub fn click(
             let seed = s.docs[index].cached_cut_geometry();
             let mut doc = s.docs[index].document.clone();
             job::restrict(&mut doc, ids, knife, seed)?;
-            refuse_too_large_part(s, index, &doc, &profile, knife)?;
+            refuse_too_large_part(s, index, &doc, &profile, Some(&machine.id), knife)?;
             Some(doc)
         }
         _ => None,
@@ -319,13 +366,15 @@ fn refuse_too_large_part(
     index: usize,
     part: &flatcraft_core::document::Document,
     profile: &PlotterProfile,
+    machine: Option<&MachineId>,
     knife: crate::cutgeom::Knife,
 ) -> Result<(), CommandError> {
     let whole = &s.docs[index].document;
     let gap = s.prefs.roll_start_gap();
     let facts = crate::mirror::MirrorFacts::from_session(whole, s);
-    let place = crate::start::cut_place(whole, &facts, profile, knife, gap);
-    let (place, _) = crate::start::part_place(place, whole, part, profile, knife, gap);
+    let placing = |doc| s.plotter_of_job(doc, profile, machine);
+    let place = crate::start::cut_place(whole, &facts, &placing(whole), knife, gap);
+    let (place, _) = crate::start::part_place(place, whole, part, &placing(part), knife, gap);
     match place.too_large {
         Some(t) => Err(CommandError::Refused(t.size.text())),
         None => Ok(()),
@@ -462,6 +511,12 @@ pub struct Sent {
 }
 
 impl Ready {
+    /// The job itself, for a caller that queues nothing
+    /// ([`crate::save_file`]).
+    pub fn into_job(self) -> FrozenJob {
+        self.job
+    }
+
     /// Step 3 without waiting: queues the job and returns its id. The
     /// window takes the reply later with [`prepared_reply`], so it never
     /// waits on the runner.
@@ -687,7 +742,7 @@ impl Sent {
 
 /// What a job sends, summed over its steps: `bytes_sent`, `toolpaths`,
 /// `cut_mm`, `travel_mm` and `warnings`.
-fn numbers(job: &FrozenJob) -> Value {
+pub(crate) fn numbers(job: &FrozenJob) -> Value {
     let mut bytes = 0;
     let (mut toolpaths, mut cut_mm, mut travel_mm) = (0, 0.0, 0.0);
     let mut warnings = Vec::new();

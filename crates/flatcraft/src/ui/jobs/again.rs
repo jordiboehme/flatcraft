@@ -17,6 +17,7 @@ use flatcraft_engine::CommandError;
 use flatcraft_engine::jobs::again::{DAMAGED, EXPORT_IS_ONE_FILE};
 use flatcraft_engine::jobs::state::{CheckReason, JobState};
 use flatcraft_engine::jobs::{FrozenJob, JobId, JobRunner};
+use flatcraft_engine::save_file;
 use flatcraft_engine::session::Session;
 
 use super::bar::NOTHING_PICKED;
@@ -24,6 +25,7 @@ use super::tree::{CanRun, JobRow, LOOKING, RowKey, Source};
 use super::{Ask, JobsState, Pick, person_name};
 use crate::ui::cut::SEND_REST;
 use crate::ui::recipes::PutBack;
+use crate::ui::save_file::SAVING_FILE;
 use crate::ui::sends::Pending;
 use crate::ui::start_check::USE_LATE_WHY;
 use crate::ui::toasts::Toast;
@@ -33,6 +35,10 @@ use crate::ui::{FlatCraftApp, journal as jn, lock, person_text};
 
 /// The button that puts an ended job, or one step of it, in the line again.
 pub const RUN_AGAIN: &str = "Run it again";
+/// The chevron beside [`RUN_AGAIN`], which opens its menu.
+pub const RUN_MENU: &str = "Run it again menu";
+/// Its card.
+pub const RUN_MENU_CARD: &str = "More ways to use this job: as a file for a USB stick.";
 /// Why it is dimmed while the job is read.
 pub const BUSY: &str = "FlatCraft is reading this job. It is in the line in a moment.";
 /// Why it is dimmed while another job is read.
@@ -71,22 +77,31 @@ pub const USE_LATER: &str = "Use these settings works once the job of its open d
 /// the settings on an open design with as many steps.
 pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
 
+/// What a repeat on a roll does not do: its cutter may start behind the last
+/// cut by now, and the bytes say nothing of where the roll lies.
+pub const ROLL_MOVED_ON: &str = "On a roll it may miss the old lines, as the plotter can start somewhere else by now. To go over the lines twice, set more passes in the step.";
+
 /// What the button does, up to its last sentence, for a job or one step.
-fn puts(what: &str) -> String {
+fn puts(what: &str, how: &str) -> String {
     format!(
-        "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design."
+        "Puts {what} in the line again, exactly as it was {how} then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design."
     )
 }
 
 /// The card of [`RUN_AGAIN`] for the picked `row`, or for one `step` of it.
 pub fn run_card(row: Option<&JobRow>, step: bool) -> String {
     let lasts = if row.is_some_and(|r| r.writes_file) {
-        "It writes a new file and replaces none."
+        "It writes a new file and replaces none.".to_string()
     } else {
-        "The start check comes first, so nothing moves yet."
+        format!("{ROLL_MOVED_ON} The start check comes first, so nothing moves yet.")
     };
     let what = if step { "only this step" } else { "this job" };
-    format!("{} {lasts}", puts(what))
+    let how = if row.is_some_and(|r| r.saved) {
+        "saved"
+    } else {
+        "sent"
+    };
+    format!("{} {lasts}", puts(what, how))
 }
 
 /// Queues the job of a log entry, or one step of it, again.
@@ -122,6 +137,36 @@ pub fn run_why(st: &JobsState) -> Option<String> {
         }
     };
     Some(why.into())
+}
+
+/// Why "Save as file..." is dimmed for the picked `row`: its machine saves
+/// none, else its data cannot be used (with what works instead), else a
+/// file is on its way.
+pub(super) fn save_why(st: &JobsState, row: &JobRow) -> Option<String> {
+    let machine = match &row.source {
+        Source::Live(job) | Source::Stored(job) => save_file::can_save(job.made_for()).err(),
+        Source::Logged => row.writes_file.then_some(save_file::WRITES_FILES),
+    };
+    if let Some(why) = machine {
+        return Some(why.into());
+    }
+    match &row.can_run {
+        CanRun::No(_) => run_why(st),
+        CanRun::Looking => Some(LOOKING.into()),
+        CanRun::Yes => st.file_busy.then(|| SAVING_FILE.into()),
+    }
+}
+
+/// What a press on "Save as file..." asks for, like [`ask`].
+pub(super) fn ask_to_save(st: &JobsState) -> Option<Ask> {
+    let pick = st.picked.as_ref()?;
+    let RowKey::Entry(entry) = &pick.key else {
+        return None;
+    };
+    Some(Ask::SaveFile {
+        entry: entry.clone(),
+        step: pick.step,
+    })
 }
 
 /// Why one step of `row` cannot run alone: an export writes all of them
@@ -661,7 +706,7 @@ mod tests {
             let said = if what == "it started" {
                 let runner = &r.runner;
                 runner
-                    .start_as_then(r.id, 0, &c.reason, &c.changed_since, Origin::User)
+                    .start_as_then(r.id, c.number, 0, &c.reason, &c.changed_since, Origin::User)
                     .unwrap();
                 r.wait("it is done", || {
                     (r.runner.get(r.id)?.state == JobState::Done).then_some(())
@@ -701,8 +746,14 @@ mod tests {
         let seen = r.check().unwrap();
         *r.shift.lock().unwrap() = 2.5;
         let go = |r: &Repeat| {
-            r.runner
-                .start_as_then(r.id, 0, &seen.reason, &seen.changed_since, Origin::User)
+            r.runner.start_as_then(
+                r.id,
+                seen.number,
+                0,
+                &seen.reason,
+                &seen.changed_since,
+                Origin::User,
+            )
         };
         go(&r).unwrap();
         let now = r.wait("the new lines", || {
@@ -711,14 +762,24 @@ mod tests {
         let runner = Arc::clone(&r.runner);
         let card = |r: &Repeat| r.app.ui.start_check.card(r.id).unwrap().check.clone();
         assert_eq!(card(&r).changed_since, seen.changed_since);
-        r.app
-            .start_job(&runner, r.id, 0, &seen.reason, &seen.changed_since);
+        r.app.start_job(
+            &runner,
+            r.id,
+            (seen.number, 0),
+            &seen.reason,
+            &seen.changed_since,
+        );
         assert_eq!(r.check(), Some(now.clone()));
         assert_eq!(card(&r).changed_since, now.changed_since);
         assert!(r.toasts().is_empty(), "{:?}", r.toasts());
         // The lines the person read now start it.
-        r.app
-            .start_job(&runner, r.id, 0, &now.reason, &now.changed_since);
+        r.app.start_job(
+            &runner,
+            r.id,
+            (now.number, 0),
+            &now.reason,
+            &now.changed_since,
+        );
         r.wait("it is done", || {
             (r.runner.get(r.id)?.state == JobState::Done).then_some(())
         });

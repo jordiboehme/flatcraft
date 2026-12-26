@@ -188,6 +188,9 @@ pub fn logged_steps(e: &CutEntry) -> Vec<LoggedStep> {
             material_type: String::new(),
             bounds: None,
             material_colour: None,
+            cut_mm: None,
+            blade_cut_m: None,
+            blade_name: None,
         }];
     }
     let mut seen: Vec<u32> = Vec::new();
@@ -256,7 +259,8 @@ fn passes(
         && f.material
             .as_deref()
             .is_none_or(|m| material_ids(e).contains(&m))
-        && f.end.is_none_or(|k| end_kind(e) == k)
+        // A job that was only saved as a file did not end on a plotter.
+        && f.end.is_none_or(|k| end_kind(e) == k && !e.is_saved_file())
         && f.rating.is_none_or(|k| rating_matches(e, k))
         && f.kind.is_none_or(|k| kind(e) == k)
         && (!f.recipes_only || e.recipe.is_some())
@@ -446,10 +450,12 @@ pub fn cutting_steps(doc: &Document) -> Vec<StepId> {
 /// document starts at step 1). Per step: the material when the material
 /// database still knows it; speed, force and passes when inside the
 /// plotter's ranges; the blade depth as the blade setting only where the
-/// document's step has one (never on a pen step) and the blade is still
-/// known. An HPGL job's speed and force are never put back: the cutter's
-/// panel sets them. Nor are those of a step the job ran with the other
-/// tool, and of a force ladder the force: it had several. Everything left out gets a line that names it.
+/// document's step has one (never on a pen step). An HPGL job's speed and
+/// force are never put back: the cutter's panel sets them. Nor are those of
+/// a step the job ran with the other tool, and of a force ladder the force:
+/// it had several. Speed, force, passes and blade setting of another blade than the
+/// step has now stay out too, as in [`crate::recall::use_params`].
+/// Everything left out gets a line that names it.
 ///
 /// Refused when the job and the document have a different number of steps.
 pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
@@ -464,6 +470,10 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
         ));
     }
     let plotter = s.plan_plotter().map_err(|e| e.to_string())?;
+    let machine = s
+        .destination(s.doc().id())
+        .ok()
+        .and_then(|to| to.machine_id().cloned());
     let hpgl = entry.language == CutLanguage::Hpgl;
     let [passes_lo, passes_hi] = plotter.passes_range;
     let passes_range = [passes_lo.max(1), passes_hi];
@@ -486,6 +496,20 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
             }
         };
         let range = |r: [u8; 2]| [u32::from(r[0]), u32::from(r[1])];
+        // The values of one blade do not carry over to another.
+        let blades = (l.tool == Tool::Blade && step.tool == Tool::Blade)
+            .then(|| s.blade_of_cut(step, &plotter, machine.as_ref()))
+            .flatten()
+            .zip(l.blade.as_ref())
+            .and_then(|(now, was)| {
+                s.two_blades((entry.machine_id.as_ref(), was), (machine.as_ref(), &now))
+            })
+            .map(|(was, now)| format!("the job cut with {was}, this step cuts with {now}"));
+        let depth = l
+            .blade_depth
+            .filter(|_| step.tool != Tool::Pen && step.blade_setting.is_some())
+            .filter(|_| s.numbered_cap(step, &plotter, machine.as_ref()))
+            .filter(|_| l.blade.is_some());
         if hpgl {
             // The VS belongs to the preset, and the step's speed is
             // another unit.
@@ -499,6 +523,12 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 Tool::Blade => "the job cut it with a blade, this design draws it with a pen",
             };
             left_out.push(format!("speed and force on step {} ({tools})", l.name));
+        } else if let Some(blades) = &blades {
+            let what = match depth {
+                Some(_) => "speed, force, passes and blade setting",
+                None => "speed, force and passes",
+            };
+            left_out.push(format!("{what} on step {} ({blades})", l.name));
         } else {
             put(
                 "speed",
@@ -520,7 +550,18 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 );
             }
         }
-        put("passes", l.passes, passes_range, &mut left_out);
+        match &blades {
+            None => put("passes", l.passes, passes_range, &mut left_out),
+            // Named with speed and force, which an HPGL job has not.
+            Some(blades) if hpgl => {
+                let what = match depth {
+                    Some(_) => "passes and blade setting",
+                    None => "passes",
+                };
+                left_out.push(format!("{what} on step {} ({blades})", l.name));
+            }
+            Some(_) => {}
+        }
         if !l.material_id.is_empty() {
             if s.materials.data.material_ref(&l.material_id).is_some() {
                 item.insert("material_id".into(), l.material_id.clone().into());
@@ -533,13 +574,8 @@ pub fn use_plan(s: &Session, entry: &CutEntry) -> Result<UsePlan, String> {
                 left_out.push(format!("material {name} (not there any more)"));
             }
         }
-        if step.tool != Tool::Pen
-            && step.blade_setting.is_some()
-            && let (Some(blade), Some(depth)) = (&l.blade, l.blade_depth)
-        {
-            if s.materials.data.blade(blade).is_none() {
-                left_out.push(format!("blade {blade} (not there any more)"));
-            } else if (1..=10).contains(&depth) {
+        if let Some(depth) = depth.filter(|_| blades.is_none()) {
+            if (1..=10).contains(&depth) {
                 item.insert("blade_setting".into(), depth.into());
             } else {
                 left_out.push(format!(

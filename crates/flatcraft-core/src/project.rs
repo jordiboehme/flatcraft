@@ -19,7 +19,9 @@
 //!
 //! New fields that an older FlatCraft can do without keep version 1: it
 //! reads the file and drops what it does not know on save. A step's
-//! `material_colour` (new in 0.4.0) is one of them.
+//! `material_colour` (new in 0.4.0) is one of them, an object's
+//! `handwriting` another: its strokes are its source, so an older
+//! FlatCraft still draws them, and only the words are lost if it saves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};
@@ -47,13 +49,14 @@ const SOURCES_DIR: &str = "sources/";
 
 /// Keys of an object that linked copies share; the project file keeps them
 /// once per group, in `link_groups`.
-const SHARED_KEYS: [&str; 9] = [
+const SHARED_KEYS: [&str; 10] = [
     "source",
     "cut",
     "link",
     "local_bounds_mm",
     "frame_mm",
     "text",
+    "handwriting",
     "basic_shape",
     "line_style",
     "line_styles",
@@ -118,6 +121,8 @@ pub enum ProjectError {
     BadPattern { name: String, why: String },
     #[error("The project file is not valid: the text '{name}' {why}")]
     BadText { name: String, why: String },
+    #[error("The project file is not valid: the handwriting '{name}' {why}")]
+    BadHandwriting { name: String, why: String },
     #[error("The project file is not valid: '{name}' has a line style that is out of range.")]
     BadLineStyle { name: String },
 }
@@ -823,6 +828,12 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
                 why,
             })?;
         }
+        if let Some(h) = &o.handwriting {
+            h.check().map_err(|why| ProjectError::BadHandwriting {
+                name: o.name.clone(),
+                why,
+            })?;
+        }
     }
     for o in &doc.objects {
         let ok = o.line_style.check().is_ok()
@@ -846,6 +857,8 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     doc.next_id = doc.next_id.max(min_next);
     // A hand-edited file may hold a broken group tree: mend it.
     doc.normalize_groups();
+    // Nor may a hint stay hidden for an object that comes later.
+    doc.prune_hidden_issues();
     doc.format_version = FORMAT_VERSION;
     Ok((doc, unlinked))
 }

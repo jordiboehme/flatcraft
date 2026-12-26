@@ -3,11 +3,13 @@
 use std::sync::{Arc, Mutex};
 
 use flatcraft_engine::commands::sources::{self, CheckResult};
+use flatcraft_engine::handwriting::Pace;
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -21,6 +23,7 @@ Every length is in millimetres. The origin 0,0 is the 0,0 of the grid printed on
 On a mat, or on a roll with Start at the origin off, objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
 On a roll (document.state mat.kind roll) the cutting area is as long as the design; limit_area_mm is how far it may grow. \
 On a roll the job starts at the origin by default: the cut moves, the objects in the document do not (job.set_start_at_origin). Then only the size of the whole job counts and not where the objects lie, also beside the roll or at negative coordinates. \
+A machine can list its blades and pens (machines.list): steps.set with tool_id picks one for a step, only the person adds or changes them, and tool_note and values_note of a step say what to tell the person. \
 Use list_commands to find commands, describe_command for the parameters of one, execute to run it, \
 document to read the state and preview to see the result as a PNG. \
 Materials: materials.list finds a material (search text, type, brand) with the person's own setting and FlatCraft's suggestion for a machine; \
@@ -31,6 +34,7 @@ writes material notes or makes own materials, in the window. \
 job.send sends the active document to a machine (machines.list names them). Without a machine_id it goes where the Send button in Prepare says: \
 the machine the person picked for it in the window, which you cannot change; with no pick or no window, the machine of its plotter used last. \
 File Output and export machines write their files at once and the call returns them. \
+job.save_file saves what a plotter would get as files instead, for example for a USB stick: nothing is cut, so you need no permission. \
 A machine saves into its own folder: machines.list shows each machine's save_mode (remember or ask) and its folder (or \"no folder yet\"). \
 To set a machine's folder, ask the person for one and run machines.set_folder; add create_folder: true only when the person agreed to create a folder that does not exist. \
 A machine set to ask on every send keeps that: it is the person's choice, and machines.set_folder refuses it. \
@@ -48,8 +52,8 @@ When an import's reply has colours, ask the person whether each colour should be
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
 and fixes: a list of {label, description, command, args}; run a fix with execute {command, params: args}. No fix means: follow the hint. \
 Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, job_too_large, missing_font, clip_ignored, images_skipped, \
-dashes_unusable, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, floating_islands, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden, auto_arrange_overflow, auto_copy_overflow, bridge_thin, bridge_unused, dash_too_short, line_styles_unused, lines_cut_nowhere (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
-about close objects, never blocking, with \"Ignore for this object pair\" (document.ignore_issue) or \"Ignore for this group\" (document.ignore_group_hint)); \
+dashes_unusable, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, floating_islands, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden, auto_arrange_overflow, auto_copy_overflow, bridge_thin, bridge_unused, dash_too_short, line_styles_unused, lines_cut_nowhere, handwriting_blade (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
+about close objects, never blocking, with \"Ignore for this object pair\" (document.ignore_issue) or \"Ignore for this group\" (document.ignore_group_hint)); an issue with hidden: true is one the person hid in this project: leave it alone unless they ask; \
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
 the window's \"It didn't cut right...\" helper shows, in order, so give the same advice in the same order. Its items have fixes in the same shape; \
@@ -183,24 +187,40 @@ impl FlatcraftMcp {
     /// Runs the command `id` with its slow part off the session lock
     /// ([`flatcraft_engine::unlocked::execute`]) on tokio's blocking pool,
     /// so the window keeps drawing while an agent imports, traces, opens,
-    /// plans or draws. Tells the GUI afterwards only if `notify`.
+    /// plans or draws. Tells the GUI afterwards only if `notify`. A call
+    /// the client cancels (`context`), or whose connection ends, stops
+    /// writing by hand; any other command runs to its end.
     async fn unlocked(
         &self,
+        context: RequestContext<RoleServer>,
         notify: bool,
         id: String,
         params: Value,
     ) -> Result<Result<Value, CommandError>, CallToolResult> {
         let session = Arc::clone(&self.session);
         let on_change = Arc::clone(&self.on_change);
-        tokio::task::spawn_blocking(move || {
-            let r = flatcraft_engine::unlocked::execute(&session, &id, params, Origin::Agent);
+        let pace = Arc::new(Pace::new());
+        let stop = Arc::clone(&pace);
+        let watch = tokio::spawn(async move {
+            context.ct.cancelled().await;
+            stop.stop();
+        });
+        let done = tokio::task::spawn_blocking(move || {
+            let r = flatcraft_engine::unlocked::execute_stoppable(
+                &session,
+                &id,
+                params,
+                Origin::Agent,
+                pace,
+            );
             if notify {
                 on_change();
             }
             r
         })
-        .await
-        .map_err(|_| text_err("The call stopped with an internal error"))
+        .await;
+        watch.abort();
+        done.map_err(|_| text_err("The call stopped with an internal error"))
     }
 
     /// Runs `f` on the session on tokio's blocking pool. The lock is never held
@@ -298,7 +318,11 @@ impl FlatcraftMcp {
     #[tool(
         description = "Run a command (see list_commands and describe_command) as an agent. Input: command, params (an object). Returns the command's JSON; a failure is a tool error with the reason."
     )]
-    async fn execute(&self, Parameters(args): Parameters<ExecuteArgs>) -> CallToolResult {
+    async fn execute(
+        &self,
+        Parameters(args): Parameters<ExecuteArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let params = args.params.unwrap_or_else(|| json!({}));
         let params = if params.is_null() { json!({}) } else { params };
         let command = args.command;
@@ -310,7 +334,7 @@ impl FlatcraftMcp {
         }
         // `job.send` plans and simulates off the lock for a simulator.
         if flatcraft_engine::unlocked::may_run_unlocked(&command) {
-            return match self.unlocked(true, command, params).await {
+            return match self.unlocked(context, true, command, params).await {
                 Ok(Ok(v)) => text_ok(&v),
                 Ok(Err(e)) => error_result(&e),
                 Err(e) => e,
@@ -343,13 +367,17 @@ impl FlatcraftMcp {
     #[tool(
         description = "Draw the active document as a PNG image. Input: kind ('canvas', 'path' or 'simulation'), optional max_px (64 to 4096, default 1024)."
     )]
-    async fn preview(&self, Parameters(args): Parameters<PreviewArgs>) -> CallToolResult {
+    async fn preview(
+        &self,
+        Parameters(args): Parameters<PreviewArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let mut params = json!({ "kind": match args.kind { PreviewKind::Canvas => "canvas", PreviewKind::Path => "path", PreviewKind::Simulation => "simulation" } });
         if let Some(px) = args.max_px {
             params["max_px"] = json!(px);
         }
         let r = match self
-            .unlocked(false, "document.preview".into(), params)
+            .unlocked(context, false, "document.preview".into(), params)
             .await
         {
             Ok(r) => r,

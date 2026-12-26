@@ -33,6 +33,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use flatcraft_core::document::{Document, Object, ObjectId, Projection, Source, StepId};
+use flatcraft_core::handwriting::Handwriting;
 use flatcraft_core::nodes::GroupNode;
 use flatcraft_core::text::Text;
 use flatcraft_core::transform::Transform;
@@ -245,12 +246,14 @@ fn shape_and_place(
     Transform,
     kurbo::Rect,
     Option<Text>,
+    Option<Handwriting>,
 ) {
     (
         std::sync::Arc::as_ptr(&o.geometry),
         o.transform,
         o.local_bounds,
         o.text.clone(),
+        o.handwriting.clone(),
     )
 }
 
@@ -595,6 +598,9 @@ fn update(o: &mut Object, src: &Object, fonts: Option<&FontLibrary>, carry: bool
     }
     if o.test_pattern != src.test_pattern {
         o.test_pattern = src.test_pattern.clone();
+    }
+    if o.handwriting != src.handwriting {
+        o.handwriting = src.handwriting.clone();
     }
     let mut reset = None;
     let old_base = base_now(o);

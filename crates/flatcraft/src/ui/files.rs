@@ -15,6 +15,8 @@ pub struct FileRequest {
 /// Opens file dialogs. The app uses [`NativePicker`]; tests inject answers.
 pub trait FilePicker {
     fn pick_file(&mut self, req: &FileRequest) -> Option<PathBuf>;
+    /// A dialog where several files can be chosen; empty when cancelled.
+    fn pick_files(&mut self, req: &FileRequest) -> Vec<PathBuf>;
     fn save_file(&mut self, req: &FileRequest) -> Option<PathBuf>;
     fn pick_folder(&mut self, req: &FileRequest) -> Option<PathBuf>;
 }
@@ -42,6 +44,10 @@ impl NativePicker {
 impl FilePicker for NativePicker {
     fn pick_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
         Self::dialog(req).pick_file()
+    }
+
+    fn pick_files(&mut self, req: &FileRequest) -> Vec<PathBuf> {
+        Self::dialog(req).pick_files().unwrap_or_default()
     }
 
     fn save_file(&mut self, req: &FileRequest) -> Option<PathBuf> {

@@ -431,7 +431,9 @@ pub struct PrepareState {
     pub keep_pick: Option<super::keep_pick::KeepPick>,
     /// [`Snapshot::on_roll`], worked out once per document state, profiles
     /// and plotter: it measures every object's cut box.
-    pub on_roll_cache: Option<(super::cut::PlaceKey, Option<OnRoll>)>,
+    /// With the preset of the whole job it was worked out with
+    /// (`Session::plotter_of_job`).
+    pub on_roll_cache: Option<(super::cut::PlaceKey, Option<OnRoll>, PlotterProfile)>,
     /// Whose cuts count for the last snapshot's job, and the last good one.
     pub good_cache: GoodCache,
     pub fields: Fields,
@@ -566,6 +568,8 @@ pub struct PrepareState {
     pub stencil_check: super::stencil_check::StencilCheck,
     /// The Offset card's preview, and its worker.
     pub offset_preview: super::offset_preview::OffsetPreview,
+    /// The handwriting that is written now, and its worker.
+    pub handwriting: super::handwriting::HandwritingState,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
     /// "All steps" (Alt+0): the steps other than the active one are drawn
@@ -581,6 +585,9 @@ pub struct PrepareState {
     /// canvas shows its hint and the text cursor
     /// (`super::text_edit::TEXT_HINT`).
     pub text_tool: bool,
+    /// The Handwriting tool is on: a click on the mat sets where the first
+    /// line starts (`super::handwriting::tool`).
+    pub handwriting_tool: bool,
     /// The Bridge tool and the line it draws; `None` while it is off
     /// (`super::bridge_tool`).
     pub bridge_tool: Option<super::bridge_tool::Drawing>,
@@ -826,11 +833,13 @@ impl Default for PrepareState {
             cut_view: Default::default(),
             stencil_check: Default::default(),
             offset_preview: Default::default(),
+            handwriting: Default::default(),
             canvas_drawn: Default::default(),
             all_steps_shown: false,
             related_outlined: Vec::new(),
             frame_tool: None,
             text_tool: false,
+            handwriting_tool: false,
             bridge_tool: None,
             shape_tool: None,
             keep_regular: None,
@@ -1521,6 +1530,8 @@ pub struct ObjView {
     pub shape_edits: bool,
     /// The words and their settings when it is a text.
     pub text: Option<flatcraft_core::text::Text>,
+    /// The words and their settings when it is handwriting.
+    pub handwriting: Option<flatcraft_core::handwriting::Handwriting>,
     /// The bridge when it is one: it cuts nothing of its own, and
     /// Arrange once never packs it.
     pub bridge: Option<flatcraft_core::bridge::Bridge>,
@@ -1756,6 +1767,14 @@ pub struct Snapshot {
     /// the step's passes and blade setting), on the machine of the
     /// plotter: the Job card's first line.
     pub setting: flatcraft_materials::setting::SettingState,
+    /// The blade of the active step, by the id its cuts have.
+    pub blade: Option<String>,
+    /// The active step's typed values are of another blade than it cuts
+    /// with, or of none that is known.
+    pub unsettled: Option<flatcraft_engine::step_tools::UnsettledValues>,
+    /// The blade or pen of the active step: what to pick from and what to
+    /// say about it.
+    pub tool: super::step_tool::ToolFacts,
     /// FlatCraft's suggestion for the same: the Job card's second line,
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
@@ -1865,7 +1884,7 @@ pub struct Snapshot {
     pub rate_now: Option<flatcraft_engine::cutlog::CutEntry>,
     /// The newest cut with the active step's material rated good on the
     /// machine the job goes to (`Session::last_good_cut`), for the "It didn't cut right..." helper.
-    pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
+    pub last_good: Option<flatcraft_engine::troubleshoot::LastGood>,
     /// What differs from the last good cut of the active step's material
     /// on the machine a send goes to (`choice`), in the Prepare workspace only
     /// ([`recall_now`]). Empty elsewhere, on an export machine (that app
@@ -1909,6 +1928,18 @@ pub struct Snapshot {
     pub fonts: flatcraft_import::text::library::FontLibrary,
     /// The settings a new text starts with (`Session::text_defaults`).
     pub text_defaults: flatcraft_engine::text::TextDefaults,
+    /// The settings a new handwriting starts with
+    /// (`Session::handwriting_defaults`).
+    pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
+    /// Whether FlatCraft can write by hand now.
+    pub handwriter: flatcraft_engine::handwriting::Ready,
+    /// The objects with changed words or settings that are not written.
+    pub unwritten: Vec<u64>,
+    /// The object the person has written by hand right now.
+    pub written_now: Option<u64>,
+    /// Who writes by hand right now, in any document: the window or an
+    /// agent. A stopped writing counts until its last line gave up.
+    pub busy_by: Option<flatcraft_engine::session::Origin>,
     /// The session's single-line scan once something started it, with
     /// how many styles it checked, of how many. The open font picker
     /// starts it.
@@ -2689,18 +2720,13 @@ fn recall_now(
         speed: step.speed.unwrap_or(m.speed),
         force: step.force.unwrap_or(m.force),
         passes: step.passes.unwrap_or(m.passes),
-        blade: s.blade_for(profile, Some(&machine.id)),
+        blade: s.blade_of_cut(step, profile, Some(&machine.id)),
         blade_depth: flatcraft_engine::materials::step_depth(step, &m),
         cut_intent: Some(m.cut_intent),
         language,
         hpgl_speed,
     };
-    let name = |id: &str| {
-        s.materials
-            .data
-            .blade(id)
-            .map_or_else(|| id.to_string(), |b| b.name.clone())
-    };
+    let name = |id: &str| s.blade_name(Some(&machine.id), id);
     flatcraft_engine::recall::recall(log, here, &[now], &name)
 }
 
@@ -2772,6 +2798,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     if !ask_cut {
         app.ui.prepare.frame_tool = None;
         app.ui.prepare.text_tool = false;
+        app.ui.prepare.handwriting_tool = false;
+        app.ui.prepare.handwriting.forget_unused(None);
         app.ui.prepare.shape_tool = None;
     }
     let cut_view = &mut app.ui.prepare.cut_view;
@@ -2901,6 +2929,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         rate_log = Arc::clone(&cut_log);
         let job_lines =
             cards_cache.lines(&s, active_step, plotter.as_ref(), values.as_ref(), &cut_log);
+        let goes_to = s.destination(st.id()).ok();
+        let unsettled = goes_to
+            .as_ref()
+            .and_then(|to| s.unsettled_values(active_step, &to.plotter, to.machine_id()));
+        let tool = goes_to.as_ref().map_or_else(Default::default, |to| {
+            super::step_tool::ToolFacts::of(&s, active_step, to, sent_elsewhere)
+        });
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
             d.doc_id == st.id()
@@ -2981,6 +3016,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shapes_pending,
                 shape_edits: o.shapes.is_some(),
                 text: o.text.clone(),
+                handwriting: o.handwriting.clone(),
                 bridge: o.bridge.clone(),
                 basic_shape: o.basic_shape.clone(),
                 step: o.step.0,
@@ -3094,7 +3130,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.profiles.revision(),
             s.materials.revision,
         );
-        wants_test_cut = !cut_log.has_cut(&s.materials.data, &step_material_id);
+        // A pen cuts nothing, so there is no cut to test.
+        wants_test_cut = active_step.tool == Tool::Blade
+            && !cut_log.has_cut(&s.materials.data, &step_material_id);
         ladder_page = material
             .as_ref()
             .filter(|_| wants_test_cut)
@@ -3118,7 +3156,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 let no_sheet = Default::default();
                 Some(Err(JobInput::from_parts_on(
                     &st.document,
-                    p.clone(),
+                    s.plotter_of_step(st.document.job.primary(), p, None),
                     m,
                     Some(&no_sheet),
                 )
@@ -3138,6 +3176,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material.as_ref().map(|m| m.cut_intent),
             &cut_log,
         );
+        // With the names of the blades, which may change any time.
+        let last_good = last_good
+            .zip(plotter.as_ref())
+            .map(|(cut, p)| s.last_good_of(&cut, active_step, p, values.as_ref()));
         // What differs from the last good cut: worked out again only when
         // what it reads changed.
         let recall = if in_cut {
@@ -3176,54 +3218,51 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // Worked out once per document state, profiles and plotter: it
         // measures every object's cut box.
         let roll_gap = s.prefs.roll_start_gap().to_bits();
-        let cut_place = match &plotter {
-            Some(p) if want_job && in_cut && !exports => {
-                let key = (
-                    doc_id,
-                    st.revision(),
-                    s.profiles.revision(),
-                    s.materials_revision(),
-                    roll_gap,
-                    p.id.clone(),
-                );
+        let place_key: super::cut::PlaceKey = (
+            doc_id,
+            st.revision(),
+            s.profiles.revision(),
+            s.materials_revision(),
+            roll_gap,
+            goes.clone(),
+        );
+        let (on_roll, placing) = match &plotter {
+            Some(p) => {
+                let (found, placing) = match on_roll_cached {
+                    Some((k, found, placing)) if k == place_key => (found, placing),
+                    _ => {
+                        let placing = s.plotter_of_job(&st.document, p, pick);
+                        let found = flatcraft_engine::start::on_roll(
+                            &st.document,
+                            &placing,
+                            flatcraft_engine::commands::knife_of_plotter(p),
+                            s.prefs.roll_start_gap(),
+                        );
+                        (found, placing)
+                    }
+                };
+                let kept = (place_key.clone(), found.clone(), placing.clone());
+                app.ui.prepare.on_roll_cache = Some(kept);
+                (found, Some(placing))
+            }
+            None => (None, None),
+        };
+        let cut_place = match (&plotter, &placing) {
+            (Some(p), Some(placing)) if want_job && in_cut && !exports => {
                 let place = match place_cached {
-                    Some((k, place)) if k == key => place,
+                    Some((k, place)) if k == place_key => place,
                     _ => flatcraft_engine::start::cut_place(
                         &st.document,
                         &mirror,
-                        p,
+                        placing,
                         flatcraft_engine::commands::knife_of_plotter(p),
                         s.prefs.roll_start_gap(),
                     ),
                 };
-                app.ui.cut.place_cache = Some((key, place.clone()));
+                app.ui.cut.place_cache = Some((place_key, place.clone()));
                 place
             }
             _ => Default::default(),
-        };
-        let on_roll = match &plotter {
-            Some(p) => {
-                let key = (
-                    doc_id,
-                    st.revision(),
-                    s.profiles.revision(),
-                    s.materials_revision(),
-                    roll_gap,
-                    p.id.clone(),
-                );
-                let found = match on_roll_cached {
-                    Some((k, found)) if k == key => found,
-                    _ => flatcraft_engine::start::on_roll(
-                        &st.document,
-                        p,
-                        flatcraft_engine::commands::knife_of_plotter(p),
-                        s.prefs.roll_start_gap(),
-                    ),
-                };
-                app.ui.prepare.on_roll_cache = Some((key, found.clone()));
-                found
-            }
-            None => None,
         };
         let start_stay = match &on_roll {
             _ if roll.is_none() => Some(Stay::Mat),
@@ -3259,7 +3298,19 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         } else {
             0
         };
-        let for_cut = |input: JobInput| input.with_mirror(mirror.clone()).placed(&plan_place);
+        let offsets = match &plotter {
+            Some(p) if want_job => s.offsets_of_steps(&st.document, p, pick),
+            _ => Default::default(),
+        };
+        let in_job = |input: JobInput| {
+            let input = input.with_offsets_of(&offsets);
+            match &placing {
+                Some(placing) => input.in_job_on(placing),
+                None => input,
+            }
+        };
+        let for_cut =
+            |input: JobInput| in_job(input.with_mirror(mirror.clone())).placed(&plan_place);
         // What lies on the sheets, for the alignment cut of a blade that
         // FlatCraft steers: read once per document state, and all steps
         // share it.
@@ -3276,9 +3327,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             // The canvas worker builds under the same key: one build
             // serves both, while both cut with the same knife.
             (Some(p), Some(m)) => {
-                let input = JobInput::from_parts_on(&st.document, p.clone(), m, sheet.as_ref())
+                let blade = s.plotter_of_step(st.document.job.primary(), p, pick);
+                let input = JobInput::from_parts_on(&st.document, blade, m, sheet.as_ref())
                     .with_seed(st.cached_cut_geometry())
                     .with_mirror(mirror.clone());
+                let input = in_job(input);
                 Ok(if on_its_preset {
                     input.shared(cut_key)
                 } else {
@@ -3301,10 +3354,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // A flipped or moved cut is not the document's either.
         let step_input = if several || pen || !plan_place.is_layout() {
             want_job.then(|| match (&plotter, &material) {
-                (Some(p), Some(m)) => Ok(for_cut(
-                    JobInput::for_step_on(&st.document, active, p.clone(), m, sheet.as_ref())
-                        .with_seed(st.cached_cut_geometry()),
-                )),
+                (Some(p), Some(m)) => {
+                    let blade = s.plotter_of_step(active_step, p, pick);
+                    Ok(for_cut(
+                        JobInput::for_step_on(&st.document, active, blade, m, sheet.as_ref())
+                            .with_seed(st.cached_cut_geometry()),
+                    ))
+                }
                 _ => JobInput::of_step(&s, active),
             })
         } else {
@@ -3335,7 +3391,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                                     JobInput::for_step_on(
                                         &st.document,
                                         step.id,
-                                        p.clone(),
+                                        s.plotter_of_step(step, p, pick),
                                         &m,
                                         sheet.as_ref(),
                                     )
@@ -3403,6 +3459,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             material_cards: cards_cache.get(&s, plotter.as_ref(), values.as_ref(), &cut_log),
             picks: cards_cache.picks(&s, values.as_ref(), &cut_log),
             setting: job_lines.setting,
+            blade: job_lines.blade,
+            unsettled,
+            tool,
             suggestion: job_lines.suggestion,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,
@@ -3462,6 +3521,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             copy_badge,
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
+            handwriting_defaults: s.handwriting_defaults(),
+            handwriter: s.handwriter.ready(),
+            unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
+            written_now: app.ui.prepare.handwriting.written_now(st.id()),
+            busy_by: s.handwriter.busy(),
             scan: if want_scan {
                 Some(s.font_scan())
             } else {
@@ -3788,6 +3852,9 @@ pub fn canvas_view(
             }
             let p = &mut app.ui.prepare;
             p.report_rect = None;
+            if let Some(card) = &mut p.report {
+                card.off = super::inspector::hide::off_kinds(ui.ctx());
+            }
             if let Some(card) = p
                 .report
                 .as_ref()

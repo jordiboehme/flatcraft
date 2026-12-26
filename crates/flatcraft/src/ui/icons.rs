@@ -164,6 +164,8 @@ pub enum Icon {
     Paste,
     /// The Text tool and a text object: a letter T.
     Text,
+    /// The Handwriting tool and a handwriting: a signature.
+    Handwriting,
     /// The "Create" group: a square with a plus.
     Create,
     /// "Convert to paths": the outline of a letter T, the shape it
@@ -216,7 +218,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 128] = [
+    pub const ALL: [Icon; 129] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -325,6 +327,7 @@ impl Icon {
         Icon::CopyToClipboard,
         Icon::Paste,
         Icon::Text,
+        Icon::Handwriting,
         Icon::Create,
         Icon::ConvertToPaths,
         Icon::Bridge,
@@ -421,6 +424,7 @@ impl Icon {
             Icon::CopyToClipboard => svg!("clipboard-copy"),
             Icon::Paste => svg!("clipboard-paste"),
             Icon::Text => svg!("type"),
+            Icon::Handwriting => svg!("signature"),
             Icon::Create => svg!("square-plus"),
             Icon::ConvertToPaths => svg!("type-outline"),
             Icon::Bridge => svg!("bridge"),

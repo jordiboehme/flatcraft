@@ -100,7 +100,7 @@ fn text_meaning(cmd: &[u8]) -> Option<String> {
     match s {
         "FG" => return Some(meaning::FIRMWARE_QUERY.into()),
         "FA" => return Some("calibration read".into()),
-        "SO0" => return Some("set origin here".into()),
+        "SO0" => return Some(meaning::SET_ORIGIN.into()),
         "H" => return Some(meaning::HOME.into()),
         "[" => return Some("query upper-left limit".into()),
         "U" => return Some("query lower-right limit".into()),

@@ -10,11 +10,14 @@ use egui::{RichText, Ui};
 use flatcraft_engine::recall::{StepRecall, What, line};
 
 use super::groups;
-use super::inspector::blocks::{HintButton, Tone, tone_card_with};
+use super::inspector::blocks::{Dismiss, HintButton, Tone, tone_card_with};
 use super::theme::Tokens;
 
 /// The heading of the card.
 pub const HEADING: &str = "Different from your last good cut";
+/// The id of the Plan panel's card, for hiding it
+/// (`Preferences.hidden_tips`).
+pub const LAST_GOOD_TIP: &str = "plan.last_good";
 /// The hover card of [`HEADING`].
 pub const HEADING_CARD: &str = "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut.";
 /// The button that puts the last good values back.
@@ -102,13 +105,15 @@ pub fn card_in(r: &StepRecall, tz: &jiff::tz::TimeZone) -> String {
 /// The card of `recalls` (not empty) with its "Use those" button, its
 /// hover card `use_card` ([`USE_CHECK_CARD`] or [`USE_CHECK_CARD_HPGL`] in the start check,
 /// [`USE_CARD`] or [`USE_CARD_HPGL`] in the Plan panel), dimmed with `why`. True when the
-/// button was clicked.
+/// button was clicked. `tip`: the card has an X that hides it (the Plan
+/// panel's; never at the start check).
 pub fn show(
     ui: &mut Ui,
     t: &Tokens,
     recalls: &[StepRecall],
     use_card: &str,
     why: Option<&str>,
+    tip: bool,
 ) -> bool {
     let several = recalls.len() > 1;
     let button = [HintButton {
@@ -119,7 +124,7 @@ pub fn show(
     let clicked = tone_card_with(
         ui,
         t,
-        None,
+        tip.then_some(Dismiss::Tip(LAST_GOOD_TIP)),
         Some((HEADING, HEADING_CARD)),
         Tone::Info,
         &button,

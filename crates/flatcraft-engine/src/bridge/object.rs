@@ -127,6 +127,7 @@ pub fn new_object(id: ObjectId, name: String, points_mat: &[[f64; 2]], width_mm:
         basic_shape: None,
         line_style: flatcraft_core::line_style::LineStyle::Cut,
         line_styles: Default::default(),
+        handwriting: None,
     };
     build(&mut o);
     o
