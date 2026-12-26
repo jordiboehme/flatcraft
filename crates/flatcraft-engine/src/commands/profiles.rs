@@ -1,11 +1,12 @@
 //! Profile queries and job settings of the active document.
 
-use flatcraft_core::document::{Step, StepId, WeedLines, WeedSettings};
+use flatcraft_core::document::{PenRanges, Step, StepId, WeedLines, WeedSettings};
 use flatcraft_device::PresetInfo;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{NoParams, command, profile_error};
+use crate::in_use::Limits;
 use crate::session::{CommandError, Origin, Session};
 use crate::steps;
 
@@ -92,13 +93,8 @@ fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Com
             step.passes = None;
             clear[2] = true;
         }
-        step.settle_values_for();
-        // The values a picked pen brought back may be of another plotter.
-        if step.tool == flatcraft_core::document::Tool::Pen && step.tool_id.is_some() {
-            let within = |v: u8, r: [u8; 2]| v.clamp(r[0], r[1].max(r[0]));
-            step.speed = step.speed.map(|v| within(v, plotter.speed_range));
-            step.force = step.force.map(|v| within(v, plotter.force_range));
-        }
+        // The values a picked pen brings back may be of another plotter.
+        step.settle_values_for(Some(Limits::of(&plotter).pen()));
     }
     for (name, on) in ["speed", "force", "passes"].into_iter().zip(clear) {
         if on {
@@ -182,12 +178,22 @@ pub(crate) fn put_label(step: &mut Step, m: &MaterialLabel) {
     step.material_name = m.name.clone();
 }
 
+/// What the preset the active document is cut with allows a pen
+/// ([`Step::settle_values_for`]).
+pub(crate) fn pen_ranges(s: &Session) -> Option<PenRanges> {
+    s.goes_to(s.doc().id()).limits.map(|l| l.pen())
+}
+
 /// Gives `step` the material `m` and clears its speed, force and passes
 /// overrides, which were meant for the old one. A picked pen keeps its speed
 /// and force, typed ones too: it draws the same on every material. Returns
 /// the names of the overrides it cleared, in the order speed, force, passes.
-/// The same material again changes nothing.
-pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static str> {
+/// The same material again changes nothing. `ranges`: [`pen_ranges`].
+pub(crate) fn put_material(
+    step: &mut Step,
+    m: &MaterialLabel,
+    ranges: Option<PenRanges>,
+) -> Vec<&'static str> {
     let mut cleared = Vec::new();
     if step.material_id == m.id {
         return cleared;
@@ -203,7 +209,7 @@ pub(crate) fn put_material(step: &mut Step, m: &MaterialLabel) -> Vec<&'static s
     if step.passes.take().is_some() {
         cleared.push("passes");
     }
-    step.settle_values_for();
+    step.settle_values_for(ranges);
     cleared
 }
 
@@ -221,7 +227,8 @@ fn run_set_material(s: &mut Session, p: MaterialParams, _: Origin) -> Result<Val
     let id = target_step(s, p.step)?;
     // The same material again changes nothing, so the session records no
     // undo step and leaves the revision alone.
-    let cleared = put_material(step_mut(s, id)?, &material);
+    let ranges = pen_ranges(s);
+    let cleared = put_material(step_mut(s, id)?, &material, ranges);
     let to = s.destination(s.doc().id())?;
     let step = step_mut(s, id)?.clone();
     let (setting, suggestion) = crate::materials::setting_and_suggestion(
@@ -497,6 +504,7 @@ impl Overrides {
         let blade = typed
             .then(|| s.typed_for(s.doc().document.job.step(id)?))
             .flatten();
+        let ranges = pen_ranges(s);
         let step = step_mut(s, id)?;
         if let Some(v) = self.speed {
             step.speed = v;
@@ -516,7 +524,7 @@ impl Overrides {
         if typed && whose {
             step.values_for = blade;
         }
-        step.settle_values_for();
+        step.settle_values_for(ranges);
         Ok(())
     }
 }
@@ -528,12 +536,13 @@ fn run_set_overrides(
 ) -> Result<Value, CommandError> {
     let overrides = Overrides::checked(s, p.speed, p.force, p.passes)?;
     let id = target_step(s, p.step)?;
+    let ranges = pen_ranges(s);
     let step = step_mut(s, id)?;
     if p.clear {
         step.speed = None;
         step.force = None;
         step.passes = None;
-        step.settle_values_for();
+        step.settle_values_for(ranges);
     }
     overrides.apply(s, id)?;
     let doc = &s.doc().document;

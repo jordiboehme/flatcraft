@@ -6,6 +6,7 @@
 use flatcraft_core::document::{Document, JobSettings, Step};
 use flatcraft_device::PlotterProfile;
 
+use crate::in_use::Limits;
 use crate::jobs::JobRunner;
 use crate::machines::{MachineId, Machines};
 use crate::session::{CommandError, Origin, Session};
@@ -89,6 +90,7 @@ impl Session {
             let range = plotter.as_ref().map(range);
             value.is_none_or(|v| range.is_none_or(|[lo, hi]| (lo..=hi).contains(&v)))
         };
+        let ranges = plotter.as_ref().map(|p| Limits::of(p).pen());
         let mats = plotter.as_ref().map_or(&[][..], |p| &p.media);
         let state = &mut self.docs[index];
         let document = state.document.clone();
@@ -125,7 +127,7 @@ impl Session {
             if force && (was.force.is_some() || speed && passes) {
                 step.values_for.clone_from(&was.values_for);
             }
-            step.settle_values_for();
+            step.settle_values_for(ranges);
         }
         if *job != document.job {
             // With the plotter in one step, when that changed.

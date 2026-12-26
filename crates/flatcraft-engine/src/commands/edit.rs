@@ -94,7 +94,7 @@ command!(
     session: true,
     params: HistoryParams,
     run: run_undo,
-    description: "Undoes the last change to the active document, or to the one with doc_id (every object, arrange and job command is one step). Refused when there is nothing to undo. Returns {can_undo, can_redo}. A speed, force or passes override comes back only if it was in use on the machine, with the blade and for the material the design has now; else the material's own value holds, and the reply has cleared_overrides: [name].",
+    description: "Undoes the last change to the active document, or to the one with doc_id (every object, arrange and job command is one step). Refused when there is nothing to undo. Returns {can_undo, can_redo}. A speed, force or passes override comes back only if it was in use on the machine, with the blade and for the material the design has now; else the material's own value holds (for a picked pen the pen's own, kept inside the ranges of the plotter preset), and the reply has cleared_overrides: [name].",
 );
 
 fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
@@ -125,5 +125,5 @@ command!(
     session: true,
     params: HistoryParams,
     run: run_redo,
-    description: "Redoes the last undone change of the active document, or of the one with doc_id. Refused when there is nothing to redo. Returns {can_undo, can_redo}. A speed, force or passes override comes back only if it was in use on the machine, with the blade and for the material the design has now; else the material's own value holds, and the reply has cleared_overrides: [name].",
+    description: "Redoes the last undone change of the active document, or of the one with doc_id. Refused when there is nothing to redo. Returns {can_undo, can_redo}. A speed, force or passes override comes back only if it was in use on the machine, with the blade and for the material the design has now; else the material's own value holds (for a picked pen the pen's own, kept inside the ranges of the plotter preset), and the reply has cleared_overrides: [name].",
 );

@@ -1679,6 +1679,50 @@ fn undo_beside_a_change_in_place() {
     }
 }
 
+/// A pen brings its own values back, as far as the preset allows them, and
+/// the notice says so: they are not those of the material.
+#[test]
+fn undo_says_that_a_pen_draws_with_its_own_values() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_of_the_cameo(dir.path(), COPY, COPY_NAME);
+    let (s, ids, _) = rig(&dir, &[(COPY, "Kitchen", "SER1")], Vec::new());
+    run(&s, "job.set_plotter", json!({ "id": COPY }));
+    let marker = flatcraft_engine::machine_tools::NewTool::Pen {
+        name: "Marker".into(),
+        speed: 5,
+        force: 17,
+    };
+    let marker = (s.lock().unwrap()).add_tool(&ids[0], marker, None).unwrap();
+    run(
+        &s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "tool_id": marker }),
+    );
+    let doc = active_doc(&s);
+    let mut h = window(&dir, &s, WIDE);
+    run(&s, "job.set_overrides", json!({ "force": 5 }));
+    h.run_plan();
+    let less = |p: &mut flatcraft_device::PlotterProfile| p.force_range = [1, 12];
+    assert!(app_mut(&mut h).change_preset_of(&ids[0], "Kitchen changed.".into(), less));
+    h.run_plan();
+    run(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert_eq!(cut_values(&s, doc).1, Some(12));
+    assert!(
+        shows_notice(
+            &h,
+            "Untitled 1 draws with the force of its pen now, as far as the plotter preset of Kitchen allows."
+        ),
+        "{:?}",
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .map(|t| &t.text)
+            .collect::<Vec<_>>()
+    );
+}
+
 /// The pick of a design counts, and only a design on the old preset of its
 /// machine takes the new one.
 #[test]

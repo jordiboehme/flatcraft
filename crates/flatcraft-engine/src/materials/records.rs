@@ -914,6 +914,7 @@ impl Session {
         let preset = machine
             .and_then(|id| self.machines.get(id))
             .and_then(|m| self.profiles.plotter(&m.profile_id).ok());
+        let ranges = self.goes_to(open.id()).limits.map(|l| l.pen());
         let blade = |step| self.blade_of_cut(step, preset.as_ref()?, machine);
         let blades: Vec<Option<String>> = open.document.job.steps.iter().map(blade).collect();
         let data = &self.materials.data;
@@ -950,7 +951,7 @@ impl Session {
                 step.passes = None;
                 changed = true;
             }
-            step.settle_values_for();
+            step.settle_values_for(ranges);
         }
         if changed {
             state.undo.record(before);

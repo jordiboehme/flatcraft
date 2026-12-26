@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use super::group::clean_name;
 use super::profiles::{
-    Overrides, StrategyParam, WeedingParams, material_label, put_material, put_weeding, step_mut,
-    weed_json,
+    Overrides, StrategyParam, WeedingParams, material_label, pen_ranges, put_material, put_weeding,
+    step_mut, weed_json,
 };
 use super::{NoParams, command, ids_json, resolve_ids};
 use crate::machine_tools::MachineTool;
@@ -356,7 +356,7 @@ fn run_add(s: &mut Session, p: AddParams, origin: Origin) -> Result<Value, Comma
         step.name = name;
     }
     if let Some(m) = material {
-        put_material(&mut step, &m);
+        put_material(&mut step, &m, pen_ranges(s));
     }
     if let Some(c) = sheet {
         step.material_colour = c;
@@ -541,6 +541,7 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
         start_new_pen(s, &mut pen);
         pen
     });
+    let ranges = pen_ranges(s);
     let step = step_mut(s, id)?;
     if let Some(name) = name {
         step.name = name;
@@ -552,7 +553,7 @@ fn run_set(s: &mut Session, p: SetParams, _: Origin) -> Result<Value, CommandErr
         step.material_colour = c;
     }
     if let Some(m) = material {
-        put_material(step, &m);
+        put_material(step, &m, ranges);
     }
     if let Some(t) = p.tool {
         let was = step.tool;

@@ -750,6 +750,13 @@ pub struct ToolLike {
     pub force: Option<u8>,
 }
 
+/// The speed and the force a plotter preset allows, lowest and highest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PenRanges {
+    pub speed: [u8; 2],
+    pub force: [u8; 2],
+}
+
 impl Step {
     /// A blade step with the material's own settings.
     pub fn new(id: StepId, name: impl Into<String>, material_id: impl Into<String>) -> Self {
@@ -798,15 +805,24 @@ impl Step {
 
     /// Settles the step once a speed, force or passes was taken away:
     /// whoever takes one away calls it. A pen the person picked brings its
-    /// own speed and force back, so it never draws with a material's. The
-    /// blade the values were typed for is forgotten once none is left.
-    pub fn settle_values_for(&mut self) {
+    /// own speed and force back, so it never draws with a material's: kept
+    /// inside `ranges`, those of the preset the step is cut with now (`None`
+    /// while it cannot be read), as the preset may allow less than it did
+    /// when the pen was picked. The blade the values were typed for is
+    /// forgotten once none is left.
+    pub fn settle_values_for(&mut self, ranges: Option<PenRanges>) {
         if self.tool == Tool::Pen
             && self.tool_id.is_some()
             && let Some(like) = &self.tool_like
         {
-            self.speed = self.speed.or(like.speed);
-            self.force = self.force.or(like.force);
+            let within = |v: Option<u8>, range: Option<[u8; 2]>| match range {
+                Some([lo, hi]) => v.map(|v| v.clamp(lo, hi.max(lo))),
+                None => v,
+            };
+            let speed = within(like.speed, ranges.map(|r| r.speed));
+            let force = within(like.force, ranges.map(|r| r.force));
+            self.speed = self.speed.or(speed);
+            self.force = self.force.or(force);
         }
         if self.speed.is_none() && self.force.is_none() && self.passes.is_none() {
             self.values_for = None;
