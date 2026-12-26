@@ -3532,6 +3532,7 @@ mod tests {
         assert!(!log.contains(&lines[0]) && !log.contains(&note("old")));
         assert!(!log.contains(&lines[3]) && !log.contains(&note("rated")));
         assert!(log.contains(&lines[4]), "a rating stays in the log");
+        assert!(!a25.contains(&lines[4]), "and is not in the archive");
         assert!(
             log.contains(&lines[7]),
             "a rated one for an HPGL cutter stays"

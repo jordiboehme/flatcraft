@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Dirs, dirs, rate_all, run, session};
-use flatcraft_core::document::Tool;
+use flatcraft_core::document::{ObjectId, Tool};
 use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{
@@ -378,16 +378,30 @@ impl Shop {
 
     /// Saves `job` with the session of the shop.
     fn save(self, job: &FrozenJob, to: &Path, taken: Taken) -> (Self, Result<Saved, CommandError>) {
+        self.save_as(job, to, taken, Origin::User)
+    }
+
+    fn save_as(
+        self,
+        job: &FrozenJob,
+        to: &Path,
+        taken: Taken,
+        origin: Origin,
+    ) -> (Self, Result<Saved, CommandError>) {
         let Shop { d, s, m, fake } = self;
         let s = Mutex::new(s);
-        let saved = save_file::save(&s, job, to, taken, Origin::User);
+        let saved = save_file::save(&s, job, to, taken, origin);
         let s = s.into_inner().unwrap();
         (Shop { d, s, m, fake }, saved)
     }
 
     /// Runs what Send sends to its end; what the plotter got.
     fn send(&mut self) -> Vec<Vec<u8>> {
-        let id = run(&mut self.s, "job.send", json!({}))["job_id"]
+        self.send_with(json!({}))
+    }
+
+    fn send_with(&mut self, params: Value) -> Vec<Vec<u8>> {
+        let id = run(&mut self.s, "job.send", params)["job_id"]
             .as_u64()
             .unwrap();
         self.ends(JobId(id));
@@ -481,6 +495,67 @@ fn the_file_is_what_usb_gets() {
             };
             assert!(files.iter().all(|f| f.to_str().unwrap().ends_with(ending)));
             assert!(read_all(&files) == b.send(), "{} {steps}", preset.id);
+        }
+    }
+}
+
+/// The same with the settings of a job that change its bytes, and for a part
+/// of it.
+#[test]
+fn the_file_of_other_settings_is_what_usb_gets() {
+    let mirrored = |b: &mut Shop| {
+        run(&mut b.s, "job.set_mirror", json!({ "mirror": "layout" }));
+    };
+    let twice = |b: &mut Shop| {
+        run(&mut b.s, "steps.set", json!({ "id": 1, "passes": 2 }));
+    };
+    let on_a_roll = |b: &mut Shop, start: bool| {
+        run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+        let on = json!({ "on": start });
+        run(&mut b.s, "job.set_start_at_origin", on);
+    };
+    type Change<'a> = &'a dyn Fn(&mut Shop);
+    let rows: [(&str, &str, Change); 7] = [
+        ("plain mat", CAMEO, &|_| ()),
+        ("mirrored", CAMEO, &mirrored),
+        ("two passes", CAMEO, &twice),
+        ("plain roll", JINKA, &|b| on_a_roll(b, true)),
+        ("start at the origin off", JINKA, &|b| on_a_roll(b, false)),
+        ("roll mirrored", JINKA, &|b| {
+            on_a_roll(b, true);
+            mirrored(b);
+        }),
+        ("roll two passes", JINKA, &|b| {
+            on_a_roll(b, true);
+            twice(b);
+        }),
+    ];
+    let mut plain: std::collections::BTreeMap<&str, Vec<Vec<u8>>> = Default::default();
+    for (what, preset, change) in rows {
+        let mut b = shop(preset);
+        // Not beside each other, so a mirrored cut is another one.
+        let wide = square(&mut b.s, 90.0, 35.0);
+        change(&mut b);
+        let one = b.s.doc().document.objects[0].id;
+        assert_ne!(one.0, wide);
+        let saved = |b: Shop, only: Option<BTreeSet<ObjectId>>, name: &str| {
+            let doc = b.s.doc().id();
+            let click = click_for_file(&b.s, doc, None, None, only, Origin::User).unwrap();
+            let job = click.freeze(None).unwrap().into_job();
+            let to = b.d.out.path().join(name);
+            let (b, saved) = b.save(&job, &to, Taken::Refuse);
+            (b, read_all(&saved.unwrap().files))
+        };
+        let (b, whole) = saved(b, None, "whole.x");
+        let (mut b, part) = saved(b, Some(BTreeSet::from([one])), "part.x");
+        assert_ne!(part, whole, "{what}");
+        assert_eq!(b.send(), whole, "{what}");
+        let sent = b.send_with(json!({ "ids": [one.0] }));
+        assert_eq!(sent[1..], part, "{what}, a part");
+        // The setting is one that changes the bytes.
+        match plain.get(preset) {
+            None => drop(plain.insert(preset, whole)),
+            Some(plain) => assert_ne!(*plain, whole, "{what}"),
         }
     }
 }
@@ -779,6 +854,35 @@ fn file_output_keeps_its_names() {
     );
 }
 
+#[test]
+fn exports_keep_their_names() {
+    let d = dirs();
+    let all = session(&d).profiles.plotters();
+    let mut seen = 0;
+    for info in all {
+        let b = shop(CAMEO);
+        let profile = b.s.profiles.plotter(&info.id).unwrap();
+        let (Protocol::Export { .. }, TransportSpec::File { extension }) =
+            (&profile.protocol, &profile.transport)
+        else {
+            continue;
+        };
+        seen += 1;
+        let Shop { d, mut s, .. } = b;
+        let m = s.machines.add(&info, false);
+        let config = d.config.path();
+        s.machines.save(config).unwrap();
+        s.machines.set_folder(config, &m, d.out.path()).unwrap();
+        s.use_transports(Box::new(flatcraft_engine::jobs::runner::DeviceTransports));
+        run(&mut s, "job.set_plotter", json!({ "id": info.id }));
+        let what = json!({ "machine_id": m.0, "name": "Rot / Gold" });
+        run(&mut s, "job.send", what);
+        let name = format!("Rot___Gold.{extension}");
+        assert_eq!(names_in(d.out.path()), [name], "{}", info.id);
+    }
+    assert!(seen >= 4, "{seen}");
+}
+
 /// The last move of a job in the Jinka form.
 fn goes_back(file: &Path) -> bool {
     let text = String::from_utf8(std::fs::read(file).unwrap()).unwrap();
@@ -837,6 +941,30 @@ fn same_sheet_names_the_files() {
             assert_eq!(goes_back(file), runs.iter().any(another), "{steps:?} {i}");
         }
     }
+}
+
+/// The squares of a force ladder are files of their own, on the sheet of
+/// their step, also when that sheet comes out after it.
+#[test]
+fn a_force_ladder_stays_on_its_sheet() {
+    let mut b = shop(CAMEO);
+    let ladder = json!({ "tests": ["peel", "force_ladder"], "place": "free_spot" });
+    let id = run(&mut b.s, "tools.test_patterns", ladder)["id"].clone();
+    let three = json!({ "start_force": 12, "step": 2, "count": 3 });
+    let what = json!({ "id": id, "ladder": three });
+    run(&mut b.s, "object.set_test_pattern", what);
+    let out = json!({ "id": 1, "mat_stays_loaded": false });
+    run(&mut b.s, "steps.set", out);
+    b.step("pen", 100.0);
+    let job = b.job();
+    let to = b.d.out.path().join("fox.gpgl");
+    let (b, saved) = b.save(&job, &to, Taken::Refuse);
+    let saved = saved.unwrap();
+    let names = names_in(b.d.out.path());
+    assert_eq!(saved.files.len(), 5, "{names:?}");
+    assert_eq!(saved.same_sheet, [[1, 2, 3, 4]], "{names:?}");
+    // Nobody keeps the data of a ladder, so nothing is missing.
+    assert_eq!(saved.not_stored, None);
 }
 
 #[test]
@@ -1004,8 +1132,23 @@ fn a_blocked_job_is_not_saved() {
 
     let mut b = shop(JINKA);
     run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
-    square(&mut b.s, 400.0, 1500.0);
-    same(&mut b, "too large");
+    let big = square(&mut b.s, 400.0, 1500.0);
+    let text = same(&mut b, "too large");
+    assert!(text.starts_with("The job is "), "{text}");
+    assert!(text.contains(" too wide for the roll"), "{text}");
+
+    // A selection of only that one too: narrower than the whole job.
+    square(&mut b.s, 1400.0, 20.0);
+    let doc = b.s.doc().id();
+    let only = Some(BTreeSet::from([ObjectId(big)]));
+    let click = click_for_file(&b.s, doc, None, None, only, Origin::User);
+    let file = click.and_then(|c| c.freeze(None)).map(|_| ()).unwrap_err();
+    let what = json!({ "ids": [big] });
+    let send = b.s.execute("job.send", what, Origin::User).unwrap_err();
+    assert_eq!(file, send);
+    assert!(file.to_string().contains("1500 mm"), "{file}");
+    let whole = same(&mut b, "still too large");
+    assert_ne!(file, CommandError::Refused(whole));
 
     // Not what is only about the machine: an agent may save without being
     // allowed to cut.
@@ -1064,20 +1207,141 @@ fn machines_that_write_files_say_so() {
     assert!(names_in(b.d.out.path()).is_empty());
 }
 
+/// Ways into the config folder `config`, with `out` a folder beside it.
+fn ways_into(config: &Path, out: &Path) -> Vec<PathBuf> {
+    let name = config.file_name().unwrap().to_str().unwrap();
+    let mut ways = vec![
+        config.to_path_buf(),
+        config.join("recent-jobs").join(".."),
+        out.join("..").join(name),
+        config.with_file_name(name.to_uppercase()),
+        config.with_file_name(name.to_lowercase()),
+    ];
+    std::fs::create_dir_all(config.join("recent-jobs")).unwrap();
+    #[cfg(unix)]
+    {
+        let link = out.join("link");
+        std::os::unix::fs::symlink(config, &link).unwrap();
+        ways.push(link);
+    }
+    ways.dedup();
+    ways
+}
+
 #[test]
 fn an_agent_stays_out_of_the_config_folder() {
-    let b = shop(CAMEO);
+    let mut b = shop(CAMEO);
     let job = b.job();
     let config = b.d.config.path().to_path_buf();
-    let before = names_in(&config);
-    let s = Mutex::new(b.s);
-    let to = config.join("fox.gpgl");
-    let e = save_file::save(&s, &job, &to, Taken::NextFree, Origin::Agent).unwrap_err();
-    assert!(
-        matches!(&e, CommandError::Refused(t) if t.contains("config")),
-        "{e}"
+    for way in ways_into(&config, b.d.out.path()) {
+        let before = names_in(&config);
+        let to = way.join("fox.gpgl");
+        let (after, saved) = b.save_as(&job, &to, Taken::NextFree, Origin::Agent);
+        b = after;
+        let e = saved.unwrap_err().to_string();
+        // Another case is another folder on some disks, which is not there.
+        let there = way.is_dir();
+        let config_text = "agents may not write into the FlatCraft config directory";
+        assert!(!there || e.contains(config_text), "{way:?}: {e}");
+        assert_eq!(names_in(&config), before, "{way:?}");
+    }
+}
+
+/// An agent does not lead the next save of the person to another place.
+#[test]
+fn only_the_person_changes_the_folder() {
+    let b = shop(CAMEO);
+    let job = b.job();
+    let (mine, other) = (b.d.out.path().join("mine"), b.d.out.path().join("other"));
+    for folder in [&mine, &other] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let to = other.join("a.gpgl");
+    let (b, saved) = b.save_as(&job, &to, Taken::Refuse, Origin::Agent);
+    saved.unwrap();
+    assert_eq!(b.machine().job_files, None);
+    let to = mine.join("a.gpgl");
+    let (b, saved) = b.save(&job, &to, Taken::Refuse);
+    saved.unwrap();
+    assert_eq!(b.machine().job_files.as_ref(), Some(&mine));
+    let to = other.join("b.gpgl");
+    let (b, saved) = b.save_as(&job, &to, Taken::Refuse, Origin::Agent);
+    saved.unwrap();
+    assert_eq!(b.machine().job_files.as_ref(), Some(&mine));
+    assert_eq!(b.s.machines.get(&b.m).unwrap().job_files, Some(mine));
+}
+
+#[test]
+fn an_agent_replaces_nothing() {
+    let b = shop(CAMEO);
+    let job = b.job();
+    let to = b.d.out.path().join("fox.gpgl");
+    std::fs::write(&to, "old").unwrap();
+    let (b, saved) = b.save_as(&job, &to, Taken::Replace, Origin::Agent);
+    let text = format!(
+        "{} is there already, so nothing was saved. Pick another name.",
+        to.display()
     );
-    assert_eq!(names_in(&config), before);
+    assert_eq!(saved, Err(CommandError::Refused(text)));
+    assert_eq!(std::fs::read(&to).unwrap(), b"old");
+    assert_eq!(names_in(b.d.out.path()), ["fox.gpgl"]);
+}
+
+/// The person gets the name as typed, from a dialog that knows the disk. An
+/// agent gets only a name that every computer and stick takes.
+#[test]
+fn an_agent_gives_a_name_for_every_computer() {
+    let mut b = shop(CAMEO);
+    let job = b.job();
+    let out = b.d.out.path().to_path_buf();
+    let mut bad: Vec<String> = r#"<>:"|?*\"#.chars().map(|c| format!("a{c}b.gpgl")).collect();
+    for name in [
+        "a\nb",
+        "a\u{7f}.gpgl",
+        "CON.gpgl",
+        "nul",
+        "Com1.v2.gpgl",
+        "lpt9 ",
+    ] {
+        bad.push(name.into());
+    }
+    for name in bad {
+        let (after, saved) = b.save_as(&job, &out.join(&name), Taken::Refuse, Origin::Agent);
+        b = after;
+        let shown: String = name.chars().filter(|c| !c.is_control()).collect();
+        let text = format!(
+            "'{shown}' is no file name for every computer. Leave out < > : \" / \\ | ? * and names like CON or NUL."
+        );
+        assert_eq!(saved, Err(CommandError::Refused(text)), "{name:?}");
+        assert!(names_in(&out).is_empty(), "{name:?}");
+    }
+    for name in ["Größe 5 (rot).gpgl", "console.gpgl", "a+b, c.gpgl"] {
+        let (after, saved) = b.save_as(&job, &out.join(name), Taken::Refuse, Origin::Agent);
+        b = after;
+        assert_eq!(saved.unwrap().files, [out.join(name)]);
+    }
+    // The names of several files are made of plain letters anyway.
+    let two = with_steps(&job, 2);
+    let (_b, saved) = b.save_as(&two, &out.join("a:b.gpgl"), Taken::Refuse, Origin::Agent);
+    assert!(names_in(&out).iter().any(|n| n.starts_with("a_b_1_")));
+    assert_eq!(saved.unwrap().files.len(), 2);
+}
+
+/// The file is good, but the job cannot run again from the Journal.
+#[test]
+fn data_that_is_not_kept_is_said() {
+    let b = shop(JINKA);
+    let job = b.job();
+    std::fs::write(b.d.config.path().join("recent-jobs"), "no folder").unwrap();
+    let to = b.d.out.path().join("fox.plt");
+    let (b, saved) = b.save(&job, &to, Taken::Refuse);
+    let saved = saved.unwrap();
+    assert!(to.is_file());
+    assert_eq!(b.log().entries.len(), 1);
+    assert!(saved.entry_id.is_some());
+    let text = saved.not_stored.unwrap();
+    let start = "The data to run this job again could not be saved: ";
+    assert!(text.starts_with(start), "{text}");
 }
 
 #[test]
@@ -1086,12 +1350,15 @@ fn the_log_has_the_files() {
     let blade = b.blade(60.0, 0.23);
     run(&mut b.s, "steps.set", json!({ "id": 1, "tool_id": blade }));
     values(&mut b.s, 1);
+    // The project has a file, and changes since.
+    let project = b.d.out.path().join("Fox.flatcraft");
+    run(&mut b.s, "project.save", json!({ "path": project }));
     b.step("pen", 80.0);
     let job = b.job();
     let to = b.d.out.path().join("fox.plt");
     let (b, saved) = b.save(&job, &to, Taken::Refuse);
     let saved = saved.unwrap();
-    assert_eq!(saved.log_error, None);
+    assert_eq!((&saved.log_error, &saved.not_stored), (&None, &None));
     let id = saved.entry_id.unwrap();
     let log = b.log();
     assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
@@ -1107,7 +1374,9 @@ fn the_log_has_the_files() {
     assert_eq!(e.end, Some(JobEnd::Done));
     assert_eq!(e.machine_id.as_ref(), Some(&b.m));
     assert_eq!(e.machine, Some(b.machine().name));
-    assert_eq!(e.document, job.document);
+    assert_eq!((e.document.as_str(), &job.document), ("Fox", &e.document));
+    assert_eq!(e.path.as_ref(), Some(&project));
+    assert!(e.unsaved_changes);
     assert_eq!((e.speed, e.passes), (5, 1));
     assert_eq!(e.language, cutlog::CutLanguage::Hpgl);
     let bytes: usize = read_all(&saved.files).iter().map(Vec::len).sum();

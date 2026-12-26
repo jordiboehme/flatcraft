@@ -2681,12 +2681,19 @@ pub fn sanitize_name(name: &str) -> String {
     if trimmed.is_empty() {
         return DEFAULT_NAME.to_string();
     }
-    // Windows keeps some names for devices, with any ending.
-    let stem = trimmed.split('.').next().unwrap_or_default();
-    match RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
-        true => format!("{stem}_{}", &trimmed[stem.len()..]),
+    match is_reserved(&trimmed) {
+        true => {
+            let stem = trimmed.split('.').next().unwrap_or_default();
+            format!("{stem}_{}", &trimmed[stem.len()..])
+        }
         false => trimmed,
     }
+}
+
+/// Whether Windows keeps the name `file` for a device, with any ending.
+pub(crate) fn is_reserved(file: &str) -> bool {
+    let stem = file.split('.').next().unwrap_or_default().trim_end();
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem))
 }
 
 /// The names Windows gives no file.

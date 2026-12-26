@@ -19,7 +19,7 @@ use flatcraft_device::fsio::Dir;
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
 
 use crate::cutlog::{self, JobEnd, Target};
-use crate::job::sanitize_name;
+use crate::job::{is_reserved, sanitize_name};
 use crate::jobs::state::{FrozenJob, FrozenStep, Payload, StepState};
 use crate::jobs::{check, entry, stored};
 use crate::machines::{self, Machine, Machines};
@@ -88,6 +88,8 @@ pub struct Saved {
     pub entry_id: Option<String>,
     /// Why there is none. The files are there all the same.
     pub log_error: Option<String>,
+    /// Why the job cannot run again from the Journal. The files are fine.
+    pub not_stored: Option<String>,
 }
 
 // -------------------------------------------------------------- the names
@@ -325,6 +327,10 @@ fn write_for(
     };
     let target =
         crate::jobs::runner::resolve_folder(shown, agent).map_err(CommandError::Refused)?;
+    // Several files get plain names anyway.
+    if agent.is_some() && steps.len() == 1 {
+        for_every_computer(typed)?;
+    }
     let (dir, missing) = Dir::open_deepest(&target)
         .map_err(|e| CommandError::Failed(unwritable(shown, &e, false)))?;
     if !missing.is_empty() {
@@ -337,6 +343,20 @@ fn write_for(
     };
     let files = put(&dir, shown, &names, &steps, taken)?;
     Ok(files.iter().map(|f| shown.join(f)).collect())
+}
+
+/// Refuses a name that Windows, or a stick made for it, does not take. The
+/// dialog of a person knows the disk; an agent types blindly.
+fn for_every_computer(name: &OsStr) -> Result<(), CommandError> {
+    let name = name.to_string_lossy();
+    let odd = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
+    if !name.contains(odd) && !is_reserved(&name) {
+        return Ok(());
+    }
+    let shown: String = name.chars().filter(|c| !c.is_control()).collect();
+    Err(refused(&format!(
+        "'{shown}' is no file name for every computer. Leave out < > : \" / \\ | ? * and names like CON or NUL."
+    )))
 }
 
 fn refused(why: &str) -> CommandError {
@@ -394,31 +414,44 @@ use tests::may;
 /// The files of a write that is not done yet.
 struct Unfinished<'a> {
     dir: &'a Dir,
-    /// Files under names nobody looks for, with the bytes.
-    temps: Vec<std::ffi::OsString>,
+    /// Files under names nobody looks for, with the bytes, and the name
+    /// each is for.
+    temps: Vec<(std::ffi::OsString, String)>,
     /// Files under their names: empty ones that hold the name, or whole ones.
     claimed: Vec<String>,
 }
 
+/// A file that may be left in the folder, and why it could not be removed.
+type Left = (String, io::Error);
+
 impl Unfinished<'_> {
-    /// Takes all files away again. True when one may be left.
-    fn undo(&mut self) -> bool {
-        let temps = std::mem::take(&mut self.temps);
-        let left = temps.iter().filter(|f| !self.remove(f)).count();
-        left + self.unclaim() > 0
+    /// Takes all files away again, as many as it can. Returns the first one
+    /// that may be left, one with its real name before a hidden one.
+    fn undo(&mut self) -> Option<Left> {
+        let mut left = None;
+        for (file, name) in std::mem::take(&mut self.temps) {
+            if let Err(e) = self.remove(&file) {
+                left.get_or_insert((name, e));
+            }
+        }
+        self.unclaim().or(left)
     }
 
-    /// Gives the names back. Returns how many files may be left.
-    fn unclaim(&mut self) -> usize {
-        let claimed = std::mem::take(&mut self.claimed);
-        let left = claimed.iter().filter(|f| !self.remove(OsStr::new(f)));
-        left.count()
+    /// Gives the names back. Returns the first file that may be left.
+    fn unclaim(&mut self) -> Option<Left> {
+        let mut left = None;
+        for name in std::mem::take(&mut self.claimed) {
+            if let Err(e) = self.remove(OsStr::new(&name)) {
+                left.get_or_insert((name, e));
+            }
+        }
+        left
     }
 
-    fn remove(&self, file: &OsStr) -> bool {
+    fn remove(&self, file: &OsStr) -> io::Result<()> {
         match may(Part::Remove).and_then(|()| self.dir.remove_file(file)) {
-            Ok(()) => true,
-            Err(e) => e.kind() == ErrorKind::NotFound && !self.is_gone(),
+            Err(e) if e.kind() == ErrorKind::NotFound && !self.is_gone() => Ok(()),
+            done => done,
         }
     }
 
@@ -444,8 +477,14 @@ fn put(
 ) -> Result<Vec<String>, CommandError> {
     let first = names.set(1);
     let failed = |name: &str, e: &io::Error, un: &mut Unfinished| {
-        let left = un.undo();
+        let left = un.undo().is_some();
         CommandError::Failed(unwritable(&shown.join(name), e, left))
+    };
+    // A file that stays is never a plain refusal, and never a success.
+    let stays = |(name, e): Left| CommandError::Failed(unwritable(&shown.join(name), &e, true));
+    let taken_by = |name: &str, un: &mut Unfinished| match un.undo() {
+        Some(left) => stays(left),
+        None => CommandError::Refused(taken_already(&shown.join(name))),
     };
     let mut un = Unfinished {
         dir,
@@ -463,7 +502,7 @@ fn put(
     for (name, bytes) in first.iter().zip(steps) {
         let temp = may(Part::Write).and_then(|()| dir.write_temp(OsStr::new(name), bytes, None));
         match temp {
-            Ok(temp) => un.temps.push(temp),
+            Ok(temp) => un.temps.push((temp, name.clone())),
             Err(e) => return Err(failed(name, &e, &mut un)),
         }
     }
@@ -476,11 +515,12 @@ fn put(
                 Ok(_) => un.claimed.push(name.clone()),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     if taken == Taken::Refuse {
-                        un.undo();
-                        let text = taken_already(&shown.join(name));
-                        return Err(CommandError::Refused(text));
+                        return Err(taken_by(name, &mut un));
                     }
-                    un.unclaim();
+                    if let Some(left) = un.unclaim() {
+                        un.undo();
+                        return Err(stays(left));
+                    }
                     continue 'sets;
                 }
                 Err(e) => return Err(failed(name, &e, &mut un)),
@@ -490,11 +530,10 @@ fn put(
         break;
     }
     let Some(set) = free else {
-        un.undo();
-        return Err(CommandError::Refused(taken_already(&shown.join(&first[0]))));
+        return Err(taken_by(&first[0], &mut un));
     };
     for name in &set {
-        let temp = un.temps[0].clone();
+        let temp = un.temps[0].0.clone();
         match may(Part::Rename).and_then(|()| dir.rename(&temp, OsStr::new(name))) {
             Ok(()) => un.temps.remove(0),
             Err(e) => return Err(failed(name, &e, &mut un)),
@@ -512,8 +551,12 @@ fn lock(session: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
 
 /// Saves `job` as files ([`write`]), logs it and remembers the folder at its
 /// machine. The session is locked only to read where its files are and to
-/// take the folder, never while it writes. An agent never writes into the
-/// config folder. When the write fails, nothing is logged or remembered.
+/// take the folder, never while it writes. When the write fails, nothing is
+/// logged or remembered.
+///
+/// An agent never writes into the config folder and never replaces a file
+/// ([`Taken::Replace`] is [`Taken::Refuse`] for it), and its folder is not
+/// remembered: the next save of the person starts where theirs was.
 pub fn save(
     session: &Mutex<Session>,
     job: &FrozenJob,
@@ -522,21 +565,44 @@ pub fn save(
     origin: Origin,
 ) -> Result<Saved, CommandError> {
     let config_dir = lock(session).config_dir.clone();
-    let agent = (origin == Origin::Agent).then_some(config_dir.as_path());
+    let saved = write_and_log(&config_dir, job, to, taken, origin)?;
+    if origin == Origin::User
+        && let Some(folder) = to.parent()
+    {
+        remember(session, job, folder);
+    }
+    Ok(saved)
+}
+
+/// [`save`] without the folder of the machine, which needs no session.
+pub(crate) fn write_and_log(
+    config_dir: &Path,
+    job: &FrozenJob,
+    to: &Path,
+    taken: Taken,
+    origin: Origin,
+) -> Result<Saved, CommandError> {
+    let (agent, taken) = match (origin, taken) {
+        (Origin::Agent, Taken::Replace) => (Some(config_dir), Taken::Refuse),
+        (Origin::Agent, taken) => (Some(config_dir), taken),
+        (Origin::User, taken) => (None, taken),
+    };
     let files = write_for(job, to, taken, agent)?;
     let saved = Saved {
         same_sheet: crate::roll::on_one_sheet(job.steps.iter().map(|s| &s.step)),
         files: files.clone(),
         entry_id: None,
         log_error: None,
+        not_stored: None,
     };
-    let machine = Machines::read(&config_dir)
+    let machine = Machines::read(config_dir)
         .ok()
         .and_then(|m| m.get(&job.machine).cloned());
-    let logged = log(&config_dir, job, files, machine.as_ref());
-    if let Some(folder) = to.parent() {
-        remember(session, job, folder);
-    }
+    let (logged, not_stored) = log(config_dir, job, files, machine.as_ref());
+    let saved = Saved {
+        not_stored,
+        ..saved
+    };
     Ok(match logged {
         Ok(id) => Saved {
             entry_id: Some(id),
@@ -550,13 +616,13 @@ pub fn save(
 }
 
 /// The entry of `job`, saved as `files`, in the cut log, with what it needs
-/// to run again. Returns its id.
+/// to run again. Returns its id, and why that data could not be kept.
 fn log(
     dir: &Path,
     job: &FrozenJob,
     files: Vec<PathBuf>,
     machine: Option<&Machine>,
-) -> Result<String, String> {
+) -> (Result<String, String>, Option<String>) {
     let dirty = job.path.is_some() && job.at_click.is_some_and(|d| d.dirty);
     let logged = entry::Ended {
         id: cutlog::new_id(),
@@ -571,12 +637,13 @@ fn log(
     let entry = entry::of(dir, job, logged, machine);
     let angles = entry::new_angles(dir, job, &entry, machine);
     let kept = stored::not_kept(job).is_none();
-    let (appended, _) =
+    let (appended, not_stored) =
         entry::log_then_store(dir, angles, &entry, kept, || entry::store(dir, job, &entry));
-    appended.map(|()| entry.id).map_err(|e| {
+    let logged = appended.map(|()| entry.id).map_err(|e| {
         eprintln!("warning: a job was saved as a file, but the cut log could not be written: {e}");
         format!("The file was saved, but the cut log could not be written: {e}")
-    })
+    });
+    (logged, not_stored)
 }
 
 /// Notes `folder` at the machine of `job`, for the next file.
@@ -811,6 +878,67 @@ mod tests {
                 io::Error::from(ErrorKind::NotConnected)
             );
             assert_eq!(e, CommandError::Failed(text), "{part:?}");
+            assert_no_trace(config.path());
+
+            // What is left: whole files under hidden names, and under the
+            // real ones only empty files or whole ones.
+            let names = file_names(&job, "fox");
+            let bytes = |i: usize| match &job.steps[i].payload {
+                Payload::Commands(c) => c.bytes.clone(),
+                _ => panic!("no commands"),
+            };
+            let (hidden, shown): (Vec<_>, Vec<_>) = files(out.path()).into_iter().partition(|f| {
+                let name = f.0.file_name().unwrap().to_str().unwrap();
+                name.starts_with('.') && name.ends_with(".tmp")
+            });
+            let shown: Vec<(String, Vec<u8>)> = (shown.into_iter())
+                .map(|(p, b)| (p.file_name().unwrap().to_str().unwrap().into(), b))
+                .collect();
+            let hidden: Vec<Vec<u8>> = hidden.into_iter().map(|f| f.1).collect();
+            let named = |i: usize, bytes: Vec<u8>| (names[i].clone(), bytes);
+            let (left_hidden, left_shown) = match part {
+                Part::Write => (vec![bytes(0)], vec![]),
+                Part::Claim => (vec![bytes(0), bytes(1), bytes(2)], vec![named(0, vec![])]),
+                _ => (
+                    vec![bytes(1), bytes(2)],
+                    vec![named(0, bytes(0)), named(1, vec![]), named(2, vec![])],
+                ),
+            };
+            assert_eq!(hidden, left_hidden, "{part:?}");
+            assert_eq!(shown, left_shown, "{part:?}");
+        }
+    }
+
+    /// A name that was taken only to be given back: when that fails, an empty
+    /// file is left there and the person has to know.
+    #[test]
+    fn a_name_that_cannot_be_given_back_is_no_success() {
+        let config = tempfile::tempdir().unwrap();
+        let (s, job) = three_steps(config.path());
+        let names = file_names(&job, "fox");
+        // With Refuse the three whole files go first, then the two names.
+        for (taken, after) in [(Taken::NextFree, 0), (Taken::Refuse, 3)] {
+            let out = tempfile::tempdir().unwrap();
+            let old = out.path().join(&names[2]);
+            std::fs::write(&old, "old").unwrap();
+            let fault = Fault {
+                part: Part::Remove,
+                after,
+                kind: ErrorKind::PermissionDenied,
+                for_good: false,
+            };
+            let to = out.path().join("fox.plt");
+            let e = with(fault, || {
+                save(&s, &job, &to, taken, Origin::User).unwrap_err()
+            });
+            let left = out.path().join(&names[0]);
+            let text = format!(
+                "{} could not be saved: FlatCraft may not write there. An unfinished file may be left there, so do not cut from it.",
+                left.display()
+            );
+            assert_eq!(e, CommandError::Failed(text), "{taken:?}");
+            let left = vec![(left, vec![]), (old, b"old".to_vec())];
+            assert_eq!(files(out.path()), left, "{taken:?}");
             assert_no_trace(config.path());
         }
     }
