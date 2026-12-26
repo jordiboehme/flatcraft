@@ -611,3 +611,59 @@ fn the_colour_split_after_the_button_works_as_before() {
     click_split(&mut h);
     assert_eq!(by_step(&s), split_at_own_places());
 }
+
+/// A square of 60 mm at the top left of the mat, as the design that is
+/// already there. Returns its box.
+fn design_there(dir: &tempfile::TempDir, s: &SharedSession) -> Rect {
+    let file = square_svg(dir, "design.svg", 100, (5, 5), 60);
+    s.lock()
+        .unwrap()
+        .execute("object.import", json!({ "path": file }), Origin::User)
+        .unwrap();
+    boxes(s)[0]
+}
+
+#[test]
+fn files_keep_clear_of_the_design_and_undo_gives_their_places_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let design = design_there(&dir, &s);
+    let files = layers(&dir);
+    let undo = undo_len(&s);
+    let mut h = dropped(&dir, &s, &files);
+    let b = boxes(&s);
+    assert_eq!(b[0], design, "the design stays");
+    assert_apart(&b);
+    assert_near(b[1].x0, design.x1 + GAP);
+    assert_near(b[1].y0, 5.0);
+    assert_eq!(titles(&h), ["2 files imported side by side"]);
+    assert_eq!(undo_len(&s), undo + 2);
+    undo_key(&mut h, &s);
+    let own: Vec<Rect> = [design].into_iter().chain(pages_of(&files)).collect();
+    assert_eq!(boxes(&s), own);
+}
+
+/// One step per colour after such an import: every part stays where its
+/// file lies, clear of the design.
+#[test]
+fn the_colour_split_leaves_the_files_clear_of_the_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let design = design_there(&dir, &s);
+    let mut h = dropped(&dir, &s, &colour_files(&dir));
+    let whole = boxes(&s);
+    assert_apart(&whole);
+    click_split(&mut h);
+    assert!(by_step(&s).len() > 1, "{:?}", by_step(&s));
+    let parts = boxes(&s);
+    assert!(parts.len() > whole.len(), "{parts:?}");
+    let in_a_file = |p: &Rect| {
+        let f = |w: &Rect| w.inflate(1e-3, 1e-3).union(*p) == w.inflate(1e-3, 1e-3);
+        whole.iter().any(f)
+    };
+    assert!(parts.iter().all(in_a_file), "{parts:?} in {whole:?}");
+    assert!(parts.contains(&design));
+    click_button(&mut h);
+    assert!(boxes(&s).contains(&design));
+    assert!(!has_button(&h));
+}

@@ -109,6 +109,7 @@ mod shapes_matching;
 mod shapes_project;
 mod shapes_rebuild;
 mod shapes_sources;
+mod side_by_side;
 mod simulate;
 mod simulator_device;
 mod snap_pref;
