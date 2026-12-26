@@ -1751,6 +1751,28 @@ fn the_notes_name_the_files_of_one_sheet() {
     }
 }
 
+/// From ten files on the names carry "02", so the note says it so too.
+#[test]
+fn the_notes_number_the_files_as_their_names_do() {
+    let mut roll = shop(JINKA);
+    run(&mut roll.s, "job.set_media", json!({ "id": "roll" }));
+    let mut job = with_steps(&roll.job(), 12);
+    for s in &mut job.steps {
+        s.material = "Vinyl".into();
+    }
+    let names = file_names(&job, "fox");
+    assert!(names[1].starts_with("fox_02_"), "{names:?}");
+    let notes = save_file::sheet_notes(&job, &[vec![2, 3], vec![9, 10, 11, 12]]);
+    let keep = "go on the same vinyl. Cut them one after the other and keep the start point.";
+    assert_eq!(
+        notes,
+        [
+            format!("Files 02 and 03 {keep}"),
+            format!("Files 09, 10, 11 and 12 {keep}"),
+        ]
+    );
+}
+
 /// The window never waits for it.
 #[test]
 fn it_is_planned_and_written_off_the_lock() {

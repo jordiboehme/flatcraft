@@ -100,12 +100,15 @@ pub struct Saved {
 /// What the person has to know about the files that go on the same sheet
 /// (`same_sheet` of [`Saved`]), one line for each run of them.
 pub fn sheet_notes(job: &FrozenJob, same_sheet: &[Vec<usize>]) -> Vec<String> {
+    // Numbered as in the names ([`file_names`]): "02" from ten files on.
+    let digits = job.steps.len().to_string().len();
+    let number = |n: &usize| format!("{n:0digits$}");
     let line = |run: &Vec<usize>| {
         let which = match run.as_slice() {
             all if all.len() == job.steps.len() => "All files".to_string(),
             [first @ .., last] => {
-                let first: Vec<String> = first.iter().map(usize::to_string).collect();
-                format!("Files {} and {last}", first.join(", "))
+                let first: Vec<String> = first.iter().map(number).collect();
+                format!("Files {} and {}", first.join(", "), number(last))
             }
             [] => return None,
         };

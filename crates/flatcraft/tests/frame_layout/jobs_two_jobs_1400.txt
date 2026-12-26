@@ -33,9 +33,8 @@ Button	Show the check	1070 323 1178 348
 ListItem	Untitled 1	1045 391 1380 433
 Button	Hide the steps of Untitled 1	1045 394 1067 416
 Button	Run it again Untitled 1	1067 437 1151 462
-Button	Save as file... Untitled 1	1159 437 1251 462
-Button	Use these settings	1067 466 1190 491
-ListItem	Step 1	1045 495 1380 537
+Button	Use these settings	1159 437 1283 462
+ListItem	Step 1	1045 466 1380 508
 Splitter	Resize panel	1029 136 1035 892
 Button	Zoom to the job	990 144 1024 170
 Button	Zoom to fit	952 144 986 170
