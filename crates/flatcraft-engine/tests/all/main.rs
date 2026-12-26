@@ -37,6 +37,7 @@ mod handwriting_layout;
 mod handwriting_own;
 mod handwriting_rest;
 mod hidden_issues;
+mod hidden_points_safe;
 mod host_jobs;
 mod hpgl_jobs;
 mod jinka_roll;
