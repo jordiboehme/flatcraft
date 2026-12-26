@@ -179,21 +179,22 @@ The two plates are linked copies, and so are the three bin numbers. Change one a
 It needs a 12 x 12 inch mat.
 
 Make it yours
-1. Double-click BERG on the door and type your name in capital letters.
-2. Double-click BERG on one plate and type your name again.
-3. Double-click 42 on the door and type your house number.
-4. Double-click one of the bin numbers and type it again.
-Double-click twice if the first one only opens the group.
+1. On the mat, double-click BERG on the door. The sign is a group, so this picks the name.
+2. Double-click it again and type your name in capital letters.
+3. Do the same with BERG on one plate. The other plate follows.
+4. Do the same with 42 on the door and type your house number.
+5. Double-click one of the bin numbers and type it again. The other two follow.
 
 A long name
-1. Set Letter spacing to 0.5 mm.
-2. Make the name on the door smaller, down to 11 mm high.
-3. Make the name on a plate smaller, down to 8.5 mm high.
-4. In the Objects list, hide Stars on both plates.
+1. Double-click the name once. Its settings show on the right.
+2. Set Letter spacing to 0.5 mm.
+3. Set Size to 11 mm on the door, or to 8.5 mm on a plate.
+4. In the Objects list, open Letterbox plate with its small arrow.
+5. Point at Stars and click the eye. Do this for both plates.
 A G has a very fine slit in this font below 13 mm, and a B below 11 mm. Weed it gently.
 
 A long number
-Make the number smaller until it fits.
+Make its Size smaller until it fits.
 
 Cut and weed
 1. Cut the vinyl with the shiny side up.
