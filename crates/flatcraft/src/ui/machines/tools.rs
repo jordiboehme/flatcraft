@@ -6,7 +6,7 @@
 //! the machine is being cut, all of it is dimmed; the list can still be
 //! read.
 
-use egui::{Color32, Key, Modifiers, Pos2, Rect, RichText, Sense, Ui, vec2};
+use egui::{Align, Color32, Key, Layout, Modifiers, Pos2, Rect, RichText, Sense, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::commands::steps::{PEN_FORCE, PEN_SPEED};
@@ -19,6 +19,7 @@ use flatcraft_engine::session::Session;
 use crate::ui::calc;
 use crate::ui::dialog::{Answer, Dialog, Kind};
 use crate::ui::groups::card;
+use crate::ui::inspector::blocks;
 use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
@@ -92,6 +93,8 @@ const ANGLE_FIELD_HINT: &str = "The angle of the tip in degrees, above 0 and up 
 /// surface"). Graphtec's CB15U-K30 is the steep blade for thick material, and
 /// Roland draws the angle between the shaft and the edge.
 pub const COUNT_ANGLE: &str = "How steep the tip stands, counted from the material: 60° is the steep one, for thick material. Some makers count from the shaft and call that blade 30°.";
+/// The id of [`COUNT_ANGLE`], for hiding it (`Preferences.hidden_tips`).
+pub const ANGLE_TIP: &str = "tools.blade_angle";
 /// Under the offset when no manual names one.
 pub const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
 
@@ -920,6 +923,27 @@ fn under_field(ui: &mut Ui, t: &Tokens, text: &str) {
     });
 }
 
+/// How the angle is counted, under its field, with an X that hides it for
+/// good.
+fn angle_line(ui: &mut Ui, t: &Tokens) {
+    if blocks::tip_hidden(ui.ctx(), ANGLE_TIP) {
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.allocate_exact_size(vec2(LABEL_W, 0.0), Sense::hover());
+        let w = ui.available_width() - blocks::HIDE_TIP_TARGET - metrics::SPACE_8;
+        ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+            let text = RichText::new(COUNT_ANGLE)
+                .font(metrics::secondary())
+                .color(t.text_dim);
+            ui.add(egui::Label::new(text).wrap());
+        });
+        if blocks::hide_tip_button(ui, t) {
+            blocks::hide_tip(ui.ctx(), ANGLE_TIP);
+        }
+    });
+}
+
 /// The content of the dialog. Returns why the tool cannot be added.
 fn dialog_content(
     ui: &mut Ui,
@@ -951,7 +975,7 @@ fn dialog_content(
                 ToolField::FirstAngle,
                 before.as_ref(),
             );
-            under_field(ui, t, COUNT_ANGLE);
+            angle_line(ui, t);
         }
         ui.add_space(metrics::SPACE_8);
     }
@@ -976,7 +1000,7 @@ fn dialog_content(
                 );
                 // Once is enough: the field above says it already.
                 if !(asks && d.first == Angle::Other) {
-                    under_field(ui, t, COUNT_ANGLE);
+                    angle_line(ui, t);
                 }
             }
             let angle = d.angle.degrees(&d.other);

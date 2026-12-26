@@ -15,6 +15,7 @@ use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machine_tools::{MachineTool, NewTool, ToolChange};
 use flatcraft_engine::machines::{GoneTool, Machine, MachineId, Machines};
+use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 
@@ -1263,6 +1264,28 @@ fn an_angle_says_how_it_is_counted() {
     assert_eq!(lines(h), 1);
     segment(h, "Kind: Pen");
     assert_eq!(lines(h), 0);
+}
+
+/// The angle line has an X that hides it for good, in every dialog.
+#[test]
+fn the_angle_line_can_be_hidden() {
+    use flatcraft::ui::inspector::blocks::HIDE_TIP;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    segment(h, "Angle: Other");
+    assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 1);
+    click_button(h, HIDE_TIP);
+    assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 0);
+    assert!(h.query_by_label(HIDE_TIP).is_none());
+    assert!(dialog_open(h), "the dialog stays");
+    assert!(
+        Preferences::load(dir.path())
+            .hidden_tips
+            .contains("tools.blade_angle")
+    );
 }
 
 /// Another window changed the tools, and a change here reads the file before

@@ -572,6 +572,17 @@ pub enum Action {
     RememberSections(std::collections::BTreeMap<String, bool>),
     /// Store tips the person hid (added to `Preferences::hidden_tips`).
     HideTips(std::collections::BTreeSet<String>),
+    /// The X of a hint about the design: hide it in document `doc_id`.
+    HideHint {
+        doc_id: u64,
+        code: flatcraft_engine::report::Code,
+        ids: Vec<u64>,
+        note: &'static str,
+    },
+    /// "Show again": every hint hidden in document `doc_id`.
+    ShowHiddenHints {
+        doc_id: u64,
+    },
     /// Store the values a tool card ran with in the preferences
     /// (`Preferences::tool_cards`), for the next card and the one-click
     /// Arrange once.
@@ -3660,11 +3671,12 @@ impl FlatCraftApp {
     /// (a change of its shapes, an undo past the reset, its next retrace
     /// or reload). Every frame calls it.
     pub fn keep_resets_current(&mut self) {
-        let undoable = self
-            .ui
-            .toasts
-            .iter()
-            .any(|t| matches!(t.action, Some(toasts::ToastAction::Undo { .. })));
+        let undoable = self.ui.toasts.iter().any(|t| {
+            matches!(
+                t.action,
+                Some(toasts::ToastAction::Undo { .. } | toasts::ToastAction::ShowHint { .. })
+            )
+        });
         if !undoable && self.ui.prepare.resets.is_empty() {
             return;
         }
@@ -3675,6 +3687,14 @@ impl FlatCraftApp {
                 doc_id, revision, ..
             }) = t.action
                 && doc(doc_id).is_none_or(|d| d.revision() != revision)
+            {
+                t.action = None;
+            }
+        }
+        // A closed document takes the Undo of its hidden hint with it.
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::ShowHint { doc_id, .. }) = t.action
+                && doc(doc_id).is_none()
             {
                 t.action = None;
             }
@@ -4291,12 +4311,14 @@ impl FlatCraftApp {
                     )));
                 }
             }
-            Action::HideTips(ids) => {
-                let result = lock(&self.session).update_prefs(|p| p.hidden_tips.extend(ids));
-                if let Err(e) = result {
-                    self.toast(Toast::error(format!("Cannot store the hidden tip: {e}")));
-                }
-            }
+            Action::HideTips(ids) => self.hide_tips(ids),
+            Action::HideHint {
+                doc_id,
+                code,
+                ids,
+                note,
+            } => self.hide_hint(doc_id, code, ids, note),
+            Action::ShowHiddenHints { doc_id } => self.show_hidden_hints(doc_id),
             Action::RememberCards(values) => {
                 let result = lock(&self.session).update_prefs(|p| {
                     for (k, v) in values {
@@ -6378,6 +6400,16 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(id, toasts::ToastAction::ValuesBack { before, after, .. }) => {
                 app.values_back(id, &before, &after);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ShowTip { id: tip }) => {
+                app.ui.toasts.retain(|t| t.id != id);
+                app.show_tip(&ctx, tip);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ShowHint { doc_id, code, ids }) => {
+                app.ui.toasts.retain(|t| t.id != id);
+                app.show_hint(doc_id, code, &ids);
                 ctx.request_repaint();
             }
             toasts::Event::Action(

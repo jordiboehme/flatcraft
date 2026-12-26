@@ -41,13 +41,27 @@ use super::{Action, FlatCraftApp, Toast, fonts, help, lock};
 
 /// The card of Restore page defaults.
 pub const RESTORE: &str = "Puts the settings of this page back to how a new install has them. Other pages keep their values. Apply or OK stores it.";
-/// Its card on the General page, which holds the hidden tips.
-pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and shows your hidden tips again. Other pages keep their values. Apply or OK stores it.";
+/// Its card on the General page, which holds the hints.
+pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and turns every hint on again. Other pages keep their values. Apply or OK stores it.";
 
-/// The button that shows the hidden tips again.
-pub const SHOW_TIPS: &str = "Show hidden tips again";
+/// The button that turns every hint on again.
+pub const SHOW_ALL: &str = "Show all hints";
+/// Its card.
+pub const SHOW_ALL_CARD: &str = "Turns every hint of this list on again. Apply or OK stores it.";
 /// Why it is dimmed.
-pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its top right corner.";
+pub const ALL_SHOWN: &str = "Every hint is on already.";
+/// The line under the hint checkboxes.
+pub const WARNINGS_NOTE: &str = "Warnings about a design can only be hidden in that project.";
+/// The group of the advice and its card.
+const TIPS_GROUP: (&str, &str) = (
+    "Tips",
+    "Advice that is true for every design. A ticked tip shows where it belongs. The X on a tip unticks it here.",
+);
+/// The group of the hints about a design that can be switched off.
+const KNOW_GROUP: (&str, &str) = (
+    "Good to know",
+    "Hints about a design that leave nothing out of the cut. Untick one to switch that kind off in every project.",
+);
 
 /// The switch that lets Tab reach the start check's start button.
 pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
@@ -136,7 +150,7 @@ impl Page {
     pub fn purpose(self) -> &'static str {
         match self {
             Page::General => {
-                "Your hidden tips, what FlatCraft does when a file changes on disk, and the developer switch."
+                "The hints you see, what FlatCraft does when a file changes on disk, and the developer switch."
             }
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
@@ -239,22 +253,87 @@ const fn other(
     }
 }
 
+/// A checkbox of Settings > General > Hints: its id is the id in
+/// `Preferences.hidden_tips` that switches the hint off.
+const fn hint_row(
+    id: &'static str,
+    label: &'static str,
+    card: &'static str,
+    words: &'static str,
+) -> Row {
+    Row {
+        id,
+        page: Page::General,
+        section: "Hints",
+        label,
+        card: Card::Text(card),
+        words,
+        field: Some("hidden_tips"),
+    }
+}
+
 /// The default distance on a roll, in Rolls.
 pub const ROLL_GAP: &str = "Distance from the edge on a roll";
 pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 34] = [
-    pref(
-        "hidden_tips",
+pub const ROWS: [Row; 42] = [
+    hint_row(
+        super::materials::TEST_CUT_TIP,
+        "Start with a test cut",
+        "A card in the Plan panel for a material you have not cut yet. For example: You have not cut Kraft paper yet. Cut the peel test first, then the design.",
+        "tip test cut peel material first hint hide hidden show again",
+    ),
+    hint_row(
+        super::recall::LAST_GOOD_TIP,
+        "Different from your last good cut",
+        "A card in the Plan panel when your values differ from your last cut of this material that you rated Worked. For example: Force 18 (last good: 14).",
+        "tip recall worked last time values force speed hint hide hidden show again",
+    ),
+    hint_row(
+        super::machines::tools::ANGLE_TIP,
+        "How a blade angle is counted",
+        "A line in Add a tool under a blade angle you type. It says that the angle is counted from the material, so 60° is the steep blade.",
+        "tip angle blade tool hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.strokes_cut_once",
+        "Strokes cut once",
+        "A hint about strokes that are cut once along their middle. For example: 'Logo': 3 strokes are thinner than 1.5 mm, so they are cut once along their middle.",
+        "good to know stroke width middle line hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.objects_overlap",
+        "Objects overlap",
+        "A hint about two objects that cross or lie on each other. For example: 'Star' and 'Moon' overlap, so the knife cuts through both.",
+        "good to know overlap pair hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.group_objects_close",
+        "Close objects in a group",
+        "A hint about parts of one group that sit very close, like letters. For example: 3 pairs of objects in 'Title' are very close or overlap.",
+        "good to know group letters kerning near hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.weld_split",
+        "Merged outline in pieces",
+        "A hint about a merged outline that comes out as separate pieces. For example: The merged outline of 'Logo' has parts that meet only along a strip too thin to cut around.",
+        "good to know weld merge pieces hint hide hidden show again",
+    ),
+    hint_row(
+        "hint.offset_band_thin",
+        "Thin band",
+        "A hint about a two-sided outline with a narrow band. For example: The band of 'Logo' is 0.8 mm wide.",
+        "good to know outline offset band narrow hint hide hidden show again",
+    ),
+    other(
+        "show_all_hints",
         Page::General,
-        "Tips",
-        "Hidden tips",
-        Card::Text(
-            "Tips you hid with the X in their corner stay hidden for every material and document. Show hidden tips again brings them all back; Apply or OK stores it.",
-        ),
-        "hint tip hide hidden show again dismiss test cut",
+        "Hints",
+        SHOW_ALL,
+        Card::Text(SHOW_ALL_CARD),
+        "tip hint hide hidden show again reset dismiss",
     ),
     pref(
         "auto_reload",
@@ -665,7 +744,18 @@ fn fields() -> impl Iterator<Item = &'static str> {
 /// those, so a preference stored meanwhile by someone else is kept.
 pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
     for f in fields() {
-        if differs(f, draft, base) {
+        if !differs(f, draft, base) {
+            continue;
+        }
+        if f == "hidden_tips" {
+            // One by one: a tip hidden or shown with an X meanwhile stays.
+            for id in draft.hidden_tips.difference(&base.hidden_tips) {
+                into.hidden_tips.insert(id.clone());
+            }
+            for id in base.hidden_tips.difference(&draft.hidden_tips) {
+                into.hidden_tips.remove(id);
+            }
+        } else {
             copy_field(f, draft, into);
         }
     }
@@ -677,7 +767,15 @@ pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
 fn defaults_for(d: &Preferences) -> Preferences {
     let mut def = Preferences::default();
     def.handwriting.model.clone_from(&d.handwriting.model);
+    // Ids of hidden tips this version does not know stay.
+    def.hidden_tips = d.hidden_tips.clone();
+    show_all(&mut def.hidden_tips);
     def
+}
+
+/// Turns every hint this version knows on again.
+fn show_all(hidden: &mut BTreeSet<String>) {
+    hidden.retain(|id| !super::inspector::hide::known(id));
 }
 
 /// Whether any preference of `page` differs from the defaults.
@@ -742,6 +840,21 @@ impl SettingsState {
         match (&self.draft, &self.base) {
             (Some(d), Some(b)) => fields().any(|f| differs(f, d, b)),
             _ => false,
+        }
+    }
+
+    /// The tips `ids` were hidden (or shown again) and stored while the
+    /// window is open: its staged preferences follow, and keep what the
+    /// person changed.
+    pub fn tips_stored(&mut self, ids: &BTreeSet<String>, hidden: bool) {
+        for p in [&mut self.draft, &mut self.base].into_iter().flatten() {
+            for id in ids {
+                if hidden {
+                    p.hidden_tips.insert(id.clone());
+                } else {
+                    p.hidden_tips.remove(id);
+                }
+            }
         }
     }
 
@@ -1429,24 +1542,7 @@ pub(super) fn row_ui(
         };
         super::groups::card(&resp, r.label, &text, None, false);
     }
-    let rect = inner.response.rect;
-    if cx.lit == Some(id) {
-        let rr = rect.expand(4.0);
-        ui.painter().set(
-            bg,
-            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12)),
-        );
-        ui.painter().rect_stroke(
-            rr,
-            t.ribbon_radius,
-            egui::Stroke::new(1.5, t.accent_layout),
-            egui::StrokeKind::Outside,
-        );
-    }
-    if *cx.scroll_to == Some(id) {
-        ui.scroll_to_rect(rect, Some(Align::Center));
-        *cx.scroll_to = None;
-    }
+    light(ui, cx, id, inner.response.rect, bg);
     ui.add_space(metrics::ROW_GAP);
 }
 
@@ -1603,36 +1699,113 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     focused
 }
 
-fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
-    section(ui, cx, "Tips", |ui, cx| {
-        let t = *cx.t;
-        row_ui(ui, cx, "hidden_tips", |ui| {
-            // Only tips this version has count: an id of a tip that is
-            // gone hides nothing.
-            let n = super::inspector::KNOWN_TIPS
-                .iter()
-                .filter(|id| d.hidden_tips.contains(**id))
-                .count();
-            let note = match n {
-                0 => "No tips are hidden.".to_string(),
-                1 => "1 tip is hidden.".to_string(),
-                n => format!("{n} tips are hidden."),
-            };
-            ui.label(RichText::new(note).color(t.text_dim));
-            let r = ui.add_enabled(n > 0, egui::Button::new(SHOW_TIPS));
-            super::groups::card(
-                &r,
-                SHOW_TIPS,
-                "Shows every tip you hid again, like Start with a test cut. Apply or OK stores it.",
-                (n == 0).then_some(NO_HIDDEN_TIPS),
-                false,
-            );
-            if r.clicked() {
-                d.hidden_tips.clear();
+/// A checkbox per hint that can be switched off, on = it shows, in two
+/// groups, then Show all hints.
+fn hints(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
+    let t = *cx.t;
+    let rows = ROWS
+        .iter()
+        .filter(|r| r.section == "Hints" && r.field.is_some());
+    let mut group = "";
+    for r in rows {
+        let tips = super::inspector::KNOWN_TIPS.contains(&r.id);
+        let (name, card) = if tips { TIPS_GROUP } else { KNOW_GROUP };
+        let first = group != name;
+        if first && !group.is_empty() {
+            ui.add_space(metrics::SPACE_8);
+        }
+        group = name;
+        hint_line(ui, cx, r.id, first.then_some((name, card)), |ui| {
+            let mut on = !d.hidden_tips.contains(r.id);
+            let c = ui.checkbox(&mut on, r.label);
+            super::groups::card(&c, r.label, r.card.text(), None, false);
+            if !c.changed() {
+                return;
             }
-            None
+            if on {
+                // A folded card opens up again too.
+                let folded = format!("{}.folded/", r.id);
+                d.hidden_tips
+                    .retain(|id| id != r.id && !id.starts_with(&folded));
+            } else {
+                d.hidden_tips.insert(r.id.to_string());
+            }
+        });
+    }
+    ui.add_space(metrics::SPACE_4);
+    hint_line(ui, cx, "show_all_hints", None, |ui| {
+        let off = d
+            .hidden_tips
+            .iter()
+            .any(|id| super::inspector::hide::known(id));
+        let b = ui.add_enabled(off, egui::Button::new(SHOW_ALL));
+        let why = (!off).then_some(ALL_SHOWN);
+        super::groups::card(&b, SHOW_ALL, SHOW_ALL_CARD, why, false);
+        if b.clicked() {
+            show_all(&mut d.hidden_tips);
+        }
+    });
+    ui.add_space(metrics::SPACE_8);
+    hint_line(ui, cx, "", None, |ui| {
+        ui.add(egui::Label::new(RichText::new(WARNINGS_NOTE).color(t.text_dim)).wrap());
+    });
+}
+
+/// A line of the Hints section: the group's name (with its card) in the
+/// label column of its first line, the control beside it. A search jumps
+/// to the line `id` and lights it.
+fn hint_line(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    id: &'static str,
+    group: Option<(&str, &str)>,
+    control: impl FnOnce(&mut Ui),
+) {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = ui.horizontal_top(|ui| {
+        let (lr, _) = ui.allocate_exact_size(vec2(LABEL_W, metrics::CONTROL), Sense::hover());
+        if let Some((name, card)) = group {
+            let mut label = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(lr)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let r = label.label(name);
+            super::groups::card(&r, name, card, None, false);
+        }
+        ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width().min(520.0));
+            control(ui);
         });
     });
+    light(ui, cx, id, inner.response.rect, bg);
+}
+
+/// Lights the line `id` in `rect` and scrolls to it after a search jumped
+/// there.
+fn light(ui: &Ui, cx: &mut Cx<'_>, id: &'static str, rect: Rect, bg: egui::layers::ShapeIdx) {
+    let t = cx.t;
+    if cx.lit == Some(id) {
+        let rr = rect.expand(4.0);
+        ui.painter().set(
+            bg,
+            egui::Shape::rect_filled(rr, t.ribbon_radius, t.accent_layout.gamma_multiply(0.12)),
+        );
+        ui.painter().rect_stroke(
+            rr,
+            t.ribbon_radius,
+            egui::Stroke::new(1.5, t.accent_layout),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if *cx.scroll_to == Some(id) {
+        ui.scroll_to_rect(rect, Some(Align::Center));
+        *cx.scroll_to = None;
+    }
+}
+
+fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
+    section(ui, cx, "Hints", |ui, cx| hints(ui, cx, d));
     section(ui, cx, "Files", |ui, cx| {
         let t = cx.t;
         row_ui(ui, cx, "auto_reload", |ui| {

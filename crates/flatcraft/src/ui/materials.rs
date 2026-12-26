@@ -817,7 +817,7 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let clicked = super::inspector::blocks::hint_card(
         ui,
         t,
-        Some(&fold),
+        Some(super::inspector::blocks::Dismiss::Tip(&fold)),
         Some((TEST_CUT_TITLE, &text)),
         &issue,
         &[button, ladder],
