@@ -950,6 +950,8 @@ pub struct FlatCraftApp {
     pub tracer: import_dialog::Tracer,
     /// Shows sent files in the file manager; tests replace it.
     pub revealer: Box<dyn files::Revealer>,
+    /// `Preferences.hidden_tips` as this window last followed it.
+    tips_seen: std::collections::BTreeSet<String>,
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
     /// debounce and arrow-key bursts go by; tests replace it.
     pub clock: Clock,
@@ -1075,7 +1077,7 @@ impl FlatCraftApp {
         sweep_recent_jobs(config_dir.clone());
         settings_handwriting::sweep(config_dir.clone(), Vec::new());
         inspector::blocks::seed(ctx, sections);
-        inspector::blocks::seed_tips(ctx, tips);
+        inspector::blocks::seed_tips(ctx, tips.clone());
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
         fonts::install(ctx);
         theme::apply(ctx, &tokens, theme == Theme::System);
@@ -1095,6 +1097,7 @@ impl FlatCraftApp {
             session,
             config_dir,
             ui,
+            tips_seen: tips,
             tokens,
             follows_system: theme == Theme::System,
             agent: false,
@@ -6759,13 +6762,18 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
 /// warning about a broken preferences file as a toast.
 fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let now = (app.clock)();
-    let (theme, warning) = {
+    let (theme, warning, tips) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
+        // Also after `Session::update_prefs` read back another window's.
+        let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.
         let theme = app.ui.settings.preview_theme.unwrap_or(s.prefs.theme);
-        (theme, s.take_prefs_warning())
+        (theme, s.take_prefs_warning(), tips)
     };
+    if let Some(tips) = tips {
+        follow_tips(ctx, app, tips);
+    }
     // Every frame: with System the egui input carries the live appearance
     // of the operating system, and the colours follow it.
     let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -6778,6 +6786,21 @@ fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if let Some(w) = warning {
         app.toast(Toast::warning(w));
     }
+}
+
+/// The tips and kinds of hint hidden in the preferences changed: this
+/// window, and Settings if it is open, follow.
+fn follow_tips(
+    ctx: &egui::Context,
+    app: &mut FlatCraftApp,
+    tips: std::collections::BTreeSet<String>,
+) {
+    let hidden = tips.difference(&app.tips_seen).cloned().collect();
+    let shown = app.tips_seen.difference(&tips).cloned().collect();
+    app.ui.settings.tips_stored(&hidden, true);
+    app.ui.settings.tips_stored(&shown, false);
+    inspector::blocks::seed_tips(ctx, tips.clone());
+    app.tips_seen = tips;
 }
 
 /// Files dropped on the window this frame become one action; while files

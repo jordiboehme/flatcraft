@@ -160,7 +160,9 @@ fn run_ignore_group(
                 p.group_id
             )));
         }
-        Some(g) if g.parent.is_some() => {
+        // Showing it again only takes the id off the list, also for a group
+        // that lies in another one by now.
+        Some(g) if g.parent.is_some() && p.ignore => {
             return Err(CommandError::InvalidParams(format!(
                 "group {} is inside another group; the hint is about the top-level group",
                 p.group_id
@@ -186,5 +188,5 @@ command!(
     mutates: true,
     params: IgnoreGroupParams,
     run: run_ignore_group,
-    description: "Turns the group_objects_close hint of a top-level group off (or on again with ignore false), whatever its members do: they may sit close or overlap, like letters of one word. document.check marks it hidden: true. Stored in the project, one undo step, forgotten when the group is gone; nothing in the design changes. Running it twice does no harm. Returns {group_id, ignored}.",
+    description: "Turns the group_objects_close hint of a top-level group off (or on again with ignore false, also for a group that lies in another one by now), whatever its members do: they may sit close or overlap, like letters of one word. document.check marks it hidden: true. Stored in the project, one undo step, forgotten when the group is gone; nothing in the design changes. Running it twice does no harm. Returns {group_id, ignored}.",
 );

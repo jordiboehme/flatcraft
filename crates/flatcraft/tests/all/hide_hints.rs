@@ -125,6 +125,7 @@ fn an_x_is_only_on_what_can_be_hidden() {
                 assert!(x.is_none(), "{code:?}: nothing red has an X");
             }
             let Some(x) = x else { continue };
+            assert_eq!(hide::group_of(&i), None);
             let want = match severity {
                 Severity::Info if code.good_to_know() => (HIDE_KIND_CARD, NOTE_KIND),
                 Severity::Info => (HIDE_HINT_CARD, NOTE_HERE),
@@ -133,6 +134,20 @@ fn an_x_is_only_on_what_can_be_hidden() {
             assert_eq!((x.card, x.note), want, "{code:?} {severity:?}");
         }
     }
+    // The hint about a whole group says that it holds for the group.
+    let mut group = issue(Code::GroupObjectsClose, Severity::Info);
+    group.fixes = vec![flatcraft_engine::report::Fix {
+        label: "Ignore for this group".into(),
+        description: String::new(),
+        command: "document.ignore_group_hint".into(),
+        args: json!({ "group_id": 3 }),
+    }];
+    let x = project_x(&group).unwrap();
+    assert_eq!(
+        x.card,
+        "Hides this hint for the whole group in this project, also for objects you add later. Settings can turn this kind of hint off everywhere."
+    );
+    assert_eq!(x.note, NOTE_KIND);
     let mut hidden = issue(Code::Hairline, Severity::Warning);
     hidden.hidden = true;
     assert!(project_x(&hidden).is_none());
@@ -202,7 +217,11 @@ fn undo_of_the_note_keeps_later_work_and_finds_its_project() {
     let (s, mut h, ids) = window(&dir, &CLOSE);
     first_x(&mut h);
     let first_note = app(&h).ui.toasts.last().unwrap().clone();
+    let first = s.lock().unwrap().doc().document.ignored_pairs.clone();
     first_x(&mut h);
+    let mut second = s.lock().unwrap().doc().document.ignored_pairs.clone();
+    second.retain(|p| !first.contains(p));
+    assert_eq!(second.len(), 1);
     // The person goes on working, then looks at another project.
     moved(&s, ids[0], 20.0, 22.0);
     let doc_id = s.lock().unwrap().doc().id();
@@ -213,7 +232,7 @@ fn undo_of_the_note_keeps_later_work_and_finds_its_project() {
     note_undo(&mut h);
     let s = s.lock().unwrap();
     let doc = &s.docs[s.doc_index(doc_id).unwrap()].document;
-    assert_eq!(doc.ignored_pairs.len(), 1, "only the first hint is back");
+    assert_eq!(doc.ignored_pairs, second, "only the first hint is back");
     let center = doc.get(ObjectId(ids[0])).unwrap().transform.center_mm;
     assert!((center.y - 47.0).abs() < 0.01, "the move stays: {center:?}");
     assert_ne!(s.doc().id(), doc_id, "the other project stays in front");
@@ -468,6 +487,8 @@ fn texts_have_no_em_dash_and_no_we() {
         HIDE_KIND_CARD,
         HIDE_WARNING_CARD,
         HIDE_HINT_CARD,
+        HIDE_GROUP_CARD,
+        HIDE_GROUP_ONLY_CARD,
         NOTE_TIP,
         NOTE_KIND,
         NOTE_HERE,
@@ -578,4 +599,282 @@ fn the_x_is_dimmed_while_the_objects_are_checked_again() {
         h.step();
     }
     assert!(dimmed(&h));
+}
+
+/// The sign and its promise are only for the kinds good to know; every
+/// other note of severity info is as quiet, without them.
+#[test]
+fn only_a_hint_good_to_know_has_the_sign() {
+    for code in Code::ALL {
+        for severity in [Severity::Info, Severity::Warning, Severity::Error] {
+            let i = issue(code, severity);
+            let ui = move |ui: &mut egui::Ui| {
+                let t = flatcraft::ui::theme::Tokens::dark();
+                let tone = blocks::Tone::of(&i);
+                blocks::tone_card(
+                    ui,
+                    &t,
+                    None,
+                    Some(("Title", "Card")),
+                    "Text",
+                    &[],
+                    None,
+                    tone,
+                    &[],
+                );
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(flatcraft::ui::fonts::install)
+                .build_ui(ui);
+            h.run();
+            assert_eq!(
+                h.query_by_label(blocks::GOOD_TO_KNOW).is_some(),
+                severity == Severity::Info && code.good_to_know(),
+                "{code:?} {severity:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_sign_of_a_hint_good_to_know_has_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = window(&dir, &OVERLAP);
+    let at = h.get_by_label(blocks::GOOD_TO_KNOW).rect().center();
+    h.hover_at(at);
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(
+        says(
+            &h,
+            "A note, not a warning. Nothing has to change for the cut to work."
+        ),
+        "{:?}",
+        painted_texts(&h)
+    );
+}
+
+/// Cmd+Z took the hint back already: the note's Undo has nothing to do.
+/// It takes away neither what was hidden earlier nor Redo.
+#[test]
+fn the_notes_undo_does_nothing_for_a_hint_that_shows_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = window(&dir, &[]);
+    // A frame with a thin line, cut around both edges, and a linked copy:
+    // one hint about both.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="12" height="12" fill="none" stroke="black" stroke-width="1"/></svg>"#;
+    let a = run(
+        &s,
+        "object.import_svg",
+        json!({ "name": "frame", "svg": svg }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [a], "strokes": "outline" }),
+    );
+    run(
+        &s,
+        "object.copies",
+        json!({ "id": a, "count": 1, "linked": true }),
+    );
+    // The hint about the first one was hidden on its own before.
+    run(
+        &s,
+        "document.ignore_issue",
+        json!({ "code": "hairline", "object_ids": [a] }),
+    );
+    let all: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| o.id.0)
+        .collect();
+    run(&s, "object.select", json!({ "ids": all }));
+    settle_hints(&mut h);
+    let title = Code::Hairline.title();
+    assert!(says(&h, title), "{:?}", painted_texts(&h));
+    let kept = s.lock().unwrap().doc().document.hidden_issues.clone();
+    let x = h
+        .query_all_by_label(HIDE_HERE)
+        .min_by_key(|x| {
+            (x.rect().center().y - h.get_by_label(title).rect().center().y).abs() as i64
+        })
+        .expect("an X");
+    x.click();
+    settle_hints(&mut h);
+    run(&s, "edit.undo", json!({}));
+    settle_hints(&mut h);
+    let steps = undo_len(&s);
+    note_undo(&mut h);
+    assert_eq!(undo_len(&s), steps, "no step");
+    assert_eq!(s.lock().unwrap().doc().document.hidden_issues, kept);
+    run(&s, "edit.redo", json!({}));
+    assert_eq!(s.lock().unwrap().doc().document.hidden_issues.len(), 2);
+}
+
+#[test]
+fn undo_of_a_groups_note_works_inside_another_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, ids) = window(&dir, &[(20.0, 20.0), (70.3, 20.0), (200.0, 200.0)]);
+    grouped(&mut h, &s, &ids[..2]);
+    run(&s, "object.select", json!({ "ids": ids }));
+    settle_hints(&mut h);
+    first_x(&mut h);
+    grouped(&mut h, &s, &ids);
+    note_undo(&mut h);
+    assert_eq!(app(&h).ui.toasts.len(), 0, "{:?}", notes(&h));
+    assert!(s.lock().unwrap().doc().document.ignored_groups.is_empty());
+}
+
+#[test]
+fn closing_the_project_while_the_note_shows_takes_its_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = window(&dir, &CLOSE);
+    first_x(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    run(&s, "document.new", json!({}));
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": doc_id, "discard_changes": true }),
+    );
+    settle_hints(&mut h);
+    assert!(app(&h).ui.toasts.iter().all(|t| t.action.is_none()));
+    // The note stays, and only the app bar's Undo is left.
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, toasts::UNDO)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_tip_hidden_in_another_window_is_hidden_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = window(&dir, &OVERLAP);
+    assert_eq!(xs(&h), 1);
+    let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let read = now.clone();
+    app_mut(&mut h).clock = std::sync::Arc::new(move || *read.lock().unwrap());
+    s.lock().unwrap().watch_prefs_file();
+    let mut theirs = stored(&dir);
+    theirs.hidden_tips.insert("hint.objects_overlap".into());
+    theirs.save(dir.path()).unwrap();
+    *now.lock().unwrap() += std::time::Duration::from_secs(5);
+    h.run_plan();
+    settle_hints(&mut h);
+    assert!(
+        s.lock()
+            .unwrap()
+            .prefs
+            .hidden_tips
+            .contains("hint.objects_overlap")
+    );
+    assert_eq!(xs(&h), 0);
+}
+
+#[test]
+fn cancel_in_settings_keeps_what_an_x_hid() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    open_settings(&mut h);
+    tick(&mut h, "Thin band");
+    blocks::hide_tip(&h.ctx, KNOWN_TIPS[0]);
+    settle_hints(&mut h);
+    press(&mut h, "Cancel");
+    let p = stored(&dir).hidden_tips;
+    assert!(p.contains(KNOWN_TIPS[0]), "{p:?}");
+    assert!(!p.contains("hint.offset_band_thin"), "{p:?}");
+    assert!(blocks::tip_hidden(&h.ctx, KNOWN_TIPS[0]));
+}
+
+/// The spec's list of what is never hidden: none of its cards has an X.
+#[test]
+fn what_is_never_hidden_has_no_x() {
+    fn no_x(h: &AppHarness, what: &str) {
+        assert_eq!(xs(h), 0, "{what}");
+        assert!(h.query_by_label(blocks::HIDE_TIP).is_none(), "{what}");
+    }
+    // Every tip is off, so an X would be the card's own.
+    fn quiet(s: &SharedSession) {
+        let tips = KNOWN_TIPS.iter().map(|t| t.to_string());
+        s.lock()
+            .unwrap()
+            .update_prefs(|p| p.hidden_tips.extend(tips))
+            .unwrap();
+    }
+    // Red: what stops the cut.
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _) = window(&dir, &[(-20.0, 20.0)]);
+    assert!(says(&h, Code::OutsideArea.title()));
+    no_x(&h, "red");
+    // The start check, the card of the last good cut too: its X is for the
+    // Plan panel only, so the tips stay on here.
+    let (_dir, _s, h, _clock) = crate::start_check::recall_check();
+    h.get_by_label(flatcraft::ui::recall::HEADING);
+    h.get_by_label(flatcraft::ui::start_check::LEAD);
+    no_x(&h, "the start check");
+    // Eject and power cycle.
+    for reset in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _bus, cameo) = crate::machines::usb(&dir, "silhouette-cameo-2");
+        quiet(&s);
+        let eject = (!reset).then_some(flatcraft_engine::machines::EjectReason::CancelledAtPlotter);
+        s.lock()
+            .unwrap()
+            .machines
+            .set_marks(dir.path(), &cameo, reset, eject)
+            .unwrap();
+        let mut h = crate::machines::usb_window(&dir, &s);
+        crate::machines::go(&mut h, flatcraft::ui::Workspace::Machines);
+        h.get_by_role_and_label(Role::Button, "Cameo").click();
+        h.run_plan();
+        let button = if reset {
+            flatcraft::ui::devices::RESET_BUTTON
+        } else {
+            flatcraft::ui::devices::EJECT_BUTTON
+        };
+        h.get_by_role_and_label(Role::Button, button);
+        no_x(&h, button);
+    }
+    // How is it mirrored?
+    let (_dir, s, mut h, _) = crate::cut_mirror::iron_on_ell("heat-transfer-vinyl");
+    quiet(&s);
+    blocks::seed_tips(&h.ctx, s.lock().unwrap().prefs.hidden_tips.clone());
+    crate::cut_mirror::to_cut(&mut h);
+    wait_for_workers(&mut h);
+    assert!(says(&h, flatcraft_engine::mirror::QUESTION));
+    no_x(&h, "mirror");
+    // What is left out of the cut.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, ids) = window(&dir, &[(20.0, 20.0), (100.0, 20.0)]);
+    quiet(&s);
+    blocks::seed_tips(&h.ctx, s.lock().unwrap().prefs.hidden_tips.clone());
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [ids[0]], "visible": false }),
+    );
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+    settle_hints(&mut h);
+    assert!(
+        painted_texts(&h).iter().any(|t| t.contains("hidden")),
+        "{:?}",
+        painted_texts(&h)
+    );
+    no_x(&h, "left out");
+    // Changes not saved.
+    let (dir, s) = crate::dialogs::dirty_docs(1);
+    quiet(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    crate::dialogs::ask_close(&mut h, &s);
+    no_x(&h, "changes not saved");
 }

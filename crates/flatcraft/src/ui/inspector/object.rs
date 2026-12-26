@@ -2029,7 +2029,7 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                     &[],
                     detail,
                     // Red, amber or quiet, like the Plan panel's cards.
-                    blocks::Tone::of(issue.severity),
+                    blocks::Tone::of(issue),
                     &buttons,
                 );
                 if let Some(i) = clicked {

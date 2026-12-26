@@ -3131,13 +3131,13 @@ fn overflow_issues(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
 /// The hint about objects that nearly touch, with the minimum gap.
 fn objects_close_hint(limit: f64) -> String {
     format!(
-        "Close shaves can be part of the design. If they are not, move the objects at least {} apart, the narrowest strip this blade cuts cleanly. If they are, ignore this hint for the pair.",
+        "Close shaves can be part of the design. If they are not, move the objects at least {} apart, the narrowest strip this blade cuts cleanly. If they are, hide this hint for the pair.",
         mm(limit)
     )
 }
 
 /// The hint about objects that overlap.
-pub const OBJECTS_OVERLAP_HINT: &str = "Overlapping objects can be part of the design, like a sticker on a sticker. If they are not, move one of them away. If they are, ignore this hint for the pair.";
+pub const OBJECTS_OVERLAP_HINT: &str = "Overlapping objects can be part of the design, like a sticker on a sticker. If they are not, move one of them away. If they are, hide this hint for the pair.";
 
 /// The cut lines of one object for the pair checks: flattened polylines,
 /// each with whether it is closed, and their box.
@@ -3633,7 +3633,7 @@ fn pair_issues(
                     seen_name(&cut, back)
                 ),
                 hint: format!(
-                    "Move the front object so at least {} of the one behind shows, or so it covers that edge completely. If the thin strip is on purpose, ignore this hint for the pair.",
+                    "Move the front object so at least {} of the one behind shows, or so it covers that edge completely. If the thin strip is on purpose, hide this hint for the pair.",
                     mm(limit)
                 ),
                 fixes: vec![ignore_fix(Code::ObjectsClose, a, b)],
@@ -3669,7 +3669,7 @@ fn pair_issues(
             paths: pairs,
             message: format!("{what} in {name} {verb} very close or overlap."),
             hint: format!(
-                "Parts of one design, like letters set as separate objects, often sit this close on purpose. If they do not, move them at least {} apart, the narrowest strip this blade cuts cleanly. If they do, ignore this hint for the group.",
+                "Parts of one design, like letters set as separate objects, often sit this close on purpose. If they do not, move them at least {} apart, the narrowest strip this blade cuts cleanly. If they do, hide this hint for the group.",
                 mm(limit)
             ),
             fixes: vec![Fix {

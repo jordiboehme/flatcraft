@@ -1437,7 +1437,7 @@ pub fn issue_cards(
             &issue.message,
             &[],
             detail,
-            blocks::Tone::of(issue.severity),
+            blocks::Tone::of(issue),
             &buttons,
         );
         match clicked {

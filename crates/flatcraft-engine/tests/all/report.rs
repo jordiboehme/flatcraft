@@ -1048,7 +1048,7 @@ fn objects_closer_than_the_minimum_feature_are_a_hint() {
     assert_eq!(labels, ["Move apart", "Ignore for this object pair"]);
     assert_eq!(
         i["hint"],
-        "Close shaves can be part of the design. If they are not, move the objects at least 1.5 mm apart, the narrowest strip this blade cuts cleanly. If they are, ignore this hint for the pair."
+        "Close shaves can be part of the design. If they are not, move the objects at least 1.5 mm apart, the narrowest strip this blade cuts cleanly. If they are, hide this hint for the pair."
     );
     // The import report of the second object names the pair too.
     let mut t = self::t();

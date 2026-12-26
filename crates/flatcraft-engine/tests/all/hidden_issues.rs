@@ -479,7 +479,7 @@ fn good_to_know_is_the_list_of_the_design() {
     );
     let never: Vec<&str> = Code::ALL
         .iter()
-        .filter(|c| c.hiding() == Hiding::Never && !c.import_only())
+        .filter(|c| c.hiding() == Hiding::Never)
         .map(|c| c.as_str())
         .collect();
     assert_eq!(
@@ -490,6 +490,15 @@ fn good_to_know_is_the_list_of_the_design() {
             "outside_area",
             "larger_than_area",
             "job_too_large",
+            "missing_font",
+            "clip_ignored",
+            "images_skipped",
+            "dashes_unusable",
+            "no_paths",
+            "nothing_traced",
+            "trace_downscaled",
+            "dpi_ignored",
+            "shapes_dropped",
             "empty_document",
             "hidden",
             "skipped",

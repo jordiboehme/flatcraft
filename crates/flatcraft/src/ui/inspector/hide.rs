@@ -4,7 +4,7 @@
 //! hints of a design in the project (`document.ignore_issue`). What stops
 //! a cut, is left out of it or is asked at the machine has no X.
 
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{Document, HiddenIssue, ObjectId};
 use flatcraft_engine::report::{Code, Fix, Issue, Severity};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
@@ -22,6 +22,11 @@ pub const HIDE_KIND_CARD: &str = "Hides this hint for these objects in this proj
 pub const HIDE_WARNING_CARD: &str = "Hides this warning for these objects in this project. Another object with the same problem shows it again.";
 /// Its card for every other hint.
 pub const HIDE_HINT_CARD: &str = "Hides this hint for these objects in this project. Another object with the same problem shows it again.";
+/// Its card for the hint about a whole group.
+pub const HIDE_GROUP_CARD: &str = "Hides this hint for the whole group in this project, also for objects you add later. Settings can turn this kind of hint off everywhere.";
+/// The same for a kind without a box in Settings.
+pub const HIDE_GROUP_ONLY_CARD: &str =
+    "Hides this hint for the whole group in this project, also for objects you add later.";
 /// The note after the X of a tip.
 pub const NOTE_TIP: &str = "Hidden. You can bring it back in Settings.";
 /// The note after the X of a hint good to know.
@@ -71,10 +76,14 @@ pub fn project_x(issue: &Issue) -> Option<ProjectX> {
     if issue.hidden || !issue.can_hide() {
         return None;
     }
-    let (card, note) = match issue.severity {
-        Severity::Info if issue.code.good_to_know() => (HIDE_KIND_CARD, NOTE_KIND),
-        Severity::Info => (HIDE_HINT_CARD, NOTE_HERE),
-        _ => (HIDE_WARNING_CARD, NOTE_HERE),
+    let kind = issue.severity == Severity::Info && issue.code.good_to_know();
+    let note = if kind { NOTE_KIND } else { NOTE_HERE };
+    let card = match issue.severity {
+        _ if group_of(issue).is_some() && kind => HIDE_GROUP_CARD,
+        _ if group_of(issue).is_some() => HIDE_GROUP_ONLY_CARD,
+        _ if kind => HIDE_KIND_CARD,
+        Severity::Info => HIDE_HINT_CARD,
+        _ => HIDE_WARNING_CARD,
     };
     Some(ProjectX { card, note })
 }
@@ -126,6 +135,19 @@ pub fn known(id: &str) -> bool {
         .any(|c| c.good_to_know() && id == kind_tip(c))
 }
 
+/// Whether the X of `hint` still holds in `doc`.
+fn still_hidden(doc: &Document, hint: &HintRef) -> bool {
+    let code = hint.code.as_str();
+    match (hint.group, hint.ids.as_slice()) {
+        (Some(group), _) => doc.ignored_groups.contains(&ObjectId(group)),
+        (None, &[a, b]) if hint.code.about_a_pair() => doc.is_ignored(code, a, b),
+        (None, ids) => {
+            let entry = HiddenIssue::new(code, ids.iter().map(|id| ObjectId(*id)));
+            doc.hidden_issues.contains(&entry)
+        }
+    }
+}
+
 impl FlatCraftApp {
     /// Stores the tips hidden with an X since the last frame and says so
     /// with an Undo. Settings, open with changes, keeps its changes and
@@ -167,7 +189,9 @@ impl FlatCraftApp {
 
     /// The Undo of that note: this hint only, in its project, whatever
     /// happened since. Objects deleted meanwhile took their part of it
-    /// with them, and a group that is gone took all of its hint.
+    /// with them, and a group that is gone took all of its hint. A hint
+    /// that is not hidden any more (Undo in the app bar, "Show again")
+    /// is left alone: a step for nothing would take Redo away.
     pub(crate) fn show_hint(&mut self, doc_id: u64, mut hint: HintRef) {
         {
             let s = lock(&self.session);
@@ -175,15 +199,10 @@ impl FlatCraftApp {
                 return;
             };
             let doc = &s.docs[i].document;
-            if let Some(group) = hint.group
-                && !doc.groups.iter().any(|g| g.id.0 == group)
-            {
+            hint.ids.retain(|id| doc.get(ObjectId(*id)).is_some());
+            if !still_hidden(doc, &hint) {
                 return;
             }
-            hint.ids.retain(|id| doc.get(ObjectId(*id)).is_some());
-        }
-        if hint.ids.is_empty() || (hint.code.about_a_pair() && hint.ids.len() < 2) {
-            return;
         }
         self.set_hint(doc_id, &hint, false);
     }

@@ -1318,13 +1318,10 @@ fn tips_id() -> Id {
 /// Puts the stored hidden tips into `ctx`.
 pub fn seed_tips(ctx: &egui::Context, hidden: std::collections::BTreeSet<String>) {
     ctx.data_mut(|d| {
-        d.insert_temp(
-            tips_id(),
-            Tips {
-                hidden,
-                new: Default::default(),
-            },
-        );
+        let t = d.get_temp_mut_or_default::<Tips>(tips_id());
+        t.hidden = hidden;
+        // Hidden in this frame and not stored yet: still hidden.
+        t.hidden.extend(t.new.iter().cloned());
     });
 }
 
@@ -1468,8 +1465,9 @@ pub fn hint_card_slot(
 
 /// How loud a hint card is: red for what stops the cut, amber for what
 /// is worth a look, neutral for what there is to tell (an empty
-/// document). A hint of severity info is neutral too and says by its sign
-/// that it is only good to know.
+/// document, an issue of severity info). A hint of a kind good to know is
+/// neutral too and says so by its sign: only for those is it true that
+/// nothing has to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Danger,
@@ -1479,13 +1477,14 @@ pub enum Tone {
 }
 
 impl Tone {
-    /// The tone of an issue's severity.
-    pub fn of(severity: flatcraft_engine::report::Severity) -> Self {
+    /// The tone of an issue.
+    pub fn of(issue: &flatcraft_engine::report::Issue) -> Self {
         use flatcraft_engine::report::Severity;
-        match severity {
+        match issue.severity {
             Severity::Error => Tone::Danger,
             Severity::Warning => Tone::Warn,
-            Severity::Info => Tone::GoodToKnow,
+            Severity::Info if issue.code.good_to_know() => Tone::GoodToKnow,
+            Severity::Info => Tone::Info,
         }
     }
 }
