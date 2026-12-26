@@ -287,6 +287,7 @@ impl ImportCard {
         let (found, issues) = report
             .issues
             .into_iter()
+            .filter(|i: &Issue| !i.hidden)
             .partition(|i: &Issue| i.code.import_only());
         let card = Self {
             doc_id,
@@ -516,6 +517,8 @@ impl ImportCard {
             // whole cut: the fix the card had stays until a check on a
             // worker gives it again.
             let mut report = report::check_light(input, Some(&ids));
+            // A hint the person hid in the project shows nowhere.
+            report.issues.retain(|i| !i.hidden);
             let floating = report::Code::FloatingIslands;
             for i in report.issues.iter_mut().filter(|i| i.code == floating) {
                 if let Some(was) = self

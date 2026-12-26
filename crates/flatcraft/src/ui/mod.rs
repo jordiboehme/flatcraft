@@ -3146,7 +3146,7 @@ impl FlatCraftApp {
         let issues: Vec<_> = found
             .issues
             .into_iter()
-            .filter(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
+            .filter(|i| i.code == flatcraft_engine::report::Code::FloatingIslands && !i.hidden)
             .collect();
         let ids: Vec<u64> = issues.iter().flat_map(|i| i.object_ids.clone()).collect();
         let p = &mut self.ui.prepare;

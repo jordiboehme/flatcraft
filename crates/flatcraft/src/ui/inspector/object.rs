@@ -1807,7 +1807,10 @@ pub fn hint_issues<'a>(
         card.iter()
             .any(|c| c.code == i.code && c.object_ids == i.object_ids)
     };
-    let (shown, there): (Vec<&Issue>, Vec<&Issue>) = checked.iter().partition(|i| !on_card(i));
+    let (shown, there): (Vec<&Issue>, Vec<&Issue>) = checked
+        .iter()
+        .filter(|i| !i.hidden)
+        .partition(|i| !on_card(i));
     (report::by_severity(shown.into_iter()), there.len())
 }
 

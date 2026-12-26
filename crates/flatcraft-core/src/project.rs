@@ -857,6 +857,8 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     doc.next_id = doc.next_id.max(min_next);
     // A hand-edited file may hold a broken group tree: mend it.
     doc.normalize_groups();
+    // Nor may a hint stay hidden for an object that comes later.
+    doc.prune_hidden_issues();
     doc.format_version = FORMAT_VERSION;
     Ok((doc, unlinked))
 }
