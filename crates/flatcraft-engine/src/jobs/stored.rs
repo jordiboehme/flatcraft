@@ -288,6 +288,21 @@ struct StepFile {
     blade_depth: Option<u8>,
     cut_intent: Option<CutIntent>,
     tool: ToolFile,
+    /// The id of the tool in the list of its machine. This one, the name in
+    /// `tool` and `offset_mm` are new in 0.5.0 and not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_id: Option<String>,
+    /// The offset of the step's blade, when it was not the preset's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset_mm: Option<f64>,
+    /// What the start check says of the step's tool. These and
+    /// `pen_values` are not written while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    values_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_note: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pen_values: bool,
     summary: SummaryFile,
     estimate_s: f64,
     hidden: bool,
@@ -356,8 +371,15 @@ impl From<SourceFile> for ValueSource {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ToolFile {
-    Blade { setting: Option<String> },
-    Pen,
+    Blade {
+        setting: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    Pen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -612,9 +634,18 @@ impl JobFile {
             cut_name(&mut s.material);
             s.blade.iter_mut().for_each(cut_name);
             s.media.iter_mut().for_each(|m| cut_name(&mut m.name));
-            if let ToolFile::Blade { setting: Some(s) } = &mut s.tool {
-                cut_name(s);
+            cut_name(&mut s.step.tool_name);
+            let notes = [&mut s.values_note, &mut s.tool_note];
+            for note in notes.into_iter().flatten() {
+                cut_text(note, MAX_NOTE_CHARS);
             }
+            let ids = [&mut s.step.tool_id, &mut s.tool_id];
+            ids.into_iter().flatten().for_each(cut_name);
+            let (setting, name) = match &mut s.tool {
+                ToolFile::Blade { setting, name } => (setting.as_mut(), name.as_mut()),
+                ToolFile::Pen { name } => (None, name.as_mut()),
+            };
+            setting.into_iter().chain(name).for_each(cut_name);
         }
     }
 }
@@ -623,14 +654,19 @@ impl StepFile {
     fn is_good(&self) -> bool {
         let tool = match self.tool {
             ToolFile::Blade { .. } => Tool::Blade,
-            ToolFile::Pen => Tool::Pen,
+            ToolFile::Pen { .. } => Tool::Pen,
         };
+        // Only a blade has an offset, and the limits are those of a tool.
+        let offset = self.offset_mm.is_none_or(|mm| {
+            tool == Tool::Blade && mm > 0.0 && mm <= flatcraft_core::limits::MAX_HOST_OFFSET_MM
+        });
         let of_payload = match self.payload {
             PayloadKind::Commands => self.media.as_ref().is_some_and(|m| m.validate().is_ok()),
             PayloadKind::Export => self.media.is_none() && self.calibration.is_none(),
         };
         tool == self.step.tool
             && of_payload
+            && offset
             && finite(&[
                 self.step.weed.margin_mm,
                 self.step.weed.spacing_mm,
@@ -836,11 +872,17 @@ fn step_file(s: &FrozenStep, media: Option<&Media>) -> StepFile {
         blade_depth: s.blade_depth,
         cut_intent: s.cut_intent,
         tool: match &s.tool {
-            ToolLine::Blade { setting } => ToolFile::Blade {
+            ToolLine::Blade { setting, name } => ToolFile::Blade {
                 setting: setting.clone(),
+                name: name.clone(),
             },
-            ToolLine::Pen => ToolFile::Pen,
+            ToolLine::Pen { name } => ToolFile::Pen { name: name.clone() },
         },
+        tool_id: s.tool_id.clone(),
+        offset_mm: s.offset_mm,
+        values_note: s.values_note.clone(),
+        tool_note: s.tool_note.clone(),
+        pen_values: s.pen_values,
         summary: SummaryFile {
             toolpaths: s.summary.toolpaths,
             cut_mm: s.summary.cut_mm,
@@ -1240,13 +1282,14 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
     }
     Ok(StoredJob {
         entry_id: entry_id.into(),
-        machine_name: job.machine_name,
+        machine_name: job.machine_name.clone(),
         unsaved_changes: job.unsaved_changes,
         frozen: Arc::new(FrozenJob {
             name: job.name,
             document: job.document,
             path: job.path,
             machine: MachineId(job.machine),
+            machine_name: job.machine_name,
             thumbnail: Arc::new(thumbnail),
             mat_id: job.mat_id,
             mat: job.mat,
@@ -1267,6 +1310,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             on_its_own: false,
             part_of_a_job: false,
             without_a_test: false,
+            goes_back: false,
         }),
         media,
     })
@@ -1335,9 +1379,15 @@ fn frozen_step(
         blade_depth: s.blade_depth,
         cut_intent: s.cut_intent,
         tool: match s.tool {
-            ToolFile::Blade { setting } => ToolLine::Blade { setting },
-            ToolFile::Pen => ToolLine::Pen,
+            ToolFile::Blade { setting, name } => ToolLine::Blade { setting, name },
+            ToolFile::Pen { name } => ToolLine::Pen { name },
         },
+        tool_id: s.tool_id,
+        offset_mm: s.offset_mm,
+        values_note: s.values_note,
+        tool_note: s.tool_note,
+        pen_values: s.pen_values,
+        blade_cut_m: None,
         payload,
         summary: JobSummary {
             toolpaths: s.summary.toolpaths,

@@ -496,6 +496,8 @@ pub enum After {
     /// Starts the job at this check.
     Start {
         job: JobId,
+        /// [`flatcraft_engine::jobs::Check::number`].
+        number: u64,
         step_index: usize,
         reason: CheckReason,
     },

@@ -36,9 +36,17 @@ pub const ROW: f32 = 28.0;
 pub const CONTROL: f32 = 24.0;
 /// The room between the controls of two rows.
 pub const ROW_GAP: f32 = ROW - CONTROL;
-/// The tallest a field of several lines grows (the Text section's
-/// Words) before it scrolls: four rows.
-pub const LINES_FIELD_MAX_H: f32 = 4.0 * ROW;
+/// The lines a Words box has room for at the start: of a handwriting (a
+/// card) and of a text (mostly one word).
+pub const HANDWRITING_LINES: usize = 8;
+pub const TEXT_LINES: usize = 3;
+/// A Words box grows with its words to this many lines, then it scrolls.
+pub const WORDS_MAX_LINES: usize = 14;
+/// In a low window it takes at most this part of what the panel shows (a
+/// third of the panel), so the rows below stay in reach, but never less
+/// than these lines.
+pub const WORDS_SHARE: f32 = 0.375;
+pub const WORDS_MIN_LINES: usize = 4;
 /// The most the questions and grids of "How did it go?" take before they
 /// scroll: a cut of several steps or a long force ladder.
 pub const RATING_MAX_H: f32 = 16.0 * ROW;

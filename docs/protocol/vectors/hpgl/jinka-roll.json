@@ -21,6 +21,17 @@
       "swap_xy": true,
       "mirror_x": true,
       "mirror_y": true,
+      "end": "behind_last_cut",
+      "bytes": "IN;PU600,7200;PD1000,7200;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU3000,0;PG;\r\n"
+    },
+    {
+      "name": "jinka roll mirrored, the next cut has to fit",
+      "variant": "JinkaPage",
+      "speed": null,
+      "swap_xy": true,
+      "mirror_x": true,
+      "mirror_y": true,
+      "end": "origin",
       "bytes": "IN;PU600,7200;PD1000,7200;PU3000,1200;PD2600,400;PD2200,1200;PD3000,1200;PU0,0;PG;\r\n"
     }
   ]

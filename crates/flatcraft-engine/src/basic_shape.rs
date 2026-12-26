@@ -290,6 +290,7 @@ pub fn new_object(
         basic_shape: Some(shape),
         line_style: flatcraft_core::line_style::LineStyle::Cut,
         line_styles: Default::default(),
+        handwriting: None,
     };
     build(&mut o);
     o

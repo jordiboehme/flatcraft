@@ -7,7 +7,8 @@ use flatcraft_device::gpgl::{
 };
 use flatcraft_device::hpgl;
 use flatcraft_device::{
-    Grid, HpglVariant, KnifeCompensation, Media, MediaKind, PlotterProfile, ProfileStore, Protocol,
+    Grid, HpglVariant, JobEnd, KnifeCompensation, Media, MediaKind, PlotterProfile, ProfileStore,
+    Protocol,
 };
 use kurbo::Point;
 use proptest::prelude::*;
@@ -64,7 +65,7 @@ fn run_safety() -> usize {
 
 #[test]
 fn hpgl_safety_vectors_hold() {
-    assert_eq!(run_safety(), 39);
+    assert_eq!(run_safety(), 50);
 }
 
 #[test]
@@ -183,7 +184,7 @@ fn hpgl_jobs_match_the_vectors() {
 
 #[test]
 fn jinka_roll_job_matches_the_vector() {
-    assert_eq!(run_jobs("jinka-roll.json"), 1);
+    assert_eq!(run_jobs("jinka-roll.json"), 2);
 }
 
 #[test]
@@ -215,8 +216,21 @@ fn run_jobs(file: &str) -> usize {
         let mut plotter = vector_plotter(&v["media"], variant, speed, swap_xy);
         plotter.axis.mirror_x = flag_of(case, "mirror_x", label);
         plotter.axis.mirror_y = flag_of(case, "mirror_y", label);
-        let job = hpgl::emit_job(&paths, GeometryKind::Tip, &plotter, "vector")
-            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        let emit = |end| {
+            hpgl::emit_job_ending(&paths, GeometryKind::Tip, &plotter, "vector", end)
+                .unwrap_or_else(|e| panic!("{label}: {e}"))
+        };
+        let job = match case.get("end").map(|e| e.as_str().unwrap()) {
+            Some("behind_last_cut") => emit(JobEnd::BehindLastCut),
+            Some("origin") => emit(JobEnd::Origin),
+            Some(e) => panic!("{label}: unknown end {e}"),
+            None => {
+                // A mat: the same bytes, whatever end is asked for.
+                assert_eq!(plotter.media[0].kind, MediaKind::Mat, "{label}");
+                assert_eq!(emit(JobEnd::BehindLastCut), emit(JobEnd::Origin), "{label}");
+                emit(JobEnd::Origin)
+            }
+        };
         assert_eq!(
             String::from_utf8_lossy(&job.bytes),
             String::from_utf8_lossy(&bytes_of(case)),

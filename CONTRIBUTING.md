@@ -9,13 +9,23 @@ You need Rust. rustup picks the right version from `rust-toolchain.toml`.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo nextest run --workspace
 cargo deny check
 ```
 
-CI runs the same checks on macOS, Linux and Windows. A pull request needs a green `ci-passed` check.
+The tests run with [nextest](https://nexte.st). To run only some of them, keep `--workspace` and add a filter. The first part of a test's name is its file:
 
-A new feature comes with tests for it, and a bug fix comes with a test that fails without the fix. The tests run with `cargo test --workspace`.
+```sh
+cargo nextest run --workspace -E 'test(/^journal::/)'
+```
+
+With `-p flatcraft` in place of `--workspace` Cargo picks other features and builds the shared crates a second time.
+
+The tests of the app and of the engine are one program each, because that builds much faster. A new test file goes into `tests/all/` of its crate and gets a `mod` line in `tests/all/main.rs`.
+
+CI runs the same checks on macOS, Linux and Windows. The heaviest simulations run only on Linux for a pull request, and on all three once a week and before a release. A pull request needs a green `ci-passed` check.
+
+A new feature comes with tests for it, and a bug fix comes with a test that fails without the fix. The tests run with `cargo nextest run --workspace`.
 
 No test checks how fast something is, because that fails on a busy computer. A speed test is marked `#[ignore]` with the command that runs it (`cargo test ... -- --ignored`), and what it checks besides speed stays in a test without a clock. A clock may only stop a hang, with a generous limit.
 
@@ -39,7 +49,7 @@ A plotter has a blade. These rules are not up for change in a pull request:
 
 ## Report a plotter
 
-Have a plotter FlatCraft doesn't support yet? Read [Help us support your plotter](docs/plotter-support.md). It tells you how to find the USB ID on macOS, Linux and Windows and which other facts help. Then open an issue with what you have.
+Have a plotter FlatCraft doesn't support yet? Read [Help me support your plotter](docs/plotter-support.md). It tells you how to find the USB ID on macOS, Linux and Windows and which other facts help. Then open an issue with what you have.
 
 ## How a new plotter gets added
 

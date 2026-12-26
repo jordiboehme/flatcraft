@@ -4,7 +4,9 @@
 //! machines icon alone while nothing is going on, else "<n> cutting"
 //! ("drawing" for a pen, "running" for different tools) and
 //! " · <m> waiting for you" (in `warn_text`). A click opens or folds the
-//! panel, and it looks pressed while the panel is open.
+//! panel, and it looks pressed while the panel is open. While something
+//! waits, the click leads there instead, in every workspace
+//! ([`WaitsFirst`]): to the job that waits the longest, picked in Jobs.
 //!
 //! The panel is docked (`machines_dock` in
 //! [`super::frame::WorkspaceRow`]): left of the right panel (or its rail)
@@ -64,7 +66,7 @@ use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 /// The panel's title, and the indicator's name while nothing is going on.
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
-pub const INDICATOR_HINT: &str = "See what each machine is doing, find its job and manage your machines. While jobs are going, it counts the jobs that run right now and the jobs that wait for you (a start check, a folder to pick, a pause here or on the plotter). Click to open or fold the panel.";
+pub const INDICATOR_HINT: &str = "See what each machine is doing, find its job and manage your machines. While jobs are going, it counts the jobs that run right now. A click opens or folds the panel. When something waits for you, the click goes there instead.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 /// Why the indicator is dimmed in Jobs.
@@ -298,6 +300,49 @@ pub(crate) fn cuts(j: &JobView) -> bool {
     matches!(j.state, JobState::Running { .. }) && !waits_for_you(j)
 }
 
+/// Where a click on the indicator leads while something waits for the
+/// person. A job comes before a machine that needs a reset or waits for
+/// Eject: Jobs shows those on top anyway.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WaitsFirst {
+    /// The job that waits the longest, and if something else waits too.
+    Job { id: JobId, name: String, more: bool },
+    /// No job waits, but this machine shows a mark.
+    Machine { name: String },
+}
+
+/// What the indicator's hover card says while something waits: where the
+/// click goes.
+fn waits_card(w: &WaitsFirst) -> String {
+    match w {
+        WaitsFirst::Job {
+            name, more: false, ..
+        } => format!(
+            "Opens Jobs with \"{name}\" picked. It waits for you: a start check, a folder to pick, or a pause here or on the plotter."
+        ),
+        WaitsFirst::Job {
+            name, more: true, ..
+        } => format!(
+            "Opens Jobs with \"{name}\" picked, the job that waits for you the longest. The others are in the same list."
+        ),
+        WaitsFirst::Machine { name } => format!(
+            "Opens Jobs. No job waits, but {name} needs you: its line at the top of the list says what to do."
+        ),
+    }
+}
+
+/// A wait of a job: the job, and the step of a start check or a folder. A
+/// job that goes on and waits again at its next step waits anew.
+type Wait = (JobId, Option<usize>);
+
+fn wait_of(j: &JobView) -> Wait {
+    let step = match &j.state {
+        JobState::Waiting(c) => Some(c.step_index),
+        _ => None,
+    };
+    (j.id, step)
+}
+
 /// The job Stop asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopAsk {
@@ -326,6 +371,9 @@ pub struct MachinesPanel {
     /// Every job of the runner, oldest first, as last read; shared with
     /// what a frame draws.
     jobs: Arc<Vec<JobView>>,
+    /// The waits as last read, the longest first. Those of one read stand
+    /// in the order of their jobs.
+    waits: Vec<Wait>,
     /// The jobs that had ended at the last read.
     ended: HashSet<JobId>,
     /// Whether each file shown is still there, checked once per opening
@@ -1179,6 +1227,33 @@ impl FlatCraftApp {
         c
     }
 
+    /// Where a click on the indicator leads; `None` while nothing waits.
+    pub(crate) fn waits_first(&self) -> Option<WaitsFirst> {
+        let p = &self.ui.machines;
+        let marked = self.marked_idle();
+        let first = p.waits.first().map(|(id, _)| *id);
+        match p.jobs.iter().find(|j| Some(j.id) == first) {
+            Some(j) => Some(WaitsFirst::Job {
+                id: j.id,
+                name: j.name.clone(),
+                more: p.waits.len() + marked.len() > 1,
+            }),
+            None => marked
+                .into_iter()
+                .next()
+                .map(|m| WaitsFirst::Machine { name: m.name }),
+        }
+    }
+
+    /// The click on the indicator while something waits: what "Show in
+    /// Jobs" does for that job.
+    pub(crate) fn show_waiting(&mut self) {
+        match self.waits_first() {
+            Some(WaitsFirst::Job { id, .. }) => self.show_job(id),
+            _ => self.show_jobs(),
+        }
+    }
+
     /// The plotters over USB without an active job that show a mark, in
     /// the list's order: what the indicator counts besides the jobs, and
     /// the machine rows at the top of Now in Jobs. One rule for both, so
@@ -1238,6 +1313,18 @@ impl FlatCraftApp {
         }
         p.scanned = Some(key);
         p.jobs = Arc::new(runner.jobs());
+        let now: Vec<Wait> = p
+            .jobs
+            .iter()
+            .filter(|j| waits_for_you(j))
+            .map(wait_of)
+            .collect();
+        p.waits.retain(|w| now.contains(w));
+        for w in now {
+            if !p.waits.contains(&w) {
+                p.waits.push(w);
+            }
+        }
         let ended: HashSet<JobId> = p
             .jobs
             .iter()
@@ -1391,14 +1478,21 @@ impl FlatCraftApp {
 /// The indicator in the app bar: the machines icon while nothing is
 /// going on, else what runs and what waits. It looks pressed while the
 /// panel is `open`. Dimmed with `why` where the panel does not dock
-/// ([`no_dock`]); it still shows its counts. Returns its response.
-pub fn indicator(
+/// ([`no_dock`]); it still shows its counts. While something waits it is a
+/// plain button to it (`waits`) in every workspace, never pressed or
+/// dimmed. Returns its response.
+pub(crate) fn indicator(
     ui: &mut Ui,
     t: &Tokens,
     counts: Counts,
     open: bool,
     why: Option<&str>,
+    waits: Option<&WaitsFirst>,
 ) -> egui::Response {
+    let (open, why) = match waits {
+        Some(_) => (false, None),
+        None => (open, why),
+    };
     let label = indicator_label(&counts);
     if counts == Counts::default() {
         return icon_toggle(
@@ -1441,6 +1535,11 @@ pub fn indicator(
             .frame_when_inactive(open)
             .selected(open),
     );
+    if let Some(w) = waits {
+        set_name(ui, &r, &label);
+        card(&r, SHOW_IN_JOBS, &waits_card(w), None, false);
+        return r;
+    }
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, why.is_none(), open, &label));
     set_name(ui, &r, &label);
     card(&r, TITLE, INDICATOR_HINT, why, false);

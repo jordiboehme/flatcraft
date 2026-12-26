@@ -41,7 +41,8 @@ enum Phase {
     ReadyPause {
         end: bool,
     },
-    /// The watch after `H` (Cameo12 with `can_read`, section 7): the next
+    /// The watch after `H`, or after the feed block that ends a job on a
+    /// roll in its place (Cameo12 with `can_read`, section 7): the next
     /// question comes next.
     WatchAsk,
     /// A question of the watch is open.

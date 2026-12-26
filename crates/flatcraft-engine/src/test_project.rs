@@ -3,7 +3,7 @@
 //! instead ([`open`]), with the machine, the mat and the material of the
 //! design. The design itself is never changed, and nothing is sent.
 
-use flatcraft_core::document::{JobSettings, ObjectId, Step, StepColour};
+use flatcraft_core::document::{JobSettings, ObjectId, Step, StepColour, Tool};
 use flatcraft_device::PlotterProfile;
 use kurbo::{Rect, Vec2};
 use serde_json::json;
@@ -119,6 +119,12 @@ pub fn open(s: &mut Session, test: &MatTest) -> Result<TestProject, CommandError
     if *test == MatTest::Peel {
         take_label(&mut step, &from);
         take_values(&mut step, &from);
+    } else {
+        // A ladder of the design's material is for the blade picked there.
+        step.material_id.clone_from(&from.material_id);
+        if from.tool == Tool::Blade {
+            step.take_tool(&from);
+        }
     }
     let mirror = job.mirror;
     new.document.job = JobSettings {
@@ -169,7 +175,7 @@ pub fn open_from_home(s: &mut Session, test: &MatTest) -> Result<TestProject, Co
             "only a force ladder starts a project from Home".into(),
         ));
     };
-    let new = (!s.doc().is_pristine()).then(|| s.new_doc_state());
+    let new = (!s.may_be_replaced()).then(|| s.new_doc_state());
     in_project(s, new, |s| {
         let now = &s.doc().document.job.plotter_id;
         let plotter = machine
@@ -238,11 +244,12 @@ fn take_label(step: &mut Step, from: &Step) {
 
 /// The values the design's step cuts with.
 fn take_values(step: &mut Step, from: &Step) {
-    step.tool = from.tool;
+    step.take_tool(from);
     step.blade_setting = from.blade_setting;
     step.speed = from.speed;
     step.force = from.force;
     step.passes = from.passes;
+    step.values_for.clone_from(&from.values_for);
 }
 
 /// Runs `command`, which adds the test, in the active document.

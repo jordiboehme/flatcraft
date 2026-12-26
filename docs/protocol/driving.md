@@ -48,7 +48,7 @@ Where a rule below differs between the versions, it says so. A rule with no vers
 
 | Layer | Job | Conf. | Source |
 |---|---|---|---|
-| Checked job | The bytes of one job, already through the safety check of its dialect (`gpgl §10`, safety allowlist). It starts with `ESC 0x04` and ends with `H` `ETX`. Every byte after the first two belongs to a command that ends with `ETX`. | FlatCraft rule | gpgl §6, §9, §10 |
+| Checked job | The bytes of one job, already through the safety check of its dialect (`gpgl §10`, safety allowlist). It starts with `ESC 0x04` and ends with `H` `ETX`, or on a roll with the feed block (section 7). Every byte after the first two belongs to a command that ends with `ETX`. | FlatCraft rule | gpgl §6, §9, §10 |
 | Driver | A state machine with no I/O and no clock. It is asked for the next step, and is told what came back. One driver per job. | FlatCraft choice (provisional) | D |
 | Loop | Asks the driver for steps and does them on the link (section 3). | FlatCraft choice (provisional) | D |
 | Link | Moves bytes: `write` all of them or fail, `read` what is there. Knows `can_read` and `max_write`. | FlatCraft choice (provisional) | D |
@@ -272,6 +272,13 @@ What a run-out wait means:
 
 The last write ends with `H` `ETX`. Every job that is sent completely ends with `H` (FlatCraft rule,
 gpgl §7).
+
+One exception, switched off until the bench test passed: on a roll the job ends with the feed block instead
+(gpgl §9, "The end of a job on a roll"). For the driver nothing changes. It never looks for `H`: the last
+write is the one that holds the last byte of the job. "The write with `H`", "after `H`" and "the watch
+after `H`" in this document mean that write, also when it ends with the feed block. A block that is split
+over two writes is no special case either: a failure before its last byte is a failure in the middle of the
+job. That the plotter goes to `0` after the block, as it does after `H`, is a question of the bench test.
 
 Once that write went out whole, the outcome is `Done`, whatever happens next (FlatCraft rule, D). In
 version 2 on Cameo12 with `can_read` there is one exception: the watch after `H` (below) may end with

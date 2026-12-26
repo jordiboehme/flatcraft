@@ -53,6 +53,15 @@ enum Task {
     /// Render the README screenshots into docs/images and the website's into site/assets/shots
     /// (macOS with Metal, or a GPU adapter; ffmpeg for the animated ones).
     ReadmeShots,
+    /// Render the window with a sample project open (light, 1440 x 900 points) to
+    /// target/sample-pictures/<name>.png.
+    SamplePictures {
+        /// File names in assets/samples, without ".flatcraft". Default: all of them.
+        names: Vec<String>,
+    },
+    /// Write docs/images/handwriting-card.flatcraft again with the handwriting model that
+    /// FLATCRAFT_HANDWRITING_MODEL names. Only for new words or another take.
+    HandwritingCard,
     /// Tasks for the material database in `materials/`.
     Materials {
         #[command(subcommand)]
@@ -76,6 +85,8 @@ fn main() -> Result<()> {
         } => run_capture(&file, out.as_deref(), name, device),
         Task::BenchQuality { write } => run_bench(write),
         Task::ReadmeShots => run_readme_shots(),
+        Task::SamplePictures { names } => run_sample_pictures(&names),
+        Task::HandwritingCard => run_handwriting_card(),
         Task::Materials {
             action: MaterialsTask::Check,
         } => run_materials_check(&workspace_root()),
@@ -141,18 +152,9 @@ const FPS: u32 = 20;
 const HOLD_FIRST: f32 = 1.0;
 const HOLD_LAST: f32 = 1.5;
 
-/// Copies `docs/images/readme_shots.rs` into the flatcraft tests, runs it
-/// with egui_kittest's `wgpu` feature and removes the copy again. Then
-/// turns the frames of each animated shot into its WebP and its still.
-fn run_readme_shots() -> Result<()> {
-    let root = workspace_root();
-    // Before the long run, not after it.
-    ffmpeg_version()?;
-    let frames = root.join(FRAMES);
-    if frames.exists() {
-        std::fs::remove_dir_all(&frames)
-            .with_context(|| format!("remove old frames: {}", frames.display()))?;
-    }
+/// Copies `docs/images/readme_shots.rs` into the flatcraft tests as
+/// [`SHOTS_TEST`]; the copy goes when the returned value is dropped.
+fn copy_shots_test(root: &Path) -> Result<RemoveOnDrop> {
     let test = root.join(SHOTS_TEST);
     // A killed run leaves its copy behind, and then the workspace tests do
     // not build (the copy needs the wgpu feature). Remove it first.
@@ -170,7 +172,73 @@ fn run_readme_shots() -> Result<()> {
         .open(&test)
         .and_then(|f| f.set_modified(std::time::SystemTime::now()))
         .with_context(|| format!("mark the copy as new: {}", test.display()))?;
-    let _remove = RemoveOnDrop(test);
+    Ok(RemoveOnDrop(test))
+}
+
+/// Runs the one test `name` of the screenshots file; `FLATCRAFT_SAMPLES`
+/// holds `samples`.
+fn run_one_shots_test(name: &str, samples: &[String]) -> Result<()> {
+    let root = workspace_root();
+    let _remove = copy_shots_test(&root)?;
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(&root)
+        .env("FLATCRAFT_SAMPLES", samples.join(" "))
+        // The whole workspace, so the crates built for the tests are used.
+        .args([
+            "test",
+            "--workspace",
+            "--locked",
+            "--features",
+            "egui_kittest/wgpu",
+            "--test",
+            "zz_readme_shots",
+            "--",
+            "--ignored",
+            "--exact",
+            name,
+        ])
+        .status()
+        .context("run cargo test")?;
+    if !status.success() {
+        bail!("the test {name} failed");
+    }
+    Ok(())
+}
+
+/// Opens the samples `names`, or all of them, and says where the pictures
+/// are.
+fn run_sample_pictures(names: &[String]) -> Result<()> {
+    run_one_shots_test("sample_pictures", names)?;
+    println!(
+        "wrote the pictures to {}",
+        workspace_root().join("target/sample-pictures").display()
+    );
+    Ok(())
+}
+
+/// Writes the card the picture of the handwriting opens.
+fn run_handwriting_card() -> Result<()> {
+    if std::env::var_os("FLATCRAFT_HANDWRITING_MODEL").is_none() {
+        bail!("FLATCRAFT_HANDWRITING_MODEL names no model file, see docs/images/README.md.");
+    }
+    run_one_shots_test("handwriting_card", &[])?;
+    println!("wrote docs/images/handwriting-card.flatcraft");
+    Ok(())
+}
+
+/// Runs the screenshot test with egui_kittest's `wgpu` feature. Then
+/// turns the frames of each animated shot into its WebP and its still.
+fn run_readme_shots() -> Result<()> {
+    let root = workspace_root();
+    // Before the long run, not after it.
+    ffmpeg_version()?;
+    let frames = root.join(FRAMES);
+    if frames.exists() {
+        std::fs::remove_dir_all(&frames)
+            .with_context(|| format!("remove old frames: {}", frames.display()))?;
+    }
+    let _remove = copy_shots_test(&root)?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let status = Command::new(cargo)
         .current_dir(&root)
@@ -186,6 +254,10 @@ fn run_readme_shots() -> Result<()> {
             "--ignored",
             // One window at a time: the shots render on one GPU.
             "--test-threads=1",
+            "--skip",
+            "sample_pictures",
+            "--skip",
+            "handwriting_card",
         ])
         .status()
         .context("run cargo test")?;

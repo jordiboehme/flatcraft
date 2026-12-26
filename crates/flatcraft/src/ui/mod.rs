@@ -12,6 +12,7 @@ pub mod bridge_tool;
 pub mod calc;
 pub mod canvas;
 pub mod canvas_snap;
+pub mod card_row;
 pub mod clipboard;
 pub mod collapse;
 pub mod context_menu;
@@ -28,6 +29,7 @@ pub mod files;
 pub mod fonts;
 pub mod frame;
 pub mod groups;
+pub mod handwriting;
 pub mod help;
 pub mod home;
 pub mod icons;
@@ -44,6 +46,7 @@ pub mod line_style;
 pub(crate) mod lines;
 pub mod long;
 pub mod machines;
+pub mod machines_notice;
 pub mod machines_panel;
 pub mod manage_machines;
 pub mod materials;
@@ -53,6 +56,7 @@ pub mod menu;
 pub mod menu_model;
 pub mod metrics;
 pub mod objects;
+pub mod offset_card;
 pub mod offset_preview;
 pub mod outcome;
 pub mod panel;
@@ -60,19 +64,24 @@ pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
 pub mod rails;
+pub mod rated_step;
 pub mod recall;
 pub mod recipes;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
+pub mod samples;
+pub mod save_file;
 pub mod save_offer;
 pub mod sends;
 pub mod settings;
+pub mod settings_handwriting;
 pub mod settings_window;
 pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
 pub mod stencil_check;
+pub mod step_tool;
 pub mod switcher;
 pub mod sysclip;
 pub mod text_edit;
@@ -418,6 +427,12 @@ pub enum Unsaved {
     },
     /// Closing this document with unsaved changes.
     Close(u64),
+    /// Closing this document, which is saved, with words for handwriting
+    /// that are not written yet.
+    CloseWords(u64),
+    /// Quitting with such words in documents that nothing else asked
+    /// about, with the ones this Quit round answered already.
+    QuitWords { answered: Vec<(u64, u64)> },
     /// Quitting while a long command of the window (an import, a trace,
     /// an export) still runs, with the documents this Quit round answered
     /// already (as in `Quit`).
@@ -471,6 +486,9 @@ pub enum Action {
     /// Open or fold the docked Machines panel (the indicator in the app
     /// bar).
     ToggleMachines,
+    /// Go to what waits for the person (the indicator while something
+    /// does).
+    ShowWaiting,
     /// Cut or Copy of `ids` in the document `doc_id` (`object.cut` or
     /// `object.copy`), which also gives other apps the objects through the
     /// system clipboard once the command worked.
@@ -483,6 +501,15 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
+    /// Write by hand what the Handwriting section asks for, on the worker.
+    WriteByHand {
+        doc_id: u64,
+        ask: flatcraft_engine::handwriting::Ask,
+    },
+    /// Stop the handwriting the window writes.
+    StopWriting,
+    /// Stop the handwriting an agent writes.
+    StopAgentWriting,
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -490,6 +517,12 @@ pub enum Action {
         doc_id: u64,
         command: &'static str,
         params: Value,
+    },
+    /// "Keep for this pen": the speed and force of the pen step `step`
+    /// become those of its pen ([`Session::keep_for_pen`]).
+    KeepForPen {
+        doc_id: u64,
+        step: u32,
     },
     /// "Add step" in the Objects panel: `steps.add` after the step `after`,
     /// then `steps.show` makes the new step active, so new objects go
@@ -543,6 +576,16 @@ pub enum Action {
     RememberSections(std::collections::BTreeMap<String, bool>),
     /// Store tips the person hid (added to `Preferences::hidden_tips`).
     HideTips(std::collections::BTreeSet<String>),
+    /// The X of a hint about the design: hide it in document `doc_id`.
+    HideHint {
+        doc_id: u64,
+        hint: inspector::hide::HintRef,
+        note: &'static str,
+    },
+    /// "Show again": every hint hidden in document `doc_id`.
+    ShowHiddenHints {
+        doc_id: u64,
+    },
     /// Store the values a tool card ran with in the preferences
     /// (`Preferences::tool_cards`), for the next card and the one-click
     /// Arrange once.
@@ -628,9 +671,9 @@ pub enum Action {
     /// Home: ask where a recent project that moved went, open it there and
     /// put it in the old one's place.
     LocateRecent(PathBuf),
-    /// Home: open the sample with this index in [`home::SAMPLES`] as a new
+    /// Home: open the bundled file with this id ([`samples::File`]) as a new
     /// untitled document.
-    OpenSample(usize),
+    OpenSample(&'static str),
     /// Home: switch to the open document with this id, in this workspace.
     ShowOpen(u64, Workspace),
     /// Home: open the recovered copy with this index in
@@ -685,6 +728,12 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
         ids: Vec<u64>,
+    },
+    /// "Save as file..." of this document's job for the plotter `plotter_id`
+    /// (`None`: the one it has, as the command search asks).
+    SaveFile {
+        doc_id: u64,
+        plotter_id: Option<String>,
     },
     /// "Use those": puts the values of the last good cut (`params`, a
     /// `steps.apply`) back on the document `doc_id` as one undo step, and
@@ -765,6 +814,14 @@ pub enum Action {
     /// Open the "It didn't cut right..." helper (Prepare workspace, Help
     /// menu). From Home it goes to Prepare first.
     Troubleshoot,
+    /// Open that helper for the step that made the run `index` of the cut
+    /// `entry`, in its own design ([`rated_step::find`]). `loaded` is the
+    /// Journal's copy of the entry, for one the log does not hold.
+    TroubleshootRated {
+        entry: String,
+        index: u32,
+        loaded: Option<Box<flatcraft_engine::cutlog::CutEntry>>,
+    },
     /// Record the person's answers about a cut in the cut log: the two
     /// questions of each blade step (`blocks`), the rated squares of each
     /// force ladder (`(first run, squares)`), the note and whether a new
@@ -820,6 +877,8 @@ pub enum Action {
         material: String,
         name: String,
         machine: flatcraft_engine::machines::MachineId,
+        /// The blade of the step, by the id its cuts have.
+        blade: Option<String>,
         values: flatcraft_engine::materials::CutValues,
         /// The person typed the step's force (see
         /// [`flatcraft_engine::materials::SaveFrom`]).
@@ -833,6 +892,8 @@ pub enum Action {
     ShowShortcuts,
     /// Open a link in the browser.
     OpenUrl(String),
+    /// Pick a file for the Handwriting page of Settings.
+    PickHandwritingModel,
     /// A macOS menu item that needs the snapshot or the keyboard focus.
     Menu(menu_model::Cmd),
     /// Quit; asks first when a document has unsaved changes.
@@ -899,6 +960,10 @@ pub struct FlatCraftApp {
     pub tracer: import_dialog::Tracer,
     /// Shows sent files in the file manager; tests replace it.
     pub revealer: Box<dyn files::Revealer>,
+    /// `Preferences.hidden_tips` as this window last followed it.
+    tips_seen: std::collections::BTreeSet<String>,
+    /// The notice about the machines file, if one was shown.
+    machines_notice: Option<machines_notice::Shown>,
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
     /// debounce and arrow-key bursts go by; tests replace it.
     pub clock: Clock,
@@ -920,6 +985,8 @@ pub struct FlatCraftApp {
     /// The save of a design before its job starts or its send is queued
     /// (the save offer), on a worker of its own, one at a time.
     pub saver: save_offer::Saver,
+    /// "Save as file...": the job being made and written.
+    pub file_save: save_file::FileSave,
     /// The sends the job runner still prepares, waiting for their reply.
     pub sends: sends::Sends,
     /// The count of the newest send to the simulator the window has seen
@@ -1005,7 +1072,7 @@ pub(crate) fn sweep_recent_jobs(config_dir: PathBuf) {
 impl FlatCraftApp {
     /// Installs the fonts and the theme of the preferences on `ctx`, and
     /// lets go of the data of jobs Recent does not show any more
-    /// ([`sweep_recent_jobs`]).
+    /// ([`sweep_recent_jobs`]) and of handwriting models nobody uses.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
         let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
@@ -1022,8 +1089,9 @@ impl FlatCraftApp {
             )
         };
         sweep_recent_jobs(config_dir.clone());
+        settings_handwriting::sweep(config_dir.clone(), Vec::new());
         inspector::blocks::seed(ctx, sections);
-        inspector::blocks::seed_tips(ctx, tips);
+        inspector::blocks::seed_tips(ctx, tips.clone());
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
         fonts::install(ctx);
         theme::apply(ctx, &tokens, theme == Theme::System);
@@ -1043,6 +1111,8 @@ impl FlatCraftApp {
             session,
             config_dir,
             ui,
+            tips_seen: tips,
+            machines_notice: None,
             tokens,
             follows_system: theme == Theme::System,
             agent: false,
@@ -1058,6 +1128,7 @@ impl FlatCraftApp {
             source_check_job: None,
             long: long::LongJobs::new(ctx),
             saver: save_offer::Saver::default(),
+            file_save: save_file::FileSave::default(),
             sends: sends::Sends::default(),
             simulator_sends_seen: seen,
             agent_sims: Vec::new(),
@@ -1245,6 +1316,8 @@ impl FlatCraftApp {
             && (self.long.busy()
                 || self.unfinished_jobs() > 0
                 || !self.dirty_docs().is_empty()
+                || !self.docs_with_words(&[]).is_empty()
+                || self.file_save.writing()
                 || self.notes_hold_a_quit());
         q.set_ask_first(ask);
         q.save_first(self.typed_notes_saver());
@@ -1338,6 +1411,7 @@ impl FlatCraftApp {
             // The Send button's own gate: no item that the button dims.
             send_ready: snap.is_some_and(|sn| cut::send_gate(&self.ui.cut, sn).is_ok()),
             selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
+            file_ready: snap.is_some_and(|sn| cut::file_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
         })
@@ -1386,6 +1460,20 @@ impl FlatCraftApp {
                     Action::Redo(active)
                 };
                 self.apply_one(ctx, a);
+            }
+            // Like the Send menu's item (a late click does nothing).
+            Cmd::SaveFile => {
+                if self.ui.workspace != Workspace::Prepare || text {
+                    return;
+                }
+                let snap = prepare::snapshot(self, ctx);
+                if cut::file_gate(&self.ui.cut, &snap).is_ok() {
+                    let a = Action::SaveFile {
+                        doc_id: snap.doc_id,
+                        plotter_id: Some(snap.job.plotter_id.clone()),
+                    };
+                    self.apply_one(ctx, a);
+                }
             }
             // Like the Send menu's item: only in Prepare, and only while its
             // gate lets it run (a late click does nothing).
@@ -1935,12 +2023,13 @@ impl FlatCraftApp {
                 }
             }
             if !blade_marked && new_blade && saved > 0 {
-                let machine = match loaded {
-                    Some(e) => e.machine_id.clone(),
-                    None => s.cut_log().get(entry).and_then(|e| e.machine_id.clone()),
+                let cut = match loaded {
+                    Some(e) => Some(e.clone()),
+                    None => s.cut_log().get(entry).cloned(),
                 };
-                if let Some(m) = machine
-                    && let Err(e) = s.mark_new_blade(&m)
+                let rated: Vec<u32> = ladders.iter().map(|(run, _)| *run).collect();
+                if let Some(cut) = cut
+                    && let Err(e) = s.mark_new_blade_of(&cut, &rated)
                 {
                     warnings.push(format!("The new blade was not noted: {e}"));
                 }
@@ -2497,7 +2586,7 @@ impl FlatCraftApp {
                     flatcraft_engine::machines::Machines::update(&s.config_dir, &s.machines, |m| {
                         id = Some(m.add(&info, saves));
                     });
-                s.machines = fresh;
+                s.take_machines(fresh);
                 (id, written)
             })
         };
@@ -2566,6 +2655,9 @@ impl FlatCraftApp {
             // the first one is done.
             if command == "object.split_by_colour" && self.long.has(command) {
                 return None;
+            }
+            if command == "object.split_by_colour" {
+                self.split_asked(doc_id, &params);
             }
             // Off the session lock on a worker; its result is taken in
             // `finish_long`, in this frame when it is quick.
@@ -2669,7 +2761,7 @@ impl FlatCraftApp {
             sysclip::Read::Files(_) if lock(&self.session).doc().id() != req.doc_id => {
                 self.toast(Toast::warning(OTHER_DOC_ACTIVE));
             }
-            sysclip::Read::Files(files) => self.import_dropped(files),
+            sysclip::Read::Files(files) => self.import_files(None, files),
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
@@ -2697,6 +2789,23 @@ impl FlatCraftApp {
     pub fn frame_deadline(&self) -> Instant {
         self.frame_deadline
             .unwrap_or_else(|| Instant::now() + long::LONG_WAIT)
+    }
+
+    /// Takes the finished lines of the handwriting, says why it did not
+    /// work where the Handwriting section does not, and looks whether an
+    /// agent writes. Every frame calls it before its snapshot, so the frame
+    /// that hears of the end already has the new writing. Never waits for
+    /// the session.
+    pub fn pump_handwriting(&mut self, ctx: &egui::Context) {
+        let st = &mut self.ui.prepare.handwriting;
+        let why = st.poll();
+        let lost = st.look_at_agent(ctx, &self.session);
+        if lost && why.is_none() {
+            self.toast(Toast::warning(WORDS_CLOSED));
+        }
+        if let Some(why) = why {
+            self.toast(Toast::warning(why));
+        }
     }
 
     /// Queues a long command and runs what is ready (see [`long`]).
@@ -2785,13 +2894,19 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare => match landed {
-                Some(d) if d != active => self.landed_elsewhere(command, d, &v),
-                _ => {
-                    self.after_command(command, &v);
-                    self.ui.workspace = Workspace::Layout;
+            long::Then::ImportToPrepare => {
+                let mut v = v;
+                if let Some(d) = landed {
+                    self.arrange_imported(d, &mut v);
                 }
-            },
+                match landed {
+                    Some(d) if d != active => self.landed_elsewhere(command, d, &v),
+                    _ => {
+                        self.after_command(command, &v);
+                        self.ui.workspace = Workspace::Layout;
+                    }
+                }
+            }
             long::Then::Export(path) => self.exported(&path, &v),
             long::Then::DebugReport(path) => self.debug_report_saved(&path, &v),
             long::Then::Open { path, replaces } => {
@@ -2819,6 +2934,43 @@ impl FlatCraftApp {
                 self.ui.workspace = Workspace::Layout;
             }
             long::Then::Recovered => self.recovered(&job.work, &v),
+        }
+    }
+
+    /// Puts the files of an import of several next to each other, as an undo
+    /// step of its own, so the places the files gave stay one Undo away.
+    /// The reply `v` then reports the new places, and says at which revision
+    /// under `arranged` when something moved. Fewer than two files are a
+    /// single import and stay.
+    fn arrange_imported(&mut self, doc_id: u64, v: &mut Value) {
+        let Some(ids) = v["imported"].as_array().filter(|ids| ids.len() > 1) else {
+            return;
+        };
+        let params = json!({ "ids": ids });
+        let (moved, done) = {
+            let mut s = lock(&self.session);
+            let revision = |s: &Session| s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            let before = revision(&s);
+            let done = s.execute_in(doc_id, "arrange.side_by_side", params, Origin::User);
+            (revision(&s).filter(|_| before != revision(&s)), done)
+        };
+        match done {
+            Ok(done) => {
+                if let (Ok(mut report), Ok(mut now)) = (
+                    serde_json::from_value::<flatcraft_engine::report::Report>(v["report"].clone()),
+                    serde_json::from_value::<flatcraft_engine::report::Report>(
+                        done["report"].clone(),
+                    ),
+                ) {
+                    report.issues.retain(|i| i.code.import_only());
+                    report.issues.append(&mut now.issues);
+                    v["report"] = report.to_json();
+                }
+                if let Some(revision) = moved {
+                    v["arranged"] = revision.into();
+                }
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
         }
     }
 
@@ -2928,7 +3080,19 @@ impl FlatCraftApp {
         } else {
             Toast::warning(text)
         };
-        self.toast(toast.with_detail("The report shows when you open its tab."));
+        let later = "The report shows when you open its tab.";
+        self.toast(match v["arranged"].as_u64() {
+            Some(revision) => toast
+                .with_detail(format!("{later} {}", toasts::OWN_PLACES_ASK))
+                .with_action(toasts::ToastAction::OwnPlaces {
+                    doc_id,
+                    revision,
+                    after: Some(later.into()),
+                    asked: None,
+                    split: None,
+                }),
+            None => toast.with_detail(later),
+        });
         self.shape_resets(command, doc_id, v);
     }
 
@@ -2949,11 +3113,20 @@ impl FlatCraftApp {
                     // The hints plan nothing: no sheet to read.
                     flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
-                        plotter.clone(),
+                        s.plotter_of_step(
+                            st.document.job.primary(),
+                            plotter,
+                            snap.goes.machine.as_ref(),
+                        ),
                         material,
                         Some(&Default::default()),
                     )
-                    .with_seed(st.cached_cut_geometry()),
+                    .with_seed(st.cached_cut_geometry())
+                    .in_job_on(&s.plotter_of_job(
+                        &st.document,
+                        plotter,
+                        snap.goes.machine.as_ref(),
+                    )),
                 )
             }
             _ => None,
@@ -2978,7 +3151,11 @@ impl FlatCraftApp {
             }
             flatcraft_engine::job::JobInput::from_parts_on(
                 &st.document,
-                plotter.clone(),
+                s.plotter_of_step(
+                    st.document.job.primary(),
+                    plotter,
+                    snap.goes.machine.as_ref(),
+                ),
                 material,
                 Some(&Default::default()),
             )
@@ -3019,7 +3196,7 @@ impl FlatCraftApp {
                     material: job.primary().material_id.clone(),
                     input: flatcraft_engine::job::JobInput::from_parts_on(
                         &st.document,
-                        p,
+                        s.plotter_of_step(job.primary(), &p, None),
                         &m,
                         Some(&Default::default()),
                     )
@@ -3072,7 +3249,7 @@ impl FlatCraftApp {
         let issues: Vec<_> = found
             .issues
             .into_iter()
-            .filter(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
+            .filter(|i| i.code == flatcraft_engine::report::Code::FloatingIslands && !i.hidden)
             .collect();
         let ids: Vec<u64> = issues.iter().flat_map(|i| i.object_ids.clone()).collect();
         let p = &mut self.ui.prepare;
@@ -3189,16 +3366,27 @@ impl FlatCraftApp {
                     .filter_map(|f| f["path"].as_str())
                     .map(|path| display_name(Path::new(path)))
                     .collect();
-                if let Some(first) = result["failed"].get(0) {
+                let failure = result["failed"].get(0).map(|first| {
                     let path = Path::new(first["path"].as_str().unwrap_or_default());
                     let one = unreadable(path, first["reason"].as_str().unwrap_or_default());
-                    self.toast(match (failed.len(), one.detail.clone()) {
+                    match (failed.len(), one.detail.clone()) {
                         (2.., Some(why)) => {
                             Toast::error(format!("Could not import {}.", failed.join(", ")))
                                 .with_detail(format!("The first one says: {why}"))
                         }
                         _ => one.with_reveal(path.to_path_buf()),
-                    });
+                    }
+                });
+                // One notice: the files that moved, and those that failed.
+                match result["arranged"].as_u64() {
+                    Some(revision) => {
+                        self.toast(arranged_notice(doc_id, revision, n, failure));
+                    }
+                    None => {
+                        if let Some(failure) = failure {
+                            self.toast(failure);
+                        }
+                    }
                 }
             }
             "object.import" => {
@@ -3310,6 +3498,51 @@ impl FlatCraftApp {
         self.shape_resets(command, doc_id, result);
     }
 
+    /// A colour split of document `doc_id` was asked for: the way back to
+    /// the files' places that is still good remembers it.
+    fn split_asked(&mut self, doc_id: u64, params: &Value) {
+        let current = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::OwnPlaces {
+                doc_id: d,
+                revision,
+                asked,
+                split: None,
+                ..
+            }) = &mut t.action
+                && *d == doc_id
+                && current == Some(*revision)
+            {
+                *asked = Some(params.clone());
+            }
+        }
+    }
+
+    /// The colour split that was asked for has landed. When it is the only
+    /// change since, the way back to the files' places stays.
+    fn split_landed(&mut self, doc_id: u64, landed: Option<u64>, now: Option<u64>) {
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::OwnPlaces {
+                doc_id: d,
+                revision,
+                asked,
+                split,
+                ..
+            }) = &mut t.action
+                && *d == doc_id
+                && landed == Some(*revision + 1)
+                && let Some(now) = now
+                && let Some(params) = asked.take()
+            {
+                *revision = now;
+                *split = Some(params);
+            }
+        }
+    }
+
     /// After Split by colour in document `doc_id`: every step that got a
     /// part shows, and a toast counts the steps, with an Undo while nothing
     /// else changed since the split landed. `elsewhere` is the name of a document that is not the
@@ -3340,7 +3573,10 @@ impl FlatCraftApp {
                 let show = json!({ "id": id, "hidden": false });
                 let _ = s.execute_in(doc_id, "steps.show", show, Origin::User);
             }
-            now(&s).filter(|_| alone)
+            let now = now(&s).filter(|_| alone);
+            drop(s);
+            self.split_landed(doc_id, result["revision"].as_u64(), now);
+            now
         };
         let text = inside::split_notice(result);
         let mut toast = Toast::info(match elsewhere {
@@ -3586,14 +3822,22 @@ impl FlatCraftApp {
     /// (a change of its shapes, an undo past the reset, its next retrace
     /// or reload). Every frame calls it.
     pub fn keep_resets_current(&mut self) {
-        let undoable = self
-            .ui
-            .toasts
-            .iter()
-            .any(|t| matches!(t.action, Some(toasts::ToastAction::Undo { .. })));
+        let undoable = self.ui.toasts.iter().any(|t| {
+            matches!(
+                t.action,
+                Some(
+                    toasts::ToastAction::Undo { .. }
+                        | toasts::ToastAction::OwnPlaces { .. }
+                        | toasts::ToastAction::ShowHint { .. }
+                )
+            )
+        });
         if !undoable && self.ui.prepare.resets.is_empty() {
             return;
         }
+        // A split that runs has changed its document before its result is
+        // taken: the button waits for it.
+        let splitting = self.long.has("object.split_by_colour");
         let s = lock(&self.session);
         let doc = |doc_id: u64| s.doc_index(doc_id).ok().map(|i| &s.docs[i]);
         for t in &mut self.ui.toasts {
@@ -3601,6 +3845,31 @@ impl FlatCraftApp {
                 doc_id, revision, ..
             }) = t.action
                 && doc(doc_id).is_none_or(|d| d.revision() != revision)
+            {
+                t.action = None;
+            }
+        }
+        // The same for the way back to the files' places, and its question
+        // goes with it.
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::OwnPlaces {
+                doc_id,
+                revision,
+                after,
+                asked,
+                ..
+            }) = &t.action
+                && !(splitting && asked.is_some())
+                && doc(*doc_id).is_none_or(|d| d.revision() != *revision)
+            {
+                t.detail = after.clone();
+                t.action = None;
+            }
+        }
+        // A closed document takes the Undo of its hidden hint with it.
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::ShowHint { doc_id, .. }) = t.action
+                && doc(doc_id).is_none()
             {
                 t.action = None;
             }
@@ -3675,9 +3944,8 @@ impl FlatCraftApp {
                 // An import selects what it brings: the object inside is
                 // left first, also when the dialog is cancelled.
                 inside::leave(&mut self.ui.prepare);
-                if let Some(path) = self.files.pick_file(&import_dialog::import_request()) {
-                    self.run_on(doc_id, "object.import", json!({ "path": path }));
-                }
+                let files = self.pick_imports();
+                self.import_picked(doc_id, files);
             }
             Action::GoInside {
                 doc_id,
@@ -3735,7 +4003,7 @@ impl FlatCraftApp {
                 for path in paths {
                     match import_dialog::drop_kind(&path) {
                         import_dialog::DropKind::Project => {
-                            self.import_dropped(std::mem::take(&mut files));
+                            self.import_files(None, std::mem::take(&mut files));
                             self.apply_one(ctx, Action::Open(path));
                         }
                         import_dialog::DropKind::Import => files.push(path),
@@ -3744,7 +4012,7 @@ impl FlatCraftApp {
                         }
                     }
                 }
-                self.import_dropped(files);
+                self.import_files(None, files);
             }
             Action::Reconnect { doc_id, id } => {
                 use flatcraft_engine::commands::sources::{FileKind, source_kind};
@@ -3881,14 +4149,14 @@ impl FlatCraftApp {
                     home::refresh_recovered(self);
                 }
             }
-            Action::OpenSample(i) => {
-                let Some(sample) = home::SAMPLES.get(i) else {
+            Action::OpenSample(id) => {
+                let Some((sample, file)) = samples::file(id) else {
                     return;
                 };
                 self.run_long(long::LongJob {
                     work: long::Work::Sample {
-                        bytes: std::sync::Arc::from(sample.bytes),
-                        title: sample.title.to_string(),
+                        bytes: std::sync::Arc::from(file.bytes),
+                        title: sample.choice_title(file),
                     },
                     then: long::Then::Sample,
                 });
@@ -3935,10 +4203,12 @@ impl FlatCraftApp {
                 }
             }
             Action::Close(doc_id) => {
+                let words = self.words_left(doc_id) > 0;
                 let result = {
                     let mut s = lock(&self.session);
                     match s.doc_index(doc_id) {
                         Ok(i) if s.docs[i].dirty => None,
+                        Ok(_) if words => None,
                         _ => Some(s.execute(
                             "document.close",
                             json!({ "doc_id": doc_id }),
@@ -3947,9 +4217,20 @@ impl FlatCraftApp {
                     }
                 };
                 match result {
-                    None => self.ui.unsaved = Some(Unsaved::Close(doc_id)),
-                    Some(Ok(_)) => {}
+                    None => self.ui.unsaved = Some(self.close_question(doc_id)),
+                    Some(Ok(_)) => self.ui.prepare.handwriting.person_closed(doc_id),
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
+                }
+            }
+            Action::WriteByHand { doc_id, ask } => {
+                let session = self.session.clone();
+                let st = &mut self.ui.prepare.handwriting;
+                st.write(ctx, &session, doc_id, ask);
+            }
+            Action::StopWriting => self.ui.prepare.handwriting.worker.stop(),
+            Action::StopAgentWriting => {
+                if let Some(agent) = &self.ui.prepare.handwriting.agent {
+                    agent.stop();
                 }
             }
             // Where the design does not show (Home, Jobs, the Journal) the key and a
@@ -4023,6 +4304,9 @@ impl FlatCraftApp {
             } => {
                 self.send_selected(ctx, doc_id, &plotter_id, &ids);
                 self.fold_sent(ctx);
+            }
+            Action::SaveFile { doc_id, plotter_id } => {
+                self.save_as_file(ctx, doc_id, plotter_id);
             }
             Action::UseLastGood {
                 job,
@@ -4136,21 +4420,32 @@ impl FlatCraftApp {
             Action::ShowSettings => self.ui.show_settings = true,
             Action::ManageMachines => self.show_machines(),
             Action::OpenMaterials { select } => self.show_materials(select),
+            Action::KeepForPen { doc_id, step } => {
+                let step = flatcraft_core::document::StepId(step);
+                let kept = lock(&self.session).keep_for_pen(doc_id, step);
+                if let Err(why) = kept {
+                    self.toast(Toast::warning(why));
+                }
+            }
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
                 name,
                 machine,
+                blade,
                 values,
                 force_typed,
             } => {
                 let from = flatcraft_engine::materials::SaveFrom::Job { force_typed };
-                let r = lock(&self.session).save_as_my_setting(&material, &machine, values, from);
+                let blade = blade.as_deref();
+                let r =
+                    lock(&self.session).save_step_setting(&material, &machine, blade, values, from);
                 match r {
                     Ok(_) => self.toast(Toast::info(materials_window::text::saved_setting(&name))),
                     Err(e) => self.toast(Toast::error(e)),
                 }
             }
+            Action::ShowWaiting => self.show_waiting(),
             Action::ToggleMachines => self.ui.prepare.panels.toggle(rails::SidePanel::Machines),
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
@@ -4193,12 +4488,9 @@ impl FlatCraftApp {
                     )));
                 }
             }
-            Action::HideTips(ids) => {
-                let result = lock(&self.session).update_prefs(|p| p.hidden_tips.extend(ids));
-                if let Err(e) = result {
-                    self.toast(Toast::error(format!("Cannot store the hidden tip: {e}")));
-                }
-            }
+            Action::HideTips(ids) => self.hide_tips(ids),
+            Action::HideHint { doc_id, hint, note } => self.hide_hint(doc_id, hint, note),
+            Action::ShowHiddenHints { doc_id } => self.show_hidden_hints(doc_id),
             Action::RememberCards(values) => {
                 let result = lock(&self.session).update_prefs(|p| {
                     for (k, v) in values {
@@ -4229,6 +4521,11 @@ impl FlatCraftApp {
                 self.ui.settings.page = settings_window::Page::Shortcuts;
                 self.ui.show_settings = true;
             }
+            Action::TroubleshootRated {
+                entry,
+                index,
+                loaded,
+            } => self.troubleshoot_rated(&entry, index, loaded.as_deref()),
             Action::Troubleshoot => {
                 // It reads the document's job: from Home or Jobs it opens
                 // in Prepare.
@@ -4237,14 +4534,21 @@ impl FlatCraftApp {
                 }
                 self.ui.troubleshoot.open();
             }
+            Action::PickHandwritingModel => settings_handwriting::pick(self, ctx),
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             // The jobs are stopping for a quit: it goes on by itself.
             Action::Quit if self.ui.quit_after_stop.is_some() => {}
+            // A file is being written for a quit: the same.
+            Action::Quit if self.file_save.quitting() => {}
             Action::Quit => {
                 let dirty = self.dirty_docs();
                 if !dirty.is_empty() {
                     self.ui.unsaved = Some(Unsaved::Quit {
                         asking: dirty[0],
+                        answered: Vec::new(),
+                    });
+                } else if !self.docs_with_words(&[]).is_empty() {
+                    self.ui.unsaved = Some(Unsaved::QuitWords {
                         answered: Vec::new(),
                     });
                 } else if self.long.busy() {
@@ -4269,7 +4573,7 @@ impl FlatCraftApp {
         // Checked and acted on under one lock.
         let result = {
             let mut s = lock(&self.session);
-            if s.doc().is_pristine() {
+            if s.may_be_replaced() {
                 Ok(s.doc().id())
             } else {
                 s.execute("document.new", json!({}), Origin::User)
@@ -4297,11 +4601,12 @@ impl FlatCraftApp {
             }
             home::Start::Open => self.apply_one(ctx, Action::OpenDialog),
             home::Start::Import => {
-                let Some(path) = self.files.pick_file(&import_dialog::import_request()) else {
+                let files = self.pick_imports();
+                if files.is_empty() {
                     return;
-                };
+                }
                 if let Some(doc_id) = self.new_project() {
-                    self.run_on(doc_id, "object.import", json!({ "path": path }));
+                    self.import_picked(doc_id, files);
                 }
             }
             // No question first: the Quick check is the usual start, and
@@ -4323,12 +4628,86 @@ impl FlatCraftApp {
                     Err(_) => continue,
                 }
             };
-            if dirty {
-                self.ui.unsaved = Some(Unsaved::Close(doc_id));
+            if dirty || self.words_left(doc_id) > 0 {
+                self.ui.unsaved = Some(self.close_question(doc_id));
                 return;
             }
-            self.execute("document.close", json!({ "doc_id": doc_id }));
+            self.close_document(doc_id, false);
         }
+    }
+
+    /// Closes a document because the person said so.
+    fn close_document(&mut self, doc_id: u64, discard: bool) {
+        let mut params = json!({ "doc_id": doc_id });
+        if discard {
+            params["discard_changes"] = json!(true);
+        }
+        if self.execute("document.close", params).is_some() {
+            self.ui.prepare.handwriting.person_closed(doc_id);
+        }
+    }
+
+    /// What to ask before this document closes: about its unsaved changes,
+    /// else about the words that are not written.
+    fn close_question(&self, doc_id: u64) -> Unsaved {
+        if self.dirty_docs().contains(&doc_id) {
+            Unsaved::Close(doc_id)
+        } else {
+            Unsaved::CloseWords(doc_id)
+        }
+    }
+
+    /// How many handwritings of a document have words that are not written
+    /// yet: no save keeps them.
+    fn words_left(&self, doc_id: u64) -> usize {
+        self.ui.prepare.handwriting.drafts.with_words(doc_id).len()
+    }
+
+    /// The open documents with such words, but the `answered` ones.
+    fn docs_with_words(&self, answered: &[(u64, u64)]) -> Vec<u64> {
+        let open: Vec<u64> = lock(&self.session).docs.iter().map(|d| d.id()).collect();
+        let left = |doc: &u64| {
+            self.words_left(*doc) > 0 && !answered.iter().any(|(answered, _)| answered == doc)
+        };
+        open.into_iter().filter(left).collect()
+    }
+
+    /// The question about such words in the documents `docs`.
+    fn words_dialog(&self, docs: &[u64], quits: bool) -> dialog::Dialog {
+        let written = &self.ui.prepare.handwriting.drafts;
+        let of: Vec<(u64, handwriting::Of)> = (docs.iter())
+            .flat_map(|doc| written.with_words(*doc).into_iter().map(|of| (*doc, of)))
+            .collect();
+        let words = match of.as_slice() {
+            [(doc, handwriting::Of::Object(id))] => {
+                let s = lock(&self.session);
+                let doc = s.doc_index(*doc).ok().map(|i| &s.docs[i].document);
+                let o = doc.and_then(|d| d.get(flatcraft_core::document::ObjectId(*id)));
+                let name = o.map(|o| o.name.clone()).unwrap_or_default();
+                format!("The new words of \"{name}\"")
+            }
+            [_] => "The words of the new handwriting".into(),
+            all => format!("The new words of {} handwritings", all.len()),
+        };
+        let end = if quits {
+            "FlatCraft quits"
+        } else {
+            "the project closes"
+        };
+        let title = match docs {
+            [doc] => CLOSE_WORDS.replace("{name}", &self.doc_name(*doc)),
+            _ => QUIT_WORDS.into(),
+        };
+        dialog::Dialog::new("unsaved", dialog::Kind::Warning, title)
+            .about(docs.first().copied().unwrap_or_default())
+            .body(format!(
+                "{words} are not written yet. They are lost when {end}."
+            ))
+            .primary(CLOSE_ANYWAY)
+            .primary_hint(CLOSE_ANYWAY_HINT)
+            .cancel(KEEP_OPEN)
+            .cancel_hint(KEEP_OPEN_WORDS_HINT)
+            .safe_default()
     }
 
     /// Stable ids of the documents with unsaved changes.
@@ -4339,7 +4718,18 @@ impl FlatCraftApp {
 
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
+        if self.file_save.writing() {
+            self.ui.unsaved = None;
+            self.hold_quit_for_file();
+            return;
+        }
+        self.close_now(ctx);
+    }
+
+    /// [`Self::close_window`] without waiting for a file being written.
+    fn close_now(&mut self, ctx: &egui::Context) {
         self.store_typed_name();
+        self.store_typed_tool();
         self.ui.closing = true;
         self.ui.unsaved = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4352,7 +4742,7 @@ impl FlatCraftApp {
             return;
         }
         self.ui.unsaved = None;
-        let closing = matches!(asked, Unsaved::Close(_));
+        let closing = matches!(asked, Unsaved::Close(_) | Unsaved::CloseWords(_));
         match (asked, choice) {
             (_, UnsavedChoice::Cancel) => self.ui.close_queue.clear(),
             // Quitting loses the long work; jobs that are not finished are
@@ -4364,17 +4754,23 @@ impl FlatCraftApp {
                     self.close_window(ctx);
                 }
             }
+            (Unsaved::CloseWords(doc_id), _) => self.close_document(doc_id, false),
+            (Unsaved::QuitWords { mut answered }, _) => {
+                for doc in self.docs_with_words(&answered) {
+                    if let Some(rev) = self.doc_revision(doc) {
+                        answered.push((doc, rev));
+                    }
+                }
+                self.ask_next_or_quit(ctx, answered);
+            }
             // "Quit anyway": the jobs stop, then the window closes.
             (Unsaved::Jobs { .. }, _) => self.stop_jobs_and_quit(),
             (Unsaved::Close(doc_id), UnsavedChoice::Discard) => {
-                self.execute(
-                    "document.close",
-                    json!({ "doc_id": doc_id, "discard_changes": true }),
-                );
+                self.close_document(doc_id, true);
             }
             (Unsaved::Close(doc_id), UnsavedChoice::Save) => {
                 if self.save_for_close(doc_id) {
-                    self.execute("document.close", json!({ "doc_id": doc_id }));
+                    self.close_document(doc_id, false);
                 } else {
                     // Not saved: "Close other tabs" stops here, as Quit does.
                     self.ui.close_queue.clear();
@@ -4428,6 +4824,10 @@ impl FlatCraftApp {
             .find(|d| !self.still_answered(&answered, *d));
         match next {
             Some(asking) => self.ui.unsaved = Some(Unsaved::Quit { asking, answered }),
+            // The save question told about the words of the others.
+            None if !self.docs_with_words(&answered).is_empty() => {
+                self.ui.unsaved = Some(Unsaved::QuitWords { answered });
+            }
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
             None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
@@ -4534,12 +4934,25 @@ impl FlatCraftApp {
     /// While Quit asks about a document that was saved or closed meanwhile
     /// (by an agent), it moves on to the next one, or quits.
     fn skip_settled_quit_question(&mut self, ctx: &egui::Context) {
-        let Some(Unsaved::Quit { asking, answered }) = &self.ui.unsaved else {
-            return;
+        let answered = match &self.ui.unsaved {
+            Some(Unsaved::Quit { asking, answered }) if !self.dirty_docs().contains(asking) => {
+                answered
+            }
+            Some(Unsaved::QuitWords { answered }) if self.docs_with_words(answered).is_empty() => {
+                answered
+            }
+            // Its project is gone, or the words are.
+            Some(Unsaved::CloseWords(doc)) if self.words_left(*doc) == 0 => {
+                // The click on Close still counts: it asks what holds now
+                // (the writing may have ended meanwhile), or closes.
+                let doc = *doc;
+                self.ui.unsaved = None;
+                self.ui.close_queue.insert(0, doc);
+                self.close_next_queued();
+                return;
+            }
+            _ => return,
         };
-        if self.dirty_docs().contains(asking) {
-            return;
-        }
         let answered = answered.clone();
         self.ask_next_or_quit(ctx, answered);
     }
@@ -4593,8 +5006,28 @@ impl FlatCraftApp {
             .unwrap_or_else(|| self.ui.untitled_name(doc_id))
     }
 
-    /// Imports dropped files into the active document, as one command.
-    fn import_dropped(&mut self, files: Vec<PathBuf>) {
+    /// Asks for the files to import, in the order of their names: the
+    /// platform dialogs do not agree on an order. Empty when cancelled.
+    fn pick_imports(&mut self) -> Vec<PathBuf> {
+        let mut files = self.files.pick_files(&import_dialog::import_request());
+        import_dialog::sort_by_name(&mut files);
+        files
+    }
+
+    /// Imports the files picked in the Import dialog into `doc_id`. One
+    /// file is imported on its own, several go as a drop of them does.
+    fn import_picked(&mut self, doc_id: u64, files: Vec<PathBuf>) {
+        match files.as_slice() {
+            [one] => {
+                self.run_on(doc_id, "object.import", json!({ "path": one }));
+            }
+            _ => self.import_files(Some(doc_id), files),
+        }
+    }
+
+    /// Imports dropped, pasted or picked files as one command, into the
+    /// document `doc_id` or else the active one.
+    fn import_files(&mut self, doc_id: Option<u64>, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
         }
@@ -4608,7 +5041,7 @@ impl FlatCraftApp {
         };
         self.run_long(long::LongJob {
             work: long::Work::Command {
-                doc_id: None,
+                doc_id,
                 command: "object.import",
                 params,
             },
@@ -5367,6 +5800,33 @@ fn unreadable(path: &Path, why: &str) -> Toast {
     Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
 }
 
+/// The notice of `n` imported files that were put next to each other in
+/// document `doc_id` at `revision`, with the way back to the places the
+/// files gave. `failure` is the notice of the files that did not come in;
+/// both are one.
+fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>) -> Toast {
+    let mut title = format!("{n} files imported side by side");
+    let mut detail = toasts::OWN_PLACES_ASK.to_string();
+    let (mut after, mut toast) = (None, Toast::info(""));
+    if let Some(f) = failure {
+        title = format!("{title}. {}", f.text);
+        after = f.detail;
+        if let Some(why) = &after {
+            detail = format!("{why}\n\n{detail}");
+        }
+        toast = Toast::error("");
+    }
+    toast.text = title;
+    toast.detail = Some(detail);
+    toast.sticky().with_action(toasts::ToastAction::OwnPlaces {
+        doc_id,
+        revision,
+        after,
+        asked: None,
+        split: None,
+    })
+}
+
 /// The text of a command error for a person. Missing things and refusals
 /// read without their "Not found: " or "Refused: " prefix, so a refusal
 /// shows as "The plotter is not connected. ..."
@@ -5579,6 +6039,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.cut.keep_offers(&open);
     guard_close(&ctx, app);
     refresh_prefs(&ctx, app);
+    app.follow_machines_problem(&ctx);
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
@@ -5590,6 +6051,13 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.cut.offer_on = lock(&app.session).prefs.offer_save;
     app.pump_clipboard();
     app.pump_run_again(&ctx);
+    app.pump_save_file(&ctx);
+    app.quit_when_saved(&ctx);
+    // Jobs takes files saved from now on as this session's.
+    let now = app.now_seconds();
+    app.ui.jobs.since.get_or_insert(now);
+    app.ui.cut.file_busy = app.file_save.busy();
+    app.ui.jobs.file_busy = app.file_save.busy();
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();
@@ -5614,6 +6082,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.workspace == Workspace::Jobs {
         app.follow_sim_pick();
     }
+    app.pump_handwriting(&ctx);
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -5758,7 +6227,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         || rail_dot
         || report_check;
     let snap = document.then(|| prepare::snapshot_with(app, &ctx, wants_job));
-    // The workers' results are taken on every frame, whatever shows: a
+    // The workers' results are taken on every frame, whatever shows (that
+    // of the handwriting before the snapshot, see `pump_handwriting`): a
     // check, plan or simulation that runs when the person goes Home or to
     // Jobs ends there (and Home's pictures behind the other workspaces),
     // so no worker stays busy until its workspace shows again.
@@ -6019,7 +6489,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // What was asked for in Materials, and its open form.
     app.materials_workspace(&ctx, &mut actions);
-    outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
+    let session = std::sync::Arc::clone(&app.session);
+    let helper_why = |d: &outcome::RatingDialog, index: u32| {
+        rated_step::find_logged(&lock(&session), &d.entry, d.loaded.as_deref(), index).err()
+    };
+    outcome::show(&ctx, &mut app.ui.outcome, &helper_why, &t, &mut actions);
     app.stop_question(&ctx);
     app.start_check_cards(&ctx);
     app.tell_agent_gone();
@@ -6068,6 +6542,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // dialog closes, so it does not fade unread.
     let behind = app.ui.materials.form_open()
         || app.ui.manage.remove.is_some()
+        || app.ui.manage.add_tool.is_some()
         || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
@@ -6119,6 +6594,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         match e {
             toasts::Event::Reveal(file) => app.apply(&ctx, vec![Action::Reveal(file)]),
             toasts::Event::Close(id) => app.ui.toasts.retain(|t| t.id != id),
+            toasts::Event::Action(_, toasts::ToastAction::ShowFile { file, .. }) => {
+                app.apply(&ctx, vec![Action::Reveal(file)]);
+                ctx.request_repaint();
+            }
             toasts::Event::Action(_, toasts::ToastAction::PickFolder(job)) => {
                 app.sends.ask_first(job);
                 ctx.request_repaint();
@@ -6155,6 +6634,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 }
                 ctx.request_repaint();
             }
+            toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
+                app.put_tool_back(id, &machine, *was);
+                ctx.request_repaint();
+            }
             toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {
                 app.preset_back(id, back);
                 ctx.request_repaint();
@@ -6163,9 +6646,22 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.values_back(id, &before, &after);
                 ctx.request_repaint();
             }
+            toasts::Event::Action(id, toasts::ToastAction::ShowTip { id: tip }) => {
+                app.ui.toasts.retain(|t| t.id != id);
+                app.show_tip(&ctx, tip);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ShowHint { doc_id, hint }) => {
+                app.ui.toasts.retain(|t| t.id != id);
+                app.show_hint(doc_id, hint);
+                ctx.request_repaint();
+            }
             toasts::Event::Action(
                 id,
                 toasts::ToastAction::Undo {
+                    doc_id, revision, ..
+                }
+                | toasts::ToastAction::OwnPlaces {
                     doc_id, revision, ..
                 },
             ) => {
@@ -6175,13 +6671,34 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
-                if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id) {
-                    t.action = None;
+                let mut again = None;
+                if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
+                    && let Some(toasts::ToastAction::OwnPlaces { after, split, .. }) =
+                        t.action.take()
+                {
+                    t.detail = after;
+                    again = split;
                 }
                 // The notice names the change it takes back, so its Undo
                 // works in every workspace (the app bar's does not).
                 if current == Some(revision) {
                     app.execute("edit.undo", json!({ "doc_id": doc_id }));
+                    // A colour split lies on top of the arranging: it was
+                    // just taken back, the next step is the arranging, and
+                    // the split runs again on the files' own places.
+                    if let Some(params) = again {
+                        app.execute("edit.undo", json!({ "doc_id": doc_id }));
+                        app.run_long(long::LongJob {
+                            work: long::Work::Command {
+                                doc_id: Some(doc_id),
+                                command: "object.split_by_colour",
+                                params,
+                            },
+                            then: long::Then::Command {
+                                doc_id: Some(doc_id),
+                            },
+                        });
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -6251,12 +6768,14 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
         || ui.manage.remove.is_some()
+        || ui.manage.add_tool.is_some()
         || ui.materials.form_open()
         || ui.home.discard.is_some()
         || profiles_window::asking(&ui.profiles)
 }
 
-/// Keeps the window open while documents have unsaved changes, a long
+/// Keeps the window open while documents have unsaved changes or words for
+/// handwriting that are not written, a long
 /// command runs or jobs are not finished: a close request (the window's
 /// close button, Alt+F4) is cancelled
 /// and the window asks. Once the person chose to quit
@@ -6276,24 +6795,36 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if app.ui.closing {
         return;
     }
-    // The jobs are stopping for a quit: the window closes by itself.
-    if app.ui.quit_after_stop.is_some() {
+    // The jobs are stopping for a quit, or a file is being written: the
+    // window closes by itself.
+    if app.ui.quit_after_stop.is_some() || app.file_save.quitting() {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         return;
     }
     let dirty = app.dirty_docs();
     let busy = app.long.busy();
     let jobs = app.unfinished_jobs() > 0;
-    if dirty.is_empty() && !busy && !jobs {
-        // The window closes now: a machine's name typed and not left yet
-        // counts, as it does when Machines is left.
+    let words = !app.docs_with_words(&[]).is_empty();
+    if dirty.is_empty() && !words && !busy && !jobs {
+        if app.file_save.writing() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            app.close_window(ctx);
+            return;
+        }
+        // The window closes now: a machine's name or a tool's value typed
+        // and not left yet counts, as it does when Machines is left.
         app.store_typed_name();
+        app.store_typed_tool();
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if dirty.is_empty() {
         if app.ui.unsaved.is_none() {
-            if busy {
+            if words {
+                app.ui.unsaved = Some(Unsaved::QuitWords {
+                    answered: Vec::new(),
+                });
+            } else if busy {
                 app.ui.unsaved = Some(Unsaved::Busy {
                     answered: Vec::new(),
                 });
@@ -6314,6 +6845,22 @@ pub const SAVE_HINT: &str = "Save the changes to the project file, then go on.";
 pub const DONT_SAVE_HINT: &str =
     "Throw away the changes since the last save and go on. This cannot be undone.";
 pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its changes.";
+/// One more line in the save question: words that no save keeps.
+pub const WORDS_NOT_SAVED: &str =
+    "New words for handwriting are not written yet. Saving does not keep them.";
+/// The question about such words in a project that is saved.
+pub const CLOSE_WORDS: &str = "Close {name} without your new words?";
+/// The same for quitting with several projects.
+pub const QUIT_WORDS: &str = "Quit without your new words?";
+/// Its buttons and their cards.
+pub const CLOSE_ANYWAY: &str = "Close anyway";
+pub const KEEP_OPEN: &str = "Keep open";
+pub const CLOSE_ANYWAY_HINT: &str = "Close and forget the words. This cannot be undone.";
+pub const KEEP_OPEN_WORDS_HINT: &str =
+    "Stop here. Press Apply in the Handwriting section to write the words.";
+/// Somebody else closed a project with such words.
+pub const WORDS_CLOSED: &str =
+    "A project was closed, and its new words for handwriting are gone. They were not written yet.";
 /// The cards of "Quit while FlatCraft is still working?".
 pub const QUIT_BUSY_HINT: &str =
     "Quit FlatCraft now. The import, trace or export that runs is lost.";
@@ -6445,6 +6992,10 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
                 .cancel_hint(KEEP_WORKING_HINT)
                 .safe_default();
         }
+        Unsaved::CloseWords(doc) => return app.words_dialog(&[*doc], false),
+        Unsaved::QuitWords { answered } => {
+            return app.words_dialog(&app.docs_with_words(answered), true);
+        }
         Unsaved::Close(doc_id) => *doc_id,
         Unsaved::Quit { asking, .. } => *asking,
     };
@@ -6459,6 +7010,9 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
         .primary("Save")
         .primary_hint(SAVE_HINT)
         .cancel_hint(KEEP_OPEN_HINT);
+    if app.words_left(doc) > 0 {
+        d = d.body(WORDS_NOT_SAVED);
+    }
     if let Unsaved::Quit { asking, answered } = asked {
         // One more line at most: how many follow.
         let more = app
@@ -6485,13 +7039,18 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
 /// warning about a broken preferences file as a toast.
 fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let now = (app.clock)();
-    let (theme, warning) = {
+    let (theme, warning, tips) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
+        // Also after `Session::update_prefs` read back another window's.
+        let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.
         let theme = app.ui.settings.preview_theme.unwrap_or(s.prefs.theme);
-        (theme, s.take_prefs_warning())
+        (theme, s.take_prefs_warning(), tips)
     };
+    if let Some(tips) = tips {
+        follow_tips(ctx, app, tips);
+    }
     // Every frame: with System the egui input carries the live appearance
     // of the operating system, and the colours follow it.
     let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -6504,6 +7063,21 @@ fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if let Some(w) = warning {
         app.toast(Toast::warning(w));
     }
+}
+
+/// The tips and kinds of hint hidden in the preferences changed: this
+/// window, and Settings if it is open, follow.
+fn follow_tips(
+    ctx: &egui::Context,
+    app: &mut FlatCraftApp,
+    tips: std::collections::BTreeSet<String>,
+) {
+    let hidden = tips.difference(&app.tips_seen).cloned().collect();
+    let shown = app.tips_seen.difference(&tips).cloned().collect();
+    app.ui.settings.tips_stored(&hidden, true);
+    app.ui.settings.tips_stored(&shown, false);
+    inspector::blocks::seed_tips(ctx, tips.clone());
+    app.tips_seen = tips;
 }
 
 /// Files dropped on the window this frame become one action; while files
@@ -6581,6 +7155,11 @@ fn prepare_keys(
         text_edit::end_tool(st);
         return;
     }
+    // So it does with the Handwriting tool.
+    if st.handwriting_tool && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        handwriting::tool::leave(st);
+        return;
+    }
     // Escape with the Bridge tool on drops the line being drawn, and a
     // second one leaves the tool; the selection stays. Enter ends the
     // line and makes its bridge.
@@ -6646,11 +7225,21 @@ fn prepare_keys(
         st.inspector = inspector::InspectorView::Selection;
         return;
     }
+    // A new handwriting waits at its marker: Escape takes it off the mat
+    // when nothing was typed.
+    if st.select_tool == prepare::SelectTool::Select
+        && st.handwriting.waiting(snap).is_some()
+        && help::pressed(ctx, help::PrepareKey::ClearSelection)
+    {
+        handwriting::tool::escape(st, snap, actions);
+        return;
+    }
     // The Select/Lasso toggle; Escape takes the Lasso tool back to Select.
-    // Either key also leaves the Text, Bridge and shape tools.
+    // Either key also leaves the Text, Handwriting, Bridge and shape tools.
     if help::pressed(ctx, help::PrepareKey::LassoTool) {
         st.select_tool = prepare::SelectTool::Lasso;
         text_edit::end_tool(st);
+        handwriting::tool::leave(st);
         bridge_tool::end(st);
         shape_tool::end(st);
         return;
@@ -6661,6 +7250,7 @@ fn prepare_keys(
     {
         st.select_tool = prepare::SelectTool::Select;
         text_edit::end_tool(st);
+        handwriting::tool::leave(st);
         bridge_tool::end(st);
         shape_tool::end(st);
         return;
@@ -6741,8 +7331,9 @@ fn prepare_keys(
     // A whole Auto-arrange group of one object is named by its id.
     let named = auto_group::named_ids(snap, &ids);
     // Enter goes inside the one selected object (Edit shapes), or types
-    // in the one selected text with the caret at the end. Not while a
-    // text field had the keys last frame: its Enter only commits it.
+    // in the one selected text or handwriting with the caret at the end.
+    // Not while a text field had the keys last frame: its Enter only
+    // commits it.
     if st.inside.is_none()
         && st.panel.is_none()
         && !st.text_focus_elsewhere
@@ -6751,6 +7342,8 @@ fn prepare_keys(
     {
         if snap.object(ids[0]).is_some_and(|o| o.text.is_some()) {
             text_edit::start_at_end(st, snap, ids[0], actions);
+        } else if snap.object(ids[0]).is_some_and(|o| o.handwriting.is_some()) {
+            handwriting::open_words(st, ids[0]);
         } else if let Ok(id) = inside::can_enter(snap, &ids) {
             inside::enter(st, snap.doc_id, id, Vec::new());
         }
@@ -6843,8 +7436,11 @@ impl eframe::App for FlatCraftApp {
         }
         guard_close(ctx, self);
         self.quit_when_stopped(ctx);
+        self.quit_when_saved(ctx);
         self.pump_awake();
         self.pump_os_quit(ctx);
+        // A job may have put another tool into its machine.
+        lock(&self.session).follow_tools();
         // Also while the window is hidden.
         autosave::pump(self, ctx);
         // While the window is covered or minimized, eframe runs only this,
@@ -6865,6 +7461,9 @@ impl eframe::App for FlatCraftApp {
     /// A normal exit: every document was saved or thrown away, so this
     /// window's recovery folder goes.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Nothing is stored after this; its thread is not waited for.
+        self.ui.prepare.handwriting.worker.stop();
+        self.ui.settings.handwriting.close(&self.config_dir);
         // The system may end FlatCraft without a close request.
         self.save_typed_notes(&mut Vec::new());
         self.autosave.exit();

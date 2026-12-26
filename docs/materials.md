@@ -6,7 +6,7 @@ Values are starting points, not promises: blades wear, batches differ, and a tes
 
 The database ships inside the app and updates with new app versions. Nothing is downloaded, and nothing you cut leaves your computer. Sharing your own settings with other people may come later.
 
-This page is the guide to the database: types and products, your setting and FlatCraft's suggestion, what the numbers mean, the force ladder, where the starting values of the 14 shipped types come from (the range the public sources gave, and why we picked what we picked), and the sources, listed by address only. The values are written in our own words, no table was copied.
+This page is the guide to the database: types and products, your setting and FlatCraft's suggestion, what the numbers mean, the force ladder, where the starting values of the 14 shipped types come from (the range the public sources gave, and why I picked what I picked), and the sources, listed by address only. The values are written in my own words, no table was copied.
 
 ## Types and products
 
@@ -41,7 +41,7 @@ How it works, in short: every rated cut says too shallow (it did not cut through
 
 Two more rules:
 
-- A setting belongs to the blade in the machine. Pick the blade in Machines; a setting made with another blade is not used, and it comes back when that blade is in again.
+- A setting belongs to the blade it was made with. Add your blades with "Add tool..." in Machines. A blade step takes the blade you pick in Prepare, or on "Automatic" the one this material was last cut well with, else the one that was last in the machine. A setting made with another blade is not used as yours, and it comes back with its blade. A blade without cuts of its own starts from your cuts with another blade of the same angle, else from the values FlatCraft ships for the material, and the line under them says so. Where FlatCraft ships none for your plotter, set force and speed by hand.
 - Only a job that ran to the end can be rated. For a job that stopped half way, send it again and rate that one.
 
 ## The Materials workspace
@@ -64,13 +64,13 @@ Materials works on the step you came from. The line at the top names it, like "P
 
 - Speed: 1 (slowest) to 10 on a Cameo 2. The database stores the number you set on the machine and translates it to mm/s when it reads it.
 - Force: 1 to 33. It is a scale from the plotter's lightest to its strongest blade pressure, not a unit. On a Cameo 2 it is about 7 grams per unit, about 231 grams at 33 (the mapping in `materials/machines/silhouette-cameo-2.toml`, from public sources until it is measured with a kitchen scale; see `materials/README.md`). Every machine counts force in its own numbers, and FlatCraft translates them through grams, so cuts from one machine can help on another.
-- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder.
+- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder. A blade without a numbered cap gets no number.
 - Passes: how often the blade runs over each line.
 - Mat tack: how sticky the cutting mat should be (light, standard or strong). A recommendation only.
 - Corner mode: what the blade does at a sharp corner when FlatCraft steers it (host knife compensation): swivel on the spot (the arc), or lift and overshoot. See "Corner mode" below.
 - Backing sheet: the material sits on a liner, like vinyl. Small loose parts stay on it until transfer tape lifts them. Paper and card have none, so the middle of an O falls out.
 
-Many sources are written for newer machines with an automatic blade. Their force and blade numbers use the same scale, and we use them as a second opinion next to the sources written for manual blades.
+Many sources are written for newer machines with an automatic blade. Their force and blade numbers use the same scale, and I use them as a second opinion next to the sources written for manual blades.
 
 ## The force ladder
 
@@ -81,7 +81,7 @@ Many sources are written for newer machines with an automatic blade. Their force
 
 After the cut, "How did it go?" shows the ladder as a grid: one row per square, with "Not through", "Through, backing fine", "Backing cut" and "Skip". Rate the squares you peeled and skip the rest. FlatCraft learns from every rated square, and a worked square can become your setting with "Save as my setting" in Materials.
 
-## How we pick a value
+## How I pick a value
 
 1. Collect the values for the material from several public sources (below).
 2. Where the sources agree, take that value.
@@ -157,7 +157,7 @@ The source numbers (S1 and so on) point to the list at the end.
 ### `copy-paper` - Copy paper
 
 - Found: blade 2 to 3, force 15 for slightly heavier office paper, speed 5 to 10 (S6, S11); the plotter's maker says thin paper needs a low force (S12).
-- Picked: blade 2, force 10, speed 5. Plain 80 g/m2 paper is thinner than the paper in S6, so we start below it.
+- Picked: blade 2, force 10, speed 5. Plain 80 g/m2 paper is thinner than the paper in S6, so I start below it.
 
 ### `cardstock-light` - Cardstock (light, about 160-200 g/m2)
 
@@ -167,7 +167,7 @@ The source numbers (S1 and so on) point to the list at the end.
 ### `cardstock-heavy` - Cardstock (heavy, about 250-300 g/m2)
 
 - Found: blade 7, force 33, speed 1 to 3, one or two passes (S6, S13, S14).
-- Picked: blade 7, force 33, speed 2, one pass. Every source is at the top of the force scale and blade 7. Two of three sources add a second pass; we start with one, as rule 3 says, and the tip says to send the cut again without moving the mat when a corner still hangs on.
+- Picked: blade 7, force 33, speed 2, one pass. Every source is at the top of the force scale and blade 7. Two of three sources add a second pass; I start with one, as rule 3 says, and the tip says to send the cut again without moving the mat when a corner still hangs on.
 - Mat: strong, so the stiff sheet does not shift (S16).
 
 ### `kraft-paper` - Kraft paper
@@ -210,7 +210,7 @@ A drag blade turns by being dragged: its tip trails behind the holder, so at a c
 
 FlatCraft's `LiftOvershoot` corner mode does this. It only overshoots where the extra cut lands in the waste, so a kept piece never gets a notch, and curves are never lifted. The corner mode is used with host knife compensation only (FlatCraft steers the blade); with firmware compensation the plotter handles corners itself.
 
-The rule we follow is the one from our research: thick or dense material, about 0.3 mm or more, with no backing sheet, gets lift and overshoot with 0.1 mm; everything else swivels.
+The rule I follow is the one from my research: thick or dense material, about 0.3 mm or more, with no backing sheet, gets lift and overshoot with 0.1 mm; everything else swivels.
 
 | Corner mode | Types | Why |
 |---|---|---|
@@ -230,7 +230,7 @@ Every type sets its corner mode in its file, so you can see it. None of this was
 - S7: a maker blog on cutting card, with readers' settings. https://www.silhouetteschoolblog.com/2016/09/cutting-cardstock-with-silhouette-cameo.html
 - S8: a maker blog on kiss cutting sticker sheets. https://www.silhouetteschoolblog.com/2020/06/kiss-cut-stickers-on-silhouette-cameo-3.html
 - S9: a stencil guide with settings for vinyl, stencil film and card. https://www.stenciliq.app/guides/cricut-silhouette-stencil-guide
-- S10: a blade settings guide (pressure in grams; we use only its blade depths and its comparisons). https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
+- S10: a blade settings guide (pressure in grams; I use only its blade depths and its comparisons). https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
 - S11: a public library's guide: blade depth bands, carrier side down, mirror for iron-on. https://www.sandiego.gov/sites/default/files/silhouette_guide.pdf
 - S12: the plotter maker's help on blade, force and speed: find the lowest blade and force that cut. https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000206256
 - S13: a forum thread on very thick card. https://www.reddit.com/r/silhouettecutters/comments/pzikx9/blade_and_cut_settings_for_very_thick_cardstock/

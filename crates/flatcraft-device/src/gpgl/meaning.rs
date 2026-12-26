@@ -7,6 +7,7 @@ pub const FIRMWARE_QUERY: &str = "firmware version query";
 pub const ORIENTATION_PORTRAIT: &str = "orientation portrait";
 pub const LINE_SOLID: &str = "line type solid";
 pub const HOME: &str = "home";
+pub const SET_ORIGIN: &str = "set origin here";
 pub const UNKNOWN: &str = "unknown";
 
 pub fn speed(v: i64) -> String {

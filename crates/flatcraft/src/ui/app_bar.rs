@@ -208,6 +208,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     };
     let agent = app.agent_status((app.clock)());
     let counts = app.indicator_counts();
+    let waits = app.waits_first();
     // Without a Machines panel the indicator has nothing to open.
     let no_dock = machines_panel::no_dock(w);
     let machines_open = no_dock.is_none() && app.machines_open();
@@ -333,10 +334,13 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     if settings.clicked() {
                         actions.push(Action::ShowSettings);
                     }
-                    let machines = machines_panel::indicator(ui, &t, counts, machines_open, no_dock);
+                    let machines = machines_panel::indicator(ui, &t, counts, machines_open, no_dock, waits.as_ref());
                     hot_right.push(machines.rect);
                     if machines.clicked() {
-                        actions.push(Action::ToggleMachines);
+                        actions.push(match waits {
+                            Some(_) => Action::ShowWaiting,
+                            None => Action::ToggleMachines,
+                        });
                     }
                     if let Some(note) = app.long.note() {
                         let r = egui::Frame::new()
@@ -350,6 +354,29 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                             .interact(egui::Sense::hover());
                         card(&r, &note, super::long::NOTE_CARD, None, false);
                     }
+                    // An agent writes by hand, in any project: Stop is in
+                    // reach in every workspace.
+                    if let Some(agent) = &app.ui.prepare.handwriting.agent {
+                        use super::inspector::handwriting::{AGENT_CARD, agent_note, stop_agent};
+                        hot_right.push(stop_agent(ui, agent, actions).rect);
+                        ui.add_space(metrics::SPACE_4);
+                        let note = agent_note(agent);
+                        let r = ui.label(RichText::new(note.as_str()).color(t.text_dim));
+                        hot_right.push(r.rect);
+                        card(&r, &note, AGENT_CARD, None, false);
+                    }
+                    // So does the person's own, where the section does not
+                    // show it.
+                    let writing = &app.ui.prepare.handwriting;
+                    let doc = writing.elsewhere().map(|run| run.doc_id);
+                    let other = tabs.iter().find(|tab| Some(tab.id) == doc && tab.id != active);
+                    hot_right.extend(super::inspector::handwriting::own_writing(
+                        ui,
+                        writing,
+                        other.map(|tab| tab.name.as_str()),
+                        &t,
+                        actions,
+                    ));
                     if let Some(status) = agent {
                         let color = if status == super::AGENT_CONNECTED {
                             t.layout_ink

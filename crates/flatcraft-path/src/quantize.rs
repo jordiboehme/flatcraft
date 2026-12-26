@@ -32,6 +32,14 @@ pub const MAX_DROP_MM: f64 = 0.05;
 /// samples and the simulator's need not fall on the same spots.
 pub const KEPT_TOLERANCE_MM: f64 = 0.04;
 
+/// How far a waste move's tip may leave the open line it starts, a dash of
+/// a fold in the middle of a piece, before it counts as a cut into the
+/// piece. The blade turns there with its tip on the line, and rounding
+/// takes it a little off. The same as the simulator allows
+/// (`flatcraft_sim::DEVICE_WASTE_TOLERANCE_MM`), so it finds what the count
+/// names.
+pub const OPEN_LINE_TOLERANCE_MM: f64 = 0.05;
+
 /// The tip is followed in steps of at most `d` over this along a waste
 /// move, as the simulator samples it (`flatcraft_sim::SAMPLE_STEP_FACTOR`).
 const TIP_STEPS_PER_D: f64 = 20.0;
@@ -59,8 +67,11 @@ pub struct RoundReport {
     /// Waste moves of the rounded runs (the drop, lead-ins, swivels,
     /// overshoots) whose tip still goes deeper than [`KEPT_TOLERANCE_MM`]
     /// into kept material: no unit point round them kept it out. Counted
-    /// on the points really kept, on the moves as they are sent. The job
-    /// warns about them (`flatcraft_engine::job`).
+    /// on the points really kept, on the moves as they are sent. A turn on
+    /// an open line (a dash of a fold in the middle of a piece) is not one
+    /// while the tip stays within [`OPEN_LINE_TOLERANCE_MM`] of the line,
+    /// which is cut anyway. The job warns about them
+    /// (`flatcraft_engine::job`).
     pub kept_left: usize,
 }
 
@@ -112,6 +123,10 @@ struct Pending {
 struct Rounding<'a> {
     d: f64,
     kept: &'a KeptMaterial,
+    /// The open line this run cuts, empty for a closed one: `kept` knows
+    /// only the closed ones. Only the count reads it, the choice of the
+    /// unit points does not.
+    line: &'a [Point],
     out: Vec<Kept>,
     /// The planned points since the last kept one, oldest first: the
     /// dropped ones and those that round onto the last kept point. A way
@@ -132,16 +147,17 @@ impl Rounding<'_> {
 
     /// Keep `b` after the last point, counting a push it cannot avoid and
     /// a waste move whose tip goes too deep into kept material
-    /// ([`tip_depth`] above [`KEPT_TOLERANCE_MM`]). Only points really kept
-    /// are counted, and a point dropped later takes its counts with it.
+    /// ([`tip_depth`] above [`KEPT_TOLERANCE_MM`], and off the open line it
+    /// starts). Only points really kept are counted, and a point dropped
+    /// later takes its counts with it.
     fn keep(&mut self, planned: Point, b: Point, seg: u32) {
         let (from, tip) = (self.last().at, self.last().tip);
         let pushed = push_angle_deg(from, b, tip) > PUSHED_DEG;
         if pushed {
             self.report.pushes_kept += 1;
         }
-        let deep =
-            seg == WASTE_SEG && tip_depth(self.kept, from, b, tip, self.d) > KEPT_TOLERANCE_MM;
+        let deep = seg == WASTE_SEG
+            && tip_depth(self.kept, self.line, from, b, tip, self.d) > KEPT_TOLERANCE_MM;
         if deep {
             self.report.kept_left += 1;
         }
@@ -178,7 +194,7 @@ impl Rounding<'_> {
         }
         let depth = |r: &Self, c: Point| {
             if waste {
-                tip_depth(r.kept, a.at, c, a.tip, r.d)
+                tip_depth(r.kept, &[], a.at, c, a.tip, r.d)
             } else {
                 0.0
             }
@@ -348,7 +364,14 @@ fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
 /// material while the axis moves straight to `to`: the largest
 /// [`tip_in_kept`] depth of the tip on the way, followed with the drag
 /// model in steps of at most `d / 20` (0 when it stays in waste).
-fn tip_depth(kept: &KeptMaterial, from: Point, to: Point, tip: Point, d: f64) -> f64 {
+fn tip_depth(
+    kept: &KeptMaterial,
+    line: &[Point],
+    from: Point,
+    to: Point,
+    tip: Point,
+    d: f64,
+) -> f64 {
     let step = (d / TIP_STEPS_PER_D).max(1e-3);
     let n = (from.distance(to) / step).ceil().max(1.0) as usize;
     let (mut at, mut t, mut worst) = (from, tip, 0.0f64);
@@ -356,19 +379,20 @@ fn tip_depth(kept: &KeptMaterial, from: Point, to: Point, tip: Point, d: f64) ->
         let next = from.lerp(to, k as f64 / n as f64);
         t = drag(at, next, t, d);
         at = next;
-        worst = worst.max(tip_in_kept(kept, t));
+        worst = worst.max(tip_in_kept(kept, line, t));
     }
     worst
 }
 
 /// How deep `tip` lies in kept material: its distance from the nearest
-/// cut when it is kept, else 0.
-fn tip_in_kept(kept: &KeptMaterial, tip: Point) -> f64 {
-    if kept.is_kept(tip) {
-        kept.distance_to_cut(tip)
-    } else {
-        0.0
+/// cut when it is kept, else 0. On the open line `line` (empty for none)
+/// it is not in the piece ([`OPEN_LINE_TOLERANCE_MM`]).
+fn tip_in_kept(kept: &KeptMaterial, line: &[Point], tip: Point) -> f64 {
+    let on_line = |w: &[Point]| distance_to_segment(tip, w[0], w[1]) <= OPEN_LINE_TOLERANCE_MM;
+    if !kept.is_kept(tip) || line.windows(2).any(on_line) {
+        return 0.0;
     }
+    kept.distance_to_cut(tip)
 }
 
 /// The drop point for the planned drop `p` with the tip `offset` behind
@@ -376,16 +400,17 @@ fn tip_in_kept(kept: &KeptMaterial, tip: Point) -> f64 {
 /// [`KEPT_TOLERANCE_MM`] in kept material ([`tip_in_kept`]); then the
 /// nearest of the four unit points round `p` whose tip does not
 /// ([`RoundReport::kept_moved`]), or the least deep one
-/// ([`RoundReport::kept_left`]).
+/// ([`RoundReport::kept_left`], where the tip is off the open `line` too).
 fn drop_point(
     grid: &DeviceGrid,
     p: Point,
     offset: Vec2,
     kept: &KeptMaterial,
+    line: &[Point],
     report: &mut RoundReport,
 ) -> Point {
     let nearest = grid.snap(p);
-    let nearest_depth = tip_in_kept(kept, nearest - offset);
+    let nearest_depth = tip_in_kept(kept, &[], nearest - offset);
     if nearest_depth <= KEPT_TOLERANCE_MM {
         return nearest;
     }
@@ -396,7 +421,7 @@ fn drop_point(
         for uy in [u.y.floor(), u.y.ceil()] {
             let c = grid.from_units(Point::new(ux, uy));
             let key = (
-                (tip_in_kept(kept, c - offset) - KEPT_TOLERANCE_MM).max(0.0),
+                (tip_in_kept(kept, &[], c - offset) - KEPT_TOLERANCE_MM).max(0.0),
                 c.distance(p),
             );
             if key < (best.0, best.1) {
@@ -404,10 +429,10 @@ fn drop_point(
             }
         }
     }
-    if best.0 > 0.0 {
-        report.kept_left += 1;
-    } else {
+    if best.0 <= 0.0 {
         report.kept_moved += 1;
+    } else if tip_in_kept(kept, line, best.2 - offset) > KEPT_TOLERANCE_MM {
+        report.kept_left += 1;
     }
     best.2
 }
@@ -465,6 +490,7 @@ pub fn round_runs(
         let Some(runs) = t.axis.as_mut() else {
             continue;
         };
+        let line: &[Point] = if t.closed { &[] } else { &t.points };
         for run in runs.iter_mut() {
             let Some(&first) = run.points.first() else {
                 continue;
@@ -473,10 +499,11 @@ pub fn round_runs(
             // too, so it points a little off its plan. The axis makes up for
             // it: the tip drops where it was planned.
             let tip = first - planned_offset;
-            let at = drop_point(grid, tip + offset, offset, kept, &mut report);
+            let at = drop_point(grid, tip + offset, offset, kept, line, &mut report);
             let mut r = Rounding {
                 d,
                 kept,
+                line,
                 out: vec![Kept {
                     planned: first,
                     at,
@@ -869,6 +896,58 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(off <= MAX_DROP_MM, "{p:?} is {off} mm off {run:?}");
         }
+    }
+
+    /// Round a fold dash from 50,50 to 51,50 in the middle of a kept square of
+    /// 100 mm. The blade comes in pointing down and turns by `way` (axis
+    /// points) before the dash.
+    fn dash_in_a_piece(way: &[Point]) -> RoundReport {
+        let source = |id| PathRef {
+            object: ObjectId(id),
+            path_index: 0,
+        };
+        let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let mut ring: Vec<Point> = square.map(Point::from).to_vec();
+        ring.push(ring[0]);
+        let kept = KeptMaterial::from_toolpaths(
+            &[Toolpath::new(ring, true, source(2))],
+            |_| crate::containment::KeepMode::Pieces,
+            kurbo::Rect::new(0.0, 0.0, 300.0, 300.0),
+        );
+        let (a, b) = (Point::new(50.01, 50.007), Point::new(51.01, 50.007));
+        assert!(kept.is_kept(a) && kept.distance_to_cut(a) > 40.0);
+        let mut dash = Toolpath::new(vec![a, b], false, source(1));
+        let mut points = way.to_vec();
+        points.push(b + Vec2::new(0.25, 0.0));
+        let mut seg = vec![WASTE_SEG; way.len()];
+        seg.push(0);
+        dash.axis = Some(vec![AxisRun {
+            points,
+            seg,
+            speed: Vec::new(),
+        }]);
+        let grid = DeviceGrid::new(40.0, Point::ZERO);
+        round_runs(&mut [dash], &grid, 0.25, Vec2::new(0.0, 1.0), &kept)
+    }
+
+    /// The blade turns with its tip on the first point of the dash: that is
+    /// the dash, which is cut anyway, and not the piece around it.
+    #[test]
+    fn a_turn_on_an_open_line_is_no_cut_into_its_piece() {
+        let a = Point::new(50.01, 50.007);
+        let turn = |k: u32| a + 0.25 * Vec2::from_angle(f64::from(90 - 10 * k).to_radians());
+        let report = dash_in_a_piece(&(0..=9).map(turn).collect::<Vec<_>>());
+        assert_eq!(report.kept_left, 0, "{report:?}");
+    }
+
+    /// A waste move that takes the tip off its open line is still counted.
+    #[test]
+    fn a_move_off_an_open_line_is_a_cut_into_its_piece() {
+        let a = Point::new(50.01, 50.007);
+        let down = |mm: f64| a + Vec2::new(0.0, 0.25 + mm);
+        let aside = a + Vec2::new(0.25, 0.0);
+        let report = dash_in_a_piece(&[down(0.0), down(1.0), aside]);
+        assert!(report.kept_left >= 1, "{report:?}");
     }
 
     /// Many points that rest on the last kept one are settled together:

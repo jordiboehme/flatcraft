@@ -170,6 +170,9 @@ impl Snapshot {
                     } else {
                         Vec::new()
                     },
+                    given_tool_names: (m.tools.iter())
+                        .map(|t| t.has_given_name(&s.materials.data))
+                        .collect(),
                 }
             })
             .collect();
@@ -319,7 +322,8 @@ impl Snapshot {
                     Value::Null
                 }
             };
-            materials.push(json!({ "step": m.step, "tool": m.tool, "material": material }));
+            let step = names.step(&m.step);
+            materials.push(json!({ "step": step, "tool": m.tool, "material": material }));
         }
 
         // The cut log tail: its own presets and materials are needles

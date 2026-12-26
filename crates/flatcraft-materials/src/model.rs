@@ -16,7 +16,7 @@ pub struct Manifest {
 }
 
 /// A blade: `blades/<id>.toml`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Blade {
     pub id: String,
@@ -24,6 +24,23 @@ pub struct Blade {
     /// Hand-set depth numbers; omitted for auto blades.
     #[serde(default)]
     pub depth_range: Option<[u8; 2]>,
+    /// The angle of the blade; omitted when it is not known.
+    #[serde(default)]
+    pub angle_deg: Option<f64>,
+    /// The offsets a manual names for this blade. Never a guess.
+    #[serde(default)]
+    pub offsets: Vec<BladeOffset>,
+}
+
+/// The offset of a blade on some plotters, from a manual.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BladeOffset {
+    /// The plotter profiles it is for.
+    pub profiles: Vec<String>,
+    pub offset_mm: f64,
+    /// Where it is from, as the person reads it under the field.
+    pub source: String,
 }
 
 /// One anchor of a force or speed mapping: a device value and what it means

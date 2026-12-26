@@ -404,6 +404,8 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
     // ([`fixed_why`]).
     if o.text.is_some() {
         Err(flatcraft_engine::text::TEXT_NO_SHAPES)
+    } else if o.handwriting.is_some() {
+        Err(flatcraft_engine::handwriting::NO_SHAPES)
     } else if o.is_bridge() {
         Err(flatcraft_engine::commands::bridge::NO_CUT)
     } else if o.is_pattern() {
@@ -546,6 +548,7 @@ pub fn without_file_colours(o: &ObjView) -> bool {
         || o.is_bridge()
         || o.basic_shape.is_some()
         || o.text.is_some()
+        || o.handwriting.is_some()
         || o.raster()
         || o.is_outline()
 }

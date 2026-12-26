@@ -1,7 +1,7 @@
 //! The quality benchmark suite (Task 18): a fixed set of jobs, each
 //! planned with every cut strategy and two comparison variants, simulated
 //! on the device grid and measured. `tests/fixtures/bench/baseline.json`
-//! holds the committed numbers, `crates/flatcraft-engine/tests/benchmarks.rs`
+//! holds the committed numbers, `crates/flatcraft-engine/tests/all/benchmarks.rs`
 //! checks every run against them, and `cargo xtask bench-quality --write`
 //! writes them again together with `docs/quality/benchmarks.md`.
 //!
@@ -1158,7 +1158,7 @@ Two more checks keep the cut order honest:
   On one job it may travel or turn a little more, when that removes
   crossings. The table below shows the three parts.
 
-The test `cargo test -p flatcraft-engine --test benchmarks` checks all of
+The test `cargo test -p flatcraft-engine --test all benchmarks::` checks all of
 this in CI. `cargo xtask bench-quality` prints the tables with the time each
 run took on your machine.
 

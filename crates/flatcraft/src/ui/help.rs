@@ -63,7 +63,7 @@ impl HelpItem {
                 "Opens a form on GitHub in your browser to ask for support of your cutting plotter. Name the maker and model."
             }
             HelpItem::About => {
-                "Shows the FlatCraft version and build, the credits and the licences of the parts it is built from."
+                "Shows the FlatCraft version and build, the credits and the licenses of the parts it is built from."
             }
         }
     }
@@ -107,6 +107,17 @@ pub fn bug_url() -> String {
         "{BUG_URL}&version={}&system={}",
         encode(&version),
         encode(&system())
+    )
+}
+
+/// [`bug_url`] for a handwriting model that was refused with `why`.
+pub fn model_url(why: &str) -> String {
+    let what = format!("FlatCraft refused my own handwriting model: {why}");
+    format!(
+        "{}&title={}&what={}",
+        bug_url(),
+        encode("My handwriting model is refused"),
+        encode(&what)
     )
 }
 
@@ -822,14 +833,14 @@ pub const SHORTCUTS: [Shortcut; 81] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, leave a shape tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, leave a shape tool, go back to the Select tool from the Lasso, Text or Handwriting tool, take the marker of a new handwriting without words off the mat, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
     ),
     // Enter before the double-click: the menus show the first row's key.
     prepare(
         Modifiers::NONE,
         Key::Enter,
-        "Go inside the selected object to work on its shapes (Edit shapes), or type in the selected text",
+        "Go inside the selected object to work on its shapes (Edit shapes), or type in the selected text or handwriting",
         PrepareKey::EnterObject,
     )
     .for_tool("edit_shapes"),

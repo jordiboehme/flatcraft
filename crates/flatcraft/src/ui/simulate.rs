@@ -28,7 +28,7 @@ use super::canvas::{self, CanvasView};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
 use super::timeline::SimClock;
-use super::{Action, fonts, lock};
+use super::{Action, lock};
 
 /// The note on the canvas and in the panel while a simulation runs.
 pub const SIMULATING: &str = "Simulating...";
@@ -109,9 +109,10 @@ type Compared = (CompareKey, Runs);
 type Simulated = (SimKey, Result<SimRun, CommandError>);
 
 /// The document state a strategy comparison is valid for: the document,
-/// its revision, the profiles' revision, the default distance on a roll, the
-/// step it simulates and where the job goes.
-type CompareKey = (u64, u64, u64, u64, u32, Goes);
+/// its revision, the profiles' and the materials' revision (it covers the
+/// offset of the blade), the default distance on a roll, the step it simulates
+/// and where the job goes.
+type CompareKey = (u64, u64, u64, u64, u64, u32, Goes);
 
 /// A worst spot as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -322,6 +323,7 @@ fn compare_key(snap: &Snapshot) -> CompareKey {
         snap.doc_id,
         snap.doc_rev,
         snap.profiles_rev,
+        snap.materials_rev,
         snap.roll_gap,
         snap.active_step.0,
         snap.goes.clone(),
@@ -1357,17 +1359,7 @@ pub fn centred(view: &CanvasView, rect: Rect, at: kurbo::Point) -> CanvasView {
 
 /// The note at the top left of the canvas.
 pub fn canvas_note(painter: &egui::Painter, rect: Rect, text: &str, t: &Tokens) {
-    let galley = painter.layout_no_wrap(
-        text.to_string(),
-        fonts::medium(metrics::TEXT_SECONDARY),
-        t.text_dim,
-    );
-    let at = rect.left_top()
-        + Vec2::new(
-            canvas::RULER + metrics::SPACE_8,
-            canvas::RULER + metrics::SPACE_8,
-        );
-    painter.galley(at, galley, t.text_dim);
+    canvas::draw_note(painter, rect, text, t);
 }
 
 // ---------------------------------------------------------------- panel
@@ -2052,7 +2044,7 @@ pub const LEGEND_WASTE_MOVE: (&str, &str) = (
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
     super::cut::WARM_UP,
-    "The thick magenta line is the warm-up cut: a short first cut in the waste that gives the tip of the blade a chance to turn.",
+    "The thick magenta line is the warm-up cut: a short first cut in the waste, usually a small curve, that turns the tip of the blade the right way.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",
@@ -2067,8 +2059,14 @@ fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
     use super::cut::LegendSample as S;
     let mat = canvas::mat_rgb(snap);
     let contrast = canvas::rgb(canvas::contrast_colour(mat));
+    // A pen cuts nothing out, so the mat shows no kept part and no waste.
+    let kept_why = super::cut::kept_why(snap);
     let travel = (
-        super::cut::LEGEND_TRAVEL,
+        if super::cut::draws(snap) {
+            super::cut::LEGEND_PEN_TRAVEL
+        } else {
+            super::cut::LEGEND_TRAVEL
+        },
         S::Dotted,
         contrast.gamma_multiply(0.45),
     );
@@ -2116,7 +2114,12 @@ fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
     };
     let rows: Vec<super::cut::LegendRow> = rows
         .into_iter()
-        .map(|(text, s, c)| (text, s, c, None))
+        .map(|(text, s, c)| {
+            let why = matches!(s, S::Kept | S::Waste)
+                .then_some(kept_why)
+                .flatten();
+            (text, s, c, why)
+        })
         .collect();
     super::cut::legend_rows(ui, mat, contrast, &rows);
 }

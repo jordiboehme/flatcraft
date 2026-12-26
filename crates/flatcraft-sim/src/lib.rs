@@ -51,6 +51,10 @@ pub const DEVICE_WASTE_TOLERANCE_MM: f64 = 0.05;
 // The planner's rounding keeps waste tips out of kept material with a
 // margin inside the simulator's device tolerance.
 const _: () = assert!(flatcraft_path::quantize::KEPT_TOLERANCE_MM < DEVICE_WASTE_TOLERANCE_MM);
+// A turn on an open line counts as a cut into its piece from the same
+// distance on in the planner's report and here.
+const _: () =
+    assert!(flatcraft_path::quantize::OPEN_LINE_TOLERANCE_MM == DEVICE_WASTE_TOLERANCE_MM);
 
 /// The end-to-end limit (R7), the guarantee that counts: the cut against
 /// the source shape, after flattening, the knife stage and the device

@@ -14,6 +14,7 @@ use clap::Parser as _;
 use flatcraft::cli::{Cli, Command};
 use flatcraft::ui::FlatCraftApp;
 use flatcraft_device::ProfileStore;
+use flatcraft_engine::handwriting::Handwriter;
 use flatcraft_engine::prefs::{self, Preferences};
 use flatcraft_engine::session::Session;
 use flatcraft_mcp::{OnChange, SharedSession, stdio};
@@ -85,6 +86,11 @@ fn load_session(config_dir: PathBuf, has_ui: bool) -> anyhow::Result<SharedSessi
     // the window opens at once; only the app ever reads them.
     session.set_fonts(flatcraft_import::text::library::FontLibrary::shipped_and_system());
     session.fonts().start_loading();
+    // Only looks whether the file is there; the first line loads it.
+    let exe = std::env::current_exe().ok();
+    let model = std::env::var_os("FLATCRAFT_HANDWRITING_MODEL");
+    let model = flatcraft::handwriting_model::handwriting_model(exe.as_deref(), model);
+    session.set_handwriter(model.map_or_else(Handwriter::none, Handwriter::from_file));
     if let Some(w) = warning {
         // Already on stderr in full (never stdout, the MCP channel).
         session.note_prefs_warning(w);

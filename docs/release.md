@@ -13,15 +13,32 @@ The release workflow is `.github/workflows/release.yml`. It has three ways in: a
 
 Linux builds inside an Ubuntu 22.04 container (pinned by digest) on a current runner. A binary needs the glibc it was linked against or newer, so 22.04's glibc 2.35 covers Ubuntu 22.04, Debian 12 and everything newer. The build checks that no glibc symbol is newer than 2.35. GitHub retires its own Ubuntu 22.04 runners in April 2027; the container does not depend on them.
 
-Each archive holds the binary, `LICENSE` and `licenses/`:
+Each archive holds the binary, `LICENSE`, `handwriting/` and `licenses/`. `handwriting/` holds the handwriting model (see [The handwriting model](#the-handwriting-model)).
+
+`licenses/` holds:
 
 - `THIRD-PARTY.txt`: the short list of crates with their licences, the same list the About window shows;
 - `THIRD-PARTY-LICENSES.txt`: the full licence texts of every crate, written at release time by cargo-about 0.9.3 (the `licenses` job, configured in `assets/licenses/about.toml` and `about.hbs`);
 - `OFL.txt` and `LUCIDE-LICENSE`: the licences of the IBM Plex fonts and the Lucide icons, which are built into the app.
 
-A tar.gz has them in one folder named after the file. A zip has them at the top, because Windows makes that folder when it extracts. The Mac app has the same files in `Contents/Resources/licenses`.
+A tar.gz has them in one folder named after the file. A zip has them at the top, because Windows makes that folder when it extracts. The Mac app has the same files in `Contents/Resources/licenses`, and the model in `Contents/Resources/handwriting`.
 
 The asset names carry no version, so the website's links to `releases/latest/download/<name>` always find the newest release (see [site/README.md](site/README.md)). The names are made in one place, the "Asset names" step of the `prepare` job. A name change needs a change on the website too. The Homebrew cask points at the tag's own download path (`releases/download/v<version>/FlatCraft-macos-universal.dmg`), so each cask version keeps its file.
+
+## The handwriting model
+
+FlatCraft writes by hand with a model file that is not in git. It comes from a release of [Gargot](https://github.com/jordiboehme/gargot) and adds about 15 MB to every download. `.github/scripts/handwriting-model.sh` fetches it into `target/handwriting`. It keeps a file that is there and has the right SHA-256. Else it downloads the file without a token and gives it its name only when the sum is right. The `windows`, `linux` and `macos` jobs run it before they pack, and `macos-app.sh all` runs it for a local build. `pack.sh` runs it too, so it never packs a file with another sum. `macos-app.sh app` runs it with `--check`, which downloads nothing and stops when the file is missing or wrong. Pull requests do not need it: the tests use a tiny model of random numbers.
+
+The app finds the file beside the binary, or in `Contents/Resources` on macOS. A debug build also looks in `target/handwriting`, so run the script once to write by hand with a debug build of your own.
+
+**New files of Ductus.** A weekly job in the Gargot repository ("Upstream") opens an issue there when Ductus has new model files. Look for an open issue in Gargot before each release. A new model is taken only after Jordi has seen a new sample sheet.
+
+To take a new model:
+
+1. Gargot publishes it as a new release with a new file name.
+2. In `.github/scripts/handwriting-model.sh`, change `name`, `url` and `sha256`.
+3. Change the file name in `crates/flatcraft/src/handwriting_model.rs`, `pack.sh`, `macos-app.sh` and `tests/all/handwriting_model.rs`, which checks that they agree.
+4. Update the part "Handwriting model" of `assets/licenses/THIRD-PARTY.txt` (its text is in `tests/all/licenses.rs`): the Ductus commit, the licence and the citation.
 
 ## Secrets
 
@@ -66,11 +83,13 @@ gh run watch
 
 A run from any other branch fails at once. When `release-notes/v<version>.md` is missing, the rehearsal warns, since a tag would fail there.
 
+Pull requests do not build the archives. Before a release, start the app from each archive of the rehearsal and write one line by hand.
+
 To check the Mac app on your own Mac, download the DMG from the run, open it and start FlatCraft. A notarized app opens without a warning. `spctl --assess --type open --context context:primary-signature -v <dmg>` should say "accepted", and so should `spctl --assess --type execute -v /Applications/FlatCraft.app`. `xcrun stapler validate` works on both.
 
 ## Main builds
 
-Every merge to main builds the app again and puts it on one GitHub pre-release: [main build](https://github.com/jordiboehme/flatcraft/releases/tag/main-build). People can try a change there before the next release.
+Every merge to main, except the merge of a release, builds the app again and puts it on one GitHub pre-release: [main build](https://github.com/jordiboehme/flatcraft/releases/tag/main-build). People can try a change there before the next release.
 
 - A merge that changes only Markdown files, `docs/`, `site/` or the issue templates builds nothing.
 - The job `main-build` deletes the release `main-build` with its tag and makes it again at the merged commit, with the page text (`.github/scripts/main-build-notes.sh`) and all six files. gh uploads the files to a draft and publishes it last. For a minute or two during an update the page is gone. The download links stay the same: `releases/download/main-build/<name>`.
@@ -79,6 +98,7 @@ Every merge to main builds the app again and puts it on one GitHub pre-release: 
 - The page is a pre-release and never becomes "latest". The website, the `releases/latest` links and the Homebrew cask stay on the last release.
 - The Mac app is signed and notarized like a release.
 - The build id is `main.<N>.<commit>`, where N counts the commits since the last `v*` tag (`.github/scripts/build-id.sh`). Help and About show it, and the app bar shows "v0.2.0 · main 14". A release and a rehearsal carry the short commit as their build id, and a local build says "dev".
+- The merge of a release makes no main build: it sets a new version in `Cargo.toml` and brings `release-notes/v<version>.md`, and the tag builds the same commit right after. Until the next merge the page keeps the build from before the release.
 - Main builds share one queue. A run that has started always finishes. When several merges wait, only the newest one runs.
 
 ## Release

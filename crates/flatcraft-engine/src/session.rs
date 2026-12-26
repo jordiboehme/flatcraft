@@ -12,7 +12,7 @@ const TOO_LARGE: &str = "That would put an object more than 1 km from the mat, o
 /// A command result whose linked copies no longer match (a bug).
 const LINKS_DRIFTED: &str = "That would make linked copies differ from each other, so nothing was changed. This is a bug, please report it.";
 
-use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, ObjectId};
+use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
 use flatcraft_core::undo::UndoStack;
@@ -217,6 +217,9 @@ pub struct DocState {
     pub(crate) history: Option<u64>,
     /// Where its speed, force and passes were in use.
     pub(crate) in_use: crate::in_use::InUse,
+    /// The revision that added each step since the document was opened
+    /// ([`DocState::step_added_at`]).
+    steps_added: HashMap<StepId, u64>,
     /// The job last built by `job.preview` or `job.send`.
     last_job: Option<Arc<JobResult>>,
     /// The job last sent from this document, kept apart from previews.
@@ -342,6 +345,7 @@ impl Clone for DocState {
             saved_from: self.saved_from,
             history: None,
             in_use: self.in_use.clone(),
+            steps_added: self.steps_added.clone(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -373,6 +377,7 @@ impl DocState {
             saved_from: None,
             history: None,
             in_use: Default::default(),
+            steps_added: HashMap::new(),
             last_job: None,
             last_sent: None,
             last_sim: None,
@@ -519,6 +524,14 @@ impl DocState {
             .collect()
     }
 
+    /// The revision that added step `id` to this open document; `None` for
+    /// a step it was opened with. The id of a removed last step goes to
+    /// the next new one, and its name and material often too: this tells
+    /// them apart. Undo and redo add no step.
+    pub fn step_added_at(&self, id: StepId) -> Option<u64> {
+        self.steps_added.get(&id).copied()
+    }
+
     /// Notes a change of the document.
     pub(crate) fn touch(&mut self) {
         self.revision += 1;
@@ -630,6 +643,7 @@ impl DocState {
             saved_from: self.saved_from,
             history: None,
             in_use: Default::default(),
+            steps_added: self.steps_added.clone(),
             last_job: self.last_job.clone(),
             last_sent: self.last_sent.clone(),
             last_sim: self.last_sim.clone(),
@@ -702,6 +716,7 @@ impl DocState {
             // is here stays, but for steps the new document does not have.
             let view = self.document.step_view.clone();
             self.document = twin.document;
+            self.steps_added = twin.steps_added;
             self.document.step_view = view;
             self.document.prune_step_view();
             self.revision = twin.revision;
@@ -816,6 +831,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
         && a.groups == b.groups
         && a.ignored_pairs == b.ignored_pairs
         && a.ignored_groups == b.ignored_groups
+        && a.hidden_issues == b.hidden_issues
         && pairs().all(|(x, y)| {
             x.id == y.id
                 && x.parent == y.parent
@@ -835,6 +851,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
                 && x.offset == y.offset
                 && x.test_pattern == y.test_pattern
                 && x.text == y.text
+                && x.handwriting == y.handwriting
                 && x.bridge == y.bridge
                 && x.basic_shape == y.basic_shape
                 && x.shapes == y.shapes
@@ -911,6 +928,10 @@ pub struct Session {
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
+    /// When to read `machines.toml` again ([`Session::follow_tools`]).
+    /// `None` in a scratch session, which keeps the machines of its
+    /// snapshot.
+    machines_watch: Option<crate::machines_watch::MachinesWatch>,
     /// The plotters connected over USB, shared with the job runner, which
     /// lists and opens through it on its own threads. Never hold it while
     /// holding the runner's state, and never during a listing or an open
@@ -976,6 +997,15 @@ pub struct Session {
     /// The settings of the last text made or changed in this session, for
     /// the next new text. Not part of any document: never saved or undone.
     pub(crate) last_text: Option<crate::text::TextDefaults>,
+    /// The settings of the last handwriting made or changed in this
+    /// session, for the next new one, like `last_text`.
+    pub(crate) last_handwriting: Option<crate::handwriting::HandwritingDefaults>,
+    /// Who writes by hand: the model and whose turn it is. A new session
+    /// has no model; the app gives it one ([`Session::set_handwriter`]).
+    pub handwriter: Arc<crate::handwriting::Handwriter>,
+    /// The documents the window has words for handwriting for that are not
+    /// written yet.
+    pub unwritten: BTreeSet<u64>,
     /// Tests only: runs in the write step of every save, without the
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
@@ -1112,12 +1142,16 @@ impl Session {
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
+        let (machines, unread) = Machines::load_reporting(&config_dir);
+        let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
+        machines_watch.started_with(&config_dir, unread.as_ref());
         let mut s = Self {
             docs: Vec::new(),
             active: 0,
             profiles,
             prefs,
-            machines: Machines::load(&config_dir),
+            machines,
+            machines_watch: Some(machines_watch),
             jobs: crate::jobs::JobRunner::with_config_dir(
                 Box::new(crate::jobs::usb::PlotterTransports::new(
                     Arc::clone(&devices),
@@ -1152,6 +1186,9 @@ impl Session {
             fonts: Fonts(FontLibrary::shipped()),
             font_scan: None,
             last_text: None,
+            last_handwriting: None,
+            handwriter: Arc::new(crate::handwriting::Handwriter::none()),
+            unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: JournalReader::default(),
             unlocked_hook: None,
@@ -1176,6 +1213,7 @@ impl Session {
             machine_keeps: self.machine_keeps.clone(),
             goes: Default::default(),
             jobs: Arc::clone(&self.jobs),
+            machines_watch: None,
             devices: Arc::clone(&self.devices),
             usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
             has_ui: self.has_ui,
@@ -1198,6 +1236,9 @@ impl Session {
             fonts: self.fonts.clone(),
             font_scan: self.font_scan.clone(),
             last_text: self.last_text.clone(),
+            last_handwriting: self.last_handwriting,
+            handwriter: Arc::clone(&self.handwriter),
+            unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
             unlocked_hook: None,
@@ -1256,6 +1297,9 @@ impl Session {
     /// machines in this session's config dir.
     pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
+        if let Some(watch) = &mut self.machines_watch {
+            watch.new_runner();
+        }
     }
 
     /// Lists the connected plotters now and follows the reset marks
@@ -1290,8 +1334,8 @@ impl Session {
     /// ([`crate::devices::DeviceWatch::seen_away_and_back`]). That never
     /// clears a mark (Jordi, 2026-12-14): a re-plug of the cable looks the
     /// same as a switch off and on, but does not reset a plotter on its own
-    /// power. The marks in [`Session::machines`] follow the file. A failed
-    /// listing changes nothing.
+    /// power. The marks and the tools in [`Session::machines`] follow the
+    /// file. A failed listing changes nothing.
     ///
     /// Every call reads `machines.toml`: the runner, and another FlatCraft,
     /// save the marks in the file only, so this session's copy cannot say
@@ -1333,15 +1377,86 @@ impl Session {
             }
         }
         // The window and machines.list read the marks from here: take the
-        // ones the runner saved, the Eject marks too.
-        let differs = saved.list.iter().any(|m| {
+        // ones the runner saved, the Eject marks too, and the tools another
+        // FlatCraft changed.
+        let marks_differ = saved.list.iter().any(|m| {
             self.machines
                 .get(&m.id)
                 .is_some_and(|mine| mine.needs_reset != m.needs_reset || mine.eject != m.eject)
         });
-        if differs {
-            self.machines = saved;
+        if marks_differ || self.tools_differ(&saved) {
+            self.take_machines(saved);
         }
+    }
+
+    /// Takes the machines as `machines.toml` has them, when the file changed
+    /// since the last look: a job notes the tool it put in there only, and
+    /// another FlatCraft its tools and offsets. A step without a tool of
+    /// its own uses the blade that was last in, so the plans may change.
+    /// The window calls it in every frame. It looks at the time and the size
+    /// of the file, and reads it only when they changed (and once more a
+    /// moment later: a second change may have the time and size of the
+    /// first).
+    pub fn follow_tools(&mut self) {
+        self.look_at_machines(crate::machines_watch::Look::Frame);
+    }
+
+    /// [`Session::follow_tools`] before a command, which never works with
+    /// old tools: a file that just changed is read every time.
+    pub(crate) fn follow_machines(&mut self) {
+        self.look_at_machines(crate::machines_watch::Look::Command);
+    }
+
+    fn look_at_machines(&mut self, look: crate::machines_watch::Look) {
+        let now = self.jobs.tools_put_in();
+        let Some(watch) = &mut self.machines_watch else {
+            return;
+        };
+        if let Some(saved) = watch.look(&self.config_dir, look, now) {
+            self.take_machines(saved);
+        }
+    }
+
+    /// Whether the jobs may cut in another way with the machines `new`:
+    /// other tools, or another preset.
+    fn tools_differ(&self, new: &Machines) -> bool {
+        use crate::machines::Machine;
+        fn with_tools(all: &Machines) -> impl Iterator<Item = &Machine> + Clone {
+            (all.list.iter())
+                .filter(|m| m.blade.is_some() || m.pen_in.is_some() || !m.tools.is_empty())
+        }
+        let same_tools = |a: &Machine, b: &Machine| {
+            (&a.id, &a.blade, &a.pen_in, &a.tools) == (&b.id, &b.blade, &b.pen_in, &b.tools)
+        };
+        let other_preset = |m: &Machine| {
+            (self.machines.get(&m.id)).is_some_and(|mine| mine.profile_id != m.profile_id)
+        };
+        let (mine, theirs) = (with_tools(&self.machines), with_tools(new));
+        mine.clone().count() != theirs.clone().count()
+            || mine.zip(theirs).any(|(a, b)| !same_tools(a, b))
+            || new.list.iter().any(other_preset)
+    }
+
+    /// Takes over `new`, the machines as the file has them now. The one way
+    /// to do so: with other tools the plans are old, and the values of the
+    /// open designs were in use with the tools of before.
+    pub fn take_machines(&mut self, new: Machines) {
+        let differs = self.tools_differ(&new);
+        if differs {
+            self.note_in_use();
+        }
+        if let Some(watch) = &mut self.machines_watch {
+            watch.session_has(&self.config_dir, &new);
+        }
+        self.machines = new;
+        if differs {
+            self.materials.revision += 1;
+        }
+    }
+
+    /// Why `machines.toml` cannot be read right now, if it cannot.
+    pub fn machines_problem(&self) -> Option<&crate::machines_problem::MachinesProblem> {
+        self.machines_watch.as_ref().and_then(|w| w.problem())
     }
 
     /// The gate every save of this session passes, so two saves never
@@ -1393,6 +1508,16 @@ impl Session {
         self.clipboard
             .as_ref()
             .map(crate::clipboard::Clipboard::info)
+    }
+
+    /// Whether an open or a new project may take the place of the active
+    /// document: nobody has touched it, nobody writes in it, and the window
+    /// has no words for it that are not written.
+    pub fn may_be_replaced(&self) -> bool {
+        let doc = self.doc();
+        let writes = self.handwriter.at_work();
+        let writes = writes.is_some_and(|(_, pace)| pace.document() == Some(doc.id()));
+        doc.is_pristine() && !writes && !self.unwritten.contains(&doc.id())
     }
 
     pub fn doc(&self) -> &DocState {
@@ -1577,6 +1702,12 @@ impl Session {
             return false;
         }
         w.last_check = Some(now);
+        if self.handwriter.may_be_back() {
+            self.follow_hand();
+        }
+        let Some(w) = &mut self.prefs_watch else {
+            return false;
+        };
         let stamp = Preferences::stamp(&self.config_dir);
         // After a failed read the file is read again even when it looks
         // like the last good one: an exact restore (`cp -p`) has the same
@@ -1591,6 +1722,7 @@ impl Session {
                 w.stamp = stamp;
                 w.warned = None;
                 self.prefs = prefs;
+                self.follow_hand();
                 true
             }
             Err(e) => {
@@ -1608,6 +1740,20 @@ impl Session {
         }
     }
 
+    /// Gives the session its hand. When the person chose their own model,
+    /// that one writes.
+    pub fn set_handwriter(&mut self, handwriter: crate::handwriting::Handwriter) {
+        self.handwriter = Arc::new(handwriter);
+        self.follow_hand();
+    }
+
+    /// The next line is written with the model the preferences name. A lost
+    /// one that was picked again counts from here on.
+    pub fn follow_hand(&self) {
+        let own = self.prefs.handwriting.chosen();
+        self.handwriter.use_own(&self.config_dir, own);
+    }
+
     /// Changes the preferences and stores them: re-reads the file, applies
     /// `change` to the fresh copy and writes it (see
     /// [`Preferences::update`]), so a change another FlatCraft process
@@ -1616,6 +1762,7 @@ impl Session {
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
         let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
         self.prefs = fresh;
+        self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.
             w.stamp = Preferences::stamp(&self.config_dir);
@@ -1855,9 +2002,11 @@ impl Session {
     /// `CheckReason::NextStep | Resume` (target `Job`), or that ended with
     /// a cut log entry (target that entry). Preparing, Queued, first-start
     /// checks and Cancelled jobs are skipped, and so is an ended job whose
-    /// entry is not in [`Session::cut_log`] (removed). With no such job (a
-    /// fresh start of the app), the entry of `cut_log()` with the latest
-    /// `date`. `None` only when the log has no entry either.
+    /// entry is not in [`Session::cut_log`] (removed). While no job is
+    /// Running, Paused or Waiting so, the entry of `cut_log()` with the
+    /// latest `date`: the job that ended last, or a job saved as a file after
+    /// it, the same before and after a restart. `None` only when the log has
+    /// no entry either.
     pub fn note_target(&self) -> Option<OwnedNoteTarget> {
         // The jobs first, the log after them: the runner writes a job's
         // entry before it marks the job ended, so every job seen ended
@@ -1866,7 +2015,8 @@ impl Session {
         // would go to an older job.
         let jobs = self.jobs.jobs();
         let log = self.cut_log();
-        for v in jobs.into_iter().rev() {
+        let one_runs = jobs.iter().any(|v| started(&v.state));
+        for v in jobs.into_iter().rev().filter(|_| one_runs) {
             if started(&v.state) {
                 return Some(OwnedNoteTarget::Job {
                     job: v.id,
@@ -2079,6 +2229,7 @@ impl Session {
         {
             return Err(CommandError::InvalidParams(why));
         }
+        self.follow_machines();
         if command.mutates_document() || command.changes_session() {
             self.note_in_use();
         }
@@ -2105,12 +2256,15 @@ impl Session {
         // it was (and the settings of the next text): `object.cut` fills it before the checks after it.
         // Cheap: the shapes and sources are shared `Arc`s.
         let clipboard = self.clipboard.clone();
-        // The next text's settings, too: a refused text leaves them.
+        // The next text's settings, too: a refused text leaves them. The
+        // same for handwriting.
         let last_text = self.last_text.clone();
+        let last_handwriting = self.last_handwriting;
         let result = self.run_mutating(command, params, origin);
         if result.is_err() {
             self.clipboard = clipboard;
             self.last_text = last_text;
+            self.last_handwriting = last_handwriting;
         }
         result
     }
@@ -2315,9 +2469,9 @@ impl Session {
             // A projected group whose original group dissolved just now
             // is a plain group.
             crate::projection::unlink_lost_groups(&mut self.docs[index].document);
-            // An ignored pair whose object is gone is forgotten, in the
+            // A hint hidden for an object that is gone is forgotten, in the
             // same undo step as the delete.
-            self.docs[index].document.prune_ignored_pairs();
+            self.docs[index].document.prune_hidden_issues();
             debug_assert!(self.docs[index].document.groups_valid());
             let state = &mut self.docs[index];
             crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
@@ -2377,6 +2531,10 @@ impl Session {
                     _ => None,
                 };
                 let joining = joined.is_some();
+                // Every recorded change passes here, undo and redo do not.
+                let steps = &state.document.job.steps;
+                let new = steps.iter().map(|s| s.id);
+                let new: Vec<StepId> = new.filter(|id| before.job.step(*id).is_none()).collect();
                 let (dirty_before, redo_before) = match joined {
                     Some(b) => (b.dirty_before, b.redo_before),
                     None => {
@@ -2392,6 +2550,10 @@ impl Session {
                     }
                 };
                 state.touch();
+                let revision = state.revision;
+                state
+                    .steps_added
+                    .extend(new.into_iter().map(|id| (id, revision)));
                 state.dirty = true;
                 if joining
                     && state
@@ -2491,6 +2653,7 @@ impl Session {
                 None => DocState {
                     history: None,
                     in_use: Default::default(),
+                    steps_added: HashMap::new(),
                     id: d.id,
                     document: d.document,
                     selection: d.selection,
@@ -2531,6 +2694,7 @@ pub(crate) fn internal_error(id: &str) -> CommandError {
             Some("the file may have been written")
         }
         "job.send" => Some("the job may have been written or sent"),
+        "job.save_file" => Some("the files may have been written"),
         _ => None,
     };
     CommandError::Failed(match written {
@@ -2638,6 +2802,7 @@ mod tests {
             distance_mm: 3.0,
             side: flatcraft_core::offset::Side::Outside,
             corners: flatcraft_core::offset::Corners::Round,
+            ends: None,
             fill_holes: true,
             cut_original: false,
             basis: Default::default(),
@@ -3048,6 +3213,7 @@ mod tests {
             distance_mm: 3.0,
             side: Side::Outside,
             corners: Corners::Round,
+            ends: None,
             fill_holes: true,
             cut_original: false,
             basis: Basis::default(),
@@ -3135,6 +3301,38 @@ mod tests {
             crossing: vec![],
         }));
         assert!(same_except_links(&a, &c), "the basis is not a change");
+    }
+
+    #[test]
+    fn a_change_of_the_handwriting_alone_is_a_change() {
+        use flatcraft_core::handwriting::{Handwriting, Line};
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
+        a.add(
+            "a".into(),
+            Source::Svg {
+                name: "handwriting.svg".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        a.objects[0].handwriting = Some(Handwriting {
+            lines: vec![Line {
+                words: "Hi".into(),
+                strokes: 0,
+                model: "m".into(),
+                hard_to_read: false,
+            }],
+            size_mm: 8.0,
+            line_spacing: 1.0,
+            align: flatcraft_core::text::Align::Left,
+            neatness: 0.5,
+            baseline: [0.0, 8.0],
+        });
+        let mut b = a.clone();
+        b.objects[0].handwriting.as_mut().unwrap().neatness = 0.6;
+        assert!(!same_document(&a, &b));
+        assert!(!same_except_links(&a, &b));
+        assert!(!same_document_but_next_id(&a, &b));
     }
 
     #[test]

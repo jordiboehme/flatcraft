@@ -393,7 +393,7 @@ impl super::FlatCraftApp {
         let mut s = super::lock(&self.session);
         let dir = s.config_dir.clone();
         match flatcraft_engine::machines::Machines::read(&dir) {
-            Ok(m) => s.machines = m,
+            Ok(m) => s.take_machines(m),
             Err(e) => eprintln!("warning: {e}"),
         }
     }

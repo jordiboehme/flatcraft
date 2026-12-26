@@ -1,6 +1,7 @@
 //! The start check of a step: what the person does by hand, what
 //! FlatCraft changes on its own, and its lines.
 
+use crate::step_tools::plain;
 use flatcraft_core::colour;
 use flatcraft_core::document::{CutStrategy, Step, Tool};
 
@@ -46,12 +47,39 @@ pub const READY_HEAD_LEFT: &str = concat!(
 /// line already asks about Eject ([`EJECT_FIRST`], [`END_NOT_SEEN`]).
 pub const READY_HEAD_LEFT_PLAIN: &str = ready_head_left!();
 
+/// The text both ready lines of a send-only cutter share.
+macro_rules! ready_at_origin {
+    () => {
+        "Is the plotter ready, the media loaded and the knife or pen at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife or pen waits where this job starts."
+    };
+}
+
 /// The first hand action of every step on a send-only cutter (an HPGL
 /// cutter over USB, `driving-hpgl.md`): it never answers, so FlatCraft
 /// cannot see a job end or ask whether the cutter is ready. It is the only
 /// such line there: never [`READY_HEAD_LEFT`], [`END_NOT_SEEN`] or
 /// [`EJECT_FIRST`].
-pub const READY_AT_ORIGIN: &str = "Is the plotter ready, the media loaded and the knife or pen at the origin? This cutter never answers FlatCraft, so check it yourself: the last job is done and the knife or pen waits where this job starts.";
+pub const READY_AT_ORIGIN: &str = ready_at_origin!();
+
+/// [`READY_AT_ORIGIN`] before the first step of a job on a roll. The job
+/// before it stopped behind its last cut (hpgl.md section 5), and what the
+/// cutter takes as the origin then differs. A later step of the job may have
+/// to fit the one before it, so it must not say this.
+pub const READY_AT_ORIGIN_ROLL: &str = concat!(
+    ready_at_origin!(),
+    " On a roll, set the origin on the cutter again after each job. Some cutters go back to the old one."
+);
+
+/// The ready line of step `i` of `job` on a send-only cutter:
+/// [`READY_AT_ORIGIN_ROLL`] before the first step on a roll, else
+/// [`READY_AT_ORIGIN`].
+pub(crate) fn ready_at_origin(job: &FrozenJob, i: usize) -> &'static str {
+    if i == 0 && job.steps[i].media().is_some_and(|m| m.is_roll()) {
+        READY_AT_ORIGIN_ROLL
+    } else {
+        READY_AT_ORIGIN
+    }
+}
 
 /// The line of the check between the steps of a USB job: the job holds
 /// its connection across the steps, and a plotter switched off and on
@@ -63,6 +91,8 @@ pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
     let s = &job.steps[i];
     Setup {
         tool: Some(s.tool.tool()),
+        tool_id: s.tool_id.clone(),
+        tool_name: s.tool.name().map(str::to_string),
         blade: s.tool.setting().map(str::to_string),
         material_id: Some(s.step.material_id.clone()),
         material: Some(s.material.clone()),
@@ -80,6 +110,8 @@ pub fn setup_after(job: &FrozenJob, i: usize) -> Setup {
 pub(crate) struct Next<'a> {
     pub note: &'a str,
     pub tool: &'a ToolLine,
+    /// The id of that tool in the list of the machine.
+    pub tool_id: Option<&'a str>,
     pub material_id: &'a str,
     /// The material's name.
     pub material: &'a str,
@@ -171,10 +203,15 @@ fn word(c: [u8; 3]) -> String {
 /// "Vinyl in red"; the name alone without a colour, or when it already has
 /// the colour's word in it.
 pub fn in_colour(material: &str, colour: Option<[u8; 3]>) -> String {
-    match colour.map(word) {
-        Some(c) if !says(material, &c) => format!("{material} in {c}"),
-        _ => material.to_string(),
+    match colour_word(material, colour) {
+        Some(c) => format!("{material} in {c}"),
+        None => material.to_string(),
     }
+}
+
+/// "red", unless `text` says that colour already or there is none.
+pub(crate) fn colour_word(text: &str, colour: Option<[u8; 3]>) -> Option<String> {
+    colour.map(word).filter(|c| !says(text, c))
 }
 
 /// Whether `text` has the colour name `name` in it as words of its own:
@@ -196,7 +233,8 @@ fn says(text: &str, name: &str) -> bool {
 pub enum ActionKind {
     /// The step's note.
     Note,
-    /// The pen and the blade swap places.
+    /// Another tool goes in: the pen and the blade swap places, or another
+    /// blade or pen of the machine is the step's.
     Tool,
     /// The blade cap turns to another setting.
     BladeCap,
@@ -237,9 +275,41 @@ pub fn pause_reason(actions: &[(ActionKind, String)]) -> Option<String> {
     ))
 }
 
+/// Whether the step needs another tool of the same kind than the one that is
+/// in. Nothing is said about a blade nobody knows; a pen without a name is
+/// any pen, so a step that needs a certain one asks for it.
+fn another_tool(before: &Setup, next: &Next<'_>) -> bool {
+    let tool = next.tool.tool();
+    if before.tool != Some(tool) {
+        return false;
+    }
+    let other_name = || {
+        let is_in = before.tool_name.as_deref().map(plain);
+        (next.tool.name()).is_none_or(|n| is_in != Some(plain(n)))
+    };
+    match (before.tool_id.as_deref(), next.tool_id) {
+        (Some(is_in), Some(wanted)) => is_in != wanted,
+        (None, Some(_)) => tool == Tool::Pen && other_name(),
+        // A pen of another computer, known by its name only.
+        (_, None) => tool == Tool::Pen && next.tool.name().is_some() && other_name(),
+    }
+}
+
+/// A tool inside a sentence: "the 60° blade", "Fineliner 0.4", and without a
+/// name "the blade" or "the pen".
+fn called(tool: Tool, name: Option<&str>) -> String {
+    match (tool, name) {
+        (Tool::Blade, Some(name)) => format!("the {name}"),
+        (Tool::Blade, None) => "the blade".to_string(),
+        (Tool::Pen, Some(name)) => name.to_string(),
+        (Tool::Pen, None) => "the pen".to_string(),
+    }
+}
+
 /// The hand actions of `next` after `before`, in order, each with its
 /// kind: the note as written, the tool swap, the blade cap or another pen,
-/// the material and the mat. Only those that apply; nothing is said about what
+/// the material and the mat. A blade that goes in says its cap setting with
+/// the swap: the cap line is for the blade that stays. Only those that apply; nothing is said about what
 /// `before` does not know.
 pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, String)> {
     let mut out = Vec::new();
@@ -248,7 +318,7 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
         out.push((ActionKind::Note, note.to_string()));
     }
     let tool = next.tool.tool();
-    let tool_changed = before.tool.is_some_and(|t| t != tool);
+    let tool_changed = before.tool.is_some_and(|t| t != tool) || another_tool(before, next);
     let swap = &next.swap;
     // The colour of what is in now, of the sheet or of the pen.
     let is_in = before.material_colour.filter(|_| before.tool == Some(tool));
@@ -263,15 +333,20 @@ pub(crate) fn actions(before: &Setup, next: &Next<'_>) -> Vec<(ActionKind, Strin
         _ => "the pen".to_string(),
     };
     if tool_changed {
-        let text = match next.tool {
-            ToolLine::Blade { setting: Some(n) } => {
-                format!("Take out the pen and put in the blade (set to {n}).")
+        let out_goes = called(before.tool.unwrap_or(tool), before.tool_name.as_deref());
+        let goes_in = match next.tool {
+            ToolLine::Blade { setting, name } => {
+                let blade = called(Tool::Blade, name.as_deref());
+                match setting {
+                    Some(n) => format!("{blade} (set to {n})"),
+                    None => blade,
+                }
             }
-            ToolLine::Blade { setting: None } => {
-                "Take out the pen and put in the blade.".to_string()
-            }
-            ToolLine::Pen => format!("Take out the blade and put in {}.", pen()),
+            // The name says which pen, and the colour what to expect of it.
+            ToolLine::Pen { name: Some(name) } => in_colour(name, next.material_colour),
+            ToolLine::Pen { name: None } => pen(),
         };
+        let text = format!("Take out {out_goes} and put in {goes_in}.");
         out.push((ActionKind::Tool, text));
     }
     if !tool_changed
@@ -381,6 +456,7 @@ fn kinds(before: &Setup, job: &FrozenJob, i: usize) -> Vec<(ActionKind, String)>
         &Next {
             note: &step.step.note,
             tool: &step.tool,
+            tool_id: step.tool_id.as_deref(),
             material_id: &step.step.material_id,
             material: &step.material,
             material_colour: step.step.material_colour,
@@ -474,7 +550,9 @@ pub fn values_line(step: &FrozenStep) -> String {
     }
     // A run of a force ladder sets its square's force: that is the
     // ladder's doing, not the person's hand.
+    // The speed and force of a picked pen are its own: nobody typed them.
     let word = match step.source {
+        ValueSource::Override if step.pen_values => "",
         ValueSource::Override if step.ladder.is_some() => FORCE_LADDER_WORD,
         other => other.word(),
     };
@@ -517,6 +595,11 @@ pub const PART_WITH_A_TEST: &str = "This part starts at the origin on its own, s
 /// The same for a job that fits only without a test that was cut already.
 pub const STARTS_ON_A_TEST: &str = "A test was cut on this roll already, and this job starts at the origin too. Move the roll to a clean spot first.";
 
+/// The start check's line of a whole job that lies on a roll where Layout
+/// has it, when the head goes back to the origin after it
+/// ([`FrozenJob::goes_back`]).
+pub const GOES_BACK: &str = "The head goes back to the start after this job. Sending the same design again cuts over it, so move the design or the roll first.";
+
 /// What the start check says of where `job` starts on a roll.
 fn start_line(job: &FrozenJob) -> Option<&'static str> {
     match (job.on_its_own, job.part_of_a_job, job.without_a_test) {
@@ -525,8 +608,31 @@ fn start_line(job: &FrozenJob) -> Option<&'static str> {
         (false, true, true) => Some(PART_AFTER_A_TEST),
         (false, true, false) => Some(PART_OF_A_JOB),
         (false, false, true) => Some(STARTS_ON_A_TEST),
+        (false, false, false) if job.goes_back => Some(GOES_BACK),
         (false, false, false) => job.moved.then_some(STARTS_AT_ORIGIN),
     }
+}
+
+/// What the start check says of the tool of step `i` of `job`, named when
+/// the job has several steps. In a list of `all` steps the runs of a force
+/// ladder do not say again what a step before them said.
+fn tool_lines(job: &FrozenJob, i: usize, all: bool) -> Vec<String> {
+    let step = &job.steps[i];
+    let said = |note: &String| {
+        all && step.ladder.is_some()
+            && job.steps[..i]
+                .iter()
+                .any(|s| [&s.values_note, &s.tool_note].contains(&&Some(note.clone())))
+    };
+    [&step.values_note, &step.tool_note]
+        .into_iter()
+        .flatten()
+        .filter(|note| !said(note))
+        .map(|note| match job.steps.len() {
+            1 => note.clone(),
+            _ => format!("{}: {note}", step.step.name),
+        })
+        .collect()
 }
 
 /// The check before step `i` of `job` on the machine `machine` (its name),
@@ -556,11 +662,21 @@ pub fn build(
     );
     // The start check names every hidden step and every step left out;
     // a later check its own step when it is hidden.
+    let tools: Vec<String> = if i == 0 {
+        (0..job.steps.len())
+            .flat_map(|i| tool_lines(job, i, true))
+            .collect()
+    } else {
+        tool_lines(job, i, false)
+    };
+    let tool_notes = tools.len();
     let info = if i == 0 {
-        job.steps
-            .iter()
-            .filter(|s| s.hidden)
-            .map(|s| hidden_line(&s.step.name))
+        (tools.into_iter())
+            .chain(
+                (job.steps.iter())
+                    .filter(|s| s.hidden)
+                    .map(|s| hidden_line(&s.step.name)),
+            )
             .chain(job.left_out.iter().map(|n| left_out_line(n)))
             .chain(start_line(job).map(str::to_string))
             .chain(
@@ -583,13 +699,14 @@ pub fn build(
             flatcraft_device::TransportSpec::Usb { .. }
         );
         // A USB job holds its connection across the steps.
-        (step.hidden)
-            .then(|| hidden_line(&step.step.name))
-            .into_iter()
+        (tools.into_iter())
+            .chain((step.hidden).then(|| hidden_line(&step.step.name)))
             .chain(usb.then(|| STAY_ON.to_string()))
             .collect()
     };
     Check {
+        // The runner counts.
+        number: 0,
         reason,
         job: job.name.clone(),
         machine: machine.to_string(),
@@ -620,6 +737,7 @@ pub fn build(
         note: step.step.note.clone(),
         hidden: step.hidden,
         info,
+        tool_notes,
         // An export is written the right way round: its line says how to
         // mirror it in the other app instead.
         mirror: step.mirror.filter(|m| m.flips() && !export),

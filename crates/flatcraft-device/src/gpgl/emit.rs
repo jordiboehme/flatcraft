@@ -6,10 +6,15 @@ use super::command::{FC_RANGE, MAT_CODES, MAX_DRAW_POINTS, force_range, speed_ra
 use super::decode::render_raw;
 use super::quantize::to_device_f64;
 use super::{DevPoint, EmitError, GpglCommand, Tb50Mode};
-use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine, at_one_speed};
+use crate::job::{EmitPath, EmittedJob, GeometryKind, JobEnd, ListingLine, at_one_speed};
 use crate::profile::{
     GpglDialect, JobLanguage, KnifeCompensation, Media, MediaKind, PlotterProfile, Protocol,
 };
+
+/// Whether a job on a roll may end with the feed block of gpgl.md section 9 instead of `H`. Off
+/// until the bench test on the Cameo 2 passed. This is the only switch: no preference and no
+/// environment variable turns it on.
+pub const FEED_BLOCK_ON_A_ROLL: bool = false;
 
 /// Checks that `geometry` fits the knife compensation of the profile, and the
 /// host values. Returns the FC value to send.
@@ -47,6 +52,19 @@ pub struct CutSettings {
     pub speed: u8,
     pub force: u8,
     pub track_enhancing: bool,
+}
+
+/// The feed block that ends a job on a roll behind its last cut, in place of `H` (gpgl.md section
+/// 9, "The end of a job on a roll"). The commands after `SO0` push it out of the look-ahead.
+fn feed_block(feed: i32) -> [GpglCommand; 6] {
+    [
+        GpglCommand::LineTypeSolid,
+        GpglCommand::WorkAreaUpperLeft(DevPoint { y: 0, x: 0 }),
+        GpglCommand::Move(DevPoint { y: feed, x: 0 }),
+        GpglCommand::SetOrigin,
+        GpglCommand::OrientationPortrait,
+        GpglCommand::Tb50(Tb50Mode::Portrait),
+    ]
 }
 
 /// Checks `value` against both the profile range and the protocol range. The profile can only
@@ -187,6 +205,20 @@ pub fn emit_job(
     plotter: &PlotterProfile,
     media_id: &str,
     settings: &CutSettings,
+) -> Result<EmittedJob, EmitError> {
+    emit_job_ending(paths, geometry, plotter, media_id, settings, JobEnd::Origin)
+}
+
+/// [`emit_job`] with the end the caller asks for. On a mat it is always `H`
+/// (gpgl.md section 9, "The end of a job on a roll"). Whether the feed block
+/// may be sent at all is not decided here: [`FEED_BLOCK_ON_A_ROLL`].
+pub fn emit_job_ending(
+    paths: &[EmitPath],
+    geometry: GeometryKind,
+    plotter: &PlotterProfile,
+    media_id: &str,
+    settings: &CutSettings,
+    end: JobEnd,
 ) -> Result<EmittedJob, EmitError> {
     let Protocol::Gpgl { dialect } = plotter.protocol else {
         return Err(EmitError::NotGpgl);
@@ -348,7 +380,14 @@ pub fn emit_job(
             }
         }
     }
-    commands.push((GpglCommand::Home, None));
+    if end == JobEnd::BehindLastCut && media.is_roll() {
+        // The largest feed the job wrote, so it never goes further than it already was.
+        let points = cut.iter().flat_map(|(points, _)| points);
+        let feed = points.map(|(p, _)| p.y).max().unwrap_or(0);
+        commands.extend(feed_block(feed).map(|c| (c, None)));
+    } else {
+        commands.push((GpglCommand::Home, None));
+    }
 
     let mut bytes = Vec::new();
     let mut listing = Vec::with_capacity(commands.len());

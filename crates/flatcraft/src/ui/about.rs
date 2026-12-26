@@ -15,13 +15,15 @@ use flatcraft_sim::{SimSettings, simulate};
 use kurbo::Point;
 
 use super::Action;
+use super::groups;
 use super::icons::{self, Icon};
 use super::rng::XorShift;
+use super::settings_handwriting::DUCTUS_URL;
 use super::theme;
 use super::theme::Tokens;
 
 /// The release motto under the version. It is set per release.
-pub const MOTTO: &str = "Super massive stability stuff";
+pub const MOTTO: &str = "Number 5 Is Alive!";
 
 pub const TAGLINE: &str = "Your plotter, leveled up.";
 
@@ -38,9 +40,42 @@ pub const KOFI_URL: &str = "https://ko-fi.com/V7V31T6CL9";
 pub const PAYPAL_URL: &str = "https://paypal.me/jordiboehmelopez";
 pub const GITHUB_URL: &str = "https://github.com/jordiboehme/flatcraft";
 
+/// The hover cards of the buttons and links.
+pub const KOFI_CARD: &str =
+    "Opens Ko-fi in your browser. You can buy me a coffee there, if FlatCraft helps you.";
+pub const PAYPAL_CARD: &str =
+    "Opens PayPal in your browser. You can support FlatCraft there with any amount.";
+pub const GITHUB_CARD: &str =
+    "Opens FlatCraft on GitHub in your browser, with the source code and all versions.";
+pub const DUCTUS_CARD: &str = "Opens Ductus on GitHub in your browser. FlatCraft writes by hand with it, and you can train it on your own writing.";
+pub const IAM_CARD: &str = "Opens the page of the database in your browser: the handwriting of many people. Ductus learned to write from it.";
+pub const LICENSES_CARD: &str =
+    "Shows the licenses of the fonts, the icons, the handwriting model and the code in FlatCraft.";
+pub const BACK_CARD: &str = "Goes back to the credits.";
+
 pub const BUILT_WITH: &str =
     "Built with egui, kurbo, usvg, visioncortex and i_overlay. Set in IBM Plex, icons by Lucide.";
 pub const INSPIRED_BY: &str = "Inspired by PrusaSlicer, SolidCraft and ZigZag.";
+/// The thanks for the handwriting, as the README says them too.
+pub const HANDWRITING_THANKS: &str = "Handwriting stands on the amazing work of Daniel Yordanov (Ductus) and the researchers of the IAM On-Line Handwriting Database. Thank you!";
+pub const IAM_URL: &str = "https://fki.tic.heia-fr.ch/databases/iam-on-line-handwriting-database";
+/// [`HANDWRITING_THANKS`] as the two lines the dialog draws: the words
+/// before the link, the link and its address, the words after it. The space
+/// between the two lines is at the start of the second one.
+pub const HANDWRITING_LINES: [(&str, &str, &str, &str); 2] = [
+    (
+        "Handwriting stands on the amazing work of Daniel Yordanov (",
+        "Ductus",
+        DUCTUS_URL,
+        ")",
+    ),
+    (
+        " and the researchers of the ",
+        "IAM On-Line Handwriting Database",
+        IAM_URL,
+        ". Thank you!",
+    ),
+];
 /// The credit line after the heart: "Made with ❤️ for fellow makers by ...".
 pub const MADE_WITH: &str = "Made with";
 pub const MADE_FOR: &str = "for fellow makers by Jordi Böhme · MPL-2.0 ·";
@@ -732,13 +767,20 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
     });
     centered_row(ui, "buttons", |ui| {
         let (fill, ink) = t.cut_button();
-        for (name, url) in [("Ko-fi", KOFI_URL), ("PayPal", PAYPAL_URL)] {
+        for (name, url, card) in [
+            ("Ko-fi", KOFI_URL, KOFI_CARD),
+            ("PayPal", PAYPAL_URL, PAYPAL_CARD),
+        ] {
             let support = egui::Button::new(RichText::new(name).color(ink)).fill(fill);
-            if ui.add(support).clicked() {
+            let r = ui.add(support);
+            groups::card(&r, name, card, None, false);
+            if r.clicked() {
                 actions.push(Action::OpenUrl(url.to_string()));
             }
         }
-        if ui.button("GitHub").clicked() {
+        let r = ui.button("GitHub");
+        groups::card(&r, "GitHub", GITHUB_CARD, None, false);
+        if r.clicked() {
             actions.push(Action::OpenUrl(GITHUB_URL.to_string()));
         }
     });
@@ -752,6 +794,23 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
         ui.label(small(BUILT_WITH));
         ui.label(small(INSPIRED_BY));
     });
+    ui.scope(|ui| {
+        // The two lines of one sentence sit as close as the lines above.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (row, (before, link, url, after)) in HANDWRITING_LINES.into_iter().enumerate() {
+            centered_row(ui, ["thanks-1", "thanks-2"][row], |ui| {
+                // The words bring their own spaces.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(small(before));
+                let r = ui.link(RichText::new(link).font(metrics::secondary()));
+                groups::card(&r, link, [DUCTUS_CARD, IAM_CARD][row], None, false);
+                if r.clicked() {
+                    actions.push(Action::OpenUrl(url.to_string()));
+                }
+                ui.label(small(after));
+            });
+        }
+    });
     centered_row(ui, "made-with", |ui| {
         ui.label(small(MADE_WITH));
         let heart = icons::texture_colored(ui.ctx(), Icon::Heart, metrics::ICON_SMALL, t.cut_ink);
@@ -763,10 +822,9 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
             .alt_text("❤️"),
         );
         ui.label(small(MADE_FOR));
-        if ui
-            .link(RichText::new(LICENSES).font(metrics::secondary()))
-            .clicked()
-        {
+        let r = ui.link(RichText::new(LICENSES).font(metrics::secondary()));
+        groups::card(&r, LICENSES, LICENSES_CARD, None, false);
+        if r.clicked() {
             st.licenses = true;
         }
     });
@@ -784,7 +842,9 @@ fn licenses(ui: &mut Ui, st: &mut AboutState) {
         .inner_margin(egui::Margin::same(metrics::WINDOW_PAD as i8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Back").clicked() {
+                let r = ui.button("Back");
+                groups::card(&r, "Back", BACK_CARD, None, false);
+                if r.clicked() {
                     st.licenses = false;
                 }
                 ui.label(RichText::new("Third-party licenses").font(metrics::title()));
@@ -1123,6 +1183,9 @@ mod tests {
             PITCH_LINES[1],
             BUILT_WITH,
             INSPIRED_BY,
+            HANDWRITING_THANKS,
+            HANDWRITING_LINES[0].0,
+            HANDWRITING_LINES[1].0,
             MADE_WITH,
             MADE_FOR,
             LICENSES,

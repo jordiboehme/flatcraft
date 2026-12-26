@@ -14,6 +14,7 @@ use flatcraft_core::geometry::RingDirection;
 
 use crate::align::{self, Alignment, OtherStep};
 use crate::containment::{self, KeepMode, KeptMaterial, Regions};
+use crate::dots::{PenDots, Speck};
 use crate::knife::{self, Compensation, CornerMode};
 use crate::speed::CornerSpeed;
 use crate::strategy::StrategySettings;
@@ -68,6 +69,9 @@ pub struct PipelineSettings {
     /// Paths shorter than this are dropped and counted in
     /// [`CutPlan::dropped_short`]. The engine uses half a plotter step.
     pub min_cut_mm: f64,
+    /// Draw the paths that are too short for the plotter as dots instead of
+    /// dropping them ([`crate::dots`]). Only for a pen; `None` for a blade.
+    pub dots: Option<PenDots>,
     /// Where the knife is steered: the tip path as it is ([`Compensation::Tip`],
     /// the plotter's firmware compensates) or host-compensated axis runs.
     pub compensation: Compensation,
@@ -145,7 +149,7 @@ impl PipelineSettings {
     /// The spec defaults for `cutting_area` with travel from `home`: 0.01 mm
     /// tolerances, 0.5 mm overcut, one pass, chained closed passes,
     /// counter-clockwise rings, no feed bands, the Quality strategy, a
-    /// 0.025 mm shortest cut, tip compensation, arcs at corners, no
+    /// 0.025 mm shortest cut, no dots, tip compensation, arcs at corners, no
     /// alignment stroke, no other steps, no weeding and one speed.
     pub fn with_defaults(cutting_area: Rect, home: Point) -> Self {
         Self {
@@ -163,6 +167,7 @@ impl PipelineSettings {
             start_heading: ASSUMED_START_HEADING,
             strategy: StrategySettings::default(),
             min_cut_mm: DEFAULT_MIN_CUT_MM,
+            dots: None,
             compensation: Compensation::Tip,
             corner_mode: CornerMode::Arc,
             alignment_stroke: None,
@@ -203,12 +208,53 @@ pub enum ToolpathKind {
     Weed,
 }
 
-/// A short straight stroke that turns the blade to `direction` before the first cut.
+/// A short stroke that turns the blade to `direction` before the first cut:
+/// a straight line, with or without an arc that leads into it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlignmentStroke {
+    /// Where the straight line starts. The arc, if any, ends here.
     pub start: Point,
     pub direction: Vec2,
     pub length_mm: f64,
+    pub arc: Option<StrokeArc>,
+}
+
+/// The arc before the straight line of an [`AlignmentStroke`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrokeArc {
+    pub radius_mm: f64,
+    /// How far it turns, radians: from x towards y when positive. It ends in
+    /// the direction of the line.
+    pub turn: f64,
+}
+
+/// How far the chords of a [`StrokeArc`] may lie from it, mm.
+const STROKE_ARC_TOLERANCE_MM: f64 = 0.01;
+
+/// The largest radius of a [`StrokeArc`] `plan` takes, mm: more than the
+/// largest blade offset needs, and a bound for the number of its points.
+pub const MAX_STROKE_ARC_MM: f64 = 50.0;
+
+impl AlignmentStroke {
+    /// The way of the holder, from the first point to the last.
+    pub fn points(&self) -> Vec<Point> {
+        let dir = knife::unit_or(self.direction, ASSUMED_START_HEADING);
+        let mut out = Vec::new();
+        if let Some(arc) = self.arc {
+            let r = arc.radius_mm;
+            // From the centre to where the line starts.
+            let to_start = -arc.turn.signum() * r * Vec2::new(-dir.y, dir.x);
+            let centre = self.start - to_start;
+            let chord = 2.0 * (1.0 - (STROKE_ARC_TOLERANCE_MM / r).min(1.0)).acos();
+            let steps = (arc.turn.abs() / chord).ceil().max(1.0) as u32;
+            out.extend((0..steps).map(|i| {
+                let left = arc.turn * (1.0 - f64::from(i) / f64::from(steps));
+                centre + knife::rotate(to_start, -left)
+            }));
+        }
+        out.extend([self.start, self.start + self.length_mm * dir]);
+        out
+    }
 }
 
 /// The `seg` value of a deliberate waste move: a swivel, a lead-in, an
@@ -450,6 +496,15 @@ fn validate(s: &PipelineSettings) -> Result<(), PlanError> {
         if !(a.length_mm.is_finite() && a.length_mm > 0.0) {
             return bad(F::AlignmentStroke, a.length_mm);
         }
+        if let Some(arc) = a.arc {
+            if !(arc.radius_mm > 0.0 && arc.radius_mm <= MAX_STROKE_ARC_MM) {
+                return bad(F::AlignmentStroke, arc.radius_mm);
+            }
+            let turn = arc.turn.abs();
+            if !(turn > 0.0 && turn <= std::f64::consts::TAU) {
+                return bad(F::AlignmentStroke, arc.turn);
+            }
+        }
     }
     let w = s.weed;
     if !(MIN_WEED_MARGIN_MM..=MAX_WEED_MARGIN_MM).contains(&w.margin_mm) {
@@ -493,6 +548,18 @@ fn inside_area(flat: &BezPath, area: Rect) -> bool {
         PathEl::LineTo(p) => inside(p),
         PathEl::MoveTo(p) => !matches!(els.get(k + 1), Some(PathEl::LineTo(_))) || inside(p),
         _ => true,
+    })
+}
+
+/// Whether a line without length of `path`, flattened as `flat`, is a dot
+/// outside the cutting area. [`inside_area`] does not see `M x y Z`.
+fn dot_outside(path: &PlacedPath, flat: &BezPath, s: &PipelineSettings) -> bool {
+    let area = s.cutting_area.inflate(AREA_SLACK_MM, AREA_SLACK_MM);
+    let outside =
+        |p: Point| !(area.x0..=area.x1).contains(&p.x) || !(area.y0..=area.y1).contains(&p.y);
+    s.dots.as_ref().is_some_and(|d| {
+        let spots = d.without_length(flat, path.source);
+        spots.into_iter().any(outside)
     })
 }
 
@@ -565,15 +632,15 @@ pub fn shape_lines(
     lines_of_flat(&flat, flatten_tolerance_mm, join_tolerance_mm).0
 }
 
-/// [`shape_lines`] of an already flattened path, and how many rings
-/// without length were left out.
+/// [`shape_lines`] of an already flattened path, and where rings without
+/// length were left out.
 fn lines_of_flat(
     flat: &BezPath,
     flatten_tolerance_mm: f64,
     join_tolerance_mm: f64,
-) -> (Vec<clean::Polyline>, usize) {
+) -> (Vec<clean::Polyline>, Vec<Point>) {
     let mut out = Vec::new();
-    let mut collapsed = 0;
+    let mut collapsed = Vec::new();
     for line in clean::clean(flat, join_tolerance_mm) {
         let mut points = flatten::merge_collinear(&line.points, flatten_tolerance_mm);
         let mut closed = line.closed;
@@ -583,7 +650,7 @@ fn lines_of_flat(
             // Otherwise [a, b, a] is a line, cut once as an open path
             // (same as clean does for a two-point ring).
             if clean::length(&points) < ZERO_LEN_MM {
-                collapsed += 1;
+                collapsed.push(points[0]);
                 continue;
             }
             points.truncate(2);
@@ -595,7 +662,8 @@ fn lines_of_flat(
 }
 
 /// The lines of `input`, flattened as `flat`, as toolpaths in their order,
-/// and how many were left out because they are too short.
+/// and how many were left out because they are too short. With
+/// [`PipelineSettings::dots`] those are dots, after the others.
 fn design_lines(
     input: &[PlacedPath],
     flat: &[BezPath],
@@ -603,14 +671,24 @@ fn design_lines(
 ) -> (Vec<Toolpath>, usize) {
     let mut toolpaths = Vec::new();
     let mut dropped_short = 0;
+    let mut specks = Vec::new();
     for (placed, f) in input.iter().zip(flat) {
         let (lines, collapsed) = lines_of_flat(f, s.flatten_tolerance_mm, s.join_tolerance_mm);
-        // A ring without length counts as too short only when there is a
-        // shortest cut to be shorter than.
-        if s.min_cut_mm > 0.0 {
-            dropped_short += collapsed;
+        if let Some(dots) = &s.dots {
+            let nowhere = dots.without_length(f, placed.source);
+            let spots = collapsed.into_iter().chain(nowhere);
+            specks.extend(spots.map(|p| Speck::at(p, placed.source)));
+        } else if s.min_cut_mm > 0.0 {
+            // A ring without length counts as too short only when there is
+            // a shortest cut to be shorter than.
+            dropped_short += collapsed.len();
         }
         for line in lines {
+            let dots = s.dots.as_ref();
+            if let Some(speck) = dots.and_then(|d| d.speck(&line.points, placed.source)) {
+                specks.push(speck);
+                continue;
+            }
             // Shorter than half a plotter step, the cut is no cut at all:
             // leave it out, but count it so the engine can say so.
             if clean::length(&line.points) < s.min_cut_mm {
@@ -619,6 +697,10 @@ fn design_lines(
             }
             toolpaths.push(Toolpath::new(line.points, line.closed, placed.source));
         }
+    }
+    if let Some(dots) = &s.dots {
+        let made = dots.place(&specks, &toolpaths, s.join_tolerance_mm, s.cutting_area);
+        toolpaths.extend(made);
     }
     (toolpaths, dropped_short)
 }
@@ -675,7 +757,8 @@ pub(crate) fn lines_and_kept(
 /// 2. area check (a `MoveTo` no drawing follows is ignored)
 /// 3. clean
 /// 4. merge collinear
-/// 5. drop paths shorter than `min_cut_mm`, counted in `dropped_short`
+/// 5. drop paths shorter than `min_cut_mm`, counted in `dropped_short`; for
+///    a pen they become dots ([`crate::dots`])
 /// 6. containment and keep sides
 /// 7. order
 /// 8. weeding: the weed lines, then the weed box, after the design
@@ -712,7 +795,7 @@ pub fn plan_with_regions(
     let mut outside: Vec<ObjectId> = input
         .iter()
         .zip(&flat)
-        .filter(|(_, f)| !inside_area(f, s.cutting_area))
+        .filter(|(p, f)| !inside_area(f, s.cutting_area) || dot_outside(p, f, s))
         .map(|(p, _)| p.source.object)
         .collect();
     if !outside.is_empty() {

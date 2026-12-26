@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use egui::{Rect, Ui};
-use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd};
+use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::journal::{self as log_view, EndKind, Filter, Kind, RatingKind, Sort, When};
 use flatcraft_engine::session::Origin;
 
@@ -53,6 +53,7 @@ use crate::ui::job_picture::{self, OnePicture, RowPictures, Shows};
 use crate::ui::jobs;
 use crate::ui::outcome;
 use crate::ui::recipes::PutBack;
+use crate::ui::save_file;
 use crate::ui::theme::Tokens;
 use crate::ui::toasts::{Toast, ToastAction};
 use crate::ui::{Action, FlatCraftApp, Workspace, lock, person_text};
@@ -167,10 +168,19 @@ pub const REMOVE_FAILED: &str = "Could not remove the jobs: ";
 /// not be written.
 pub const PUT_BACK_FAILED: &str = "Could not put the jobs back: ";
 
-/// "Show the file" in the detail area.
-pub const SHOW_FILE: &str = "Show the file";
+/// "Show the project file" in the detail area.
+pub const SHOW_FILE: &str = "Show the project file";
 pub const SHOW_FILE_CARD: &str =
     "Opens the folder of the project file this job was sent from, with the file selected.";
+/// The same words for a job that was saved as a file and never sent.
+pub const SHOW_SAVED_FILE_CARD: &str =
+    "Opens the folder of the project file this job was saved from, with the file selected.";
+pub const OPEN_SAVED_FILE_CARD: &str =
+    "Opens the project file this job was saved from as a document, so you can cut it again.";
+pub const NO_FILE_SAVED: &str =
+    "This job was saved from a document that was never saved, so there is no file to show.";
+pub const USE_SAVED_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes back on it, as one change you can undo. Then change what you like and send it from Prepare.";
+pub const USE_NO_FILE_SAVED: &str = "This design had no project file when the job was saved as a file. Press Use on the open design to put the settings on the design you have open.";
 /// "Open the file" in the detail area.
 pub const OPEN_FILE: &str = "Open the file";
 pub const OPEN_FILE_CARD: &str =
@@ -286,6 +296,17 @@ pub fn note_line_in(n: &cutlog::JournalNote, tz: &jiff::tz::TimeZone) -> String 
 
 /// The detail area's lines and sections.
 pub const SENT: &str = "Sent";
+/// [`SENT`] of a job that was saved as a file.
+pub const SAVED_ON: &str = "Saved";
+/// The card of "Saved as file" as how a job ended.
+pub const SAVED_CARD: &str =
+    "FlatCraft wrote this job into a file and cut nothing. Rate it once you cut the file.";
+/// [`AGAIN_FROM`] of a job that was saved as a file.
+pub const SAVED_FROM: &str = "Saved again from";
+/// [`UNSAVED_CHANGES`] of a job that was saved as a file.
+pub const UNSAVED_CHANGES_SAVED: &str = "Saved with unsaved changes: the project file may differ.";
+/// The line over the files a job was saved to.
+pub const SAVED_TO: &str = "Saved to";
 pub const PLOTTER: &str = "Plotter";
 pub const MACHINE: &str = "Machine";
 pub const MAT: &str = "Mat";
@@ -1116,6 +1137,9 @@ fn end_word(kind: EndKind) -> &'static str {
 /// card (a failure's reason, what a cancel on the plotter left). The ink
 /// is for the panel; on the selection fill the cell draws in `text`.
 fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<String>) {
+    if e.is_saved_file() {
+        return (save_file::SAVED, t.text, Some(SAVED_CARD.into()));
+    }
     let kind = log_view::end_kind(e);
     let word = end_word(kind);
     match (&e.end, kind) {
@@ -1263,6 +1287,14 @@ impl FlatCraftApp {
                 w.files.stale(file);
             }
             w.files.ask(file, &w.file_check, ctx);
+        }
+        if let Target::Saved { files } = &e.target {
+            for file in files {
+                if w.looked.as_ref() != Some(&id) {
+                    w.files.stale(file);
+                }
+                w.files.ask(file, &w.file_check, ctx);
+            }
         }
         w.looked = Some(id.clone());
         if w.is_removed(&id) {

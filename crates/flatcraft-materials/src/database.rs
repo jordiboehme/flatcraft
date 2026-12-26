@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
+
 use crate::SCHEMA;
 use crate::model::{Blade, MachineFile, Manifest, ProductFile, Start, TypeFile};
 use crate::record::ResultRecord;
@@ -179,6 +181,23 @@ impl Database {
                         && lo > hi
                     {
                         return Err(DataError::new(path, "depth_range runs backwards"));
+                    }
+                    if b.angle_deg.is_some_and(|a| !(a > 0.0 && a <= 90.0)) {
+                        return Err(DataError::new(path, "angle_deg goes above 0 and up to 90"));
+                    }
+                    for o in &b.offsets {
+                        if !(o.offset_mm > 0.0 && o.offset_mm <= MAX_HOST_OFFSET_MM) {
+                            return Err(DataError::new(
+                                path,
+                                format!("offset_mm goes above 0 and up to {MAX_HOST_OFFSET_MM}"),
+                            ));
+                        }
+                        if o.profiles.is_empty() || o.source.trim().is_empty() {
+                            return Err(DataError::new(
+                                path,
+                                "an offset needs its plotter profiles and its source",
+                            ));
+                        }
                     }
                     db.blades.insert(b.id.clone(), b);
                 }

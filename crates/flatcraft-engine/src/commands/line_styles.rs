@@ -3,7 +3,7 @@
 //! one object (see [`flatcraft_core::line_style`] and
 //! [`crate::line_styles`]).
 
-use flatcraft_core::document::{Document, MAX_STEPS, Object, ObjectId, StepId, Tool};
+use flatcraft_core::document::{Document, MAX_STEPS, Object, ObjectId, Step, StepId, Tool};
 use flatcraft_core::line_style::{LineStyle, RingId};
 use flatcraft_core::shapes::{ShapeIndex, ShapeRef};
 use serde::Deserialize;
@@ -152,10 +152,10 @@ pub(crate) fn ring_id(o: &Object, index: &ShapeIndex, ring: usize) -> RingId {
 }
 
 /// The style of ring `ring` of `o` as replies give it: its exception's
-/// `{kind, ...}`, or `"object"` when it has the object's style. A text has
-/// the object's style only.
+/// `{kind, ...}`, or `"object"` when it has the object's style. A text and
+/// handwriting have the object's style only.
 pub(crate) fn ring_style_json(o: &Object, index: &ShapeIndex, ring: usize) -> Value {
-    if o.text.is_some() {
+    if o.text.is_some() || o.handwriting.is_some() {
         return json!("object");
     }
     o.line_styles
@@ -176,9 +176,9 @@ pub(crate) fn style_json(style: &LineStyle) -> Value {
 
 /// The exceptions of `o` for `document.state`: `[{shape: {shape, hole?},
 /// style}]`, in the order they were set. One whose ring is not there is
-/// left out; a text has none.
+/// left out; a text and handwriting have none.
 pub(crate) fn exceptions_json(o: &Object) -> Value {
-    if o.line_styles.is_empty() || o.text.is_some() {
+    if o.line_styles.is_empty() || o.text.is_some() || o.handwriting.is_some() {
         return json!([]);
     }
     let index = index_now(o);
@@ -283,7 +283,7 @@ command!(
     description: concat!(
         "Sets the line style of whole objects: how their lines are cut, in one undo step. Parameters: ids (objects or groups; a group stands for every object in it; an empty list means the current selection), style (cut, fold, tear_off, dashed or none), and the lengths of the style: cut_mm and gap_mm (fold and tear_off), pattern_mm and offset_mm (dashed); a length left out keeps the one a line has when it has that style already, else takes the style's preset. ",
         styles_text!(),
-        " Every line of the object gets the style, except the lines that have a style of their own (see shape.set_line_style); one of those that now equals the new style is dropped, so it follows the object from then on. A text takes a style for the whole text only. Bridges and test patterns are passed by (a bridge cuts nothing of its own, and a test pattern is cut as it is). Refused, and nothing changes: only bridges named (\"A bridge has no cut of its own. It changes the cuts of the shapes under it.\"), only test patterns, or test patterns and bridges, named (\"A test pattern is cut as it is, so its lines stay Solid.\"), ",
+        " Every line of the object gets the style, except the lines that have a style of their own (see shape.set_line_style); one of those that now equals the new style is dropped, so it follows the object from then on. A text or handwriting takes one style for all of it. Bridges and test patterns are passed by (a bridge cuts nothing of its own, and a test pattern is cut as it is). Refused, and nothing changes: only bridges named (\"A bridge has no cut of its own. It changes the cuts of the shapes under it.\"), only test patterns, or test patterns and bridges, named (\"A test pattern is cut as it is, so its lines stay Solid.\"), ",
         refusals_text!(),
         ". Returns {ids: [the objects changed, their linked copies included]}."
     ),
@@ -392,7 +392,7 @@ command!(
     description: concat!(
         "Sets the line style of single lines inside one object, in one undo step: they get a style of their own, apart from the object's (see object.set_line_style for the object's). Parameters: id (the object), shapes (the lines, as object.shapes numbers them: {shape} is the shape's outer line, or an open line, and only that line; {shape, hole} is one hole; naming a shape and its hole sets both), style (cut, fold, tear_off, dashed or none, or object: the lines take the object's style again and lose their own) and the lengths of the style: cut_mm and gap_mm (fold and tear_off), pattern_mm and offset_mm (dashed); a length left out keeps the one a line has when it has that style already, else takes the style's preset. A style equal to the object's is the same as object: the line keeps no style of its own. object.shapes and document.state list the styles of the lines. ",
         styles_text!(),
-        " A line keeps its style through shape edits, Trace again and Reload while it can be found again; when it cannot, its style is reset to the object's and the reply of that command says so (line_styles_reset). Works inside a basic shape too (see object.add_basic_shape; its lines are found by their place, so a resize never loses a style). Refused, and nothing changes, for a group id, a test pattern, a bridge, a linked outline, a text (\"Text is edited as words. Convert it to paths first, then edit its shapes.\": object.text_to_paths; a text takes a style for the whole text with object.set_line_style), a picture not traced yet, an object without lines, an empty shapes list, a shape or hole that does not exist (\"There is no shape {n} in '{name}'. ...\"), ",
+        " A line keeps its style through shape edits, Trace again and Reload while it can be found again; when it cannot, its style is reset to the object's and the reply of that command says so (line_styles_reset). Works inside a basic shape too (see object.add_basic_shape; its lines are found by their place, so a resize never loses a style). Refused, and nothing changes, for a group id, a test pattern, a bridge, a linked outline, a text (\"Text is edited as words. Convert it to paths first, then edit its shapes.\": object.text_to_paths; a text takes a style for the whole text with object.set_line_style), handwriting (\"Handwriting has no shapes to edit. Convert it to paths first.\": object.text_to_paths; it takes one style for all of it too), a picture not traced yet, an object without lines, an empty shapes list, a shape or hole that does not exist (\"There is no shape {n} in '{name}'. ...\"), ",
         refusals_text!(),
         ", and lengths with object (\"The object's style has no {length}. ...\"). Returns {id, shapes: [{shape, hole?}] (the lines set, sorted, each once), style ({kind, ...} with its lengths, or \"object\")}."
     ),
@@ -450,10 +450,13 @@ fn run_move_to_step(
             .ok_or_else(|| CommandError::Refused(out_of_range(&view.name, r, &view.index)))?;
         rings.push(ring);
     }
+    // For a new step after a pen step without a picked pen.
+    let mut new_pen = s.doc().document.job.primary().clone();
+    super::steps::start_new_pen(s, &mut new_pen);
     let document = &mut s.doc_mut().document;
     let target = match p.step {
         Some(step) => StepId(step),
-        None => new_step_after(document, id)?,
+        None => new_step_after(document, id, &new_pen)?,
     };
     let moved = move_to_step(document, id, &rings, target)?;
     let st = s.doc_mut();
@@ -472,16 +475,28 @@ fn run_move_to_step(
 /// Adds a step right after the step of object `id`, with that step's
 /// material, speed, force, passes, blade setting and tool (a pen step
 /// starts as steps.add starts one). The active step stays as it is.
-fn new_step_after(doc: &mut Document, id: ObjectId) -> Result<StepId, CommandError> {
+fn new_step_after(
+    doc: &mut Document,
+    id: ObjectId,
+    new_pen: &Step,
+) -> Result<StepId, CommandError> {
     if doc.job.steps.len() >= MAX_STEPS {
         return Err(CommandError::Refused(crate::steps::TOO_MANY.into()));
     }
     let after = super::object_mut(doc, id)?.step;
     let mut step = doc.job.new_step(after);
     if let Some(from) = doc.job.step(after) {
-        step.tool = from.tool;
-        if step.tool == Tool::Pen {
-            super::steps::start_pen(&mut step);
+        if from.tool == Tool::Pen && from.tool_id.is_some() {
+            // The same pen, with the speed and force it draws with.
+            step.take_tool(from);
+            (step.speed, step.force) = (from.speed, from.force);
+            step.passes = None;
+            step.blade_setting = None;
+            step.values_for = None;
+        } else if from.tool == Tool::Pen {
+            step.take_tool(new_pen);
+            (step.speed, step.force) = (new_pen.speed, new_pen.force);
+            (step.passes, step.blade_setting, step.values_for) = (None, None, None);
         }
     }
     let new = step.id;
@@ -504,5 +519,5 @@ command!(
     mutates: true,
     params: ShapeMoveToStepParams,
     run: run_move_to_step,
-    description: "Moves single lines of one object into another step, in one undo step: there they are cut with the style they have here, and here they become none (not cut). Use it when some lines need another tool, material or setting, for example the fold lines of a box net scored in a step of their own, or lines drawn with a pen. Parameters: id (the object, or a projection of it), shapes (the lines, as object.shapes numbers them: {shape} is the shape's outer line, or an open line, and only that line; {shape, hole} is one hole), and one of step (the step to move them to, see steps.list) or new_step: true (a new step right after the object's step, with its tool, material, speed, force, passes and blade setting; a new pen step starts at force 10 and speed 5 as in steps.add; the active step stays as it is: make it active with steps.show). The lines go to the object's live copy in that step: its original, or its projection (see object.project). When it has none, a projection is made there that cuts only these lines (its own style is none, and the moved lines have a style of their own). To move lines back, give the projection and the step of the original. The lines of an object with linked copies (see object.copies) move for every copy alike, since linked copies share their styles: each copy gets, or reuses, its own projection in that step, and moving back removes each projection left with nothing to cut. A linked copy made later (object.copies, object.duplicate, a paste that joins the set, an Auto-copy group) gets its own projection in every step where its linked copies have one, with the same styles; one deleted by hand is not made again, and document.check then reports its lines (lines_cut_nowhere). A projection with no line left to cut is removed. Such a projection (its own style none) is deleted with its original, in the same undo step, and one that lands in its original's step (steps.remove) gives its lines back to the original and is removed. A line that is none or hidden here is passed by. A projection keeps its own styles, so the moved lines can get another style there (shape.set_line_style on the projection). When a retrace or reload cannot find a moved line in the projection again, the line is cut in the original again and the reply of that command says so (line_styles_reset); this holds while the original's lines keep their shape, else the line is cut in no step and document.check reports it (lines_cut_nowhere). Refused, and nothing changes, for a group id (\"Lines move one object at a time. Go inside one object and pick its lines.\"), an empty shapes list (\"Pick lines inside the object first.\"), the object's own step (\"These lines are in this step already. Pick another step.\"), lines that are all none or hidden here (\"These lines are not cut in this step, so there is nothing to move.\"), an object whose linked copies are not all in one step (\"Linked copies of this object sit in other steps. Move lines works when they are all in one step.\"), lines that cannot be placed in that step for every linked copy (\"These lines could not be placed in that step for every linked copy, so nothing was moved.\"), a test pattern, a bridge, a linked outline, a text, a picture not traced yet, an object without lines, a shape or hole that does not exist (\"There is no shape {n} in '{name}'. ...\"), a step that does not exist (\"Step <id> does not exist.\"), new_step when the project has 9 steps (\"A project has at most 9 steps.\"), and both or neither of step and new_step. Returns {step (the step the lines went to), member (the object there that cuts the lines of id), members: [id] (the object there for every linked copy whose lines moved, member among them), created (true: that projection was made now), removed: [id] (projections removed because they had no line left to cut)}.",
+    description: "Moves single lines of one object into another step, in one undo step: there they are cut with the style they have here, and here they become none (not cut). Use it when some lines need another tool, material or setting, for example the fold lines of a box net scored in a step of their own, or lines drawn with a pen. Parameters: id (the object, or a projection of it), shapes (the lines, as object.shapes numbers them: {shape} is the shape's outer line, or an open line, and only that line; {shape, hole} is one hole), and one of step (the step to move them to, see steps.list) or new_step: true (a new step right after the object's step, with its tool, material, speed, force, passes and blade setting; a new pen step starts at force 10 and speed 5 as in steps.add; the active step stays as it is: make it active with steps.show). The lines go to the object's live copy in that step: its original, or its projection (see object.project). When it has none, a projection is made there that cuts only these lines (its own style is none, and the moved lines have a style of their own). To move lines back, give the projection and the step of the original. The lines of an object with linked copies (see object.copies) move for every copy alike, since linked copies share their styles: each copy gets, or reuses, its own projection in that step, and moving back removes each projection left with nothing to cut. A linked copy made later (object.copies, object.duplicate, a paste that joins the set, an Auto-copy group) gets its own projection in every step where its linked copies have one, with the same styles; one deleted by hand is not made again, and document.check then reports its lines (lines_cut_nowhere). A projection with no line left to cut is removed. Such a projection (its own style none) is deleted with its original, in the same undo step, and one that lands in its original's step (steps.remove) gives its lines back to the original and is removed. A line that is none or hidden here is passed by. A projection keeps its own styles, so the moved lines can get another style there (shape.set_line_style on the projection). When a retrace or reload cannot find a moved line in the projection again, the line is cut in the original again and the reply of that command says so (line_styles_reset); this holds while the original's lines keep their shape, else the line is cut in no step and document.check reports it (lines_cut_nowhere). Refused, and nothing changes, for a group id (\"Lines move one object at a time. Go inside one object and pick its lines.\"), an empty shapes list (\"Pick lines inside the object first.\"), the object's own step (\"These lines are in this step already. Pick another step.\"), lines that are all none or hidden here (\"These lines are not cut in this step, so there is nothing to move.\"), an object whose linked copies are not all in one step (\"Linked copies of this object sit in other steps. Move lines works when they are all in one step.\"), lines that cannot be placed in that step for every linked copy (\"These lines could not be placed in that step for every linked copy, so nothing was moved.\"), a test pattern, a bridge, a linked outline, a text, handwriting, a picture not traced yet, an object without lines, a shape or hole that does not exist (\"There is no shape {n} in '{name}'. ...\"), a step that does not exist (\"Step <id> does not exist.\"), new_step when the project has 9 steps (\"A project has at most 9 steps.\"), and both or neither of step and new_step. Returns {step (the step the lines went to), member (the object there that cuts the lines of id), members: [id] (the object there for every linked copy whose lines moved, member among them), created (true: that projection was made now), removed: [id] (projections removed because they had no line left to cut)}.",
 );

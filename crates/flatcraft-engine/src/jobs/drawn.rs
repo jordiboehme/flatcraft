@@ -79,6 +79,8 @@ fn host_offsets_mm(s: &FrozenStep, then: &PlotterProfile) -> Option<[f64; 2]> {
     let KnifeCompensation::Host { offset_mm, .. } = then.knife_compensation else {
         return None;
     };
+    // The step's blade may have an offset of its own.
+    let offset_mm = s.offset_mm.unwrap_or(offset_mm);
     if s.tool.tool() == Tool::Pen {
         return None;
     }

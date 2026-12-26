@@ -1,10 +1,10 @@
-# Help us support your plotter
+# Help me support your plotter
 
 "Give me a lever long enough and a fulcrum on which to place it, and I shall move the world." - Archimedes. For a new plotter, the lever is a few facts about it. This page lists the facts that help most. You don't need all of them. Send what you can.
 
-## Why we ask
+## Why I ask
 
-FlatCraft talks to a plotter only from written facts with their sources. They live in [docs/protocol/](protocol/). We never copy from other drivers and we never read their code while we write ours. So we need facts about your machine, not code.
+FlatCraft talks to a plotter only from written facts with their sources. They live in [docs/protocol/](protocol/). I never copy or translate code from other drivers. So I need facts about your machine, not code.
 
 ## The USB id
 
@@ -20,7 +20,7 @@ The manual or the spec sheet often names the language the plotter speaks. For ex
 
 ## A "print to file" output of a simple cut
 
-If the vendor software or its printer driver can print to a file, cut a 50 mm square and attach that file. Tell us which software and which version made it.
+If the vendor software or its printer driver can print to a file, cut a 50 mm square and attach that file. Tell me which software and which version made it.
 
 ## A USB capture on Windows
 
@@ -38,9 +38,20 @@ The report holds the USB ids and names of your plotter, the bytes FlatCraft sent
 - Names you gave your own presets, machines and materials become placeholders.
 - Serial numbers are left out unless you tick the box for them.
 
-If you tick "Add the design file", the report also holds your design. FlatCraft cleans the text of SVG sources the same way. It can't clean pictures or PDFs inside the design file, so they stay as they are. Inkscape also keeps metadata in an SVG, such as a creator name. FlatCraft doesn't remove that. The names of your documents and jobs stay in the report, so we can tell the jobs apart.
+If you tick "Add the design file", the report also holds your design. FlatCraft cleans the text of SVG sources the same way. It can't clean pictures or PDFs inside the design file, so they stay as they are. Inkscape also keeps metadata in an SVG, such as a creator name. FlatCraft doesn't remove that. The names of your documents and jobs stay in the report, so I can tell the jobs apart.
 
 Please look into the zip before you attach it. It is your data.
+
+## Cutting from a USB stick
+
+"Save as file..." in the Send menu writes exactly what FlatCraft would send to your plotter, for a cutter that cuts from a USB stick. Not every plotter reads such a file. Try a small one first and tell me how it went. This is what I know:
+
+| Plotter | What I know | Source |
+|---|---|---|
+| Jinka | Cuts `.plt` files of another program from a stick and adds no blade offset of its own, so a file from FlatCraft, which has the offset in it, should cut right. Nobody has told me yet that a FlatCraft file was cut this way. Set the start point on its panel for each file. | A tester, [issue 76](https://github.com/jordiboehme/flatcraft/issues/76) |
+| Silhouette Cameo 2 and 3 | Cut Silhouette Studio files from a stick. I do not know yet whether they read the `.gpgl` file of FlatCraft. | [Silhouette support](https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000280291-cameo-3), [Silhouette School](https://www.silhouetteschoolblog.com/2016/08/cut-from-usb-silhouette-cameo.html) |
+| Other Silhouette plotters | I do not know yet. | |
+| All others | I do not know yet. | |
 
 ## Please don't
 

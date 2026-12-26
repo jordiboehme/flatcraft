@@ -50,6 +50,14 @@ pub struct JobContext {
     /// plotter's).
     pub machine: Option<MachineId>,
     pub machine_name: String,
+    /// The blade of the active step, by the id its cuts have.
+    pub blade: Option<String>,
+    /// Why the numbers shown cannot go on the step: they are of the blade a
+    /// step without a pick uses, and this one cuts with another one.
+    pub other_blade: Option<String>,
+    /// Why "Save as my setting" is dimmed: the step's values were typed for
+    /// another blade than it cuts with.
+    pub save_why: Option<String>,
     /// What the active step cuts with now: its material's values with the
     /// step's overrides over them.
     pub values: CutValues,
@@ -73,6 +81,8 @@ pub struct Panel<'a> {
     pub canonical: &'a str,
     /// "Narrow it down"'s ladder, or why there is none.
     pub narrow: Option<NarrowWhy>,
+    /// The blade a force ladder uses, when the numbers are for another one.
+    pub ladder_blade: Option<&'a str>,
     /// Own products linked to this built-in one: id and name.
     pub linked: &'a [(String, String)],
     /// The window's machine and its name.
@@ -84,7 +94,7 @@ pub struct Panel<'a> {
     /// The units the values show in (the window's Units switch).
     pub units: Units,
     /// Worked ladder squares that cannot become the setting for the
-    /// blade in the machine now, by record id, and why.
+    /// blade the numbers are for, by record id, and why.
     pub save_cut_why: &'a std::collections::BTreeMap<String, String>,
     /// The built-in product this own product matches: id and name.
     pub offer: Option<&'a (String, String)>,
@@ -327,6 +337,11 @@ pub(super) fn detail_panel(
 ) {
     blocks::panel_spacing(ui);
     heading(ui, p, pinned, t);
+    if let Some(name) = &p.detail.blade {
+        let s = text::for_blade(name);
+        line(ui, &s, t.text, text::FOR_BLADE_TITLE, text::FOR_BLADE_HINT);
+        ui.add_space(metrics::SPACE_4);
+    }
     if let SettingState::Active(s) = &p.detail.setting {
         blocks::section_named(
             ui,
@@ -548,6 +563,10 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
     if !s.based_on.is_empty() {
         line(ui, &s.based_on, t.text_dim, text::SUGGESTS_TITLE, hint);
     }
+    if let Some(note) = &s.note {
+        use crate::ui::inspector::job::{QUIET_NOTE_HINT, QUIET_NOTE_TITLE};
+        line(ui, note, t.text_dim, QUIET_NOTE_TITLE, QUIET_NOTE_HINT);
+    }
     if let (Some(clip), Some(c)) = (&s.clip, p.conv) {
         let why = mapping::clip_text(clip, &c.short, &c.word, c.range);
         ui.horizontal(|ui| {
@@ -565,8 +584,8 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
         });
     }
     // The job's values: dimmed unless the job cuts this material on this
-    // machine (F11).
-    let why = job_why(p);
+    // machine (F11), with the blade these numbers are of.
+    let why = job_why(p).or_else(|| p.job.and_then(|j| j.other_blade.clone()));
     let lsh = lower_standard_higher(s, p.force_range);
     let now = p.job.map(|j| j.values.force);
     blocks::buttons_line(ui, |ui| {
@@ -637,21 +656,27 @@ fn actions(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
                 let save_why = if p.export {
                     Some(materials::ADD_NEEDS_MACHINE.to_string())
                 } else {
-                    job_why(p).or_else(|| {
-                        p.job
-                            .filter(|j| j.invented)
-                            .map(|_| materials::NOTHING_TO_SAVE.to_string())
-                    })
+                    job_why(p)
+                        .or_else(|| {
+                            p.job
+                                .filter(|j| j.invented)
+                                .map(|_| materials::NOTHING_TO_SAVE.to_string())
+                        })
+                        .or_else(|| p.job.and_then(|j| j.save_why.clone()))
                 };
                 let named = (text::SAVE_SETTING, text::SAVE_SETTING_HINT);
                 job_button(ui, p, named, save_why.as_deref(), Do::SaveSetting, out);
+                let with_blade = |card: &str| match p.ladder_blade {
+                    Some(blade) => text::ladder_uses(card, blade),
+                    None => card.to_string(),
+                };
                 let b = text::ladder_button(p.rooms[0], p.ladder_why);
                 let ask = Do::ForceLadder { narrow: false };
-                job_button(ui, p, (b.label, b.card), b.why, ask, out);
+                job_button(ui, p, (b.label, &with_blade(b.card)), b.why, ask, out);
                 let narrow_why = p.ladder_why.or_else(|| p.narrow.map(text::narrow_why));
                 let b = text::narrow_button(p.rooms[1], narrow_why);
                 let ask = Do::ForceLadder { narrow: true };
-                job_button(ui, p, (b.label, b.card), b.why, ask, out);
+                job_button(ui, p, (b.label, &with_blade(b.card)), b.why, ask, out);
                 let add_why = (!p.driven).then_some(text::ADD_NO_MACHINE);
                 if button(ui, text::ADD_RESULT, text::ADD_RESULT_HINT, add_why) {
                     out.push(Do::AddResult);
@@ -988,8 +1013,8 @@ fn cut_row_ui(ui: &mut Ui, p: &Panel, c: &CutPoint, t: &Tokens, out: &mut Vec<Do
                 cut_button(ui, p, named, &s, None, ask, out);
             }
             if c.origin == RecordOrigin::Ladder && c.raw.result == CutResult::Worked {
-                // It becomes the setting of the window's machine and its
-                // blade now: only a square cut there, with that blade.
+                // It becomes the setting of the window's machine and of the
+                // blade the numbers are for: only a square cut there, with that blade.
                 let here = p.machine.is_some_and(|m| m.0 == *machine_id);
                 let why = if here {
                     p.save_cut_why.get(record_id).cloned()

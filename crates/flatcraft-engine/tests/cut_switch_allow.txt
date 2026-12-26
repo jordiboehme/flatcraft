@@ -7,6 +7,7 @@
 flatcraft-core/src/document.rs | pub cut_enabled: bool, | 1 | The person's Cut switch itself (Skip cutting), saved in the project.
 flatcraft-core/src/document.rs | cut_enabled: true, | 2 | Struct literals: a new object starts with its Cut switch on.
 flatcraft-engine/src/calibrate.rs | cut_enabled: true, | 1 | Struct literal of a calibration tile JobObject: always cut, never greyed.
+flatcraft-engine/src/calibrate.rs | .any(|o| o.cut_enabled && !o.cut_alone); | 1 | Whether a design is cut after the series, so the series goes back to the origin: reads the derived JobObject value.
 flatcraft-engine/src/patterns/object.rs | cut_enabled: true, | 1 | Struct literal: a new test pattern object starts with its Cut switch on.
 flatcraft-engine/src/commands/text.rs | cut_enabled: true, | 1 | Struct literal: a new text object starts with its Cut switch on.
 flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | 1 | object.set_cut writes the person's switch.
@@ -65,6 +66,7 @@ flatcraft-engine/src/bridge/follow.rs | && a.cut_enabled == b.cut_enabled | 1 | 
 flatcraft-engine/src/bridge/follow.rs | if !objects.iter().any(|x| x.id == o.id && x.cut_enabled) { | 1 | A hidden or skipped bridge holds nothing when its hosts are found again: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | if o.cut_enabled && status == crate::bridge::Status::NoWaste { | 1 | A hidden or skipped bridge is no unused bridge: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | && x.cut_enabled | 1 | Per-line styles unused: the fix is offered only when no other cut object is near; reads the derived JobObject value.
+flatcraft-engine/src/report.rs | .filter(|o| o.handwriting && o.cut_enabled && o.step == step.id) | 1 | Handwriting under a blade: only what is cut; reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/dashes.rs | let bridged = o.cut_enabled | 1 | A JobObject (object_is_cut already): only a cut object has its dashes clipped to bridges, as for its other open cuts.
 flatcraft-engine/src/sheet.rs | (a.id, a.visible, a.cut_enabled, a.cut_alone, a.keep, a.unit) | 1 | same_lines compares the derived JobObject values.
 flatcraft-engine/src/sheet.rs | == (b.id, b.visible, b.cut_enabled, b.cut_alone, b.keep, b.unit) | 1 | same_lines compares the derived JobObject values.

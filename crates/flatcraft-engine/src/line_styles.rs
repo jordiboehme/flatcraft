@@ -165,9 +165,10 @@ fn exception<'a>(styles: &'a LineStyles, ring: usize, key: &RingKey) -> Option<&
         .map(|e| &e.style)
 }
 
-/// True when `o`'s exceptions count: a text has a whole-object style only.
+/// True when `o`'s exceptions count: a text and handwriting have a
+/// whole-object style only.
 fn has_own(o: &Object) -> bool {
-    o.text.is_none() && !o.line_styles.is_empty()
+    o.text.is_none() && o.handwriting.is_none() && !o.line_styles.is_empty()
 }
 
 /// The style of every base ring of `o` (index `index`).
@@ -345,18 +346,19 @@ struct NowhereKey {
     projection: Option<ObjectId>,
     link: Option<flatcraft_core::document::GroupId>,
     name: String,
-    /// Bridge, text, linked outline, test pattern.
-    kinds: [bool; 4],
+    /// Bridge, text, handwriting, linked outline, test pattern.
+    kinds: [bool; 5],
     /// Its base, which a projection is compared with its original by.
     base: Weak<Vec<CutPath>>,
     facts: FactsKey,
 }
 
 impl NowhereKey {
-    fn kinds(o: &Object) -> [bool; 4] {
+    fn kinds(o: &Object) -> [bool; 5] {
         [
             o.bridge.is_some(),
             o.text.is_some(),
+            o.handwriting.is_some(),
             o.offset.is_some(),
             o.test_pattern.is_some(),
         ]

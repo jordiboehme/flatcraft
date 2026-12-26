@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Read [Help us support your plotter](https://github.com/jordiboehme/flatcraft/blob/main/docs/plotter-support.md) first. It lists the facts that help most and how to get them.
+        Read [Help me support your plotter](https://github.com/jordiboehme/flatcraft/blob/main/docs/plotter-support.md) first. It lists the facts that help most and how to get them.
   - type: input
     id: model
     attributes:

@@ -48,7 +48,7 @@ pub struct SplitByColourParams {
 }
 
 /// True for the name a step gets on its own: "Step " and a number.
-fn is_numbered(name: &str) -> bool {
+pub(crate) fn is_numbered(name: &str) -> bool {
     name.strip_prefix("Step ")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }

@@ -72,7 +72,7 @@ pub const RATE_TAP: &str = "Rate...";
 pub const RATE_TAP_CARD: &str = "Opens How did it go? for this cut. It has several blade steps or a force ladder, so each one gets its own answer.";
 /// The thanks note's button.
 pub const CHANGE_TAP: &str = "Change...";
-pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to the best of us.";
+pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone.";
 /// The end note's text once a one-tap rating is kept.
 pub const THANKS: &str = "Thanks! FlatCraft will remember.";
 /// [`THANKS`] when the cut worked and is the setting now.
@@ -134,12 +134,12 @@ const MORE_HINT: &str = "Shows the blade depth you used, \"I just put in a new b
 const DEPTH_HINT: &str = "The number you turned the blade cap to for this cut, when it was not the one the job said. FlatCraft keeps it with the cut.";
 /// The depth field's card while the depth of the cut is not known.
 pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this cut. If you know the number you turned the blade cap to, enter it; else leave the field empty.";
-const DEPTH_AUTO_WHY: &str = "This blade sets its depth itself (or FlatCraft does not know it), so there is no number to give.";
+const DEPTH_AUTO_WHY: &str = "This blade has no numbered cap (or FlatCraft does not know it), so there is no number to give.";
 const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
 const NEW_BLADE_WHY: &str =
     "This cut names no machine of yours, so there is no blade to note. Pick the blade in Machines.";
 const NOTE_HINT: &str = "What you want to remember about this cut: the roll, the room, what to change next time. It stays with the cut on this computer.";
-const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for cuts that went wrong. It walks you through the mat, the blade and the material, one check at a time.";
+const TROUBLESHOOT_HINT: &str = "Saves your answers, then opens the helper for this step in its design. It walks you through the mat, the blade and the material, one check at a time.";
 const NOT_THROUGH_HINT: &str = "The square stays in the material: the blade needs more force.";
 const THROUGH_FINE_HINT: &str =
     "The square comes out and the backing (or the mat) is whole: this force works.";
@@ -344,11 +344,8 @@ impl RatingDialog {
                 data.material_ref(&step.material_id)
                     .map(|m| m.facts.cut_intent)
             });
-            let depth_range = step
-                .blade
-                .as_deref()
-                .and_then(|b| data.blade(b))
-                .and_then(|b| b.depth_range);
+            let depth_range =
+                (step.blade.as_deref()).and_then(|b| s.cap_range(entry.machine_id.as_ref(), b));
             let values = if file.is_some() {
                 format!(
                     "{machine_word}: speed {}, force {}, {}",
@@ -681,14 +678,17 @@ fn radio(ui: &mut Ui, on: bool, label: &str, hint: &str, why_not: Option<&str>) 
 }
 
 /// The two questions, the tick and "This counts as" of one block.
-/// Returns true when "It didn't cut right..." was clicked.
+/// `helper_why` says why "It didn't cut right..." cannot help with this
+/// step; it is asked only while the button shows. Returns true when that
+/// button was clicked.
 fn block(
     ui: &mut Ui,
     t: &Tokens,
     b: &mut BlockState,
     several: bool,
     hpgl: bool,
-    save_why: Option<&str>,
+    save_why: Option<&'static str>,
+    helper_why: &dyn Fn(u32) -> Option<&'static str>,
 ) -> bool {
     if several {
         ui.label(RichText::new(&b.name).color(t.text).strong());
@@ -742,8 +742,9 @@ fn block(
         return false;
     }
     text(ui, UNEVEN, t.text_dim);
-    let r = ui.add_enabled(save_why.is_none(), egui::Button::new(TROUBLESHOOT));
-    card(&r, TROUBLESHOOT, TROUBLESHOOT_HINT, save_why, false);
+    let why = save_why.or_else(|| helper_why(b.step));
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(TROUBLESHOOT));
+    card(&r, TROUBLESHOOT, TROUBLESHOOT_HINT, why, false);
     r.clicked()
 }
 
@@ -856,10 +857,12 @@ fn more(ui: &mut Ui, t: &Tokens, d: &mut RatingDialog) {
 }
 
 /// Shows the question while it is open. Save records the answers;
-/// Cancel, Escape and the × close it and record nothing.
+/// Cancel, Escape and the × close it and record nothing. `helper_why`
+/// says why the helper cannot open for a step of the cut asked about.
 pub fn show(
     ctx: &egui::Context,
     slot: &mut Option<RatingDialog>,
+    helper_why: &dyn Fn(&RatingDialog, u32) -> Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
@@ -872,7 +875,7 @@ pub fn show(
         .primary_hint(SAVE_HINT)
         .cancel(CANCEL)
         .cancel_hint(CANCEL_HINT);
-    let mut troubleshoot = false;
+    let mut troubleshoot = None;
     let answer = dialog.show_with(ctx, t, |ui| {
         let save_why = d.blocked();
         egui::ScrollArea::vertical()
@@ -880,10 +883,16 @@ pub fn show(
             .show(ui, |ui| {
                 let several = d.blocks.len() > 1;
                 let hpgl = d.hpgl;
-                for b in &mut d.blocks {
+                // Taken out while they are drawn: the reason is asked of `d`.
+                let mut blocks = std::mem::take(&mut d.blocks);
+                for b in &mut blocks {
                     ui.add_space(metrics::SPACE_8);
-                    troubleshoot |= block(ui, t, b, several, hpgl, save_why);
+                    let why = |step| helper_why(d, step);
+                    if block(ui, t, b, several, hpgl, save_why, &why) {
+                        troubleshoot = Some(b.step);
+                    }
                 }
+                d.blocks = blocks;
                 for g in &mut d.ladders {
                     ui.add_space(metrics::SPACE_8);
                     grid(ui, t, g);
@@ -893,9 +902,13 @@ pub fn show(
         more(ui, t, d);
         d.blocked().map(str::to_string)
     });
-    if troubleshoot && d.blocked().is_none() {
+    if let Some(index) = troubleshoot.filter(|_| d.blocked().is_none()) {
         actions.push(d.action());
-        actions.push(Action::Troubleshoot);
+        actions.push(Action::TroubleshootRated {
+            entry: d.entry.clone(),
+            index,
+            loaded: d.loaded.clone(),
+        });
         *slot = None;
         return;
     }

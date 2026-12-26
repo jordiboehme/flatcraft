@@ -94,20 +94,24 @@ pub fn runs_unlocked(id: &str) -> bool {
 }
 
 /// True if [`execute`] may run `id` off the session lock: the commands of
-/// [`runs_unlocked`], `job.send` (planned and queued off the lock) and the
+/// [`runs_unlocked`], `job.send` (planned and queued off the lock),
+/// `job.save_file` (planned and written off the lock) and the
 /// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
 /// session lock, and the debug reports (`debug.report` and
 /// `debug.report_inline`), built off the lock, `journal.list`, which
-/// reads the whole journal off the lock, and `journal.note`, which reads
-/// the archives off it. A caller that does not hold the
+/// reads the whole journal off the lock, `journal.note`, which reads
+/// the archives off it, and `object.handwriting` and
+/// `object.set_handwriting`, which write off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
         || id == "job.send"
+        || id == "job.save_file"
         || crate::commands::jobs::controls(id)
         || crate::commands::debug::is_report(id)
         || crate::commands::journal::reads_off_the_lock(id)
+        || crate::commands::handwriting::writes(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -165,6 +169,7 @@ fn begin(s: &mut Session, origin: Origin) {
         s.mark_agent_activity();
     }
     s.refresh_prefs(std::time::Instant::now());
+    s.follow_machines();
 }
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is
@@ -192,7 +197,20 @@ pub fn execute(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    execute_on(session, None, id, params, origin)
+    execute_on(session, None, id, params, origin, None)
+}
+
+/// [`execute`], and `pace` stops a command that writes by hand
+/// (`object.handwriting`, `object.set_handwriting`), also before it starts.
+/// Every other command runs to its end.
+pub fn execute_stoppable(
+    session: &Mutex<Session>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: std::sync::Arc<crate::handwriting::Pace>,
+) -> Result<Value, CommandError> {
+    execute_on(session, None, id, params, origin, Some(pace))
 }
 
 /// What [`execute_in`] says when the document is no longer the active one.
@@ -221,6 +239,7 @@ pub fn closed(id: &str) -> CommandError {
             "object.relink" => "The file was not linked: its document was closed.",
             SPLIT => "The design was not split: its document was closed.",
             "document.export" => "The export was not written: its document was closed.",
+            _ if crate::commands::handwriting::writes(id) => crate::handwriting::CLOSED,
             _ => "Nothing was changed: the document was closed.",
         }
         .into(),
@@ -240,7 +259,7 @@ pub fn execute_in(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    execute_on(session, Some(doc_id), id, params, origin)
+    execute_on(session, Some(doc_id), id, params, origin, None)
 }
 
 /// The index of the document a command runs in: `doc` while it is open,
@@ -258,9 +277,13 @@ fn execute_on(
     id: &str,
     params: Value,
     origin: Origin,
+    pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
 ) -> Result<Value, CommandError> {
     if id == "job.send" {
         return send(session, doc, params, origin, None);
+    }
+    if id == "job.save_file" {
+        return save_file(session, doc, params, origin);
     }
     if crate::commands::jobs::controls(id) {
         let (runner, config_dir, adopted) = {
@@ -329,6 +352,9 @@ fn execute_on(
         };
         return compute(id, hook, || prepared.finish());
     }
+    if crate::commands::handwriting::writes(id) {
+        return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());
+    }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
     };
@@ -364,6 +390,41 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// Writes by hand ([`crate::handwriting`]): checked and planned under the
+/// lock, written off it, stored under it again in the document it was
+/// asked for, unless the words changed meanwhile or `pace` stopped it. The
+/// turn is held to the end, so nobody else starts from words that are about
+/// to change.
+fn by_hand(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: std::sync::Arc<crate::handwriting::Pace>,
+) -> Result<Value, CommandError> {
+    use crate::handwriting as hand;
+    let ask = crate::commands::handwriting::ask(id, params)?;
+    let (job, turn, hook) = {
+        let mut s = lock(session);
+        begin(&mut s, origin);
+        let index = target(&s, doc, id)?;
+        let doc_id = s.docs[index].id();
+        let job = hand::begin(&s, doc_id, ask)?;
+        pace.set_document(doc_id);
+        let turn = match job.new_lines().is_empty() {
+            true => None,
+            false => Some(s.handwriter.take_with(origin, pace)?),
+        };
+        (job, turn, s.unlocked_hook.clone())
+    };
+    let still = || job.still_fits(&lock(session));
+    let written = compute(id, hook, || {
+        hand::write(&job, turn.as_ref(), &|_, _| (), &still)
+    })?;
+    hand::store(&mut lock(session), job, written, origin)
 }
 
 /// `id` under the lock, as [`Session::execute`] runs it: in `doc` only while
@@ -577,6 +638,32 @@ fn queue_send(
     Ok(sent.land(&mut lock(session)))
 }
 
+/// `job.save_file`: the click under the lock (the machine, the refusals, a
+/// snapshot), then the job planned and its files written and logged off it.
+fn save_file(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    params: Value,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let id = "job.save_file";
+    let (click, path, hook) = {
+        let mut s = lock(session);
+        let index = target(&s, doc, id)?;
+        begin(&mut s, origin);
+        let p = crate::commands::parse(params)?;
+        let (click, path) = crate::commands::job::save_click(&s, index, p, origin)?;
+        (click, path, s.unlocked_hook.clone())
+    };
+    compute(id, hook, || {
+        use crate::save_file::{Taken, not_a_folder, reply, save};
+        not_a_folder(&path)?;
+        let job = click.freeze(None)?.into_job();
+        let saved = save(session, &job, &path, Taken::Refuse, origin)?;
+        Ok(reply(&job, &saved))
+    })
+}
+
 /// The simulator played `run` in the document at `index` (the reply
 /// `value` is ready, under the held lock `s`): the job also goes through
 /// the runner, off the lock, and the reply gains its `job_id`.
@@ -627,18 +714,41 @@ pub fn queue_window_send(
 ) -> Result<crate::jobs::JobId, CommandError> {
     let (click, planned) = {
         let mut s = lock(session);
-        let click = window_click(&mut s, doc_id, plotter_id, machine_id, None)?;
-        // As the cut lies, like the plan the window shows.
-        let doc = &s.doc().document;
-        let facts = crate::mirror::MirrorFacts::from_session(doc, &s);
-        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, s.prefs.roll_start_gap());
-        let planned = planned.filter(|(input, _)| *input == now);
+        let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, false)?;
+        let planned = still_planned(&s, planned)?;
         (click, planned)
     };
     match planned {
         Some(planned) => Ok(click.freeze(Some(planned))?.submit()),
         None => Ok(click.queue_preparing()),
     }
+}
+
+/// "Save as file..." of the window: the click of the document `doc_id` for a
+/// file ([`crate::jobs::send::click_for_file`]), with the checks of
+/// [`queue_window_send`] on the document and the plotter. Nothing is queued.
+/// Also returns the plan the window shows (`planned`) while it is still the
+/// document's, for the freeze.
+pub fn window_file_click(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+    planned: Option<Planned>,
+) -> Result<(crate::jobs::send::Click, Option<Planned>), CommandError> {
+    let mut s = lock(session);
+    let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, true)?;
+    let planned = still_planned(&s, planned)?;
+    Ok((click, planned))
+}
+
+/// `planned`, while it is the plan of the active document as the cut lies.
+fn still_planned(s: &Session, planned: Option<Planned>) -> Result<Option<Planned>, CommandError> {
+    let doc = &s.doc().document;
+    let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+    let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
+    let now = crate::job::JobInput::unbuilt(s)?.for_cut(doc, &facts, &placing, gap);
+    Ok(planned.filter(|(input, _)| *input == now))
 }
 
 /// The window's Send selected only: a one-off send of the objects `ids` of
@@ -664,6 +774,7 @@ pub fn queue_window_send_only(
         plotter_id,
         machine_id,
         Some(ids),
+        false,
     )?;
     Ok(click.queue_preparing())
 }
@@ -697,6 +808,7 @@ pub fn queue_window_send_saving(
             plotter_id,
             machine_id,
             only.take().expect("runs once"),
+            false,
         )?;
         let index = s.doc_index(doc_id).map_err(|_| closed("job.send"))?;
         let (path, reserved) = match target {
@@ -740,6 +852,7 @@ fn window_click(
     plotter_id: &str,
     machine_id: Option<&str>,
     only: Option<BTreeSet<ObjectId>>,
+    for_file: bool,
 ) -> Result<crate::jobs::send::Click, CommandError> {
     let id = "job.send";
     let origin = Origin::User;
@@ -758,7 +871,10 @@ fn window_click(
                 crate::machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id)
             })
     });
-    let click = crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?;
+    let click = match for_file {
+        true => crate::jobs::send::click_for_file(s, doc_id, machine_id, None, only, origin)?,
+        false => crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?,
+    };
     if click.simulates() {
         return Err(internal_error(id));
     }

@@ -195,7 +195,14 @@ fn row_ui(
             text(ui, RichText::new(list_when(&e.date, tz)).color(dim));
         });
         cell(ui, cols.doc, |ui| match under(e) {
-            Some(second) => two_lines(ui, t, &job_name(e), &second, e.again_of.is_some(), dim),
+            Some(second) => two_lines(
+                ui,
+                t,
+                &job_name(e),
+                &second,
+                e.again_of.is_some() && !e.is_saved_file(),
+                dim,
+            ),
             None => {
                 text(ui, RichText::new(&design).color(t.text).strong());
             }
@@ -243,7 +250,8 @@ fn under(e: &CutEntry) -> Option<String> {
         .recipe
         .as_ref()
         .map(|name| recipe_line(name, &design_name(e)));
-    let again = e.again_of.as_ref().map(|_| CUT_AGAIN_MARK.to_string());
+    let again = e.again_of.as_ref().filter(|_| !e.is_saved_file());
+    let again = again.map(|_| CUT_AGAIN_MARK.to_string());
     match (recipe, again) {
         (Some(recipe), Some(again)) => Some(format!("{recipe}, {again}")),
         (recipe, again) => recipe.or(again),

@@ -5,6 +5,9 @@
 //! command line (no Cargo file changes) and removes the copy again. See
 //! `docs/images/README.md`.
 
+// It uses only some of the helpers.
+#[allow(dead_code)]
+#[path = "all/common/mod.rs"]
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -14,10 +17,12 @@ use common::held;
 use common::{AppHarness, app, app_mut, harness_sized, session, settle, wait_until};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::inspector::handwriting as section;
 use flatcraft::ui::materials_window::{self as mw, text as mw_text};
 use flatcraft::ui::outcome::{self, RatingDialog};
 use flatcraft::ui::{Action, Workspace};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, PatternTest, Preset};
+use flatcraft_engine::handwriting::{Handwriter, LineWriter};
 use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
 use flatcraft_engine::materials::{CutValues, SaveFrom};
@@ -96,17 +101,34 @@ fn shot_session_on(
         g.set_fonts(FontLibrary::fixed(vec![testing::fixture_font(
             "IBMPlexSansHebrew-Regular.ttf",
         )]));
+        // A hand is there, as in a release, so Handwriting is not dimmed.
+        g.set_handwriter(idle_hand());
     }
     s
 }
 
+/// A hand for the shots in which nothing is written.
+fn idle_hand() -> Handwriter {
+    Handwriter::made_up(
+        "idle",
+        Arc::new(|_, _, _, _| unreachable!("nothing writes")),
+    )
+}
+
+/// Opens the bundled sample `id`, or the one of FlatCraft 0.4.0 with this
+/// name: some shots show designs that are no longer on the Start page.
 fn open_sample(s: &SharedSession, id: &str) {
-    let sample = flatcraft::ui::home::SAMPLES
-        .iter()
-        .find(|x| x.id == id)
-        .unwrap();
+    let bytes = match flatcraft::ui::samples::file(id) {
+        Some((_, file)) => file.bytes.to_vec(),
+        None => {
+            let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/samples-0.4.0")
+                .join(format!("{id}.flatcraft"));
+            std::fs::read(&old).unwrap_or_else(|e| panic!("{}: {e}", old.display()))
+        }
+    };
     let mut st = s.lock().unwrap();
-    flatcraft_engine::commands::project::open_bytes(&mut st, sample.bytes, sample.title).unwrap();
+    flatcraft_engine::commands::project::open_bytes(&mut st, &bytes, id).unwrap();
 }
 
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
@@ -329,12 +351,23 @@ fn home(theme: Theme, name: &str) {
     };
     let (_dir, mut h) = window(1.0);
     let (w, ht, mut raw) = steady(&mut h);
-    let cards: Vec<egui::Rect> = flatcraft::ui::home::SAMPLES
-        .iter()
+    let cards: Vec<egui::Rect> = flatcraft::ui::samples::all()
         .filter_map(|x| h.query_by_role_and_label(Role::Button, x.title))
         .map(|n| n.rect())
         .collect();
-    assert!(cards.len() >= 6, "the samples show: {cards:?}");
+    // The rows of samples are as wide as the cards under "New", and cut
+    // their cards off there.
+    let edge = |name| h.get_by_role_and_label(Role::Button, name).rect();
+    let row = egui::Rect::from_x_y_ranges(
+        edge("New project").left()..=edge("Test patterns").right(),
+        0.0..=ht as f32,
+    );
+    let cards: Vec<egui::Rect> = cards
+        .into_iter()
+        .map(|c| c.intersect(row))
+        .filter(|c| c.width() > 8.0 && c.height() > 8.0)
+        .collect();
+    assert!(cards.len() >= 3, "the samples show: {cards:?}");
     let (_fine_dir, mut fine) = window(FINE as f32);
     let (fw, _, fine) = steady(&mut fine);
     assert_eq!(fw, w * FINE);
@@ -708,19 +741,32 @@ fn saved_sample(dir: &tempfile::TempDir, s: &SharedSession, id: &str) {
     save_as(dir, s, sample_title(id));
 }
 
-/// The title of a bundled sample.
+/// The title of a sample [`open_sample`] opens.
 fn sample_title(id: &str) -> &'static str {
-    flatcraft::ui::home::SAMPLES
-        .iter()
-        .find(|x| x.id == id)
-        .unwrap()
-        .title
+    match id {
+        "gift-tags" => "Gift tags",
+        "iron-on-shirt" => "Iron-on shirt motif",
+        "stencil" => "Stencil",
+        _ => flatcraft::ui::samples::file(id).unwrap().0.title,
+    }
 }
 
-/// A website card of a bundled sample: 800 x 500 points of the canvas in
-/// Layout at 2x, zoomed to the design, on a Cameo 2 and in the `material`
-/// the card names.
-fn sample_card(theme: Theme, id: &str, material: &str, slot: &str) {
+/// The website cards of samples: the file and the slot. The drawings are
+/// the landscape sheets, which fill a card.
+const SAMPLE_CARDS: [(&str, &str); 4] = [
+    ("space-stickers", "sample-space-stickers"),
+    ("folded-paper-star", "sample-folded-paper-star"),
+    ("isle-of-kerf-a4-landscape", "sample-isle-of-kerf"),
+    (
+        "screws-nuts-and-holes-a4-landscape",
+        "sample-screws-nuts-and-holes",
+    ),
+];
+
+/// A website card of a sample: 800 x 500 points of the canvas in
+/// Layout at 2x, zoomed to the design, on a Cameo 2 and in the sample's own
+/// material.
+fn sample_card(theme: Theme, id: &str, slot: &str) {
     let dir = tempfile::tempdir().unwrap();
     let (s, _) = maker_session(&dir, theme);
     open_sample(&s, id);
@@ -734,15 +780,16 @@ fn sample_card(theme: Theme, id: &str, material: &str, slot: &str) {
         .unwrap();
     run(&s, "object.select", json!({ "ids": [] }));
     run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
-    sheet(&s, material);
     save_as(&dir, &s, sample_title(id));
     let mut h = harness(&dir, s);
     on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     twice_as_sharp(&mut h);
     let canvas = app(&h).ui.prepare.canvas_rect;
+    // A small edge around the sheets, so their details read.
+    let room = 1.06;
     let px =
-        (CARD[0] / (design.width() as f32 * 1.15)).min(CARD[1] / (design.height() as f32 * 1.15));
+        (CARD[0] / (design.width() as f32 * room)).min(CARD[1] / (design.height() as f32 * room));
     view_on(&mut h, design.center(), canvas.center(), px);
     let min = (canvas.center() - egui::vec2(CARD[0], CARD[1]) / 2.0).round();
     let crop = egui::Rect::from_min_size(min, egui::vec2(CARD[0], CARD[1]));
@@ -1072,6 +1119,9 @@ fn journal(theme: Theme, out: Out) {
                 material_type: e.material_id.clone(),
                 bounds: None,
                 material_colour: None,
+                cut_mm: None,
+                blade_cut_m: None,
+                blade_name: None,
             }];
             e
         };
@@ -1098,7 +1148,7 @@ fn journal(theme: Theme, out: Out) {
     rate(&mut coasters, CutResult::Worked, "");
     coasters.recipe = Some("Felt coasters, the good ones".into());
     // One note: with a second one the detail area cannot show it and
-    // "Show the file" at once.
+    // "Show the project file" at once.
     coasters.notes = vec![JournalNote {
         note: "n1".into(),
         at: "2026-12-12T18:45:00Z".into(),
@@ -1253,7 +1303,7 @@ fn journal(theme: Theme, out: Out) {
         .click();
     settle(&mut h);
     // The detail area scrolls just far enough that the note shows whole,
-    // so "Show the file", "Make it again" and the note are in the picture.
+    // so "Show the project file", "Make it again" and the note are in the picture.
     let detail = app(&h).ui.journal.detail.expect("the detail area");
     let in_detail = |h: &AppHarness, text: &str| {
         h.query_all_by_label_contains(text)
@@ -1277,7 +1327,7 @@ fn journal(theme: Theme, out: Out) {
         settle(&mut h);
     }
     for text in [
-        "Show the file",
+        "Show the project file",
         "Make it again",
         "or it creeps",
         "Remove note 1",
@@ -2284,8 +2334,6 @@ fn auto_copy(theme: Theme) {
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
-    // The frame tool's prompt at the canvas's top left is longer than
-    // the part of the canvas the crop shows.
     let crop = canvas_at_crop(&mut h);
     let mut film = Film::new("auto-copy", theme, crop);
     let canvas = film_canvas(&h, &film);
@@ -2302,7 +2350,10 @@ fn auto_copy(theme: Theme) {
     };
     let (wide, narrow, square) = (frame_of(5.0), frame_of(2.0), frame_of(3.0));
     // No copy ever waits under the frame here, so the view holds just
-    // the widest frame.
+    // the widest frame. The prompt of the frame tool takes two lines at
+    // the top and must not lie on the tag, so the frame stands under it.
+    let mut canvas = canvas;
+    canvas.min.y += 44.0;
     let view_box = wide.inflate(12.0, 12.0);
     let pad = 24.0;
     let px = ((canvas.width() - 2.0 * pad) / view_box.width() as f32)
@@ -3107,10 +3158,351 @@ fn line_styles_card(theme: Theme) {
     save_site_crop(&mut h, "line-styles", theme, crop);
 }
 
+/// The words of the handwriting card and of the handwriting film.
+const CARD_WORDS: [&str; 2] = ["Happy birthday, Anna!", "Live long and prosper."];
+
+/// The card itself: 150 x 100 mm with round corners, in the middle of the
+/// mat.
+const CARD_BOX: kurbo::Rect = kurbo::Rect::new(75.0, 90.0, 225.0, 190.0);
+
+/// Where its first line starts, and the size of its letters, mm.
+const CARD_START: [f64; 2] = [94.0, 132.0];
+const CARD_LETTERS: f64 = 8.5;
+
+/// Which take of the hand is on the card, a number for each line. They were
+/// picked by eye, as a person presses "Write it again" until they like it.
+const CARD_TAKES: [u64; 2] = [14, 14];
+
+/// The takes of the film, in the order it writes them: Apply, Apply with
+/// another Neatness, Write it again.
+const FILM_TAKES: [u64; 6] = [13, 13, 3, 3, 13, 2];
+
+/// The handwriting model, whose file `FLATCRAFT_HANDWRITING_MODEL` names:
+/// its name and its writer. The file is never in the repository, so
+/// without it there is none.
+fn real_hand() -> Option<(String, LineWriter)> {
+    let file = std::env::var_os("FLATCRAFT_HANDWRITING_MODEL")?;
+    let turn = Arc::new(Handwriter::from_file(file.into()))
+        .take(Origin::User)
+        .unwrap();
+    Some(turn.load().unwrap())
+}
+
+/// The real hand with fixed takes in place of a new one every time, so
+/// two runs on one computer write the same.
+fn hand_with_takes((model, writer): (String, LineWriter), takes: &'static [u64]) -> Handwriter {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let writer: LineWriter = Arc::new(move |words, neatness, _, control| {
+        let n = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        writer(words, neatness, takes[n], control)
+    });
+    Handwriter::made_up(&model, writer)
+}
+
+/// A birthday card without its words: a pen writes in the first step, the
+/// blade cuts the card out in the second. Nothing is selected.
+fn blank_card(s: &SharedSession) {
+    run(s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
+    sheet(s, "cardstock-light");
+    let card = run(
+        s,
+        "object.add_basic_shape",
+        json!({
+            "kind": "rectangle",
+            "center_mm": [CARD_BOX.center().x, CARD_BOX.center().y],
+            "settings": {
+                "width_mm": CARD_BOX.width(),
+                "height_mm": CARD_BOX.height(),
+                "corner_radius_mm": 5,
+            },
+        }),
+    )["id"]
+        .clone();
+    run(s, "object.rename", json!({ "id": card, "name": "Card" }));
+    let first = run(s, "steps.list", json!({}))["steps"][0]["id"].clone();
+    run(
+        s,
+        "steps.add",
+        json!({ "name": "Cut out", "after": first, "ids": [card] }),
+    );
+    run(
+        s,
+        "steps.set",
+        json!({ "id": first, "name": "Write", "tool": "pen" }),
+    );
+    run(s, "object.select", json!({ "ids": [] }));
+}
+
+/// Writes `docs/images/handwriting-card.flatcraft` with the real model. The
+/// strokes differ a little from computer to computer, so the picture opens
+/// this file and writes nothing.
+#[test]
+#[ignore = "writes the handwriting card: cargo xtask handwriting-card"]
+fn handwriting_card() {
+    let hand = real_hand().expect("FLATCRAFT_HANDWRITING_MODEL names the model file");
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, Theme::Light);
+    s.lock()
+        .unwrap()
+        .set_handwriter(hand_with_takes(hand, &CARD_TAKES));
+    blank_card(&s);
+    let made = run(
+        &s,
+        "object.handwriting",
+        json!({
+            "lines": CARD_WORDS,
+            "at": { "x": CARD_START[0], "y": CARD_START[1] },
+            "size_mm": CARD_LETTERS,
+        }),
+    );
+    assert_eq!(made["hard_to_read"], json!([]), "{made}");
+    run(&s, "object.select", json!({ "ids": [] }));
+    run(
+        &s,
+        "project.save",
+        json!({ "path": out_dir().join("handwriting-card.flatcraft") }),
+    );
+}
+
+/// Handwriting: the card of `handwriting-card.flatcraft` in Layout, its
+/// words selected, so the Handwriting section is open. The strokes are the
+/// real ones in the file.
+fn handwriting(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = maker_session(&dir, theme);
+    let bytes = std::fs::read(out_dir().join("handwriting-card.flatcraft")).unwrap();
+    flatcraft_engine::commands::project::open_bytes(&mut s.lock().unwrap(), &bytes, "card")
+        .unwrap();
+    let words = {
+        let g = s.lock().unwrap();
+        let mut all = g.doc().document.objects.iter();
+        all.find(|o| o.handwriting.is_some()).unwrap().id.0
+    };
+    save_as(&dir, &s, "Birthday card");
+    run(&s, "object.select", json!({ "ids": [words] }));
+    let mut h = harness(&dir, s);
+    on_the_bus(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    settle(&mut h);
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    let px = canvas.width() / (CARD_BOX.width() as f32 * 1.2);
+    view_on(&mut h, CARD_BOX.center(), canvas.center(), px);
+    put(&mut h, out, theme);
+}
+
+/// How long the film shows one line being written: 2 s, about what a short
+/// line takes, so the film is not faster than the app.
+const LINE_FRAMES: usize = 40;
+
+/// The window as it is now, as the next frame, while the hand writes: the
+/// window never settles then, so this waits for two equal renders only.
+fn busy_frames(h: &mut AppHarness, film: &mut Film, n: usize) {
+    let mut last = None;
+    for _ in 0..20 {
+        for _ in 0..3 {
+            h.step();
+        }
+        let img = h
+            .render()
+            .expect("rendering needs the wgpu feature: run `cargo xtask readme-shots`");
+        let img = (img.width(), img.height(), img.into_raw());
+        if last.as_ref() == Some(&img) {
+            for _ in 0..n {
+                film.keep(img.clone());
+            }
+            return;
+        }
+        last = Some(img);
+    }
+    panic!("the window never held still");
+}
+
+/// Handwriting: a blank card on the mat. Real clicks on Handwriting in the
+/// ribbon and on the card set the starting point, the words are typed
+/// letter by letter, and Apply writes them: each line shows when it is
+/// finished, as in the app. Then Neatness goes from 50 to 90 with Apply, and
+/// Write it again gives another take. The strokes come from the real
+/// model with fixed takes; the hand waits before each line until its frames
+/// are taken, and each line gets [`LINE_FRAMES`].
+fn handwriting_film(theme: Theme) {
+    let Some((model, writer)) = real_hand() else {
+        println!(
+            "FLATCRAFT_HANDWRITING_MODEL names no model file: the handwriting film stays as it is"
+        );
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = maker_session(&dir, theme);
+    let (begun_tx, begun) = std::sync::mpsc::channel::<()>();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new((begun_tx, go_rx));
+    let waits: LineWriter = Arc::new(move |words, neatness, take, control| {
+        let gate = gate.lock().unwrap();
+        let _ = gate.0.send(());
+        let _ = gate.1.recv();
+        writer(words, neatness, take, control)
+    });
+    s.lock()
+        .unwrap()
+        .set_handwriter(hand_with_takes((model, waits), &FILM_TAKES));
+    blank_card(&s);
+    save_as(&dir, &s, "Birthday card");
+    // The window is so narrow that the Objects panel would fold to its rail.
+    s.lock().unwrap().prefs.panel_objects = flatcraft_engine::prefs::PanelUser::Open;
+    let size = [
+        HAND_WINDOW[0] + 2.0 * MARGIN as f32,
+        HAND_WINDOW[1] + 2.0 * MARGIN as f32,
+    ];
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let mut h = harness_sized(&dir, s.clone(), size, 8, move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    on_the_bus(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    settle(&mut h);
+    let crop = egui::Rect::from_min_size(
+        egui::pos2(
+            MARGIN as f32 + HAND_WINDOW[0] - FILM[0] as f32,
+            MARGIN as f32,
+        ),
+        egui::vec2(FILM[0] as f32, FILM[1] as f32),
+    );
+    canvas_from(&mut h, crop);
+    let mut film = Film::new("handwriting", theme, crop);
+    let seen = film_canvas(&h, &film);
+    let px = seen.width() / (CARD_BOX.width() as f32 * 1.14);
+    view_on(&mut h, CARD_BOX.center(), seen.center(), px);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    // Handwriting in the ribbon, then the starting point on the card.
+    let tool = h
+        .get_by_role_and_label(Role::Button, "Handwriting")
+        .rect()
+        .center();
+    assert!(film.crop.contains(tool), "the button is outside the film");
+    press_in_film(&mut h, &mut film, tool, 4);
+    let view = app(&h).ui.prepare.view;
+    let start = view.mm_to_screen(kurbo::Point::new(CARD_START[0], CARD_START[1]));
+    for i in 1..=10 {
+        h.hover_at(tool + (start - tool) * (i as f32 / 10.0));
+        settle(&mut h);
+        film.frame(&mut h);
+    }
+    press_in_film(&mut h, &mut film, start, 8);
+    // The words, typed: the cursor is in their field already.
+    for (k, line) in CARD_WORDS.iter().enumerate() {
+        if k > 0 {
+            h.key_press(egui::Key::Enter);
+            settle(&mut h);
+            film.hold(&mut h, 4);
+        }
+        for c in line.chars() {
+            h.event(egui::Event::Text(c.into()));
+            settle(&mut h);
+            film.hold(&mut h, 2);
+        }
+    }
+    film.hold(&mut h, 8);
+    let set = |h: &mut AppHarness, film: &mut Film, name: &str, to: &str| {
+        let field = inspector_field(h, name);
+        assert!(film.crop.contains_rect(field), "{name} is outside the film");
+        press_in_film(h, film, field.center(), 3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        settle(h);
+        h.event(egui::Event::Text(to.into()));
+        settle(h);
+        film.hold(h, 5);
+        h.key_press(egui::Key::Tab);
+        settle(h);
+        film.hold(h, 5);
+    };
+    let write = |h: &mut AppHarness, film: &mut Film, button: &str| {
+        let r = h.get_by_role_and_label(Role::Button, button).rect();
+        assert!(film.crop.contains_rect(r), "{button} is outside the film");
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+        h.hover_at(r.center());
+        settle(h);
+        film.hold(h, 6);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: r.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        for _ in CARD_WORDS {
+            begun
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the hand begins a line");
+            busy_frames(h, film, LINE_FRAMES);
+            go.send(()).unwrap();
+        }
+        wait_until(h, |a| a.ui.prepare.handwriting.worker.busy());
+        common::wait_for_workers(h);
+        film.hold(h, 24);
+    };
+    write(&mut h, &mut film, section::APPLY);
+    set(&mut h, &mut film, section::NEATNESS_VALUE, "90");
+    write(&mut h, &mut film, section::APPLY);
+    write(&mut h, &mut film, section::AGAIN);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.frame(&mut h);
+    let g = s.lock().unwrap();
+    let mut all = g.doc().document.objects.iter();
+    let hand = all.find_map(|o| o.handwriting.as_ref()).unwrap();
+    assert!(
+        hand.lines.iter().all(|l| !l.hard_to_read),
+        "a line is hard to read: pick another take"
+    );
+}
+
+/// The window of the handwriting film: so wide that the crop starts at the
+/// line in front of the ribbon's Create group, which has Handwriting.
+const HAND_WINDOW: [f32; 2] = [1180.0, 900.0];
+
+/// The files of `assets/samples`, on the Start page or not yet, each opened
+/// in Layout as a person sees it first: all of them, or the ones named in
+/// `FLATCRAFT_SAMPLES`. Only for looking at a design; nothing in the
+/// repository changes.
+#[test]
+#[ignore = "renders the samples: cargo xtask sample-pictures"]
+fn sample_pictures() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let samples = root.join("assets/samples");
+    let wanted = std::env::var("FLATCRAFT_SAMPLES").unwrap_or_default();
+    let mut names: Vec<String> = wanted.split_whitespace().map(str::to_string).collect();
+    if names.is_empty() {
+        names = std::fs::read_dir(&samples)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter_map(|n| n.strip_suffix(".flatcraft").map(str::to_string))
+            .collect();
+    }
+    for name in names {
+        let file = samples.join(format!("{name}.flatcraft"));
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let dir = tempfile::tempdir().unwrap();
+        let s = shot_session(&dir, Theme::Light);
+        flatcraft_engine::commands::project::open_bytes(&mut s.lock().unwrap(), &bytes, &name)
+            .unwrap();
+        run(&s, "object.select", json!({ "ids": [] }));
+        let mut h = harness(&dir, s);
+        app_mut(&mut h).ui.workspace = Workspace::Layout;
+        save_to(&mut h, &root.join("target/sample-pictures"), &name);
+    }
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
     layout(Theme::Light, Out::Readme("layout"));
+    handwriting(Theme::Light, Out::Readme("handwriting"));
     prepare(Theme::Light, Out::Readme("prepare"));
     prepare(Theme::Dark, Out::Readme("prepare-dark"));
     prepare_roll(Theme::Light, "prepare-roll");
@@ -3137,14 +3529,9 @@ fn site_shots() {
         trace(theme, Out::Site("trace"));
         weeding(theme, Out::Site("weeding"));
         materials_card(theme);
-        sample_card(theme, "gift-tags", "cardstock-light", "sample-gift-tags");
-        sample_card(
-            theme,
-            "iron-on-shirt",
-            "heat-transfer-vinyl",
-            "sample-iron-on-shirt",
-        );
-        sample_card(theme, "stencil", "stencil-film", "sample-stencil");
+        for (id, slot) in SAMPLE_CARDS {
+            sample_card(theme, id, slot);
+        }
         text_card(theme, Out::Site("text"));
         steps_card(theme, Out::Site("steps"));
         line_styles_card(theme);
@@ -3168,5 +3555,6 @@ fn site_animations() {
         auto_groups(theme);
         auto_copy(theme);
         bridges(theme);
+        handwriting_film(theme);
     }
 }

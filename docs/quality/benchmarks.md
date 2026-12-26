@@ -108,7 +108,7 @@ Two more checks keep the cut order honest:
   On one job it may travel or turn a little more, when that removes
   crossings. The table below shows the three parts.
 
-The test `cargo test -p flatcraft-engine --test benchmarks` checks all of
+The test `cargo test -p flatcraft-engine --test all benchmarks::` checks all of
 this in CI. `cargo xtask bench-quality` prints the tables with the time each
 run took on your machine.
 

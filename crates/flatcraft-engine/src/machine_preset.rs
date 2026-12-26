@@ -6,6 +6,7 @@
 use flatcraft_core::document::{Document, JobSettings, Step};
 use flatcraft_device::PlotterProfile;
 
+use crate::in_use::Limits;
 use crate::jobs::JobRunner;
 use crate::machines::{MachineId, Machines};
 use crate::session::{CommandError, Origin, Session};
@@ -89,6 +90,7 @@ impl Session {
             let range = plotter.as_ref().map(range);
             value.is_none_or(|v| range.is_none_or(|[lo, hi]| (lo..=hi).contains(&v)))
         };
+        let ranges = plotter.as_ref().map(|p| Limits::of(p).pen());
         let mats = plotter.as_ref().map_or(&[][..], |p| &p.media);
         let state = &mut self.docs[index];
         let document = state.document.clone();
@@ -120,6 +122,12 @@ impl Session {
             if passes {
                 step.passes = was.passes;
             }
+            // They are those of the blade of the force, or without one of
+            // the blade of all that is left.
+            if force && (was.force.is_some() || speed && passes) {
+                step.values_for.clone_from(&was.values_for);
+            }
+            step.settle_values_for(ranges);
         }
         if *job != document.job {
             // With the plotter in one step, when that changed.
@@ -195,13 +203,9 @@ impl Session {
                 Ok(()) => all.put_profile(machine, preset_id),
             }
         });
-        let preset_of = |all: &Machines| all.get(machine).map(|m| m.profile_id.clone());
-        if preset_of(&fresh) != preset_of(&self.machines) {
-            // The material machine and the blade may differ for the new
-            // preset, also when another window picked it meanwhile.
-            self.materials.revision += 1;
-        }
-        self.machines = fresh;
+        // The material machine and the blade may differ for the new preset,
+        // also when another window picked it meanwhile.
+        self.take_machines(fresh);
         if let Some(why) = refused {
             return Err(why.to_string());
         }

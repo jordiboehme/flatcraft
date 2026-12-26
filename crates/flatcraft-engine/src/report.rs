@@ -11,7 +11,9 @@
 //! The thresholds live here only ([`min_feature_mm`], [`gap_limit_mm`]), so
 //! a later tuning of the minimum feature size changes every check at once.
 
-use flatcraft_core::document::{CutMode, CutOptions, KeepMode, ObjectId, StepId, Tool};
+use flatcraft_core::document::{
+    CutMode, CutOptions, HiddenIssue, KeepMode, ObjectId, StepId, Tool,
+};
 use flatcraft_import::ImportWarning;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
@@ -89,7 +91,7 @@ pub enum Code {
     StrokesCutOnce,
     /// Two objects closer than the minimum feature size, not overlapping:
     /// the strip between them is too thin to cut cleanly or to weed. A
-    /// hint only (info): close objects can be the design.
+    /// warning that never blocks: close objects can be the design.
     ObjectsClose,
     /// Two objects that overlap: the knife cuts through both. A hint only
     /// (info): overlapping objects can be the design.
@@ -137,11 +139,14 @@ pub enum Code {
     LineStylesUnused,
     /// Lines that are None in every step, so they are never cut.
     LinesCutNowhere,
+    /// Handwriting that is cut itself in a step with a blade: it is made
+    /// for a pen. One for all of them in a step. Information only.
+    HandwritingBlade,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 40] = [
+    pub const ALL: [Code; 41] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -182,6 +187,7 @@ impl Code {
         Code::DashTooShort,
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
+        Code::HandwritingBlade,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -227,6 +233,7 @@ impl Code {
             Code::DashTooShort => "dash_too_short",
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
+            Code::HandwritingBlade => "handwriting_blade",
         }
     }
 
@@ -273,6 +280,7 @@ impl Code {
             Code::DashTooShort => "Dashes too short",
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
+            Code::HandwritingBlade => "Handwriting under a blade",
         }
     }
 
@@ -292,6 +300,88 @@ impl Code {
                 | Code::ShapesDropped
         )
     }
+
+    /// How far a person may hide the hint. What stops a cut, and what is
+    /// left out of it, never. Every code is listed, so a new one picks.
+    pub fn hiding(self) -> Hiding {
+        match self {
+            Code::StrokesCutOnce
+            | Code::ObjectsOverlap
+            | Code::GroupObjectsClose
+            | Code::WeldSplit
+            | Code::OffsetBandThin => Hiding::Everywhere,
+            // `ObjectsClose` is a warning: the blade may tear the strip.
+            Code::OpenPaths
+            | Code::Hairline
+            | Code::BelowMinFeature
+            | Code::FloatingIslands
+            | Code::ObjectsClose
+            | Code::ShapesCross
+            | Code::BridgeThin
+            | Code::BridgeUnused
+            | Code::DashTooShort
+            | Code::LineStylesUnused
+            | Code::HandwritingBlade => Hiding::InProject,
+            // It stops the cut.
+            Code::OutsideArea
+            | Code::LargerThanArea
+            | Code::JobTooLarge
+            | Code::EmptyDocument
+            | Code::TooSmall
+            // Something is left out of the cut. Thin slivers also counts
+            // strips that are cut, under the same code.
+            | Code::FillIgnored
+            | Code::ThinSlivers
+            | Code::Hidden
+            | Code::Skipped
+            | Code::CutAlone
+            | Code::OffsetVanished
+            | Code::OffsetPartsLost
+            | Code::ShapesHidden
+            | Code::AutoArrangeOverflow
+            | Code::AutoCopyOverflow
+            | Code::LinesCutNowhere
+            // Only an import says it, and its card has a Dismiss.
+            | Code::MissingFont
+            | Code::ClipIgnored
+            | Code::ImagesSkipped
+            | Code::DashesUnusable
+            | Code::NoPaths
+            | Code::NothingTraced
+            | Code::TraceDownscaled
+            | Code::DpiIgnored
+            | Code::ShapesDropped => Hiding::Never,
+        }
+    }
+
+    /// True for a hint about two objects, hidden as a pair
+    /// (`Document::ignored_pairs`).
+    pub fn about_a_pair(self) -> bool {
+        matches!(self, Code::ObjectsClose | Code::ObjectsOverlap)
+    }
+
+    /// True for a hint about how its objects lie to each other: hidden for
+    /// a and b, and for b and c, it still shows for a and c. Every other
+    /// hint is true for each of its objects alone.
+    fn between_objects(self) -> bool {
+        self.about_a_pair() || self == Code::GroupObjectsClose
+    }
+
+    /// True for a kind of hint the person may switch off everywhere.
+    pub fn good_to_know(self) -> bool {
+        self.hiding() == Hiding::Everywhere
+    }
+}
+
+/// How far a person may hide a hint about the design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hiding {
+    /// Never.
+    Never,
+    /// In one project, for the objects it is about.
+    InProject,
+    /// In one project, and its whole kind everywhere in the settings.
+    Everywhere,
 }
 
 /// How bad an issue is. `error`: the job cannot be cut like this.
@@ -324,6 +414,10 @@ pub struct Fix {
 pub struct Issue {
     pub code: Code,
     pub severity: Severity,
+    /// The person hid it in this project. It is still true: the window
+    /// leaves it out, agents see it marked. Written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// The objects it is about (empty for the document as a whole).
     pub object_ids: Vec<u64>,
     /// How many paths or shapes it is about (0 when it does not count).
@@ -336,6 +430,74 @@ pub struct Issue {
     /// Ready-to-run fixes; empty when there is no automatic fix.
     pub fixes: Vec<Fix>,
 }
+
+impl Issue {
+    /// True if the person may hide this issue in the project (the window's
+    /// X): not an error, and nothing that is left out of the cut.
+    pub fn can_hide(&self) -> bool {
+        self.severity != Severity::Error
+            && !self.object_ids.is_empty()
+            && self.code.hiding() != Hiding::Never
+    }
+
+    /// True if the hints `input` hides cover this issue.
+    fn is_hidden_in(&self, input: &JobInput) -> bool {
+        let code = self.code.as_str();
+        if let ([a, b], true) = (self.object_ids.as_slice(), self.code.about_a_pair()) {
+            let pair = flatcraft_core::document::IgnoredPair::new(code, *a, *b);
+            return input.ignored_pairs.contains(&pair);
+        }
+        let mut same = input.hidden_issues.iter().filter(|h| h.code == code);
+        let names = |h: &HiddenIssue, id: &u64| h.ids.contains(&ObjectId(*id));
+        if self.code.between_objects() {
+            return same.any(|h| self.object_ids.iter().all(|id| names(h, id)));
+        }
+        let same: Vec<&HiddenIssue> = same.collect();
+        self.object_ids
+            .iter()
+            .all(|id| same.iter().any(|h| names(h, id)))
+    }
+}
+
+/// Marks the issues the person hid. They stay in the report, without the
+/// fix that hides them.
+fn mark_hidden(input: &JobInput, issues: &mut [Issue]) {
+    for i in issues {
+        i.hidden = i.can_hide() && (i.hidden || i.is_hidden_in(input));
+        if i.hidden {
+            i.fixes
+                .retain(|f| ![IGNORE_ISSUE, IGNORE_GROUP_HINT].contains(&f.command.as_str()));
+        }
+    }
+}
+
+/// Hides `hint` of the kind `code` in `list`, or shows it again. A list
+/// that covers it already does not change.
+pub(crate) fn hide_issue(list: &mut Vec<HiddenIssue>, code: Code, hint: HiddenIssue, hide: bool) {
+    let all_of =
+        |h: &HiddenIssue| h.code == hint.code && hint.ids.iter().all(|i| h.ids.contains(i));
+    if !hide {
+        // An entry for exactly these objects is the hint: it alone goes,
+        // and what was hidden earlier about some of them stays hidden.
+        if let Some(i) = list.iter().position(|h| *h == hint) {
+            list.remove(i);
+        } else if code.between_objects() {
+            list.retain(|h| !all_of(h));
+        } else {
+            for h in list.iter_mut().filter(|h| h.code == hint.code) {
+                h.ids.retain(|id| !hint.ids.contains(id));
+            }
+            list.retain(|h| !h.ids.is_empty());
+        }
+    } else if !list.iter().any(all_of) {
+        list.push(hint);
+        list.sort();
+    }
+}
+
+/// The commands that hide a hint.
+const IGNORE_ISSUE: &str = "document.ignore_issue";
+const IGNORE_GROUP_HINT: &str = "document.ignore_group_hint";
 
 /// The report of an import or a check: how many shapes the objects cut
 /// and what is worth knowing about them.
@@ -566,6 +728,7 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
             Issue {
                 code,
                 severity,
+                hidden: false,
                 object_ids: vec![id.0],
                 paths,
                 message,
@@ -582,6 +745,7 @@ pub(crate) fn missing_font_issue(id: ObjectId, family: &str) -> Issue {
     Issue {
         code: Code::MissingFont,
         severity: Severity::Warning,
+        hidden: false,
         object_ids: vec![id.0],
         paths: 0,
         message: format!(
@@ -617,6 +781,7 @@ pub fn trace_issue(id: ObjectId, code: Code, paths: usize, text: &str) -> Issue 
     Issue {
         code,
         severity,
+        hidden: false,
         object_ids: vec![id.0],
         paths,
         message: sentence(text),
@@ -836,8 +1001,11 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
         // has area: a filled straight line is a line.
         let filled = p.paint.fill.is_some() && with_area.contains(&i);
         let (open, gaps) = open_count(cut.clone(), filled, gap_limit);
-        m.open += open + gaps;
-        m.gaps += gaps;
+        // A pen stroke that ends near its start is no open shape.
+        if !o.handwriting {
+            m.open += open + gaps;
+            m.gaps += gaps;
+        }
         for s in cut.flat_map(subs) {
             m.total += 1;
             if s.closed {
@@ -919,7 +1087,9 @@ impl Limits {
             step.is_some_and(|s| s.tool == Tool::Blade)
         };
         let blade = input.objects.iter().any(is_blade);
-        let largest = crate::start::largest(&input.plotter, &input.job, blade);
+        // The room is the one of the whole job, whatever the blade here is.
+        let placing = input.plotter.with_blade_offset(input.placing_offset_mm);
+        let largest = crate::start::largest(&placing, &input.job, blade);
         let by_size = largest.map(|l| Rect::new(0.0, 0.0, l.width_mm, l.height_mm));
         let in_place = || {
             crate::commands::effective_media(&input.plotter, &input.job)
@@ -1024,7 +1194,42 @@ fn check_light_until(
         .issues
         .extend(pair_issues(input, ids, &limits, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
+    report.issues.extend(handwriting_under_a_blade(input, ids));
+    mark_hidden(input, &mut report.issues);
     Some(report)
+}
+
+/// `handwriting_blade`: the handwriting among `ids` (all when `None`) that
+/// a blade cuts itself, one issue for each step. Not one that is skipped,
+/// hidden or left to its outline, and not one without a line to cut.
+fn handwriting_under_a_blade(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let needs = match input.job.steps.len() {
+        1 => crate::handwriting::NEEDS_A_PEN_ONE_STEP,
+        _ => crate::handwriting::NEEDS_A_PEN_STEP,
+    };
+    let blades = input.job.steps.iter().filter(|s| s.tool == Tool::Blade);
+    blades
+        .filter_map(|step| {
+            let object_ids: Vec<u64> = input
+                .objects
+                .iter()
+                .filter(|o| o.handwriting && o.cut_enabled && o.step == step.id)
+                .filter(|o| ids.is_none_or(|ids| ids.contains(&o.id)))
+                .filter(|o| !input.cut_geometry().pieces(o.id).is_empty())
+                .map(|o| o.id.0)
+                .collect();
+            (!object_ids.is_empty()).then(|| Issue {
+                code: Code::HandwritingBlade,
+                severity: Severity::Info,
+                hidden: false,
+                object_ids,
+                paths: 0,
+                message: crate::handwriting::FOR_A_PEN.into(),
+                hint: format!("{needs} {}", crate::handwriting::VINYL_NEEDS_OFFSET),
+                fixes: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 /// [`check`] of the objects `ids` that builds the cut geometry only of the
@@ -1241,6 +1446,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         issues.push(Issue {
             code: Code::OpenPaths,
             severity: Severity::Warning,
+            hidden: false,
             object_ids: if outlines_ok { shared.clone() } else { vec![id] },
             paths: m.open,
             message: format!(
@@ -1261,6 +1467,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         issues.push(Issue {
             code: Code::Hairline,
             severity: Severity::Warning,
+            hidden: false,
             object_ids: shared.clone(),
             paths: m.hairline,
             message: format!(
@@ -1296,6 +1503,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         issues.push(Issue {
             code: Code::BelowMinFeature,
             severity: Severity::Warning,
+            hidden: false,
             object_ids: if fix.is_some() { shared.clone() } else { vec![id] },
             paths: m.small,
             message: format!(
@@ -1337,6 +1545,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         issues.push(Issue {
             code: Code::StrokesCutOnce,
             severity: Severity::Info,
+            hidden: false,
             object_ids: shared.clone(),
             paths: m.cut_once,
             message: format!(
@@ -1387,6 +1596,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
                 code: Code::FloatingIslands,
                 // A warning: the parts fall out unless the person acts.
                 severity: Severity::Warning,
+                hidden: false,
                 // Linked copies share the keep mode: one line for all.
                 object_ids: shared.clone(),
                 paths: n,
@@ -1474,6 +1684,7 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
     Some(Issue {
         code: Code::DashTooShort,
         severity: Severity::Warning,
+        hidden: false,
         object_ids: shared.to_vec(),
         paths: 0,
         message: format!(
@@ -1534,6 +1745,7 @@ fn line_styles_unused(
     Some(Issue {
         code: Code::LineStylesUnused,
         severity: Severity::Info,
+        hidden: false,
         object_ids: shared.to_vec(),
         paths: 0,
         message: format!(
@@ -1672,7 +1884,9 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
         let whole = family.iter().all(|&m| {
             fam.get(doc, m).is_none_or(|x| {
                 x.line_style == LineStyle::None
-                    && (x.text.is_some() || x.line_styles.list.is_empty())
+                    && (x.text.is_some()
+                        || x.handwriting.is_some()
+                        || x.line_styles.list.is_empty())
             })
         });
         let name = quoted(&o.name);
@@ -1688,7 +1902,11 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
                 command: "object.set_line_style".into(),
                 args: json!({ "ids": [o.id.0], "style": "cut" }),
             })
-        } else if o.text.is_none() && o.offset.is_none() && o.test_pattern.is_none() {
+        } else if o.text.is_none()
+            && o.handwriting.is_none()
+            && o.offset.is_none()
+            && o.test_pattern.is_none()
+        {
             let index = crate::shapes::view::index_now(o);
             let shapes: Vec<_> = rings.iter().map(|&r| index.ref_of(r)).collect();
             let style = if o.line_style == LineStyle::None {
@@ -1722,6 +1940,7 @@ fn find_cut_nowhere(doc: &flatcraft_core::document::Document) -> Vec<NowhereIssu
                 issue: Issue {
                     code: Code::LinesCutNowhere,
                     severity: Severity::Warning,
+                    hidden: false,
                     object_ids: vec![o.id.0],
                     paths: n,
                     message: format!(
@@ -1805,6 +2024,7 @@ fn bridge_issues(input: &JobInput, o: &JobObject, limits: &Limits) -> Vec<Issue>
         issues.push(Issue {
             code: Code::BridgeThin,
             severity: Severity::Info,
+            hidden: false,
             object_ids: shared.clone(),
             paths: 0,
             message: format!("{name} is {} wide.", mm(width)),
@@ -1833,6 +2053,7 @@ fn bridge_issues(input: &JobInput, o: &JobObject, limits: &Limits) -> Vec<Issue>
         issues.push(Issue {
             code: Code::BridgeUnused,
             severity: Severity::Info,
+            hidden: false,
             object_ids: vec![id],
             paths: 0,
             message: format!("{name} crosses no waste, so it does nothing."),
@@ -1915,9 +2136,9 @@ pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but
 
 /// Whether the window can go inside `o` to edit its shapes, as
 /// `commands::shapes::target` allows: not a test pattern, not a linked
-/// outline, not a text, not a basic shape.
+/// outline, not a text or handwriting, not a basic shape.
 fn can_edit_shapes(o: &JobObject) -> bool {
-    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.basic_shape
+    o.test_pattern.is_none() && o.outline.is_none() && !o.text && !o.handwriting && !o.basic_shape
 }
 
 /// The thin strips between two shapes of `o` ([`thin_strips`]), on the
@@ -2001,6 +2222,7 @@ fn thin_slivers(
     Issue {
         code: Code::ThinSlivers,
         severity,
+        hidden: false,
         object_ids: vec![o.id.0],
         paths: slivers + strips,
         message: format!("{}: {text}", quoted(&o.name)),
@@ -2318,6 +2540,7 @@ fn weld_split(o: &JobObject, n: usize, limits: &Limits) -> Issue {
     Issue {
         code: Code::WeldSplit,
         severity: Severity::Info,
+        hidden: false,
         object_ids: vec![o.id.0],
         paths: n,
         message: format!(
@@ -2429,6 +2652,7 @@ fn fill_ignored(
     Issue {
         code: Code::FillIgnored,
         severity,
+        hidden: false,
         object_ids: if lines_ok {
             shared.clone()
         } else {
@@ -2517,6 +2741,7 @@ fn outline_issues(o: &JobObject, limits: &Limits) -> Vec<Issue> {
         out.push(Issue {
             code: Code::OffsetPartsLost,
             severity: Severity::Info,
+            hidden: false,
             object_ids: vec![o.id.0],
             paths: f.parts_lost,
             message: if f.parts_lost == 1 {
@@ -2536,6 +2761,7 @@ fn outline_issues(o: &JobObject, limits: &Limits) -> Vec<Issue> {
         out.push(Issue {
             code: Code::OffsetBandThin,
             severity: Severity::Info,
+            hidden: false,
             object_ids: vec![o.id.0],
             paths: 0,
             message: format!("The band of {} is {} wide.", quoted(&o.name), mm(width)),
@@ -2569,6 +2795,7 @@ fn shapes_issues(o: &JobObject, shared: &[u64]) -> Vec<Issue> {
         out.push(Issue {
             code: Code::ShapesCross,
             severity: Severity::Warning,
+            hidden: false,
             object_ids: shared.to_vec(),
             paths: f.crossing.len(),
             message: format!("Shapes of {name} cross after your edits."),
@@ -2588,6 +2815,7 @@ fn shapes_issues(o: &JobObject, shared: &[u64]) -> Vec<Issue> {
         out.push(Issue {
             code: Code::ShapesHidden,
             severity: Severity::Info,
+            hidden: false,
             object_ids: shared.to_vec(),
             paths: f.hidden,
             message: if f.hidden == 1 {
@@ -2628,6 +2856,7 @@ fn vanished_issue(o: &JobObject, f: &crate::job::OutlineFacts) -> Issue {
     Issue {
         code: Code::OffsetVanished,
         severity: Severity::Warning,
+        hidden: false,
         object_ids: vec![o.id.0],
         paths: 0,
         message: format!("Nothing is left of the outline {}.", quoted(&o.name)),
@@ -2677,6 +2906,7 @@ fn area_issue(
             return Some(Issue {
                 code: Code::LargerThanArea,
                 severity: Severity::Error,
+                hidden: false,
                 object_ids: vec![id],
                 paths: 0,
                 message,
@@ -2692,6 +2922,7 @@ fn area_issue(
             return Some(Issue {
                 code: Code::LargerThanArea,
                 severity: Severity::Error,
+                hidden: false,
                 object_ids: shared.to_vec(),
                 paths: 0,
                 message,
@@ -2720,6 +2951,7 @@ fn area_issue(
             return Some(Issue {
                 code: Code::LargerThanArea,
                 severity: Severity::Error,
+                hidden: false,
                 object_ids: shared.to_vec(),
                 paths: 0,
                 message,
@@ -2738,6 +2970,7 @@ fn area_issue(
         return Some(Issue {
             code: Code::LargerThanArea,
             severity: Severity::Error,
+            hidden: false,
             object_ids: shared.to_vec(),
             paths: 0,
             message,
@@ -2771,6 +3004,7 @@ fn area_issue(
     Some(Issue {
         code: Code::OutsideArea,
         severity: Severity::Error,
+        hidden: false,
         object_ids: vec![id],
         paths: 0,
         message,
@@ -2877,6 +3111,7 @@ fn overflow_issues(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
             Issue {
                 code,
                 severity: Severity::Warning,
+                hidden: false,
                 message: overflow_note(kind, n),
                 object_ids,
                 paths: 0,
@@ -2896,13 +3131,13 @@ fn overflow_issues(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
 /// The hint about objects that nearly touch, with the minimum gap.
 fn objects_close_hint(limit: f64) -> String {
     format!(
-        "Close shaves can be part of the design. If they are not, move the objects at least {} apart, the narrowest strip this blade cuts cleanly. If they are, ignore this hint for the pair.",
+        "Close shaves can be part of the design. If they are not, move the objects at least {} apart, the narrowest strip this blade cuts cleanly. If they are, hide this hint for the pair.",
         mm(limit)
     )
 }
 
 /// The hint about objects that overlap.
-pub const OBJECTS_OVERLAP_HINT: &str = "Overlapping objects can be part of the design, like a sticker on a sticker. If they are not, move one of them away. If they are, ignore this hint for the pair.";
+pub const OBJECTS_OVERLAP_HINT: &str = "Overlapping objects can be part of the design, like a sticker on a sticker. If they are not, move one of them away. If they are, hide this hint for the pair.";
 
 /// The cut lines of one object for the pair checks: flattened polylines,
 /// each with whether it is closed, and their box.
@@ -3201,6 +3436,9 @@ fn drawn(input: &JobInput, o: &JobObject) -> bool {
     input.job.step(o.step).is_some_and(|s| s.tool == Tool::Pen)
 }
 
+/// A pair inside a group, and whether its hint is turned off.
+type GroupPair = ([ObjectId; 2], bool);
+
 /// The hints about pairs of objects that nearly touch or overlap, for
 /// the pairs with at least one object of `ids` (every pair when `None`).
 /// Only objects that are cut count: a hidden or skipped object is not on
@@ -3209,8 +3447,10 @@ fn drawn(input: &JobInput, o: &JobObject) -> bool {
 /// pen tears no thin strip. Pairs inside one top-level group (letters set as separate
 /// objects) come as one `group_objects_close` hint per group, so a tight
 /// word does not flood the report; pairs across groups or with a loose
-/// object stay one hint each. Pairs and groups the person turned off
-/// (`Document::ignored_pairs`, `Document::ignored_groups`) are left out.
+/// object stay one hint each. The hint of a group the person turned off
+/// (`Document::ignored_groups`) is marked as hidden here; a pair turned off
+/// (`Document::ignored_pairs`) counts in its group's hint only when all of
+/// them are, which hides that hint too.
 fn pair_issues(
     input: &JobInput,
     ids: Option<&[ObjectId]>,
@@ -3271,8 +3511,8 @@ fn pair_issues(
     };
     let mut out = Vec::new();
     // Pairs inside one top-level group, collected into one hint per group:
-    // the group and the objects of its pairs.
-    let mut in_groups: Vec<(ObjectId, usize, Vec<ObjectId>)> = Vec::new();
+    // the group and its pairs, each with whether it is turned off.
+    let mut in_groups: Vec<(ObjectId, Vec<GroupPair>)> = Vec::new();
     for &(i, j) in &near {
         if stop() {
             return None;
@@ -3321,30 +3561,22 @@ fn pair_issues(
         };
         if let (Some(g), Some(code)) = (group, in_group) {
             // The group hint is about strips a blade cannot cut.
-            if pen || input.ignored_groups.contains(&g) || ignored(code, a, b) {
+            if pen {
                 continue;
             }
-            let at = match in_groups.iter().position(|(x, _, _)| *x == g) {
-                Some(k) => k,
-                None => {
-                    in_groups.push((g, 0, Vec::new()));
-                    in_groups.len() - 1
-                }
-            };
-            let entry = &mut in_groups[at];
-            entry.1 += 1;
-            for id in [a.id, b.id] {
-                if !entry.2.contains(&id) {
-                    entry.2.push(id);
-                }
+            let pair = ([a.id, b.id], ignored(code, a, b));
+            match in_groups.iter_mut().find(|(x, _)| *x == g) {
+                Some((_, pairs)) => pairs.push(pair),
+                None => in_groups.push((g, vec![pair])),
             }
             continue;
         }
         match pair {
-            Some(Pair::Overlap) if !ignored(Code::ObjectsOverlap, a, b) => {
+            Some(Pair::Overlap) => {
                 out.push(Issue {
                     code: Code::ObjectsOverlap,
                     severity: Severity::Info,
+                    hidden: false,
                     object_ids: vec![a.id.0, b.id.0],
                     paths: 0,
                     message: format!(
@@ -3364,7 +3596,7 @@ fn pair_issues(
                         .collect(),
                 });
             }
-            Some(Pair::Close { gap, .. }) if !ignored(Code::ObjectsClose, a, b) => {
+            Some(Pair::Close { gap, .. }) => {
                 let mut fixes: Vec<Fix> =
                     move_apart_fix(&ctx, &lines_of, i, j).into_iter().collect();
                 fixes.push(ignore_fix(Code::ObjectsClose, a, b));
@@ -3372,6 +3604,7 @@ fn pair_issues(
                     code: Code::ObjectsClose,
                     // A warning: the blade may tear the strip.
                     severity: Severity::Warning,
+                    hidden: false,
                     object_ids: vec![a.id.0, b.id.0],
                     paths: 0,
                     message: format!(
@@ -3384,14 +3617,13 @@ fn pair_issues(
                     fixes,
                 });
             }
-            _ => {}
+            None => {}
         }
-        if let Some((width, back, front)) = thin
-            && !ignored(Code::ObjectsClose, a, b)
-        {
+        if let Some((width, back, front)) = thin {
             out.push(Issue {
                 code: Code::ObjectsClose,
                 severity: Severity::Warning,
+                hidden: false,
                 object_ids: vec![a.id.0, b.id.0],
                 paths: 0,
                 message: format!(
@@ -3401,14 +3633,23 @@ fn pair_issues(
                     seen_name(&cut, back)
                 ),
                 hint: format!(
-                    "Move the front object so at least {} of the one behind shows, or so it covers that edge completely. If the thin strip is on purpose, ignore this hint for the pair.",
+                    "Move the front object so at least {} of the one behind shows, or so it covers that edge completely. If the thin strip is on purpose, hide this hint for the pair.",
                     mm(limit)
                 ),
                 fixes: vec![ignore_fix(Code::ObjectsClose, a, b)],
             });
         }
     }
-    for (group, pairs, mut ids) in in_groups {
+    for (group, mut pairs) in in_groups {
+        let all_ignored = pairs.iter().all(|(_, ignored)| *ignored);
+        if !all_ignored {
+            pairs.retain(|(_, ignored)| !ignored);
+        }
+        let hidden = all_ignored || input.ignored_groups.contains(&group);
+        let ids: std::collections::BTreeSet<ObjectId> =
+            pairs.iter().flat_map(|(ids, _)| *ids).collect();
+        let mut ids: Vec<ObjectId> = ids.into_iter().collect();
+        let pairs = pairs.len();
         ids.sort_by_key(|id| input.objects.iter().position(|o| o.id == *id));
         let name = input
             .group_names
@@ -3423,17 +3664,18 @@ fn pair_issues(
         out.push(Issue {
             code: Code::GroupObjectsClose,
             severity: Severity::Info,
+            hidden,
             object_ids: ids.iter().map(|i| i.0).collect(),
             paths: pairs,
             message: format!("{what} in {name} {verb} very close or overlap."),
             hint: format!(
-                "Parts of one design, like letters set as separate objects, often sit this close on purpose. If they do not, move them at least {} apart, the narrowest strip this blade cuts cleanly. If they do, ignore this hint for the group.",
+                "Parts of one design, like letters set as separate objects, often sit this close on purpose. If they do not, move them at least {} apart, the narrowest strip this blade cuts cleanly. If they do, hide this hint for the group.",
                 mm(limit)
             ),
             fixes: vec![Fix {
                 label: "Ignore for this group".into(),
                 description: "Hides this hint for the whole group, for good: it is kept in the project. Nothing in the design changes. Undo brings it back.".into(),
-                command: "document.ignore_group_hint".into(),
+                command: IGNORE_GROUP_HINT.into(),
                 args: json!({ "group_id": group.0 }),
             }],
         });
@@ -3566,7 +3808,7 @@ fn ignore_fix(code: Code, a: &JobObject, b: &JobObject) -> Fix {
     Fix {
         label: "Ignore for this object pair".into(),
         description: "Hides this hint for these two objects, for good: it is kept in the project. Nothing in the design changes. Undo brings it back.".into(),
-        command: "document.ignore_issue".into(),
+        command: IGNORE_ISSUE.into(),
         args: json!({ "code": code.as_str(), "object_ids": [a.id.0, b.id.0] }),
     }
 }
@@ -3814,6 +4056,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         out.push(Issue {
             code: Code::EmptyDocument,
             severity: Severity::Info,
+            hidden: false,
             object_ids: Vec::new(),
             paths: 0,
             message: "The document is empty, so there is nothing to send.".into(),
@@ -3833,6 +4076,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         out.push(Issue {
             code: Code::Hidden,
             severity: Severity::Error,
+            hidden: false,
             object_ids: ids.clone(),
             paths: 0,
             message: format!(
@@ -3854,6 +4098,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         out.push(Issue {
             code: Code::Skipped,
             severity: Severity::Error,
+            hidden: false,
             object_ids: ids.clone(),
             paths: 0,
             message: format!(
@@ -3875,6 +4120,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         out.push(Issue {
             code: Code::CutAlone,
             severity: Severity::Error,
+            hidden: false,
             object_ids: ids,
             paths: 0,
             message: format!(
@@ -3933,6 +4179,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             out.push(Issue {
                 code: Code::NoPaths,
                 severity: Severity::Error,
+                hidden: false,
                 object_ids: vec![id.0],
                 paths: 0,
                 message: format!("{} has no paths to cut.", quoted(&o.name)),
@@ -3969,6 +4216,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             out.push(Issue {
                 code: Code::TooSmall,
                 severity: Severity::Error,
+                hidden: false,
                 object_ids: if fix.is_some() {
                     members(input, o)
                 } else {
@@ -4018,6 +4266,7 @@ pub fn job_too_large(input: &JobInput, t: &Oversize) -> Issue {
     Issue {
         code: Code::JobTooLarge,
         severity: Severity::Error,
+        hidden: false,
         object_ids: named.iter().map(|c| c.id.0).collect(),
         paths: 0,
         message: t.size.text(),
@@ -4064,6 +4313,26 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    /// A hidden issue that became an error shows, whatever its kind.
+    #[test]
+    fn an_issue_that_becomes_an_error_shows_again() {
+        let mut input = sheet(1);
+        input.hidden_issues = vec![HiddenIssue::new("hairline", [ObjectId(1)])];
+        let mut i = missing_font_issue(ObjectId(1), "Futura");
+        i.code = Code::Hairline;
+        for (severity, hidden) in [(Severity::Warning, true), (Severity::Error, false)] {
+            i.severity = severity;
+            assert_eq!(i.can_hide(), hidden);
+            mark_hidden(&input, std::slice::from_mut(&mut i));
+            assert_eq!(i.hidden, hidden);
+        }
+        // An issue about no object is nobody's to hide.
+        i.severity = Severity::Warning;
+        i.object_ids.clear();
+        mark_hidden(&input, std::slice::from_mut(&mut i));
+        assert!(!i.hidden);
+    }
 
     /// Only an inside outline blames its distance; outside or both ways
     /// the original has nothing to outline.

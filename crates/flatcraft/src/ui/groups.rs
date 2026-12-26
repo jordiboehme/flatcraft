@@ -99,7 +99,12 @@ pub fn card_inside(resp: &Response, title: &str, description: &str) {
             .align(inside)
             .align_alternatives(&[])
             .gap(metrics::SPACE_8);
-        tip.show(|ui| card_ui(ui, title, description, None));
+        tip.show(|ui| {
+            // No wider than the tile, with the gap on both sides.
+            let frame = ui.spacing().menu_margin.sum().x + 2.0 * metrics::HAIRLINE;
+            let room = resp.rect.width() - 2.0 * metrics::SPACE_8 - frame;
+            card_in(ui, room, title, description, None);
+        });
     }
 }
 
@@ -130,9 +135,17 @@ pub fn card_at_pointer(
     }
 }
 
+/// The widest a hover card gets.
+const CARD_W: f32 = 280.0;
+
 /// The contents of a card.
 pub fn card_ui(ui: &mut Ui, title: &str, description: &str, reason: Option<&str>) {
-    ui.set_max_width(280.0);
+    card_in(ui, CARD_W, title, description, reason);
+}
+
+/// [`card_ui`] in at most `room`.
+fn card_in(ui: &mut Ui, room: f32, title: &str, description: &str, reason: Option<&str>) {
+    ui.set_max_width(room.min(CARD_W));
     ui.label(RichText::new(title).strong());
     match reason {
         Some(why) => {

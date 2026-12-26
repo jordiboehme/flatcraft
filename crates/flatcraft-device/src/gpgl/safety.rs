@@ -28,7 +28,11 @@
 //! (0-100), `FE0,1`, `FF0,0,1`, `FY0`, `L0`, `M`, `D`, `H`, and on Cameo4+ also `TJ0` and
 //! `TJ3`. `FY1` (an AutoBlade reset there) and the Cameo12 forms are not on it.
 //!
-//! [`check_safe`] also requires the raw bytes to end with exactly `H` + ETX. A
+//! [`check_safe`] also requires the raw bytes to end with exactly `H` + ETX, or with the whole feed
+//! block of a job on a roll (gpgl.md section 9): `L0`, `\0,0`, `M<end>,0`, `SO0`, `FN0`, `TB50,0`,
+//! where `<end>` lies inside the feed of the cuts before it. Exactly one of the two: a job with the
+//! block has no `H` at all. `SO0` is on no list, so it passes nowhere else. On Cameo3+ and Cameo4+
+//! the block also needs the mat code of a roll, `TG0`. A
 //! [`CheckedJob`](crate::job::CheckedJob) is a job that passed the safety check of its
 //! language (this one for GPGL); transports take only that.
 //! [`check_safe_fragment`] uses the same allowlist without that rule.
@@ -50,7 +54,7 @@ pub enum SafetyError {
         "unrecognised bytes '{bytes}' at offset {offset}: only commands FlatCraft emits itself may be sent"
     )]
     Unrecognised { offset: usize, bytes: String },
-    #[error("the job does not end with the home command H")]
+    #[error("the job has no end: neither the home command H nor the whole feed block of a roll")]
     NotTerminated,
     /// The HPGL check (`hpgl::check_safe`) found a token of hpgl.md section 4.
     #[error(
@@ -58,7 +62,7 @@ pub enum SafetyError {
     )]
     ForbiddenHpgl { command: String },
     /// The HPGL check found a clean prefix of a job without its end.
-    #[error("the HPGL job does not end with PU0,0; and its padding")]
+    #[error("the HPGL job does not end with its last PU and its padding")]
     HpglNotTerminated,
 }
 
@@ -175,6 +179,54 @@ fn allowed_tool_form(cmd: &[u8], dialect: GpglDialect) -> bool {
     allowed_motion(cmd)
 }
 
+/// The feed block that ends a job on a roll (gpgl.md section 9): what stands before and after the
+/// `<end>` of its `M<end>,0`.
+const FEED_BLOCK: [&[u8]; 2] = [b"L0\x03\\0,0\x03M", b",0\x03SO0\x03FN0\x03TB50,0\x03"];
+
+/// A job that ends with the feed block: the bytes before the block, and its `<end>`. `None` when
+/// the bytes end in any other way. It says nothing about the rest of the job.
+pub(crate) fn split_feed_block(bytes: &[u8]) -> Option<(&[u8], u64)> {
+    let [before, after] = FEED_BLOCK;
+    let rest = bytes.strip_suffix(after)?;
+    let digits = rest.iter().rev().take_while(|b| b.is_ascii_digit()).count();
+    let (rest, end) = rest.split_at(rest.len() - digits);
+    Some((rest.strip_suffix(before)?, number(end)?))
+}
+
+/// The lowest and the highest feed number of the `M` and `D` of `tokens`.
+fn feed_range(tokens: &[Token<'_>]) -> Option<[u64; 2]> {
+    let points = tokens.iter().filter_map(|t| match t {
+        Token::Command([b'M' | b'D', list @ ..]) => Some(list),
+        _ => None,
+    });
+    // `y,x` pairs: the feed is every other number, from the first on.
+    let feeds = points.flat_map(|list| list.split(|c| *c == b',').step_by(2).filter_map(number));
+    feeds.fold(None, |range, n| {
+        let [low, high] = range.unwrap_or([n, n]);
+        Some([low.min(n), high.max(n)])
+    })
+}
+
+/// Checks a job that ends with the feed block: `body` is what comes before the block.
+fn check_feed_block(body: &[u8], end: u64, dialect: GpglDialect) -> Result<(), SafetyError> {
+    let tokens = tokenize(body, true, dialect)?;
+    let has = |cmd: &[u8]| tokens.contains(&Token::Command(cmd));
+    let other_mat = tokens
+        .iter()
+        .any(|t| matches!(t, Token::Command(c) if c.starts_with(b"TG") && *c != b"TG0"));
+    let on_a_roll = match dialect {
+        // The bytes do not say what lies in the machine.
+        GpglDialect::Cameo12 => true,
+        GpglDialect::Cameo3Plus | GpglDialect::Cameo4Plus => has(b"TG0") && !other_mat,
+    };
+    let inside = feed_range(&tokens).is_some_and(|[low, high]| (low..=high).contains(&end));
+    if has(b"H") || !on_a_roll || !inside {
+        // The offset is that of the block.
+        return Err(reject(body.len(), format!("M{end},0").as_bytes()));
+    }
+    Ok(())
+}
+
 fn reject(offset: usize, token: &[u8]) -> SafetyError {
     let forbidden = token.starts_with(b"FB")
         || token
@@ -236,8 +288,12 @@ pub fn check_safe(bytes: &[u8]) -> Result<(), SafetyError> {
 }
 
 /// Checks a complete job against the allowlist of `dialect`: every byte belongs to an
-/// allowlisted token, and the raw bytes end with exactly `H` + ETX.
+/// allowlisted token, and the raw bytes end with exactly `H` + ETX or with the whole feed block of
+/// a roll (see the module docs).
 pub fn check_safe_for(bytes: &[u8], dialect: GpglDialect) -> Result<(), SafetyError> {
+    if let Some((body, end)) = split_feed_block(bytes) {
+        return check_feed_block(body, end, dialect);
+    }
     let tokens = tokenize(bytes, true, dialect)?;
     if !bytes.ends_with(b"H\x03") || tokens.last() != Some(&Token::Command(b"H")) {
         return Err(SafetyError::NotTerminated);
@@ -626,6 +682,8 @@ mod tests {
         if check_safe_for(bytes, dialect).is_err() {
             return Ok(());
         }
+        let block = split_feed_block(bytes);
+        let bytes = block.map_or(bytes, |(body, _)| body);
         let tokens =
             tokenize(bytes, true, dialect).map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert_eq!(encode(&tokens), bytes.to_vec());
@@ -638,7 +696,16 @@ mod tests {
                 Token::Command(_) => {}
             }
         }
-        prop_assert_eq!(tokens.last(), Some(&Token::Command(&b"H"[..])));
+        // Exactly one of the two ends.
+        let home = Token::Command(&b"H"[..]);
+        match block {
+            Some((_, end)) => {
+                prop_assert!(!tokens.contains(&home));
+                let [low, high] = feed_range(&tokens).unwrap();
+                prop_assert!((low..=high).contains(&end));
+            }
+            None => prop_assert_eq!(tokens.last(), Some(&home)),
+        }
         Ok(())
     }
 
@@ -658,14 +725,16 @@ mod tests {
         fn accepted_jobs_hold_only_their_dialects_tokens(
             init in any::<bool>(),
             body in prop_oneof![fragments(), command_runs()],
-            home in any::<bool>(),
+            end in prop::sample::select(vec![
+                &b""[..],
+                b"H\x03",
+                b"L0\x03\\0,0\x03M200,0\x03SO0\x03FN0\x03TB50,0\x03",
+            ]),
         ) {
-            // Most random bodies are refused; the init and the closing H make some pass.
+            // Most random bodies are refused; the init and one of the two ends make some pass.
             let mut bytes = if init { vec![ESC, 0x04] } else { vec![] };
             bytes.extend_from_slice(&body);
-            if home {
-                bytes.extend_from_slice(b"H\x03");
-            }
+            bytes.extend_from_slice(end);
             for d in DIALECTS {
                 job_holds(&bytes, d)?;
             }

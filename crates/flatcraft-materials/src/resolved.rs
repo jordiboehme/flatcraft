@@ -4,6 +4,7 @@
 //! state: the pools of a material with their worked weight, the start pool,
 //! and the suggestion with the type and product hierarchy.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
@@ -79,6 +80,10 @@ pub struct MaterialProfile {
     /// One quiet line for the Job card: the material was not found, the
     /// step's pool has no cuts, or there is no data yet.
     pub note: Option<String>,
+    /// The blade it was resolved for has no cap to turn, so a cap setting
+    /// of a step counts for nothing with it.
+    #[serde(skip)]
+    pub no_cap: bool,
 }
 
 /// The values part of a [`MaterialProfile`].
@@ -142,6 +147,7 @@ impl MaterialProfile {
             .collect();
         let clip = (!lines.is_empty()).then(|| lines.join(" "));
         MaterialProfile {
+            no_cap: false,
             id: material.id.clone(),
             name: material.display_name(),
             type_id: material.type_id.clone(),
@@ -192,6 +198,9 @@ pub struct FitInput<'a> {
     pub machine_id: &'a str,
     /// The material machine (model) of the plotter.
     pub machine: &'a MachineFile,
+    /// The blades whose cap settings hold for the blade of the fit too, see
+    /// [`start_of`].
+    pub same_caps: &'a [String],
     pub now: Timestamp,
 }
 
@@ -252,17 +261,52 @@ pub fn pool_weights(
         .collect()
 }
 
-/// The material's start value on `machine` with `blade` (else its first
-/// start value on that machine).
-pub fn start_of<'a>(
+/// The start values of `material` for a fit on `machine` with `blade`. When
+/// it has none there for this blade, its first one there counts, made for
+/// another blade: as written, but without the cap setting, which says
+/// nothing about this blade unless the other one is one of `same_caps`.
+fn starts_with<'a>(
     material: &'a MaterialRef,
     machine: &MachineFile,
     blade: &str,
-) -> Option<&'a Start> {
-    let on_machine = || material.start.iter().filter(|s| s.machine == machine.id);
-    on_machine()
-        .find(|s| s.blade == blade)
-        .or_else(|| on_machine().next())
+    same_caps: &[String],
+) -> Cow<'a, [Start]> {
+    let mut there = material.start.iter().filter(|s| s.machine == machine.id);
+    if there.clone().any(|s| s.blade == blade) {
+        return Cow::Borrowed(&material.start);
+    }
+    match there.next() {
+        Some(other) => Cow::Owned(vec![Start {
+            blade: blade.to_string(),
+            blade_depth: (other.blade_depth).filter(|_| same_caps.contains(&other.blade)),
+            ..other.clone()
+        }]),
+        None => Cow::Borrowed(&material.start),
+    }
+}
+
+/// True when `material` has start values on `machine`, but none for `blade`.
+pub fn start_is_of_another_blade(
+    material: &MaterialRef,
+    machine: &MachineFile,
+    blade: &str,
+) -> bool {
+    matches!(starts_with(material, machine, blade, &[]), Cow::Owned(_))
+}
+
+/// The material's start value on `machine` with `blade`, else the one it has
+/// there for another blade (see [`start_is_of_another_blade`]).
+/// Its cap setting is there when `same_caps` has that other blade.
+pub fn start_of(
+    material: &MaterialRef,
+    machine: &MachineFile,
+    blade: &str,
+    same_caps: &[String],
+) -> Option<Start> {
+    starts_with(material, machine, blade, same_caps)
+        .iter()
+        .find(|s| s.machine == machine.id && s.blade == blade)
+        .cloned()
 }
 
 /// The pool of [`start_of`].
@@ -270,9 +314,10 @@ pub fn start_key(
     material: &MaterialRef,
     machine: &MachineFile,
     blade: &str,
+    same_caps: &[String],
     intent: CutIntent,
 ) -> Option<PoolKey> {
-    let s = start_of(material, machine, blade)?;
+    let s = start_of(material, machine, blade, same_caps)?;
     Some(PoolKey {
         blade: s.blade.clone(),
         depth: s.blade_depth,
@@ -309,7 +354,9 @@ fn prior_at(
     if material.start_own {
         normals.extend(starts_prior(
             input.materials,
-            material.start.iter().filter(|s| start_in_key(s, key)),
+            starts_with(material, input.machine, &key.blade, input.same_caps)
+                .iter()
+                .filter(|s| start_in_key(s, key)),
         ));
     }
     if depth < MAX_PARENTS
@@ -409,8 +456,8 @@ pub fn suggestion_for(
     key: &PoolKey,
 ) -> Option<Suggestion> {
     let prior = hierarchy_prior(input, material, key, &[]);
-    let start = material
-        .start
+    let starts = starts_with(material, input.machine, &key.blade, input.same_caps);
+    let start = starts
         .iter()
         .find(|s| s.machine == input.machine.id && start_in_key(s, key));
     suggest_with(input, material, key, &prior, start)

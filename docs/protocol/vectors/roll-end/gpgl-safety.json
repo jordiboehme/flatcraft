@@ -1,0 +1,82 @@
+{
+  "cases": [
+    {
+      "name": "Cameo12: the feed block behind the last cut",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "Cameo12: H on a roll",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "Cameo12: the feed block and H",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003FN0\u0003TB50,0\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12: H and the feed block",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003H\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12: neither H nor the feed block",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003",
+      "result": "not_terminated"
+    },
+    {
+      "name": "Cameo12: further than the last cut",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M401,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12: before the first cut",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M199,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12: the carriage is not at 0",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,30\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12: nothing after SO0",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo12: SO0 and then H",
+      "dialect": "Cameo12",
+      "bytes": "\u001b\u0004!5\u0003FX10\u0003FC18\u0003FY1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003L0\u0003FE0,0\u0003FF0,0,0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003M400,0\u0003SO0\u0003H\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo3Plus: the feed block behind the last cut",
+      "dialect": "Cameo3Plus",
+      "bytes": "\u001b\u0004TG0\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003!5,1\u0003FX10,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FC0,1,1\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "ok"
+    },
+    {
+      "name": "Cameo3Plus: the feed block with the code of a mat",
+      "dialect": "Cameo3Plus",
+      "bytes": "\u001b\u0004TG1\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003!5,1\u0003FX10,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FC0,1,1\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "unrecognised"
+    },
+    {
+      "name": "Cameo4Plus: the feed block behind the last cut",
+      "dialect": "Cameo4Plus",
+      "bytes": "\u001b\u0004TG0\u0003FN0\u0003TB50,0\u0003\\0,0\u0003Z60000,6096\u0003FX10,1\u0003TJ0\u0003!5,1\u0003FC0,1,1\u0003FE0,1\u0003FF0,0,1\u0003FF0,0,1\u0003FX10,1\u0003TJ3\u0003FC18,1,1\u0003L0\u0003M200,200\u0003D200,400,400,400,400,200,200,200,200,210\u0003L0\u0003\\0,0\u0003M400,0\u0003SO0\u0003FN0\u0003TB50,0\u0003",
+      "result": "ok"
+    }
+  ]
+}

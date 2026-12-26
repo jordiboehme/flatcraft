@@ -20,14 +20,14 @@ pub const TITLE: &str = "FlatCraft";
 /// that cannot be read or no OpenGL on this computer.
 pub fn error_text(detail: &str) -> String {
     format!(
-        "FlatCraft could not start.\n\n{detail}\n\nIf this keeps happening, please tell us: {BUG_URL}"
+        "FlatCraft could not start.\n\n{detail}\n\nIf this keeps happening, please tell me: {BUG_URL}"
     )
 }
 
 /// The text when FlatCraft stops on a panic, a bug in FlatCraft.
 pub fn panic_text(detail: &str) -> String {
     format!(
-        "FlatCraft ran into a bug and has to close. Sorry about that.\n\n{detail}\n\nPlease tell us what you did just before: {BUG_URL}"
+        "FlatCraft ran into a bug and has to close. Sorry about that.\n\n{detail}\n\nPlease tell me what you did just before: {BUG_URL}"
     )
 }
 

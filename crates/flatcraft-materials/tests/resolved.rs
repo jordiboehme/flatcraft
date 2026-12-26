@@ -109,6 +109,7 @@ fn input<'a>(m: &'a Materials, own: &'a [OwnRecord]) -> FitInput<'a> {
         own,
         machine_id: "m-1",
         machine: m.machine(CAMEO).unwrap(),
+        same_caps: &[],
         now: "2026-12-08T12:00:00Z".parse::<Timestamp>().unwrap(),
     }
 }

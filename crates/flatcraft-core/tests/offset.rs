@@ -9,6 +9,7 @@ fn sample() -> Offset {
         distance_mm: 3.0,
         side: Side::Both,
         corners: Corners::Sharp,
+        ends: None,
         fill_holes: true,
         cut_original: false,
         basis: Basis::default(),
@@ -62,4 +63,39 @@ fn an_object_without_an_offset_writes_no_field() {
         Default::default(),
     );
     assert!(!serde_json::to_string(&o).unwrap().contains("offset"));
+}
+
+/// The settings as 0.4.0 wrote them, without line ends.
+#[test]
+fn an_outline_without_ends_loads_and_saves_the_same() {
+    let old = r#"{"sources":[{"object":4}],"distance_mm":3.0,"side":"both","corners":"sharp","fill_holes":true,"cut_original":false}"#;
+    let o: Offset = serde_json::from_str(old).unwrap();
+    assert_eq!(o.ends, None);
+    assert_eq!(serde_json::to_string(&o).unwrap(), old);
+    let mut o = o;
+    o.ends = Some(Ends::Flat);
+    let text = serde_json::to_string(&o).unwrap();
+    assert!(text.contains("\"ends\":\"flat\""), "{text}");
+    assert_eq!(serde_json::from_str::<Offset>(&text).unwrap(), o);
+}
+
+#[test]
+fn ends_follow_the_corners_when_not_set() {
+    for (corners, ends, shown) in [
+        (Corners::Round, None, Ends::Round),
+        (Corners::Sharp, None, Ends::Square),
+        (Corners::Round, Some(Ends::Flat), Ends::Flat),
+        (Corners::Sharp, Some(Ends::Round), Ends::Round),
+    ] {
+        let mut o = sample();
+        (o.corners, o.ends) = (corners, ends);
+        assert_eq!(o.ends_shown(), shown);
+    }
+    for (e, key, label) in [
+        (Ends::Round, "round", "Round"),
+        (Ends::Square, "square", "Square"),
+        (Ends::Flat, "flat", "Flat"),
+    ] {
+        assert_eq!((e.key(), e.label()), (key, label));
+    }
 }

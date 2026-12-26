@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/jordiboehme/flatcraft"
@@ -40,6 +40,8 @@ unicode-normalization = "=0.1.26"
 resvg = "=0.51.0"
 tiny-skia = "=0.12.0"
 image = { version = "=0.25.10", default-features = false }
+# Tests only: the small pictures in the sample files.
+png = "=0.18.1"
 visioncortex = "=0.9.3"
 clipboard-rs = "=0.3.6"
 hayro-svg = "=0.10.0"
@@ -71,13 +73,20 @@ rustix = { version = "=1.1.7", default-features = false, features = ["fs", "std"
 embed-resource = "=3.0.12"
 # USB access on macOS and Linux, without libusb. Windows uses usbprint.
 nusb = "=0.2.9"
+# Writes a line of words by hand, as pen strokes.
+gargot = "=0.1.1"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# Line tables give file and line in a panic and a backtrace. Full debug data
+# makes every link slower and the target folder several times larger. For a
+# debugger: CARGO_PROFILE_DEV_DEBUG=full cargo build
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 strip = true

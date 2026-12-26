@@ -30,6 +30,7 @@ fn object_json(
 ) -> Value {
     let kind = match (&o.bridge, &o.text, &o.test_pattern, &o.offset, &o.source) {
         _ if o.basic_shape.is_some() => "basic_shape",
+        _ if o.handwriting.is_some() => "handwriting",
         (Some(_), _, _, _, _) => "bridge",
         (None, Some(_), _, _, _) => "text",
         (None, None, Some(_), _, _) => "test_pattern",
@@ -80,6 +81,9 @@ fn object_json(
     if let Some(t) = &o.text {
         v["text"] = super::text::text_json(t, fonts);
     }
+    if let Some(h) = &o.handwriting {
+        v["handwriting"] = super::handwriting::handwriting_json(o, h);
+    }
     if let Some(b) = &o.basic_shape {
         v["basic_shape"] = serde_json::to_value(b).unwrap_or(Value::Null);
     }
@@ -96,6 +100,7 @@ fn object_json(
             "distance_mm": f.distance_mm,
             "side": f.side.key(),
             "corners": f.corners.key(),
+            "ends": f.ends_shown().key(),
             "fill_holes": f.fill_holes,
             "cut_original": f.cut_original,
             "vanished": f.basis.0.as_ref().is_some_and(|b| b.facts.vanished),
@@ -312,7 +317,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_state,
-    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|pdf|raster|test_pattern|offset|text|bridge|basic_shape (pdf: a vector file read through its first page; offset: a linked outline, see object.offset; text: words set in a font, see object.text; bridge: a strip that keeps the waste it crosses, see object.add_bridge; basic_shape: a line, rectangle, ellipse, polygon, star or heart made from its settings, see object.add_basic_shape), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), cut_alone (only when true: a test pattern a job.send with ids cut on its own already, left out of the full job until job.put_back), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), step (the id of the step it is in, see steps.list), projection (the id of the object it is a live copy of in another step, or null), line_style: {kind: cut|fold|tear_off|dashed|none, and its lengths: cut_mm and gap_mm (fold, tear_off), pattern_mm and offset_mm (dashed)} (how its lines are cut, see object.set_line_style), line_styles: [{shape: {shape, hole?}, style: {kind, ...}}] (the lines with a style of their own, named as object.shapes numbers them, see shape.set_line_style; empty when none), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false), text (only on a text, see object.text): {text (the words), font: {family, style, postscript_name}, font_installed (true, false when the font is not on this computer: the text still cuts, moves and resizes, but its words and other settings cannot change; null while FlatCraft is still looking for the fonts on this computer), size_mm (the height of a capital letter), letter_spacing_mm, line_spacing, align: left|centre|right, draw: outline|centre_line, join_letters, trim_branches (\"auto\" or a percentage), missing_chars: [character] (the characters the font has no letter for), wide_letters (letters too bold for a centre line, drawn around their edge), single_line (true for a single-line pen font)}, basic_shape (only on a basic shape, see object.add_basic_shape): {kind: line|rectangle|ellipse|polygon|star|heart, and its settings: length_mm (a line), width_mm and height_mm (every other kind), corner_radius_mm (a rectangle or polygon), sides (a polygon), points and depth (a star)} (its scale stays 1: a resize changes these settings), shapes (only on an object with shape edits): {count, edited, hidden} (how many shapes it has, how many shapes and holes have a change of their own, how many are hidden; object.shapes lists them), bridge (only on a bridge, see object.add_bridge): {points_mm: [[x, y]] (the points of its line on the mat), width_mm, auto (true while Auto bridges placed it, false once it was drawn or changed by hand), hosts: [id] (the objects it held when it was placed or last changed), spans_used (how many places it holds now: stretches of waste it crosses from kept material to kept material), status: holds|no_waste|both|visible_outline|test_pattern (holds: it holds at least one place; no_waste: it crosses no waste, so it does nothing; both: the objects under it keep both sides, so there is no waste to bridge; visible_outline: an object under it is in visible outline, which is not bridged yet; test_pattern: test patterns are never bridged; a hidden or skipped bridge is no_waste)} (spans_used and status are null only when the cut cannot be worked out); a bridge cuts nothing of its own, has no cut options or keep mode of its own, and its scale stays 1}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth), auto_arrange (only on an Auto-arrange group, see group.auto_arrange): {frame: {x, y, w, h} (mm), layout: pack|grid, across: left|centre|right|spread, down: top|middle|bottom|spread, spacing_mm, allow_turning, around_others, turned: [id] (members the group turned by 90 degrees), overflow: [id] (members that do not fit: they wait under the frame and are not cut)}, auto_copy (only on an Auto-copy group, instead of auto_arrange, see group.auto_copy): {frame: {x, y, w, h} (mm), source (the unit it copies: an object or a nested group), count (the set count of units, the source included, or null: as many as fit; the number it holds now is the length of members), filled_to_limit (true when as many as fit stopped at 500), layout, across, down, spacing_mm, allow_turning, around_others, turned: [id], overflow: [id] (copies that do not fit a set count: they wait under the frame and are not cut)}}] (see object.group; a group id works wherever object ids do), steps: [step] (the steps in cut order, as steps.list lists them), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (the first step's; null overrides mean the material value), mat: {id, name, kind: mat|roll, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default), and on a roll roll: {width_mm (the job's roll width, see job.set_roll_width), max_width_mm, used_length_mm (how much of the roll the job uses: with start_at_origin on, from the edge where the cut starts, else from the top edge to the end of cutting_area_mm), longest_feed_mm, start_at_origin: {on, distance_mm, default_mm, corner, moved_by_mm: {x, y}, true_distance_mm: {along, across}, why} (where the job is cut on the roll, see job.set_start_at_origin)}} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it, but not on a roll while start_at_origin is on: then only the size of the whole job counts; on a roll the part the design uses: the roll width by the lowest object plus 10 mm, at least 50 mm), limit_area_mm: {x0,y0,x1,y1} (how far the cutting area may grow: on a roll the roll width by the longest feed; on a mat the same as cutting_area_mm), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available), clipboard: {count (objects), from_doc_id (the document they were copied or cut from, which may be closed by now)} or null when nothing was copied or cut yet; see object.copy}.",
+    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|pdf|raster|test_pattern|offset|text|handwriting|bridge|basic_shape (pdf: a vector file read through its first page; offset: a linked outline, see object.offset; text: words set in a font, see object.text; handwriting: words written by hand as pen strokes, see object.handwriting; bridge: a strip that keeps the waste it crosses, see object.add_bridge; basic_shape: a line, rectangle, ellipse, polygon, star or heart made from its settings, see object.add_basic_shape), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), cut_alone (only when true: a test pattern a job.send with ids cut on its own already, left out of the full job until job.put_back), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), step (the id of the step it is in, see steps.list), projection (the id of the object it is a live copy of in another step, or null), line_style: {kind: cut|fold|tear_off|dashed|none, and its lengths: cut_mm and gap_mm (fold, tear_off), pattern_mm and offset_mm (dashed)} (how its lines are cut, see object.set_line_style), line_styles: [{shape: {shape, hole?}, style: {kind, ...}}] (the lines with a style of their own, named as object.shapes numbers them, see shape.set_line_style; empty when none), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, ends: round|square|flat (of lines), fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false), text (only on a text, see object.text): {text (the words), font: {family, style, postscript_name}, font_installed (true, false when the font is not on this computer: the text still cuts, moves and resizes, but its words and other settings cannot change; null while FlatCraft is still looking for the fonts on this computer), size_mm (the height of a capital letter), letter_spacing_mm, line_spacing, align: left|centre|right, draw: outline|centre_line, join_letters, trim_branches (\"auto\" or a percentage), missing_chars: [character] (the characters the font has no letter for), wide_letters (letters too bold for a centre line, drawn around their edge), single_line (true for a single-line pen font)}, handwriting (only on a handwriting, see object.handwriting): {lines: [text] (the words of each line), size_mm (the height of a capital letter as it is now, after a resize too), line_spacing (at 1 the lines are two letter heights apart), align: left|centre|right, neatness (0 wild to 1 neat), models: [name] (the handwriting models that wrote its lines), hard_to_read: [line] (the lines that may be hard to read, counted from 1)}, basic_shape (only on a basic shape, see object.add_basic_shape): {kind: line|rectangle|ellipse|polygon|star|heart, and its settings: length_mm (a line), width_mm and height_mm (every other kind), corner_radius_mm (a rectangle or polygon), sides (a polygon), points and depth (a star)} (its scale stays 1: a resize changes these settings), shapes (only on an object with shape edits): {count, edited, hidden} (how many shapes it has, how many shapes and holes have a change of their own, how many are hidden; object.shapes lists them), bridge (only on a bridge, see object.add_bridge): {points_mm: [[x, y]] (the points of its line on the mat), width_mm, auto (true while Auto bridges placed it, false once it was drawn or changed by hand), hosts: [id] (the objects it held when it was placed or last changed), spans_used (how many places it holds now: stretches of waste it crosses from kept material to kept material), status: holds|no_waste|both|visible_outline|test_pattern (holds: it holds at least one place; no_waste: it crosses no waste, so it does nothing; both: the objects under it keep both sides, so there is no waste to bridge; visible_outline: an object under it is in visible outline, which is not bridged yet; test_pattern: test patterns are never bridged; a hidden or skipped bridge is no_waste)} (spans_used and status are null only when the cut cannot be worked out); a bridge cuts nothing of its own, has no cut options or keep mode of its own, and its scale stays 1}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth), auto_arrange (only on an Auto-arrange group, see group.auto_arrange): {frame: {x, y, w, h} (mm), layout: pack|grid, across: left|centre|right|spread, down: top|middle|bottom|spread, spacing_mm, allow_turning, around_others, turned: [id] (members the group turned by 90 degrees), overflow: [id] (members that do not fit: they wait under the frame and are not cut)}, auto_copy (only on an Auto-copy group, instead of auto_arrange, see group.auto_copy): {frame: {x, y, w, h} (mm), source (the unit it copies: an object or a nested group), count (the set count of units, the source included, or null: as many as fit; the number it holds now is the length of members), filled_to_limit (true when as many as fit stopped at 500), layout, across, down, spacing_mm, allow_turning, around_others, turned: [id], overflow: [id] (copies that do not fit a set count: they wait under the frame and are not cut)}}] (see object.group; a group id works wherever object ids do), steps: [step] (the steps in cut order, as steps.list lists them), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (the first step's; null overrides mean the material value), mat: {id, name, kind: mat|roll, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default), and on a roll roll: {width_mm (the job's roll width, see job.set_roll_width), max_width_mm, used_length_mm (how much of the roll the job uses: with start_at_origin on, from the edge where the cut starts, else from the top edge to the end of cutting_area_mm), longest_feed_mm, start_at_origin: {on, distance_mm, default_mm, corner, moved_by_mm: {x, y}, true_distance_mm: {along, across}, why} (where the job is cut on the roll, see job.set_start_at_origin)}} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it, but not on a roll while start_at_origin is on: then only the size of the whole job counts; on a roll the part the design uses: the roll width by the lowest object plus 10 mm, at least 50 mm), limit_area_mm: {x0,y0,x1,y1} (how far the cutting area may grow: on a roll the roll width by the longest feed; on a mat the same as cutting_area_mm), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available), clipboard: {count (objects), from_doc_id (the document they were copied or cut from, which may be closed by now)} or null when nothing was copied or cut yet; see object.copy}.",
 );
 
 // ---------------------------------------------------------------- document.new / switch / close
@@ -975,7 +980,7 @@ pub(crate) fn install_open(
     let objects = document.objects.len();
     let mut st = DocState::new(document);
     st.path = path.clone();
-    if s.doc().is_pristine() {
+    if s.may_be_replaced() {
         *s.doc_mut() = st;
     } else {
         s.docs.push(st);
@@ -1085,6 +1090,35 @@ fn plain_broken_auto_groups(
     }
 }
 
+/// Handwriting with shape changes, which only an edit of the file by hand
+/// can make, becomes a plain drawing: what is seen stays, and the next
+/// writing cannot mix with the changes.
+fn plain_edited_handwriting(
+    document: &mut flatcraft_core::document::Document,
+    warnings: &mut Vec<String>,
+) {
+    let mut told: Vec<GroupId> = Vec::new();
+    for o in &mut document.objects {
+        if o.shapes.is_none() || o.handwriting.take().is_none() {
+            continue;
+        }
+        if let Source::Svg { name, .. } = &mut o.source {
+            *name = format!("{}.svg", o.name);
+        }
+        let first = o.link_group.is_none_or(|g| {
+            let first = !told.contains(&g);
+            told.push(g);
+            first
+        });
+        if first {
+            warnings.push(format!(
+                "'{}' had both handwriting and shape changes, so it is now a plain drawing with those changes.",
+                o.name
+            ));
+        }
+    }
+}
+
 /// What [`rebuild_loaded`] says about a loaded document: the warnings
 /// and the objects whose shape edits were not found again.
 #[derive(Debug, Default)]
@@ -1129,6 +1163,7 @@ fn rebuild_loaded(
     // cannot be is a plain shape from here on and rebuilt from its bytes.
     crate::offset::links::detach_broken_on_open(document, &mut warnings);
     keep_usable_edits(document, &mut warnings);
+    plain_edited_handwriting(document, &mut warnings);
     drop_damaged_bridges(document, &mut warnings);
     // Linked copies share one source: it is rebuilt once per group, and the
     // members share the geometry `Arc`. The first member's shape edits are
@@ -1166,6 +1201,12 @@ fn rebuild_loaded(
             if t.draw == flatcraft_core::text::Draw::CentreLine {
                 o.cut.mode = flatcraft_core::document::CutMode::AllLines;
             }
+        }
+        if o.handwriting.is_some() {
+            // Its strokes are drawn once, whatever the file says.
+            o.cut.mode = flatcraft_core::document::CutMode::AllLines;
+            o.cut.strokes = StrokeMode::CentreLine;
+            o.cut.auto_threshold_mm = None;
         }
         if o.offset.is_some() {
             // Built from its sources below, never from its cache SVG.
@@ -1285,11 +1326,13 @@ fn rebuild_loaded(
         // fonts give other shapes. A PDF's text arrives as outlines, so it
         // needs no fonts and is left out. A test pattern is made of paths only,
         // from its tests, and a text object's source holds its outlines as
-        // paths. A member unlinked on load was edited by hand; its saved
+        // paths, as handwriting holds its strokes. A member unlinked on load was edited by hand; its saved
         // bounds may belong to another source. The saved bounds are those
         // of the edited shapes.
-        let svg =
-            matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none() && o.text.is_none();
+        let svg = matches!(o.source, Source::Svg { .. })
+            && o.test_pattern.is_none()
+            && o.text.is_none()
+            && o.handwriting.is_none();
         if fonts_check
             && first
             && svg

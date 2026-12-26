@@ -18,40 +18,41 @@ Button	Trace	170 69 210 115
 Button	Reload	214 69 256 115
 Button	Files	123 115 256 129
 Button	Text	270 69 310 115
-Button	Shapes: Rectangle	314 69 346 115
-Button	Shapes	346 69 360 115
-Button	Test pattern	364 69 431 115
-Button	Bridge	435 69 475 115
-Button	Auto bridges	475 69 489 115
-Button	Create	270 115 489 129
-Button	Duplicate	503 69 558 115
-Button	Copies	562 69 604 115
-Button	Rectangular pattern	608 69 652 115
-Button	Offset	656 69 696 115
-Button	Delete	700 69 741 115
-CheckBox	Select	745 69 805 91
-CheckBox	Lasso	745 93 803 115
-Button	Edit	503 115 805 129
-TextInput	X (mm)	831 69 899 90
-TextInput	Y (mm)	831 94 899 115
-TextInput	Width (mm)	933 69 995 90
-TextInput	Height (mm)	933 94 995 115
-TextInput	Scale (%)	1015 69 1070 90
-TextInput	Angle (degrees)	1015 94 1070 115
-CheckBox	Keep aspect	899 74 913 111
-Button	Move / Copy	1084 69 1152 115
-Button	Rotate -90	1156 70 1176 90
-Button	Rotate +90	1180 70 1200 90
-Button	Mirror horizontally	1156 94 1176 114
-Button	Mirror vertically	1180 94 1200 114
-CheckBox	Each object	1204 81 1224 103
-Button	Transform	1084 115 1224 129
-Button	Arrange once	1238 69 1312 115
-Button	Arrange once...	1312 69 1326 115
-Button	Group	1330 82 1350 102
-CheckBox	Snap	1354 81 1408 103
-Button	Snap to	1408 81 1422 103
-Button	Arrange	1238 115 1422 129
+Button	Handwriting	314 69 382 115
+Button	Shapes: Rectangle	386 69 418 115
+Button	Shapes	418 69 432 115
+Button	Test pattern	436 69 504 115
+Button	Bridge	508 69 548 115
+Button	Auto bridges	548 69 562 115
+Button	Create	270 115 562 129
+Button	Duplicate	576 69 631 115
+Button	Copies	635 69 676 115
+Button	Rectangular pattern	680 69 725 115
+Button	Offset	729 69 769 115
+Button	Delete	773 69 813 115
+CheckBox	Select	817 69 878 91
+CheckBox	Lasso	817 93 875 115
+Button	Edit	576 115 878 129
+TextInput	X (mm)	904 69 971 90
+TextInput	Y (mm)	904 94 971 115
+TextInput	Width (mm)	1005 69 1067 90
+TextInput	Height (mm)	1005 94 1067 115
+TextInput	Scale (%)	1087 69 1142 90
+TextInput	Angle (degrees)	1087 94 1142 115
+CheckBox	Keep aspect	971 74 985 111
+Button	Move / Copy	1156 69 1224 115
+Button	Rotate -90	1228 70 1248 90
+Button	Rotate +90	1252 70 1272 90
+Button	Mirror horizontally	1228 94 1248 114
+Button	Mirror vertically	1252 94 1272 114
+CheckBox	Each object	1276 81 1296 103
+Button	Transform	1156 115 1296 129
+Button	Arrange once	1310 69 1384 115
+Button	Arrange once...	1384 69 1398 115
+Button	Group	1402 82 1422 102
+CheckBox	Snap	1426 81 1481 103
+Button	Snap to	1481 81 1495 103
+Button	Arrange	1310 115 1495 129
 Button	Collapse the Objects panel	197 147 219 169
 Button	Add step	167 147 189 169
 TextInput	Filter objects by name	20 174 219 198

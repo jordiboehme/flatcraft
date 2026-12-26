@@ -3,6 +3,7 @@
 
 pub mod awake;
 pub mod cli;
+pub mod handwriting_model;
 pub mod machine_list;
 pub mod os_quit;
 pub mod recovery_hook;

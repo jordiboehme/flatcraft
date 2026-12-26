@@ -43,6 +43,35 @@ fn held_gap(mm: f64) -> f64 {
     }
 }
 
+/// The hand this version knows, else the built-in one: a broken value never
+/// resets every other preference, and never names a file outside the
+/// folder of the models. The file is all it needs to know a model: what
+/// else is missing or broken loses only itself.
+fn lenient_handwriting<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<HandwritingPrefs, D::Error> {
+    use crate::handwriting::own::{NO_NAME, is_model_file};
+    let value = toml::Value::deserialize(d)?;
+    let model = value.get("model").and_then(|m| {
+        let text = |key| m.get(key).and_then(toml::Value::as_str);
+        let number = |key| {
+            let n = m.get(key).and_then(toml::Value::as_integer);
+            n.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+        };
+        Some(OwnModel {
+            file: text("file").filter(|f| is_model_file(f))?.into(),
+            name: text("name").unwrap_or(NO_NAME).into(),
+            passed: number("passed"),
+            tries: number("tries"),
+        })
+    });
+    let own = value.get("own").and_then(toml::Value::as_bool);
+    Ok(HandwritingPrefs {
+        own: own.unwrap_or(false) && model.is_some(),
+        model,
+    })
+}
+
 /// The range of the distance from the edge on a roll, mm.
 pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
@@ -181,6 +210,10 @@ pub struct Preferences {
     /// writes it (a UI preference); no registry command reads or changes it.
     /// A file without the key gets [`default_ribbon_pins`].
     pub ribbon_pins: Vec<String>,
+    /// Which new buttons [`ribbon_pins`](Self::ribbon_pins) has seen, see
+    /// [`PINS_VERSION`]. A file without the key has seen none.
+    #[serde(default)]
+    pub ribbon_pins_version: u32,
     /// The values the window's tool cards last ran with, by
     /// "command parameter" ("arrange.auto spacing_mm", "object.copies
     /// layout.grid.columns") or by a card's own field ("pattern.rectangular
@@ -280,6 +313,50 @@ pub struct Preferences {
     /// [`Preferences::roll_start_gap`].
     #[serde(deserialize_with = "lenient_gap")]
     pub roll_start_gap_mm: f64,
+    /// Which hand FlatCraft writes with. Only the Settings window writes
+    /// it; no registry command reads or changes it. A file without the key
+    /// (0.1.0 to 0.4.0) or with a broken value gets the built-in one.
+    #[serde(
+        deserialize_with = "lenient_handwriting",
+        skip_serializing_if = "HandwritingPrefs::is_default"
+    )]
+    pub handwriting: HandwritingPrefs,
+}
+
+/// The choice between the built-in handwriting model and the person's own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HandwritingPrefs {
+    /// Their own model writes, not the built-in one.
+    pub own: bool,
+    /// The model they picked. It stays while the built-in one writes, so
+    /// they can switch back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<OwnModel>,
+}
+
+impl HandwritingPrefs {
+    /// The own model that writes; `None` for the built-in one.
+    pub fn chosen(&self) -> Option<&OwnModel> {
+        self.model.as_ref().filter(|_| self.own)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A model the person picked ([`crate::handwriting::own`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnModel {
+    /// Its file in `<config dir>/handwriting`.
+    pub file: String,
+    /// The name of the file it was made from, without the ending.
+    pub name: String,
+    /// How many of the test words could be read, of how many. 0 when it is
+    /// not known.
+    pub passed: u32,
+    pub tries: u32,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -375,12 +452,13 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 70] = [
+pub const RIBBON_PIN_IDS: [&str; 71] = [
     "import",
     "trace",
     "reload",
     "export",
     "text",
+    "handwriting",
     "shapes",
     "shapes.menu",
     "shape.line",
@@ -454,11 +532,12 @@ pub const RIBBON_PIN_IDS: [&str; 70] = [
 /// for the Arrange group. The Files group shows Import, Trace and Reload;
 /// Export waits in its list. The Create group shows Text, the Shapes
 /// split button, Test pattern and Bridge; the six shapes wait in its list.
-const DEFAULT_PINS: [&str; 27] = [
+const DEFAULT_PINS: [&str; 28] = [
     "import",
     "trace",
     "reload",
     "text",
+    "handwriting",
     "shapes",
     "test_pattern",
     "bridge",
@@ -489,6 +568,22 @@ const DEFAULT_PINS: [&str; 27] = [
 /// arrange and Group.
 pub fn default_ribbon_pins() -> Vec<String> {
     DEFAULT_PINS.map(String::from).to_vec()
+}
+
+/// Rises with a new button that is pinned for people who have preferences
+/// already: 1 is Handwriting.
+pub const PINS_VERSION: u32 = 1;
+
+/// Pins the buttons that are new since the `version` of `pins`, once: who
+/// takes one off again keeps it off. Handwriting comes after Text, for
+/// everybody who has that one.
+fn pin_new_buttons(pins: &mut Vec<String>, version: u32) {
+    if version < 1
+        && !pins.iter().any(|p| p == "handwriting")
+        && let Some(at) = pins.iter().position(|p| p == "text")
+    {
+        pins.insert(at + 1, "handwriting".into());
+    }
 }
 
 /// Pins of earlier versions whose button left the ribbon: dropped
@@ -533,6 +628,7 @@ impl Default for Preferences {
             rotate_each: false,
             show_material_colours: true,
             ribbon_pins: default_ribbon_pins(),
+            ribbon_pins_version: PINS_VERSION,
             tool_cards: std::collections::BTreeMap::new(),
             panel_objects: PanelUser::None,
             panel_settings: PanelUser::None,
@@ -553,6 +649,7 @@ impl Default for Preferences {
             offer_save: true,
             last_save_folder: None,
             roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
+            handwriting: HandwritingPrefs::default(),
         }
     }
 }
@@ -605,6 +702,8 @@ impl Preferences {
         let table: toml::Table = toml::from_str(&text).map_err(broken)?;
         let mut prefs: Self = Self::deserialize(table).map_err(broken)?;
         prefs.ribbon_pins = clean_ribbon_pins(&prefs.ribbon_pins);
+        pin_new_buttons(&mut prefs.ribbon_pins, prefs.ribbon_pins_version);
+        prefs.ribbon_pins_version = PINS_VERSION;
         Ok(prefs)
     }
 

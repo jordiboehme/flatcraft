@@ -484,11 +484,37 @@ pub fn section_live(
     default_open: bool,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
-    section_kind(
+    section_live_named(
         ui,
         id,
         title,
         title,
+        card,
+        summary,
+        live,
+        default_open,
+        body,
+    )
+}
+
+/// [`section_live`] whose header has the accessible name `name`.
+#[allow(clippy::too_many_arguments)]
+pub fn section_live_named(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    name: &str,
+    card: &str,
+    summary: &str,
+    live: &str,
+    default_open: bool,
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    section_kind(
+        ui,
+        id,
+        title,
+        name,
         card,
         summary,
         default_open,
@@ -496,6 +522,15 @@ pub fn section_live(
         body,
         None,
     )
+}
+
+/// A line across the panel, as the headers have it, for rows after a
+/// section that have no header of their own.
+pub fn rule(ui: &mut Ui) {
+    let size = vec2(ui.available_width(), metrics::SPACE_8);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let stroke = egui::Stroke::new(1.0, tokens(ui).border);
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
 }
 
 /// What a header is.
@@ -1292,13 +1327,10 @@ fn tips_id() -> Id {
 /// Puts the stored hidden tips into `ctx`.
 pub fn seed_tips(ctx: &egui::Context, hidden: std::collections::BTreeSet<String>) {
     ctx.data_mut(|d| {
-        d.insert_temp(
-            tips_id(),
-            Tips {
-                hidden,
-                new: Default::default(),
-            },
-        );
+        let t = d.get_temp_mut_or_default::<Tips>(tips_id());
+        t.hidden = hidden;
+        // Hidden in this frame and not stored yet: still hidden.
+        t.hidden.extend(t.new.iter().cloned());
     });
 }
 
@@ -1319,6 +1351,15 @@ pub fn hide_tip(ctx: &egui::Context, id: &str) {
     });
 }
 
+/// Shows the tip `id` again (the Undo of its note).
+pub fn show_tip(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        let t = d.get_temp_mut_or_default::<Tips>(tips_id());
+        t.hidden.remove(id);
+        t.new.remove(id);
+    });
+}
+
 /// The tips hidden since the last call, to store; `None` when none.
 pub fn take_hidden_tips(ctx: &egui::Context) -> Option<std::collections::BTreeSet<String>> {
     ctx.data_mut(|d| {
@@ -1334,19 +1375,47 @@ pub const HIDE_TIP_TARGET: f32 = 20.0;
 /// A tip's X: a small icon with a target big enough to hit. Returns
 /// whether it was clicked.
 pub fn hide_tip_button(ui: &mut Ui, t: &Tokens) -> bool {
+    x_button(ui, t, HIDE_TIP, HIDE_TIP_CARD, None)
+}
+
+/// The X of a hint card: its `name`, its hover card and why it is dimmed.
+/// Its frame shows under the pointer and on the keyboard's focus.
+fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
     let size = metrics::ICON_SMALL;
     let tex = icons::texture(ui.ctx(), Icon::Close, size);
     let image =
         egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), vec2(size, size)))
             .tint(t.text_dim)
-            .alt_text(HIDE_TIP);
-    let r = ui.add_sized(
-        vec2(HIDE_TIP_TARGET, HIDE_TIP_TARGET),
-        egui::Button::image(image).frame(false),
-    );
-    set_name(ui, &r, HIDE_TIP);
-    groups::card(&r, HIDE_TIP, HIDE_TIP_CARD, None, false);
+            .alt_text(name);
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+            if why.is_some() {
+                ui.disable();
+            }
+            ui.add_sized(
+                vec2(HIDE_TIP_TARGET, HIDE_TIP_TARGET),
+                egui::Button::image(image).frame_when_inactive(false),
+            )
+        })
+        .inner;
+    set_name(ui, &r, name);
+    groups::card(&r, name, card, why, false);
     r.clicked()
+}
+
+/// What the X of a hint card does.
+pub enum Dismiss<'a> {
+    /// A tip: hides it for every material and document until Settings (or
+    /// the Undo of its note) shows it again. A hidden tip draws nothing.
+    Tip(&'a str),
+    /// A hint about the design: `clicked` tells the caller, which hides it
+    /// in the project.
+    Here {
+        card: &'a str,
+        why: Option<&'a str>,
+        clicked: &'a mut bool,
+    },
 }
 
 /// The name and the card of a hint card's X.
@@ -1355,13 +1424,12 @@ pub const HIDE_TIP_CARD: &str = "Hide this tip. You can show it again in Setting
 
 /// A hint: an issue in a soft amber box, with a title (and its card), the
 /// text and buttons that fix it. Returns the index of the clicked button.
-/// A tip with a `dismiss` id has an X in its top right corner that hides
-/// it for good (for every material and document) until the Settings
-/// window shows hidden tips again; a hidden tip draws nothing.
+/// A card with a `dismiss` has an X in its top right corner
+/// ([`Dismiss`]).
 pub fn hint_card(
     ui: &mut Ui,
     t: &Tokens,
-    dismiss: Option<&str>,
+    dismiss: Option<Dismiss<'_>>,
     title: Option<(&str, &str)>,
     issue: &str,
     actions: &[HintButton<'_>],
@@ -1375,7 +1443,7 @@ pub fn hint_card(
 pub fn hint_card_with(
     ui: &mut Ui,
     t: &Tokens,
-    dismiss: Option<&str>,
+    dismiss: Option<Dismiss<'_>>,
     title: Option<(&str, &str)>,
     issue: &str,
     detail: Option<&str>,
@@ -1392,7 +1460,7 @@ pub fn hint_card_with(
 pub fn hint_card_slot(
     ui: &mut Ui,
     t: &Tokens,
-    dismiss: Option<&str>,
+    dismiss: Option<Dismiss<'_>>,
     title: Option<(&str, &str)>,
     issue: &str,
     slot: &[&str],
@@ -1405,33 +1473,57 @@ pub fn hint_card_slot(
 }
 
 /// How loud a hint card is: red for what stops the cut, amber for what
-/// is worth a look, neutral for what is only good to know (an empty
-/// document, a hint of severity info).
+/// is worth a look, neutral for what there is to tell (an empty
+/// document, an issue of severity info). A hint of a kind good to know is
+/// neutral too and says so by its sign: only for those is it true that
+/// nothing has to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Danger,
     Warn,
     Info,
+    GoodToKnow,
 }
 
 impl Tone {
-    /// The tone of an issue's severity.
-    pub fn of(severity: flatcraft_engine::report::Severity) -> Self {
+    /// The tone of an issue.
+    pub fn of(issue: &flatcraft_engine::report::Issue) -> Self {
         use flatcraft_engine::report::Severity;
-        match severity {
+        match issue.severity {
             Severity::Error => Tone::Danger,
             Severity::Warning => Tone::Warn,
+            Severity::Info if issue.code.good_to_know() => Tone::GoodToKnow,
             Severity::Info => Tone::Info,
         }
     }
 }
+
+/// The sign of a hint that is only good to know, so it differs from a
+/// warning without its colour and for a screen reader.
+fn good_to_know_sign(ui: &mut Ui, t: &Tokens) {
+    let tex = icons::texture(ui.ctx(), Icon::Info, metrics::ICON_SMALL);
+    let r = ui.add(
+        egui::Image::from_texture(egui::load::SizedTexture::new(
+            tex.id(),
+            egui::Vec2::splat(metrics::ICON_SMALL),
+        ))
+        .tint(t.text_dim)
+        .sense(Sense::hover()),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, GOOD_TO_KNOW));
+    groups::card(&r, GOOD_TO_KNOW, GOOD_TO_KNOW_CARD, None, false);
+}
+
+pub const GOOD_TO_KNOW: &str = "Good to know";
+pub const GOOD_TO_KNOW_CARD: &str =
+    "A note, not a warning. Nothing has to change for the cut to work.";
 
 /// [`hint_card_slot`] in the given [`Tone`].
 #[allow(clippy::too_many_arguments)]
 pub fn tone_card(
     ui: &mut Ui,
     t: &Tokens,
-    dismiss: Option<&str>,
+    dismiss: Option<Dismiss<'_>>,
     title: Option<(&str, &str)>,
     issue: &str,
     slot: &[&str],
@@ -1471,7 +1563,7 @@ pub fn tone_card(
 pub fn tone_card_with(
     ui: &mut Ui,
     t: &Tokens,
-    dismiss: Option<&str>,
+    dismiss: Option<Dismiss<'_>>,
     title: Option<(&str, &str)>,
     tone: Tone,
     actions: &[HintButton<'_>],
@@ -1488,9 +1580,12 @@ pub fn tone_card_with(
             t.warn.gamma_multiply(0.6),
             t.warn_text,
         ),
-        Tone::Info => (t.surface, t.border, t.text),
+        Tone::Info | Tone::GoodToKnow => (t.surface, t.border, t.text),
     };
-    if dismiss.is_some_and(|id| tip_hidden(ui.ctx(), id)) {
+    let mut dismiss = dismiss;
+    if let Some(Dismiss::Tip(id)) = &dismiss
+        && tip_hidden(ui.ctx(), id)
+    {
         return None;
     }
     let mut clicked = None;
@@ -1503,22 +1598,36 @@ pub fn tone_card_with(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-            if title.is_some() || dismiss.is_some() {
-                ui.horizontal(|ui| {
-                    if let Some((title, card)) = title {
-                        let r = ui.label(
-                            RichText::new(title)
-                                .font(metrics::section_title())
-                                .color(title_ink),
-                        );
-                        groups::card(&r, title, card, None, false);
+            let heading = |ui: &mut Ui| {
+                if tone == Tone::GoodToKnow {
+                    good_to_know_sign(ui, t);
+                }
+                if let Some((title, card)) = title {
+                    let r = ui.label(
+                        RichText::new(title)
+                            .font(metrics::section_title())
+                            .color(title_ink),
+                    );
+                    groups::card(&r, title, card, None, false);
+                }
+            };
+            if let Some(dismiss) = &mut dismiss {
+                // One row for both, as tall as a button, so the X is level
+                // with the title.
+                let height = ui.spacing().interact_size.y.max(HIDE_TIP_TARGET);
+                let row = vec2(ui.available_width(), height);
+                let right = Layout::right_to_left(Align::Center);
+                ui.allocate_ui_with_layout(row, right, |ui| {
+                    match dismiss {
+                        Dismiss::Tip(_) => hide = hide_tip_button(ui, t),
+                        Dismiss::Here { card, why, clicked } => {
+                            **clicked = x_button(ui, t, super::hide::HIDE_HERE, card, *why);
+                        }
                     }
-                    if dismiss.is_some() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            hide = hide_tip_button(ui, t);
-                        });
-                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), heading);
                 });
+            } else if title.is_some() {
+                ui.horizontal(heading);
             }
             body(ui);
             if !actions.is_empty() {
@@ -1534,7 +1643,7 @@ pub fn tone_card_with(
                 });
             }
         });
-    if hide && let Some(id) = dismiss {
+    if hide && let Some(Dismiss::Tip(id)) = dismiss {
         hide_tip(ui.ctx(), id);
         return None;
     }

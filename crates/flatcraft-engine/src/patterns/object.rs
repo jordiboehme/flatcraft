@@ -81,6 +81,7 @@ pub fn new_object(id: ObjectId, p: TestPattern, top_left: Point) -> Object {
         basic_shape: None,
         line_style: flatcraft_core::line_style::LineStyle::Cut,
         line_styles: Default::default(),
+        handwriting: None,
     };
     build(&mut o, p);
     o

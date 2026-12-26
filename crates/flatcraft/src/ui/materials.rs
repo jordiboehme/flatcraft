@@ -8,7 +8,7 @@ use egui::{RichText, Ui};
 use flatcraft_device::PlotterProfile;
 use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::machines::MachineId;
-use flatcraft_engine::materials::JobCardLines;
+use flatcraft_engine::materials::{JobCardLines, ladder_blade, ladder_page};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::test_project::{MatTest, TestRoom, room_for};
 use flatcraft_materials::facts::{MatTack, MaterialGroup};
@@ -80,7 +80,7 @@ pub fn cards(
         by_name(&mut own);
         order.extend(own);
     }
-    let base = &s.doc().document.job.primary().clone();
+    let base = active_step(s);
     order
         .into_iter()
         .map(|m| {
@@ -133,13 +133,14 @@ pub struct Picks {
 pub const RECENT_COUNT: usize = 5;
 
 /// The plotter, the machine, the presets' revision, the materials revision
-/// and the cut log the entries were made with.
+/// the cut log and the blade of the active step the entries were made with.
 type CardsKey = (
     Option<String>,
     Option<MachineId>,
     u64,
     u64,
     std::sync::Arc<CutLog>,
+    Option<String>,
 );
 
 /// The machine, the materials revision and the cut log [`Picks`] were
@@ -148,8 +149,8 @@ type PicksKey = (Option<MachineId>, u64, std::sync::Arc<CutLog>);
 
 /// What [`JobCardLines`] were read with: the plotter, the presets'
 /// revision, the materials revision, the cut log, the default material,
-/// the step's material (id, type and name) and the machine of the
-/// plotter.
+/// the step's material (id, type and name), the machine of the plotter
+/// and the blade of the step.
 type LinesKey = (
     Option<String>,
     u64,
@@ -158,7 +159,15 @@ type LinesKey = (
     String,
     [String; 3],
     Option<MachineId>,
+    Option<String>,
 );
+
+/// The step on the card, whose blade the values are for.
+fn active_step(s: &Session) -> &flatcraft_core::document::Step {
+    let doc = &s.doc().document;
+    let active = doc.job.step(doc.active_step());
+    active.unwrap_or_else(|| doc.job.primary())
+}
 
 impl CardsCache {
     pub fn get(
@@ -170,12 +179,14 @@ impl CardsCache {
     ) -> Vec<MaterialCard> {
         let plotter_id = plotter.map(|p| p.id.clone());
         let (profiles, materials) = (s.profiles.revision(), s.materials_revision());
-        let fresh = self.key.as_ref().is_some_and(|(p, on, r, m, l)| {
+        let blade = plotter.and_then(|p| s.blade_of_step(active_step(s), p, machine));
+        let fresh = self.key.as_ref().is_some_and(|(p, on, r, m, l, b)| {
             *p == plotter_id
                 && on.as_ref() == machine
                 && *r == profiles
                 && *m == materials
                 && std::sync::Arc::ptr_eq(l, log)
+                && *b == blade
         });
         if !fresh {
             self.cards = cards(s, plotter, machine, log);
@@ -186,6 +197,7 @@ impl CardsCache {
                 profiles,
                 materials,
                 log.clone(),
+                blade,
             ));
         }
         self.cards.clone()
@@ -238,10 +250,12 @@ impl CardsCache {
                 step.material_name.clone(),
             ],
             machine.cloned(),
+            plotter.and_then(|p| s.blade_of_step(step, p, machine)),
         );
         if let Some((k, l)) = &self.lines
             && std::sync::Arc::ptr_eq(&k.3, &key.3)
-            && (&k.0, k.1, k.2, &k.4, &k.5, &k.6) == (&key.0, key.1, key.2, &key.4, &key.5, &key.6)
+            && (&k.0, k.1, k.2, &k.4, &k.5, &k.6, &k.7)
+                == (&key.0, key.1, key.2, &key.4, &key.5, &key.6, &key.7)
         {
             return l.clone();
         }
@@ -252,6 +266,7 @@ impl CardsCache {
                 suggestion: None,
                 type_hint: None,
                 machine: None,
+                blade: None,
             },
         };
         self.lines = Some((key, lines.clone()));
@@ -802,7 +817,7 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let clicked = super::inspector::blocks::hint_card(
         ui,
         t,
-        Some(&fold),
+        Some(super::inspector::blocks::Dismiss::Tip(&fold)),
         Some((TEST_CUT_TITLE, &text)),
         &issue,
         &[button, ladder],
@@ -883,7 +898,7 @@ static PEEL_PAGE: std::sync::LazyLock<kurbo::Vec2> =
     std::sync::LazyLock::new(flatcraft_engine::patterns::peel_page);
 
 /// What the page of a force ladder depends on: the document and its
-/// revision, the material data, the presets, the blade in the machine, the
+/// revision, the material data, the presets, the blade the ladder is for, the
 /// material and the machine asked for.
 type LadderKey = (
     u64,
@@ -926,7 +941,7 @@ impl LadderPages {
             doc.revision(),
             s.materials_revision(),
             s.profiles.revision(),
-            cuts_on.and_then(|m| s.machine_blade(m)),
+            cuts_on.and_then(|m| ladder_blade(s, material, m)),
             material.to_string(),
             machine.cloned(),
         );
@@ -936,7 +951,7 @@ impl LadderPages {
         {
             return *page;
         }
-        let page = flatcraft_engine::materials::ladder_page(s, material, machine, narrow).ok();
+        let page = ladder_page(s, material, machine, narrow).ok();
         self.builds += 1;
         *memo = Some((key, page));
         page

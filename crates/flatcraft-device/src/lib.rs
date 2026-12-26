@@ -22,6 +22,7 @@ pub use bytelog::{ByteLog, Dir, LogEntry};
 pub use facts::{FirstLine, JobFacts};
 /// The direction closed shapes are cut in (a plotter setting).
 pub use flatcraft_core::geometry::RingDirection;
+pub use job::JobEnd;
 pub use profile::{
     AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,
     HPGL_MAX_WRITE_RANGE, HPGL_PAUSE_MS_RANGE, HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglPacing,

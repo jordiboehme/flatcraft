@@ -183,6 +183,7 @@ section { padding: 88px 0; }
 .btn {
   display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 22px;
   border-radius: var(--radius-s); font-weight: 600; font-size: 1rem; text-decoration: none;
+  font-family: inherit;
   border: 2px solid transparent; cursor: pointer; transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 .btn:hover { transform: translateY(-1px); text-decoration: none; }
@@ -564,3 +565,26 @@ section { padding: 88px 0; }
 .excuses > *, .tests-shots > * { min-width: 0; }
 .made-with { color: var(--text); margin-top: 12px; }
 .made-with .heart { font-style: normal; }
+
+/* ---------- Handwriting: real strokes from the app, written on screen ---------- */
+#handwriting h2 { font-size: clamp(2.1rem, 5vw, 3.6rem); letter-spacing: -0.03em; margin-bottom: 10px; }
+.hand { display: block; width: 100%; height: auto; overflow: visible; }
+.hand path { fill: none; stroke: var(--text); stroke-width: 5.8; stroke-linecap: round; stroke-linejoin: round; }
+.hand .off { display: none; }
+.hand-hero { max-width: 980px; margin-bottom: 56px; }
+.hand-again { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 24px; }
+.hand-again[hidden] { display: none; }
+.hand-again p { margin: 0; color: var(--text-dim); font-size: 0.95rem; }
+.hand-cols { display: grid; grid-template-columns: 1.1fr 1fr; gap: 64px; align-items: start; }
+.hand-cols p { margin: 0 0 16px; max-width: 36em; }
+/* The film of the app, no wider than its pixels. */
+.hand-film { max-width: 962px; }
+.hand-list { display: grid; gap: 24px; list-style: none; margin: 4px 0 0; padding: 0; }
+/* "waiting" and "writing" are set by site.js, and only when motion is welcome. */
+.waiting path { visibility: hidden; }
+.writing path { stroke-dasharray: 1 1.1; stroke-dashoffset: 1.05; animation: hand-write var(--d) linear var(--at) forwards; }
+@keyframes hand-write { to { stroke-dashoffset: 0; } }
+@media (max-width: 860px) {
+  .hand-cols { grid-template-columns: 1fr; gap: 32px; }
+  .hand-hero { margin-bottom: 36px; }
+}

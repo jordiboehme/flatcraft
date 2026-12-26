@@ -11,7 +11,7 @@ mod shapes;
 use std::collections::BTreeMap;
 
 use flatcraft_core::document::{CutStrategy, ObjectId, WeedLines, WeedSettings};
-use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM, Alignment, OtherStep};
+use flatcraft_path::align::{ALIGN_CLEAR_MM, ALIGN_MM, ALIGN_REACH_MM, Alignment, OtherStep, arcs};
 use flatcraft_path::clean::length;
 use flatcraft_path::containment::signed_area;
 use flatcraft_path::model::drag;
@@ -811,32 +811,36 @@ proptest! {
         let (start, along) = (first.points[0], (first.points[1] - first.points[0]).normalize());
         let eighth = std::f64::consts::FRAC_PI_4;
         let turn_of = |v: Vec2| along.cross(v).atan2(along.dot(v)).abs() / eighth;
-        let mut cost = f64::INFINITY;
+        let (mut cost, mut curved) = (f64::INFINITY, false);
         if found {
             prop_assert_eq!(out.toolpaths[0].kind, ToolpathKind::Alignment);
             let planned = &out.toolpaths[0].points;
-            cost = planned[1].distance(start) + 2.0 * turn_of(planned[1] - planned[0]);
-            prop_assert!(planned[1].distance(start) <= ALIGN_REACH_MM + 1e-9);
+            let [.., from, end] = planned[..] else { panic!("no line") };
+            cost = end.distance(start) + 2.0 * turn_of(end - from);
+            curved = planned.len() > 2;
+            prop_assert!(end.distance(start) <= ALIGN_REACH_MM + 1e-9);
             // As it is sent, with the blade pointing anywhere.
             let sent = out.toolpaths[0].runs()[0].points.clone();
-            prop_assert_eq!(sent.len(), 2);
             for deg in wrong {
-                let n = (sent[0].distance(sent[1]) / 0.1).ceil() as usize;
                 let mut at = sent[0];
                 let mut tip = at - d * Vec2::from_angle(deg.to_radians());
-                for k in 0..=n {
-                    let next = sent[0].lerp(sent[1], k as f64 / n as f64);
-                    tip = drag(at, next, tip, d);
-                    at = next;
-                    for q in [at, tip] {
-                        let room = room_at(q, &steps);
-                        prop_assert!(room >= ALIGN_CLEAR_MM, "{:?} has {} mm", q, room);
+                for w in sent.windows(2) {
+                    let n = (w[0].distance(w[1]) / 0.1).ceil() as usize;
+                    for k in 0..=n {
+                        let next = w[0].lerp(w[1], k as f64 / n as f64);
+                        tip = drag(at, next, tip, d);
+                        at = next;
+                        for q in [at, tip] {
+                            let room = room_at(q, &steps);
+                            prop_assert!(room >= ALIGN_CLEAR_MM, "{:?} has {} mm", q, room);
+                        }
                     }
                 }
             }
         }
         // Every spot that would have been better, with a hair more room
-        // than the search asks for.
+        // than the search asks for. A cut with an arc is better than any
+        // straight one.
         let enough = ALIGN_CLEAR_MM + d + 0.05f64.max(0.5f64.hypot(0.5) / units) + 0.02;
         for ring in 2..=20 {
             for k in 0..16 {
@@ -845,12 +849,29 @@ proptest! {
                 for turn in -2..=2 {
                     let dir = Vec2::from_angle(along.atan2() + eighth * f64::from(turn));
                     let better = f64::from(ring) + 2.0 * f64::from(turn).abs() < cost - 1e-6;
-                    let pushes = dir.x < (135.0f64 - 1e-6).to_radians().cos();
-                    if !better || pushes || room_at(end, &steps) < enough {
+                    if room_at(end, &steps) < enough {
                         continue;
                     }
-                    let room = room_along(end - ALIGN_MM * dir, end, &steps);
-                    prop_assert!(room < enough, "missed {:?} going {:?}", end, dir);
+                    let pushes = dir.x < (135.0f64 - 1e-6).to_radians().cos();
+                    if better && !curved && !pushes {
+                        let room = room_along(end - ALIGN_MM * dir, end, &steps);
+                        prop_assert!(room < enough, "missed {:?} going {:?}", end, dir);
+                    }
+                    if curved && !better {
+                        continue;
+                    }
+                    for arc in arcs(d, end, dir) {
+                        let points = arc.points();
+                        // The first chord points less far back than the arc
+                        // itself, so this leaves out a few spots at the limit.
+                        let begins = (points[1] - points[0]).normalize();
+                        let pushes = begins.x < 125.0f64.to_radians().cos();
+                        let room = || {
+                            let moves = points.windows(2).map(|w| room_along(w[0], w[1], &steps));
+                            moves.fold(f64::INFINITY, f64::min)
+                        };
+                        prop_assert!(pushes || room() < enough, "missed an arc to {:?} going {:?}", end, dir);
+                    }
                 }
             }
         }

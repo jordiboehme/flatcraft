@@ -184,7 +184,7 @@ Facts from EXP (2026-11-30):
 |---|---|---|---|
 | Upload formats | SVG accepted; DXF listed by Cricut but disputed | [1] each | EXP (help.cricut.com snippet, vectosolve) |
 | Units | Give `width` and `height` in mm with a matching `viewBox` (1 unit = 1 mm) so the size survives upload | [I] | EXP |
-| Stroke-only paths | May be dropped or treated oddly; FlatCraft's Cricut flavour fills closed shapes | [1] | EXP; FlatCraft test `crates/flatcraft-engine/tests/export.rs` `cricut_flavour_fills_closed_shapes_only` |
+| Stroke-only paths | May be dropped or treated oddly; FlatCraft's Cricut flavour fills closed shapes | [1] | EXP; FlatCraft test `crates/flatcraft-engine/tests/all/export.rs` `cricut_flavour_fills_closed_shapes_only` |
 | Placement | Design Space repositions and re-crops designs on the mat; exact placement is lost | [M] | OC README "Why", PREV |
 | Axes | SVG y down, origin top-left, same as FlatCraft mat coordinates | [M] | SVG spec, FlatCraft |
 

@@ -67,6 +67,8 @@ pub struct CardState {
     pub commands: &'static [&'static str],
     pub mode: Option<Mode>,
     pub values: Values,
+    /// What the Offset card was opened on; the other cards do not ask.
+    pub around: crate::ui::offset_card::Around,
 }
 
 /// The switch between the two commands of a card ("Copy" on Move / Copy
@@ -95,6 +97,7 @@ impl CardState {
             commands,
             mode,
             values,
+            around: Default::default(),
         };
         for (k, v) in memory {
             if state.owns(k) {

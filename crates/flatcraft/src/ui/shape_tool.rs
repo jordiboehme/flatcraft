@@ -264,6 +264,7 @@ pub fn last_kind(cards: &BTreeMap<String, String>) -> BasicKind {
 /// end, so only one tool owns the pointer.
 pub fn start(st: &mut PrepareState, snap: &Snapshot, kind: BasicKind, actions: &mut Vec<Action>) {
     super::text_edit::end_tool(st);
+    super::handwriting::tool::leave(st);
     super::bridge_tool::end(st);
     st.frame_tool = None;
     st.keep_pick = None;
@@ -454,13 +455,7 @@ pub fn draw(
 /// The tool's hint at the canvas's top left (where the Text and Bridge
 /// tools show theirs).
 pub fn draw_hint(painter: &egui::Painter, rect: egui::Rect, kind: BasicKind, t: &Tokens) {
-    painter.text(
-        rect.left_top() + egui::Vec2::splat(super::canvas::RULER + super::metrics::SPACE_8),
-        egui::Align2::LEFT_TOP,
-        hint(kind),
-        super::fonts::medium(super::metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    super::canvas::draw_note(painter, rect, &hint(kind), t);
 }
 
 /// The two ends of the line `o` on the mat, in the order `ends_mm` takes

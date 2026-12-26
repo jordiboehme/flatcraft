@@ -276,6 +276,7 @@ mod tests {
             text_focused: true,
             send_ready: true,
             selected_ready: false,
+            file_ready: false,
             recent: &[],
             modal: false,
         });

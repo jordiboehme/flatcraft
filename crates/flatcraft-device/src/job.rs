@@ -101,6 +101,18 @@ impl GeometryKind {
     }
 }
 
+/// Where a completely sent job leaves the tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JobEnd {
+    /// Back at the origin: `PU0,0;` in HPGL, `H` in GPGL.
+    #[default]
+    Origin,
+    /// On a roll the furthest feed any cut reached, the carriage at 0 (hpgl.md section 5, gpgl.md
+    /// section 9, "The end of a job on a roll"). On a mat the emitters go back to the origin all
+    /// the same.
+    BehindLastCut,
+}
+
 /// One command of the job in readable form: ESC shown as `<ESC>`, no ETX.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingLine {
@@ -152,7 +164,8 @@ impl CheckedJob {
 
     /// Extent, drawn length, speed and force, read back from the bytes.
     ///
-    /// The box holds every move and draw except the way home (`H`, or the closing `PU0,0`).
+    /// The box holds every move and draw except the end of the job (`H`, the closing `PU0,0`, or
+    /// the stop behind the last cut of a roll).
     ///
     /// `None` when the job moves nowhere, and also when the bytes do not say for sure what it
     /// does. For GPGL that is:
@@ -165,7 +178,8 @@ impl CheckedJob {
     /// - a `D` before the first speed, force or `FC`
     /// - an `FC` with another value after the first `D`
     ///
-    /// In both languages it is also a command that the reader does not know, or a number that
+    /// In both languages it is also a stop behind the last cut that is not at the carriage 0 or not
+    /// inside the feed of the box, a command that the reader does not know, or a number that
     /// does not fit; the safety check lets neither through. FlatCraft emits none of these.
     /// Never send a stored job that has no facts.
     ///

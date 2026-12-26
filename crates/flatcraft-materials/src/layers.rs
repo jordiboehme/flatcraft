@@ -259,6 +259,15 @@ impl Materials {
         self.read_only.iter().rev().find_map(|d| d.blades.get(id))
     }
 
+    /// Every blade, ordered by id; a later layer wins.
+    pub fn blades(&self) -> impl Iterator<Item = &Blade> {
+        let mut all: BTreeMap<&str, &Blade> = BTreeMap::new();
+        for d in &self.read_only {
+            all.extend(d.blades.iter().map(|(id, b)| (id.as_str(), b)));
+        }
+        all.into_values()
+    }
+
     /// The id cuts and projects count for: the shipped id of a linked own
     /// product, else the id itself.
     pub fn canonical<'a>(&'a self, id: &'a str) -> &'a str {

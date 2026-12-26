@@ -64,6 +64,37 @@ impl Corners {
     }
 }
 
+/// How the outline of a line looks where the line ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ends {
+    /// A half circle past the end.
+    #[default]
+    Round,
+    /// Past the end by the distance, with corners.
+    Square,
+    /// Exactly where the line stops.
+    Flat,
+}
+
+impl Ends {
+    pub fn key(self) -> &'static str {
+        match self {
+            Ends::Round => "round",
+            Ends::Square => "square",
+            Ends::Flat => "flat",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ends::Round => "Round",
+            Ends::Square => "Square",
+            Ends::Flat => "Flat",
+        }
+    }
+}
+
 /// One object the outline follows. A struct so that another kind of
 /// reference can join it without changing what is here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +146,10 @@ pub struct Offset {
     pub distance_mm: f64,
     pub side: Side,
     pub corners: Corners,
+    /// `None`: an outline from before 0.5.0, whose ends follow its corners
+    /// ([`Offset::ends_shown`]). It is kept, so its rings stay as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Ends>,
     pub fill_holes: bool,
     pub cut_original: bool,
     #[serde(skip)]
@@ -124,6 +159,14 @@ pub struct Offset {
 impl Offset {
     pub fn source_ids(&self) -> Vec<ObjectId> {
         self.sources.iter().map(|s| s.object).collect()
+    }
+
+    /// The ends the outline has: set, or by its corners.
+    pub fn ends_shown(&self) -> Ends {
+        self.ends.unwrap_or(match self.corners {
+            Corners::Round => Ends::Round,
+            Corners::Sharp => Ends::Square,
+        })
     }
 
     /// Refuses no sources, a repeated source, and a distance that is not

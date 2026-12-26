@@ -18,4 +18,5 @@ kurbo.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+i_overlay.workspace = true
 proptest.workspace = true

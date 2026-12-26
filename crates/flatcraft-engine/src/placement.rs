@@ -1020,6 +1020,128 @@ pub fn nearest_free_spot(
     best.map(|(_, p)| p)
 }
 
+/// A row of [`side_by_side`]: where the next box goes, and how high the row
+/// is so far.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    x: f64,
+    y: f64,
+    height: f64,
+    /// A box lies in it.
+    filled: bool,
+}
+
+impl Row {
+    fn top(area: Rect) -> Self {
+        Self {
+            x: area.x0,
+            y: area.y0,
+            height: 0.0,
+            filled: false,
+        }
+    }
+
+    /// The first place in reading order from here on where a box of `size`
+    /// keeps `gap` from every box of `taken` (sorted by their top edge), and
+    /// the row behind it. With `inside` the place lies in `area`, `None` when
+    /// there is none; else the rows go on below it, and a box wider than the
+    /// area may start at its left edge.
+    fn next(
+        mut self,
+        size: kurbo::Size,
+        taken: &[Rect],
+        area: Rect,
+        gap: f64,
+        inside: bool,
+    ) -> Option<(Point, Self)> {
+        if inside && size.width > area.width() + GAP_EPS {
+            return None;
+        }
+        // The taken boxes as high as the row: rows only go down, so a box
+        // comes in once and leaves once.
+        let mut near: Vec<Rect> = Vec::new();
+        let mut later = taken.iter().peekable();
+        loop {
+            if inside && self.y + size.height > area.y1 + GAP_EPS {
+                return None;
+            }
+            let ends_below = |t: &Rect| t.y1 + gap > self.y + GAP_EPS;
+            near.retain(ends_below);
+            let reached = self.y + size.height + gap - GAP_EPS;
+            while let Some(t) = later.next_if(|t| t.y0 < reached) {
+                if ends_below(t) {
+                    near.push(*t);
+                }
+            }
+            while self.x <= area.x0 || self.x + size.width <= area.x1 + GAP_EPS {
+                let touched = near.iter().filter(|t| {
+                    t.x0 - gap < self.x + size.width - GAP_EPS && self.x < t.x1 + gap - GAP_EPS
+                });
+                let Some(end) = touched.map(|t| t.x1).reduce(f64::max) else {
+                    let at = Point::new(self.x, self.y);
+                    self.x += size.width + gap;
+                    self.height = self.height.max(size.height);
+                    self.filled = true;
+                    return Some((at, self));
+                };
+                self.x = end + gap;
+            }
+            // A row that taken boxes fill ends where the first of them does.
+            let y = if self.filled {
+                self.y + self.height + gap
+            } else {
+                near.iter().map(|t| t.y1 + gap).reduce(f64::min)?
+            };
+            self = Self {
+                y,
+                ..Self::top(area)
+            };
+        }
+    }
+}
+
+/// The top-left corners of boxes of `sizes` laid out in reading order from
+/// the top left of `area`, `gap` apart and `gap` from every box in `taken`:
+/// a place that comes nearer is skipped, and a new row begins when the next
+/// box would pass the right edge.
+///
+/// With nothing in `taken` the rows go on below the area when it has no room
+/// for them, and a box wider than the area has a row to itself. Else a box
+/// the rows have no room for takes the first free place of the whole area,
+/// and only when there is none the rows go on below, clear of what is there.
+pub fn side_by_side(sizes: &[kurbo::Size], taken: &[Rect], area: Rect, gap: f64) -> Vec<Point> {
+    let mut boxes = taken.to_vec();
+    boxes.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    // The sizes with no free place: a larger box needs no look.
+    let mut no_room: Vec<kurbo::Size> = Vec::new();
+    let mut row = Row::top(area);
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        let hopeless = taken.is_empty()
+            || (no_room.iter()).any(|n| n.width <= size.width && n.height <= size.height);
+        let next = |from: Row, inside| from.next(size, &boxes, area, gap, inside);
+        let mut found = None;
+        if !hopeless {
+            found = next(row, true)
+                // A gap the rows left behind: they go on where they are.
+                .or_else(|| next(Row::top(area), true).map(|(at, _)| (at, row)));
+            if found.is_none() {
+                no_room.push(size);
+            }
+        }
+        let (at, after) = found
+            .or_else(|| next(row, false))
+            .expect("the rows go on below without an end");
+        row = after;
+        out.push(at);
+        if !taken.is_empty() {
+            let b = Rect::from_origin_size(at, size);
+            boxes.insert(boxes.partition_point(|t| t.y0 <= b.y0), b);
+        }
+    }
+    out
+}
+
 /// Whether the objects with boxes `boxes_of_ids` overlap one of `others`
 /// or stick out of `area` (what makes the import card offer Place
 /// beside). Touching is not overlapping.
@@ -1404,6 +1526,47 @@ mod tests {
         let spot = nearest_free_spot(area, &taken, size, 5.0, Point::new(120.0, 120.0)).unwrap();
         assert!(close(spot, Point::new(120.0, 45.0)), "{spot:?}");
         assert!(clear_of(spot, size, &taken, 5.0), "{spot:?}");
+    }
+
+    /// Many boxes at places by chance: every file is clear of all others,
+    /// and one lies outside only when there was no free place for it.
+    #[test]
+    fn side_by_side_leaves_no_free_place_unused() {
+        let area = Rect::new(5.0, 5.0, 295.0, 295.0);
+        let gap = 5.0;
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut below = 0;
+        for objects in [0, 1, 5, 30, 120] {
+            for _ in 0..10 {
+                let taken: Vec<Rect> = (0..objects)
+                    .map(|_| {
+                        let at = Point::new(next(320) - 10.0, next(320) - 10.0);
+                        Rect::from_origin_size(at, (1.0 + next(25), 1.0 + next(25)))
+                    })
+                    .collect();
+                let sizes: Vec<kurbo::Size> = (0..60)
+                    .map(|_| kurbo::Size::new(3.0 + next(60), 3.0 + next(60)))
+                    .collect();
+                let places = side_by_side(&sizes, &taken, area, gap);
+                let mut there = taken.clone();
+                for (at, size) in places.iter().zip(&sizes) {
+                    assert!(clear_of(*at, size.to_vec2(), &there, gap), "{at:?}");
+                    let b = Rect::from_origin_size(*at, *size);
+                    if !taken.is_empty() && !holds(area.inflate(1e-6, 1e-6), b) {
+                        below += 1;
+                        assert_eq!(free_spot(area, &there, size.to_vec2(), gap), None);
+                    }
+                    there.push(b);
+                }
+            }
+        }
+        assert!(below > 0, "some had to go below");
     }
 
     #[test]

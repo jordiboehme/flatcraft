@@ -454,16 +454,16 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
             .flat_map(|id| snap.leaves_of(*id))
             .any(|l| snap.tree.auto_copy_of(ObjectId(l)).is_some())
             .then_some(BREAK_IN_COPY),
-        // A text or basic shape leaves its linked copies: the copies of an
+        // A text, handwriting or basic shape leaves its linked copies: the copies of an
         // Auto-copy group stay linked.
         Act::ConvertToPaths => ids
             .iter()
             .flat_map(|id| snap.leaves_of(*id))
             .any(|l| {
                 snap.tree.auto_copy_of(ObjectId(l)).is_some()
-                    && snap
-                        .object(l)
-                        .is_some_and(|o| o.text.is_some() || o.basic_shape.is_some())
+                    && snap.object(l).is_some_and(|o| {
+                        o.text.is_some() || o.handwriting.is_some() || o.basic_shape.is_some()
+                    })
             })
             .then_some(LINKS_STAY),
         Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::Offset => {
@@ -1183,13 +1183,7 @@ pub fn draw_tool(
     } else {
         FRAME_PROMPT
     };
-    painter.text(
-        rect.left_top() + egui::Vec2::splat(canvas::RULER + super::metrics::SPACE_8),
-        egui::Align2::LEFT_TOP,
-        prompt,
-        super::fonts::medium(super::metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    canvas::draw_note(painter, rect, prompt, t);
 }
 
 /// The count badge of an Auto-copy group's frame while it is drawn or

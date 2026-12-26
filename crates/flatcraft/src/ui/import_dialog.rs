@@ -9,7 +9,7 @@
 
 use super::tools::Setting;
 use crate::ui::metrics;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -67,6 +67,37 @@ pub fn import_request() -> FileRequest {
         filters: import_filters("SVG, PDF or image", None),
         ..Default::default()
     }
+}
+
+/// Sorts picked files by name as a person reads them: capitals do not
+/// matter and numbers count as numbers, so "part2" is before "part10".
+pub fn sort_by_name(files: &mut [PathBuf]) {
+    files.sort_by_cached_key(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        (name_key(&name), path.clone())
+    });
+}
+
+/// A name in pieces that compare in reading order: a run of digits is
+/// one piece (its length without leading zeros, then the digits), every
+/// other letter is its own.
+fn name_key(name: &str) -> Vec<(u32, usize, String)> {
+    let mut key = Vec::new();
+    let mut chars = name.chars().flat_map(char::to_lowercase).peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii_digit() {
+            key.push((u32::from(c), 0, String::new()));
+            continue;
+        }
+        let mut digits = String::from(c);
+        while let Some(d) = chars.next_if(char::is_ascii_digit) {
+            digits.push(d);
+        }
+        let number = digits.trim_start_matches('0').to_string();
+        // Where "0" stands among the letters, for every number.
+        key.push((u32::from('0'), number.len(), number));
+    }
+    key
 }
 
 /// What a file dropped on the window becomes.

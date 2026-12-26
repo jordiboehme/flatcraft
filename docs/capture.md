@@ -1,6 +1,6 @@
 # Capture guide: recording the vendor software with Wireshark
 
-"I am not locked in here with you. You are locked in here with me." - Rorschach, but for USB. We want to see exactly what Silhouette Studio says to the Cameo 2, so FlatCraft can say the same thing.
+"I am not locked in here with you. You are locked in here with me." - Rorschach, but for USB. I want to see exactly what Silhouette Studio says to the Cameo 2, so FlatCraft can say the same thing.
 
 This guide is for a MacBook Air. Plan about two hours for the full run list. Read the whole guide once before you start.
 
@@ -14,7 +14,7 @@ This guide is for a MacBook Air. Plan about two hours for the full run list. Rea
 
 ## Be honest about the odds
 
-Capturing USB on a Mac is a hack, not a feature. It uses hidden `XHC` interfaces that Apple never promised to keep. A report on the Apple developer forums says it may no longer work on macOS 15.6 and later. **It may fail on macOS 27.** So Part 3 is a go/no-go test. If it fails, we stop and use Plan B (Part 8). Do not spend two hours on the run list before the test says go.
+Capturing USB on a Mac is a hack, not a feature. It uses hidden `XHC` interfaces that Apple never promised to keep. A report on the Apple developer forums says it may no longer work on macOS 15.6 and later. **It may fail on macOS 27.** So Part 3 is a go/no-go test. If it fails, stop and use Plan B (Part 8). Do not spend two hours on the run list before the test says go.
 
 Sources:
 - https://wiki.wireshark.org/CaptureSetup/USB
@@ -27,7 +27,7 @@ Sources:
 brew install --cask wireshark-app
 ```
 
-The cask is called `wireshark-app`. The installer also installs ChmodBPF (the permission helper). That step needs a **reboot**. We do it once, together with the SIP reboot in Part 2, so you reboot into Recovery directly after this install.
+The cask is called `wireshark-app`. The installer also installs ChmodBPF (the permission helper). That step needs a **reboot**. Do it once, together with the SIP reboot in Part 2, so you reboot into Recovery directly after this install.
 
 Source: https://formulae.brew.sh/api/cask/wireshark-app.json
 
@@ -35,7 +35,7 @@ Also unplug every other USB device now. Use the Cameo's own cable, straight into
 
 ## Part 2: lower the macOS security (SIP) - READ THIS PART TWICE
 
-> **WARNING: these steps lower the security of your Mac.** macOS hides USB capture behind System Integrity Protection (SIP). We turn it off for the capture session only and turn it back on at the end. Do not forget Part 9.
+> **WARNING: these steps lower the security of your Mac.** macOS hides USB capture behind System Integrity Protection (SIP). Turn it off for the capture session only and turn it back on at the end. Do not forget Part 9.
 
 While the Mac runs in this mode, **iOS and iPadOS apps on the Mac stop launching.** That is expected. It comes back when you restore security.
 
@@ -198,7 +198,7 @@ For each run, also write in the note file how the cut looked (corners, overcut, 
 
 ### 6.2 Mat runs (needed for the mat assistant)
 
-FlatCraft puts its 0,0 on the printed grid of the mat. To get the offsets right we need to know where the vendor software puts things. Use a small square (for example 20 mm x 20 mm) placed so its top-left corner is at exactly 10 mm, 10 mm on the printed grid. In Studio you set this in the Transform panel, Position. Cut it on copy paper.
+FlatCraft puts its 0,0 on the printed grid of the mat. To get the offsets right I need to know where the vendor software puts things. Use a small square (for example 20 mm x 20 mm) placed so its top-left corner is at exactly 10 mm, 10 mm on the printed grid. In Studio you set this in the Transform panel, Position. Cut it on copy paper.
 
 For every mat run:
 
@@ -308,7 +308,7 @@ The Cynthion (Great Scott Gadgets, about 210 US dollars) is a USB analyser. macO
 2. Connect the TARGET C port to the host that runs Silhouette Studio.
 3. Connect the TARGET A port to the Cameo 2. **Start the capture in Packetry before you connect TARGET A**, so you see the connection.
 4. If the analyser does not respond, reload it: `cynthion run analyzer`.
-5. Packetry saves `.pcap` files with LINKTYPE_USB_2_0. **The tool path for these files is untested.** Try `cargo xtask capture` on one. If it finds no data or looks wrong, keep the file and report it, and we adjust the tool.
+5. Packetry saves `.pcap` files with LINKTYPE_USB_2_0. **The tool path for these files is untested.** Try `cargo xtask capture` on one. If it finds no data or looks wrong, keep the file and report it, and I will adjust the tool.
 
 Sources:
 - https://packetry.readthedocs.io/en/latest/quick_start.html
@@ -316,7 +316,7 @@ Sources:
 
 ### Plan B3: experimental, UTM or QEMU
 
-A virtual machine with Windows or Linux and USB passthrough of the Cameo, with a USB pcap property on the virtual USB controller. This is experimental. We do not know if the vendor software runs well there, and timing may differ. Use it only if B1 and B2 are not possible. Report what you try.
+A virtual machine with Windows or Linux and USB passthrough of the Cameo, with a USB pcap property on the virtual USB controller. This is experimental. I do not know if the vendor software runs well there, and timing may differ. Use it only if B1 and B2 are not possible. Report what you try.
 
 ## Part 9: turn SIP back on and clean up - DO NOT SKIP
 

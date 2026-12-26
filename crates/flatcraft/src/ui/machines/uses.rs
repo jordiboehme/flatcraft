@@ -44,7 +44,7 @@ pub const SAVE_FIRST: &str = "Save or revert your changes to this preset first."
 pub const SHOW: &str = "Show its settings";
 pub const SHOW_CARD: &str =
     "Opens the values of this plotter preset. Change one there and save it for this machine.";
-/// Why the values of an export preset are dimmed.
+/// What stands in place of the values of an export preset.
 pub const EXPORT_NO_VALUES: &str =
     "This machine writes a file for another program, so there are no plotter values to change.";
 

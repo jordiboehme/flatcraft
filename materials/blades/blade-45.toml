@@ -1,0 +1,11 @@
+# The offset is from one distributor's manuals of the older XL and JK
+# (docs/protocol/research/jinka.md, "Vendor knife offset and overcut"). No
+# manual names one for 45 degrees on the XL Pro, so the source says so.
+id = "blade-45"
+name = "45° blade"
+angle_deg = 45.0
+
+[[offsets]]
+profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351"]
+offset_mm = 0.38
+source = "From the manual of the older Jinka XL and JK. Check it with a small test cut."

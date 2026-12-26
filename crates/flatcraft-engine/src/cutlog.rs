@@ -3,9 +3,13 @@
 //! never sent anywhere. Above 8 MB it is compacted before the next line
 //! (see `compact`): rated cuts and the newest cuts per material stay.
 //!
-//! Nine kinds of line:
+//! The kinds of line:
 //! - `{"kind":"cut", ...}`: a completed send ([`CutEntry`]), written by
 //!   every send that finished, from the window or from an agent;
+//! - `{"kind":"saved_file", ...}`: a job of a plotter that was saved as a
+//!   file, in the shape of a cut ([`Target::Saved`]). Nothing was cut:
+//!   [`CutEntry::was_cut`] says from when on it counts. FlatCraft 0.4.0
+//!   skips it as a line of a newer FlatCraft, and so never counts it;
 //! - `{"kind":"result", "record": ..., "local": ...}`: an own result
 //!   ([`OwnRecord`]), which only the person records in the window. A later
 //!   result for the same entry and step replaces an earlier one when the
@@ -51,7 +55,7 @@
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
 //! still counts.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,6 +116,10 @@ pub enum Target {
     /// The developer's test machine: it cut nothing, so no material reader
     /// counts it and nobody is asked how it went.
     Test,
+    /// The files a job of a plotter was saved as, for example for a USB
+    /// stick. FlatCraft cut nothing: it is a cut only once the person rated
+    /// it ([`CutEntry::was_cut`]). Only in lines of the kind `saved_file`.
+    Saved { files: Vec<PathBuf> },
 }
 
 /// How a job ended.
@@ -170,6 +178,33 @@ pub struct LoggedStep {
         with = "flatcraft_core::colour::hex_opt"
     )]
     pub material_colour: Option<[u8; 3]>,
+    /// The cut length of the step, mm: the metres of a machine's blades
+    /// count by it ([`crate::machines::blade_cut_m`]). It is the whole step,
+    /// also when it did not end. Missing on lines before 0.5.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_mm: Option<f64>,
+    /// Metres the step's blade had cut since it was new, before this job.
+    /// Missing on lines before 0.5.0 ([`CutEntry::blade_cut_m`] says it for
+    /// the job), for a pen and for a blade nobody marked as new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_cut_m: Option<f64>,
+    /// The name the step's blade had then: once that blade is gone, one of
+    /// the same name takes over its cuts ([`CutLog::blade_that_worked`]). Its
+    /// angle is in a line of its own ([`CutLog::blade_angle`]). Missing on
+    /// lines before 0.5.0, for a pen, and on a machine without a list of
+    /// tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade_name: Option<String>,
+}
+
+impl LoggedStep {
+    /// How far the blade of this step of the job `e` had cut before it.
+    pub(crate) fn age_of_blade(&self, e: &CutEntry) -> Option<f64> {
+        match self.cut_mm {
+            Some(_) => self.blade_cut_m,
+            None => e.blade_cut_m,
+        }
+    }
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -284,7 +319,8 @@ pub struct CutEntry {
     pub blade_depth: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_intent: Option<CutIntent>,
-    /// Metres the machine had cut since its new-blade mark, before this cut.
+    /// Metres the blade of the first step (or the one in the machine) had cut
+    /// since its new-blade mark, before this cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blade_cut_m: Option<f64>,
     /// The document had a file and changes that were not saved when it
@@ -346,16 +382,33 @@ pub struct JournalNote {
     pub text: String,
 }
 
+/// The angle of a blade ([`CutLog::blade_angle`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BladeAngle {
+    pub machine_id: String,
+    pub blade: String,
+    pub angle_deg: f64,
+}
+
 /// One line of the log file.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Line {
     Cut(Box<CutEntry>),
+    /// A job that was saved as a file ([`Target::Saved`]). New in 0.5.0, and
+    /// a kind of its own, so that no older FlatCraft takes it for a cut.
+    SavedFile(Box<CutEntry>),
     /// An own result: the record and its local envelope.
     Result {
         record: Box<ResultRecord>,
         local: Box<Local>,
     },
+    /// The angle of the blade `blade` (the id its cuts have) of a machine,
+    /// for when that blade is gone: its cuts still count for one with the
+    /// same angle. New in 0.5.0, and a line of its own: 0.4.0 refuses a
+    /// result with a field it does not know. The first blade has the same
+    /// id on every machine of a model, so the machine is in it.
+    BladeAngle(BladeAngle),
     /// The person removed the result with this `local.id`.
     ResultRemoved {
         id: String,
@@ -392,6 +445,41 @@ enum Line {
 }
 
 impl Line {
+    /// The line of the entry `e`: its target says the kind.
+    fn of(e: &CutEntry) -> Self {
+        let entry = Box::new(e.clone());
+        if e.is_saved_file() {
+            Line::SavedFile(entry)
+        } else {
+            Line::Cut(entry)
+        }
+    }
+
+    /// The entry this line logs, a cut or a saved file.
+    fn entry(&self) -> Option<&CutEntry> {
+        match self {
+            Line::Cut(e) | Line::SavedFile(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Its `kind` in the file.
+    fn kind(&self) -> &'static str {
+        match self {
+            Line::Cut(_) => "cut",
+            Line::SavedFile(_) => "saved_file",
+            Line::Result { .. } => "result",
+            Line::BladeAngle(_) => "blade_angle",
+            Line::ResultRemoved { .. } => "result_removed",
+            Line::EntryRemoved { .. } => "entry_removed",
+            Line::EntryRestored { .. } => "entry_restored",
+            Line::Recipe { .. } => "recipe",
+            Line::RecipeRemoved { .. } => "recipe_removed",
+            Line::Note { .. } => "note",
+            Line::NoteRemoved { .. } => "note_removed",
+        }
+    }
+
     /// The entry a recipe or note line names; `None` for other lines.
     fn journal_entry(&self) -> Option<&str> {
         match self {
@@ -406,9 +494,11 @@ impl Line {
 
 /// The `kind` of every line this version reads, the old thumbs too. A line
 /// of another kind comes from a newer FlatCraft ([`newer_lines`]).
-const KNOWN_KINDS: [&str; 10] = [
+const KNOWN_KINDS: [&str; 12] = [
     "cut",
+    "saved_file",
     "result",
+    "blade_angle",
     "result_removed",
     "entry_removed",
     "entry_restored",
@@ -423,7 +513,8 @@ const KNOWN_KINDS: [&str; 10] = [
 /// lines that were skipped.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CutLog {
-    /// The cuts that are not removed.
+    /// The cuts that are not removed, and the jobs that were saved as a file
+    /// ([`CutEntry::was_cut`] tells them apart).
     pub entries: Vec<CutEntry>,
     /// The own results: removed ones dropped, a re-rating of the same
     /// `(entry, step)` replaced by the later line, and the results of a
@@ -443,6 +534,9 @@ pub struct CutLog {
     /// ended yet (or one that never wrote its entry), by entry id, oldest
     /// first. Notes of a removed entry are not here.
     pub loose_notes: std::collections::HashMap<String, Vec<JournalNote>>,
+    /// The angle of each blade that has one, by machine id and blade id:
+    /// that of the last line for it.
+    pub blade_angles: std::collections::HashMap<(String, String), f64>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -462,23 +556,37 @@ impl CutEntry {
         self.target == Target::Test
     }
 
+    /// True for a job that was saved as a file ([`Target::Saved`]).
+    pub fn is_saved_file(&self) -> bool {
+        matches!(self.target, Target::Saved { .. })
+    }
+
+    /// Whether something was cut, as far as FlatCraft knows: not by a test
+    /// machine job, and by a job that was saved as a file only once the
+    /// person rated it, which says that they cut it.
+    pub fn was_cut(&self) -> bool {
+        !self.is_test() && (!self.is_saved_file() || self.rating.is_some())
+    }
+
     /// A cut of a design with this material: what the material's last
     /// cut, last good cut and the cut to rate are taken from. Test machine
-    /// jobs never count.
+    /// jobs never count, saved files only once they are rated.
     fn design_cut_with(&self, material_id: &str) -> bool {
         self.material_id == material_id && self.is_design_cut()
     }
 
-    /// A cut of a design: not a calibration cut and not a test machine job.
+    /// A cut of a design: no calibration cut, and something that
+    /// [was cut](CutEntry::was_cut).
     pub fn is_design_cut(&self) -> bool {
-        !self.is_calibration() && !self.is_test()
+        !self.is_calibration() && self.was_cut()
     }
 
     /// Whether the person can rate this entry: a cut of a design that
     /// ended done, with at least one blade step ([`PEN_NOT_RATED`]
     /// otherwise). Calibration cuts and test machine jobs say why
     /// themselves ([`CALIBRATION_NOT_RATED`], [`TEST_NOT_RATED`]), and so
-    /// does a job cancelled on the plotter ([`CANCELLED_NOT_RATED`]). The
+    /// does a job cancelled on the plotter ([`CANCELLED_NOT_RATED`]). A job
+    /// that was saved as a file can be rated: the person cuts it later. The
     /// one guard for every way to rate: nothing makes such an entry
     /// rateable later.
     pub fn rateable(&self) -> Result<(), &'static str> {
@@ -562,6 +670,21 @@ pub struct Here {
     pub passes: [u32; 2],
 }
 
+/// The blade a material was last cut well with
+/// ([`CutLog::blade_that_worked`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkedBlade {
+    /// The id its cuts have. An entry without one is of the blade that was
+    /// there first ([`crate::machine_tools::FIRST_BLADE`]).
+    pub blade: String,
+    /// Its name and its angle then, as far as the log knows them.
+    pub name: Option<String>,
+    pub angle_deg: Option<f64>,
+    /// When the cut ended, RFC 3339 UTC.
+    pub date: String,
+    pub whose: Whose,
+}
+
 /// Whose a cut is, seen from one machine ([`Here::whose`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
@@ -612,6 +735,14 @@ impl Here {
 }
 
 impl CutLog {
+    /// The angle the blade `blade` (a blade id of a cut) of the machine
+    /// `machine_id` had when it last cut or was rated, when it was known. A blade
+    /// that is still there has the one in the machine's list.
+    pub fn blade_angle(&self, machine_id: &str, blade: &str) -> Option<f64> {
+        let key = (machine_id.to_string(), blade.to_string());
+        self.blade_angles.get(&key).copied()
+    }
+
     /// The own results, oldest first.
     pub fn records(&self) -> &[OwnRecord] {
         &self.records
@@ -708,15 +839,71 @@ impl CutLog {
         })
     }
 
+    /// The blade of the newest cut of this material on the machine `here`
+    /// that the person rated "Worked", a force ladder with such a square too:
+    /// what a step without a picked blade takes. Every step of a job counts,
+    /// of several the last one. Other ratings and cuts nobody rated change
+    /// nothing, and neither do results that were typed in: nothing was cut
+    /// from here. As for [`CutLog::last_good_here`] the machine's own cuts come
+    /// first, else those of a machine that is gone. A linked own product and
+    /// its shipped product count as one ([`Materials::canonical`]).
+    pub fn blade_that_worked(
+        &self,
+        materials: &Materials,
+        material_id: &str,
+        here: &Here,
+    ) -> Option<WorkedBlade> {
+        let id = materials.canonical(material_id);
+        // By entry: its last step that worked, with the machine model.
+        let mut worked: HashMap<&str, (u32, &str)> = HashMap::new();
+        for r in &self.records {
+            let (Some(entry), Some(step)) = (r.local.entry.as_deref(), r.local.step) else {
+                continue;
+            };
+            let cut_here = matches!(r.record.origin, RecordOrigin::Send | RecordOrigin::Ladder);
+            if cut_here
+                && r.record.cut.iter().any(|c| c.result == CutResult::Worked)
+                && materials.canonical(&r.local.material) == id
+            {
+                let last = worked.entry(entry).or_insert((step, &r.record.machine));
+                last.0 = last.0.max(step);
+            }
+        }
+        if worked.is_empty() {
+            return None;
+        }
+        let newest = |whose: Whose| {
+            self.entries.iter().rev().find_map(|e| {
+                let (step, model) = worked.get(e.id.as_str())?;
+                if !e.is_design_cut() || here.whose(e, model) != Some(whose) {
+                    return None;
+                }
+                let step = e.steps.get(*step as usize)?;
+                let first = || crate::machine_tools::FIRST_BLADE.to_string();
+                let blade = step.blade.clone().unwrap_or_else(first);
+                let machine = e.machine_id.as_ref().map_or("", |m| m.0.as_str());
+                Some(WorkedBlade {
+                    angle_deg: self.blade_angle(machine, &blade),
+                    blade,
+                    name: step.blade_name.clone(),
+                    date: e.date.clone(),
+                    whose,
+                })
+            })
+        };
+        newest(Whose::Own).or_else(|| newest(Whose::Unclaimed))
+    }
+
     /// True when the log has a cut with this material, a calibration cut
-    /// too (a test machine job is none): the material picker suggests a
+    /// too (a test machine job is none, nor is a saved file nobody rated):
+    /// the material picker suggests a
     /// test cut for one that was never cut. A linked own product and its
     /// shipped product count as one ([`Materials::canonical`]).
     pub fn has_cut(&self, materials: &Materials, material_id: &str) -> bool {
         let id = materials.canonical(material_id);
         self.entries
             .iter()
-            .any(|e| !e.is_test() && materials.canonical(&e.material_id) == id)
+            .any(|e| e.was_cut() && materials.canonical(&e.material_id) == id)
     }
 
     /// The design cut the Job card recalls for this material: the newest
@@ -749,6 +936,18 @@ pub fn day_at(date: &str, offset_secs: i32) -> String {
     let local = secs + i64::from(offset_secs);
     let (y, m, d) = crate::commands::sources::civil_from_days(local.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The local day of an RFC 3339 time for a sentence: "12 Dec", and "12 Dec
+/// 2025" when that is not the year of `now`. A text that is not a time stays.
+pub fn day_in_words(date: &str, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    let Ok(at) = date.parse::<jiff::Timestamp>() else {
+        return date.to_string();
+    };
+    let at = tz.to_datetime(at);
+    let this_year = at.year() == tz.to_datetime(now).year();
+    let words = if this_year { "%-d %b" } else { "%-d %b %Y" };
+    at.strftime(words).to_string()
 }
 
 /// Seconds since 1970 of an RFC 3339 UTC time as the log writes them;
@@ -886,7 +1085,7 @@ pub fn new_id() -> String {
 /// than 16 MB only the newest part is read; compaction keeps the log well
 /// below that. The archives are not read: [`read_all`] reads them too.
 pub fn read(config_dir: &Path) -> CutLog {
-    let mut reader = Reader::default();
+    let mut reader = Reader::new(&KNOWN_KINDS);
     match read_tail(&path(config_dir)) {
         Ok(Some(t)) => reader.feed(&t, FILE),
         Ok(None) => return CutLog::default(),
@@ -919,7 +1118,7 @@ pub fn read(config_dir: &Path) -> CutLog {
 pub fn read_all(config_dir: &Path) -> CutLog {
     let mut reader = Reader {
         one_per_id: true,
-        ..Reader::default()
+        ..Reader::new(&KNOWN_KINDS)
     };
     let log = read_whole(&path(config_dir));
     let archives = list_archives(config_dir).unwrap_or_else(|e| {
@@ -955,8 +1154,10 @@ fn read_whole(file: &Path) -> std::io::Result<Option<String>> {
 
 /// Reads journal files, in the order their lines count, into one
 /// [`CutLog`].
-#[derive(Default)]
 struct Reader {
+    /// The kinds of line it reads. A line of another kind is a newer
+    /// FlatCraft's.
+    known: &'static [&'static str],
     log: CutLog,
     /// The ids of the removed results.
     removed_results: std::collections::HashSet<String>,
@@ -974,6 +1175,19 @@ struct Reader {
 }
 
 impl Reader {
+    fn new(known: &'static [&'static str]) -> Self {
+        Reader {
+            known,
+            log: CutLog::default(),
+            removed_results: HashSet::new(),
+            old_ratings: 0,
+            one_per_id: false,
+            recipes: HashMap::new(),
+            notes: Vec::new(),
+            removed_notes: HashSet::new(),
+        }
+    }
+
     /// The file `label` could not be read.
     fn unreadable(&mut self, label: &str, e: &std::io::Error) {
         self.log
@@ -994,7 +1208,16 @@ impl Reader {
                 continue;
             }
             match serde_json::from_str::<Line>(line) {
+                Ok(l) if !self.known.contains(&l.kind()) => newer += 1,
                 Ok(Line::Cut(e)) => log.entries.push(*e),
+                Ok(Line::SavedFile(e)) if e.is_saved_file() => log.entries.push(*e),
+                // A hand edit: with another target it would count as a cut.
+                Ok(Line::SavedFile(_)) => {
+                    log.diagnostics.push(format!(
+                        "{label} line {n} was skipped: a saved file needs the target \"saved\""
+                    ));
+                    log.plain_diagnostics.push(damaged(label, n));
+                }
                 Ok(Line::Result { record, local }) => {
                     if record.schema > flatcraft_materials::SCHEMA {
                         log.diagnostics.push(format!(
@@ -1011,6 +1234,11 @@ impl Reader {
                             local: *local,
                         });
                     }
+                }
+                // In line order over every file, so a corrected angle wins.
+                Ok(Line::BladeAngle(a)) => {
+                    log.blade_angles
+                        .insert((a.machine_id, a.blade), a.angle_deg);
                 }
                 Ok(Line::ResultRemoved { id }) => {
                     self.removed_results.insert(id);
@@ -1034,7 +1262,7 @@ impl Reader {
                     self.removed_notes.insert((id, note));
                 }
                 Err(_) if old_rating(line) => self.old_ratings += 1,
-                Err(_) if newer_kind(line) => newer += 1,
+                Err(_) if newer_kind(line, self.known) => newer += 1,
                 Err(e) => {
                     log.diagnostics
                         .push(format!("{label} line {n} was skipped: {e}"));
@@ -1053,6 +1281,7 @@ impl Reader {
     /// removed entries and their results set apart.
     fn finish(self) -> CutLog {
         let Reader {
+            known: _,
             mut log,
             removed_results,
             old_ratings,
@@ -1177,13 +1406,13 @@ fn old_rating(line: &str) -> bool {
         .is_ok_and(|v| v.get("kind").and_then(serde_json::Value::as_str) == Some("outcome"))
 }
 
-/// A JSON object whose string `kind` this version does not know: a line
-/// of a newer FlatCraft.
-fn newer_kind(line: &str) -> bool {
+/// A JSON object whose string `kind` is not one of `known`: a line of a
+/// newer FlatCraft.
+fn newer_kind(line: &str, known: &[&str]) -> bool {
     serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
         v.get("kind")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|k| !KNOWN_KINDS.contains(&k))
+            .is_some_and(|k| !known.contains(&k))
     })
 }
 
@@ -1229,7 +1458,8 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 
 /// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again, down to
 /// about [`COMPACT_TO_BYTES`]. The newest [`KEEP_PER_MATERIAL`] cuts of
-/// each material that are not removed from the journal always stay. Of
+/// each material that are not removed from the journal always stay, and as
+/// many of the newest saved files, which are cuts in all that follows. Of
 /// the older ones, the oldest unrated cuts go first, then, only if that is
 /// not enough, the oldest rated ones (a cut is rated when a result line
 /// names it).
@@ -1249,7 +1479,7 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 /// logged) stay.
 ///
 /// What stays: result lines that `read` counts (also when their cut goes),
-/// the last removal or restore line of each entry (superseded ones go
+/// the angles of the blades, the last removal or restore line of each entry (superseded ones go
 /// nowhere: `read` must know every removed entry, archived or not), and a
 /// line this version cannot read. Lines of the old thumbs
 /// (`"kind":"outcome"`) go nowhere. The kept lines stay in their order and
@@ -1351,8 +1581,8 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
     let logged: std::collections::HashSet<&str> = lines
         .iter()
         .filter_map(|(_, l)| match l {
-            Some(Line::Cut(e)) => Some(e.id.as_str()),
-            _ => None,
+            Some(l) => l.entry().map(|e| e.id.as_str()),
+            None => None,
         })
         .collect();
     let mut attached: std::collections::HashMap<&str, Vec<usize>> = Default::default();
@@ -1382,7 +1612,7 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
     let mut counted: std::collections::HashSet<&str> = Default::default();
     let mut cuts: Vec<Cut> = Vec::new();
     for (i, (_, line)) in lines.iter().enumerate() {
-        if let Some(Line::Cut(e)) = line {
+        if let Some(e) = line.as_ref().and_then(Line::entry) {
             // The attached lines move once, with the first cut of a
             // duplicated id.
             let with = if counted.insert(e.id.as_str()) {
@@ -1402,19 +1632,18 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
             });
         }
     }
-    let mut per_material: std::collections::HashMap<&str, usize> = Default::default();
-    let materials: Vec<&str> = lines
+    // Saved files count apart: they never push out a cut.
+    let mut per_material: std::collections::HashMap<(&str, bool), usize> = Default::default();
+    let materials: Vec<(&str, bool)> = lines
         .iter()
-        .filter_map(|(_, l)| match l {
-            Some(Line::Cut(e)) => Some(e.material_id.as_str()),
-            _ => None,
-        })
+        .filter_map(|(_, l)| l.as_ref()?.entry())
+        .map(|e| (e.material_id.as_str(), e.is_saved_file()))
         .collect();
     for (cut, material) in cuts.iter_mut().zip(&materials).rev() {
         if removed_entries.contains(cut.id) {
             continue;
         }
-        let seen = per_material.entry(material).or_default();
+        let seen = per_material.entry(*material).or_default();
         *seen += 1;
         cut.keep |= *seen <= KEEP_PER_MATERIAL;
     }
@@ -1437,10 +1666,8 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
     let this_year = || year_of(&now()).unwrap_or(1970);
     let entry_dates: std::collections::HashMap<&str, &str> = lines
         .iter()
-        .filter_map(|(_, l)| match l {
-            Some(Line::Cut(e)) => Some((e.id.as_str(), e.date.as_str())),
-            _ => None,
-        })
+        .filter_map(|(_, l)| l.as_ref()?.entry())
+        .map(|e| (e.id.as_str(), e.date.as_str()))
         .collect();
     let result_years: std::collections::HashMap<&str, i32> = lines
         .iter()
@@ -1477,7 +1704,7 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
     let mut archives: std::collections::BTreeMap<i32, String> = Default::default();
     for (i, (raw, line)) in lines.iter().enumerate() {
         let fate = match line {
-            Some(Line::Cut(e)) if drop.contains(e.id.as_str()) => {
+            Some(Line::Cut(e) | Line::SavedFile(e)) if drop.contains(e.id.as_str()) => {
                 let year = year_of(&e.date).unwrap_or_else(this_year);
                 let to = archives.entry(year).or_default();
                 to.push_str(raw);
@@ -1490,11 +1717,12 @@ fn compact(config_dir: &Path, file: &Path, lock: &mut std::fs::File) -> std::io:
                 }
                 continue;
             }
-            Some(Line::Cut(_)) => Fate::Keep,
+            Some(Line::Cut(_) | Line::SavedFile(_)) => Fate::Keep,
             // Moved with their dropped cut above.
             Some(l) if l.journal_entry().is_some_and(|id| drop.contains(id)) => Fate::Nowhere,
             Some(
-                Line::Recipe { .. }
+                Line::BladeAngle(_)
+                | Line::Recipe { .. }
                 | Line::RecipeRemoved { .. }
                 | Line::Note { .. }
                 | Line::NoteRemoved { .. },
@@ -1712,20 +1940,53 @@ fn append_lines(config_dir: &Path, lines: &[Line]) -> std::io::Result<()> {
 
 /// Appends a completed send.
 pub fn append(config_dir: &Path, entry: &CutEntry) -> std::io::Result<()> {
-    append_line(config_dir, &Line::Cut(Box::new(entry.clone())))
+    append_cut(config_dir, Vec::new(), entry)
 }
 
-/// Appends own result lines, all in one write. Not reachable from the
+/// [`append`], with the `angles` of its blades that the log does not have
+/// yet in front, all in one write.
+pub(crate) fn append_cut(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    entry: &CutEntry,
+) -> std::io::Result<()> {
+    let mut lines: Vec<Line> = angles.into_iter().map(Line::BladeAngle).collect();
+    lines.push(Line::of(entry));
+    append_lines(config_dir, &lines)
+}
+
+/// Appends a job that was saved as a file, with the `angles` of its blades
+/// as [`append_cut`]. Refused for an entry with another target: it would be
+/// a cut.
+pub(crate) fn append_saved_file(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    entry: &CutEntry,
+) -> std::io::Result<()> {
+    if !entry.is_saved_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "internal: this job was not saved as a file",
+        ));
+    }
+    append_cut(config_dir, angles, entry)
+}
+
+/// Appends own result lines, with the `angles` of their blades that the log
+/// does not have yet in front, all in one write. Not reachable from the
 /// command registry: only the person rates cuts and records results, in
 /// the window ([`crate::session::Session::record_rating`] and its kin).
-pub(crate) fn append_results(config_dir: &Path, recs: &[OwnRecord]) -> std::io::Result<()> {
-    let lines: Vec<Line> = recs
-        .iter()
-        .map(|rec| Line::Result {
-            record: Box::new(rec.record.clone()),
-            local: Box::new(rec.local.clone()),
-        })
-        .collect();
+pub(crate) fn append_results(
+    config_dir: &Path,
+    angles: Vec<BladeAngle>,
+    recs: &[OwnRecord],
+) -> std::io::Result<()> {
+    let results = recs.iter().map(|rec| Line::Result {
+        record: Box::new(rec.record.clone()),
+        local: Box::new(rec.local.clone()),
+    });
+    let angles = angles.into_iter().map(Line::BladeAngle);
+    let lines: Vec<Line> = angles.chain(results).collect();
     append_lines(config_dir, &lines)
 }
 
@@ -1801,8 +2062,8 @@ pub(crate) fn append_note_removed(config_dir: &Path, id: &str, note: &str) -> st
 }
 
 /// Whether the window asks "How did it go?" right after a send to
-/// `target`. Only a cut on a plotter: File Output cut nothing yet, and the
-/// test machine cuts nothing at all.
+/// `target`. Only a cut on a plotter: File Output and a saved file cut
+/// nothing yet, and the test machine cuts nothing at all.
 pub fn asks_after(target: &Target) -> bool {
     matches!(target, Target::Usb)
 }
@@ -2398,6 +2659,46 @@ mod tests {
         }
     }
 
+    /// The angles stay in the log, in their order, and one that an archive
+    /// has counts too, before those of the log.
+    #[test]
+    fn compaction_and_archives_keep_the_angles_of_blades() {
+        let angle = |blade: &str, angle_deg: f64| {
+            line(Line::BladeAngle(BladeAngle {
+                machine_id: "m".into(),
+                blade: blade.into(),
+                angle_deg,
+            }))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = vec![
+            angle("b", 60.0),
+            result_json("a", Some(("u1", 0)), 1),
+            angle("b", 45.0),
+        ];
+        old.extend(cuts("u", 4500, "adhesive-vinyl-permanent", 2000, Y2025));
+        let angles = [old[0].clone(), old[2].clone()];
+        write_raw(dir.path(), &old);
+        append(dir.path(), &now_line()).unwrap();
+        let mut archive = archived(dir.path(), 2025);
+        assert!(!archive.is_empty(), "it compacted");
+        let mut kept = log_lines(dir.path());
+        kept.retain(|l| angles.contains(l));
+        assert_eq!(kept, angles);
+        for log in [read(dir.path()), read_all(dir.path())] {
+            assert_eq!(log.blade_angle("m", "b"), Some(45.0));
+            assert_eq!(log.blade_angle("m2", "b"), None);
+            assert!(log.diagnostics.is_empty());
+        }
+        archive.extend([angle("b", 30.0), angle("gone", 70.0)]);
+        let file = archive_path(dir.path(), 2025);
+        std::fs::write(file, archive.join("\n") + "\n").unwrap();
+        let log = read_all(dir.path());
+        assert_eq!(log.blade_angle("m", "gone"), Some(70.0));
+        assert_eq!(log.blade_angle("m", "b"), Some(45.0));
+        assert!(log.diagnostics.is_empty());
+    }
+
     #[test]
     fn a_line_of_unknown_shape_survives_compaction_byte_for_byte() {
         let odd = r#"{"kind":"result","record":{"schema":7,"shape":"new"},"extra":[1,2]}"#;
@@ -2991,7 +3292,13 @@ mod tests {
         .unwrap();
         let lines = [
             Line::Cut(Box::new(entry("a", "felt", 10))),
+            Line::SavedFile(Box::new(saved("a", "felt", 10, Y2026))),
             result,
+            Line::BladeAngle(BladeAngle {
+                machine_id: "m".into(),
+                blade: "b".into(),
+                angle_deg: 60.0,
+            }),
             Line::ResultRemoved { id: "a".into() },
             Line::EntryRemoved { id: "a".into() },
             Line::EntryRestored { id: "a".into() },
@@ -3016,7 +3323,9 @@ mod tests {
             // in `lines` and its kind in KNOWN_KINDS.
             let expected = match l {
                 Line::Cut(_) => "cut",
+                Line::SavedFile(_) => "saved_file",
                 Line::Result { .. } => "result",
+                Line::BladeAngle(_) => "blade_angle",
                 Line::ResultRemoved { .. } => "result_removed",
                 Line::EntryRemoved { .. } => "entry_removed",
                 Line::EntryRestored { .. } => "entry_restored",
@@ -3027,16 +3336,19 @@ mod tests {
             };
             let v: serde_json::Value = serde_json::to_value(l).unwrap();
             let kind = v["kind"].as_str().unwrap();
-            assert_eq!(kind, expected);
+            assert_eq!((kind, l.kind()), (expected, expected));
             assert!(KNOWN_KINDS.contains(&kind), "{kind} is not in KNOWN_KINDS");
-            assert!(!newer_kind(&v.to_string()), "{kind} reads as a newer line");
+            assert!(
+                !newer_kind(&v.to_string(), &KNOWN_KINDS),
+                "{kind} reads as a newer line"
+            );
             seen.insert(expected);
         }
         // The old thumbs' kind is known too: skipped as an old line, never
         // counted as a newer FlatCraft's.
         let outcome =
             r#"{"kind":"outcome","entry":"a","verdict":"good","date":"2026-01-02T00:00:00Z"}"#;
-        assert!(old_rating(outcome) && !newer_kind(outcome));
+        assert!(old_rating(outcome) && !newer_kind(outcome, &KNOWN_KINDS));
         seen.insert("outcome");
         let known: std::collections::BTreeSet<&str> = KNOWN_KINDS.into_iter().collect();
         assert_eq!(seen, known, "every known kind has a sample, and no more");
@@ -3065,5 +3377,233 @@ mod tests {
                 .iter()
                 .all(|l| *l != note && *l != recipe)
         );
+    }
+
+    /// The files of a job that was saved, as the entry `id`.
+    fn saved(id: &str, material: &str, pad: usize, date: &str) -> CutEntry {
+        CutEntry {
+            date: date.into(),
+            target: Target::Saved {
+                files: vec!["/Volumes/STICK/Fox_1.plt".into(), "Fox_2.plt".into()],
+            },
+            end: Some(JobEnd::Done),
+            ..entry(id, material, pad)
+        }
+    }
+
+    fn saved_line(id: &str, material: &str, pad: usize, date: &str) -> String {
+        line(Line::SavedFile(Box::new(saved(id, material, pad, date))))
+    }
+
+    #[test]
+    fn a_saved_file_is_an_entry_of_its_own_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = saved("file", "felt", 3, Y2026);
+        append(dir.path(), &entry("before", "felt", 3)).unwrap();
+        let angle = BladeAngle {
+            machine_id: "m".into(),
+            blade: "b".into(),
+            angle_deg: 60.0,
+        };
+        append_saved_file(dir.path(), vec![angle], &file).unwrap();
+        append(dir.path(), &entry("after", "felt", 3)).unwrap();
+        let kinds: Vec<String> = log_lines(dir.path())
+            .iter()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["kind"].to_string())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["\"cut\"", "\"blade_angle\"", "\"saved_file\"", "\"cut\""]
+        );
+        for log in [read(dir.path()), read_all(dir.path())] {
+            assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+            let ids: Vec<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, ["before", "file", "after"]);
+            assert_eq!(log.entries[1], file);
+            assert_eq!(log.blade_angle("m", "b"), Some(60.0));
+        }
+    }
+
+    /// Whoever writes it: an entry with files that were saved is never a line
+    /// of the kind "cut", which FlatCraft 0.4.0 would drop as damaged. And
+    /// nothing but such an entry is written or read as a saved file.
+    #[test]
+    fn the_kind_of_the_line_and_the_target_always_agree() {
+        let dir = tempfile::tempdir().unwrap();
+        append(dir.path(), &saved("file", "felt", 3, Y2026)).unwrap();
+        let lines = log_lines(dir.path());
+        assert_eq!(lines, [saved_line("file", "felt", 3, Y2026)]);
+        let cut = entry("cut", "felt", 3);
+        let e = append_saved_file(dir.path(), Vec::new(), &cut).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(log_lines(dir.path()), lines, "nothing was written");
+        // A hand edit: it would count as a cut.
+        write_raw(dir.path(), &[line(Line::SavedFile(Box::new(cut)))]);
+        let log = read(dir.path());
+        assert!(log.entries.is_empty());
+        assert_eq!(
+            log.plain_diagnostics,
+            ["cut-log.jsonl line 1 was skipped (damaged)"]
+        );
+    }
+
+    /// The line kinds FlatCraft 0.4.0 knows (its `KNOWN_KINDS`).
+    const KINDS_0_4_0: &[&str] = &[
+        "cut",
+        "result",
+        "result_removed",
+        "entry_removed",
+        "entry_restored",
+        "recipe",
+        "recipe_removed",
+        "note",
+        "note_removed",
+        "outcome",
+    ];
+
+    #[test]
+    fn an_older_flatcraft_skips_it() {
+        let text = [
+            cut_at("before", "felt", 3, Y2026),
+            saved_line("file", "felt", 3, Y2026),
+            result_json("r", Some(("file", 0)), 1),
+            cut_at("after", "felt", 3, Y2026),
+        ]
+        .join("\n");
+        let mut old = Reader::new(KINDS_0_4_0);
+        old.feed(&text, FILE);
+        let log = old.finish();
+        let skipped = ["cut-log.jsonl: 1 line from a newer FlatCraft was skipped"];
+        assert_eq!(log.diagnostics, skipped);
+        assert_eq!(log.plain_diagnostics, skipped);
+        let ids: Vec<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["before", "after"]);
+        assert!(
+            log.entries.iter().all(|e| e.rating.is_none()),
+            "its rating rates no other job"
+        );
+    }
+
+    #[test]
+    fn it_survives_compaction_and_the_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = |id: &str| {
+            line(Line::Note {
+                id: id.into(),
+                note: a_note(&format!("n-{id}"), NoteBy::You, "for the stick"),
+            })
+        };
+        let recipe = line(Line::Recipe {
+            id: "old".into(),
+            name: "Felt fox".into(),
+        });
+        let removed = line(Line::EntryRemoved { id: "gone".into() });
+        // Three old ones, of them one rated and one removed, and a rated one
+        // for an HPGL cutter, which always stays. As many newer ones as stay
+        // push the others out.
+        let mut hpgl = saved("hpgl", "felt", 10, Y2025);
+        hpgl.language = CutLanguage::Hpgl;
+        let mut lines = vec![
+            saved_line("old", "felt", 10, Y2025),
+            note("old"),
+            recipe.clone(),
+            saved_line("rated", "felt", 10, Y2025),
+            result_json("r1", Some(("rated", 0)), 1),
+            note("rated"),
+            saved_line("gone", "felt", 10, Y2025),
+            line(Line::SavedFile(Box::new(hpgl))),
+            result_json("r2", Some(("hpgl", 0)), 1),
+        ];
+        lines.extend(
+            (0..KEEP_PER_MATERIAL).map(|i| saved_line(&format!("s{i}"), "felt", 10, Y2026)),
+        );
+        lines.extend(cuts("c", 1000, "felt", 10_000, Y2026));
+        lines.push(removed.clone());
+        write_raw(dir.path(), &lines);
+        let before = read_all(dir.path());
+        assert!(before.diagnostics.is_empty(), "{:?}", before.diagnostics);
+        append(dir.path(), &now_line()).unwrap();
+
+        // Moved as it was written, with what belongs to it.
+        let a25 = archived(dir.path(), 2025);
+        assert_eq!(a25[..3], [lines[0].clone(), note("old"), recipe]);
+        assert!(a25.contains(&lines[3]) && a25.contains(&note("rated")));
+        let log = log_lines(dir.path());
+        assert!(!log.contains(&lines[0]) && !log.contains(&note("old")));
+        assert!(!log.contains(&lines[3]) && !log.contains(&note("rated")));
+        assert!(log.contains(&lines[4]), "a rating stays in the log");
+        assert!(!a25.contains(&lines[4]), "and is not in the archive");
+        assert!(
+            log.contains(&lines[7]),
+            "a rated one for an HPGL cutter stays"
+        );
+        assert!(log.contains(&removed));
+
+        let after = read_all(dir.path());
+        assert!(after.diagnostics.is_empty(), "{:?}", after.diagnostics);
+        for id in ["old", "rated", "hpgl"] {
+            let e = after.get(id).unwrap();
+            assert_eq!(e, before.get(id).unwrap(), "{id}");
+            assert!(e.is_saved_file(), "{id}");
+        }
+        assert!(after.get("rated").unwrap().rating.is_some());
+        assert_eq!(after.get("rated").unwrap().notes.len(), 1);
+        assert_eq!(
+            after.get("old").unwrap().recipe.as_deref(),
+            Some("Felt fox")
+        );
+        assert_eq!(after.removed_entries, before.removed_entries);
+        assert_eq!(after.removed_entries[0].id, "gone");
+        assert!(after.removed_entries[0].is_saved_file());
+    }
+
+    /// Of each material the newest cuts stay, and files that were only saved
+    /// push none of them out.
+    #[test]
+    fn saved_files_push_no_cut_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lines = cuts("c", 1000, "felt", 10_000, Y2026);
+        lines.extend((0..100).map(|i| saved_line(&format!("s{i}"), "felt", 10_000, Y2026)));
+        write_raw(dir.path(), &lines);
+        append(dir.path(), &entry("now", "felt", 10)).unwrap();
+        let log = read(dir.path());
+        assert!(log.get("c0").is_none(), "the log was compacted");
+        let first = 1000 - KEEP_PER_MATERIAL;
+        assert!((first..1000).all(|i| log.get(&format!("c{i}")).is_some()));
+        assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
+    }
+
+    /// Nor do many newer cuts push out the files saved before them.
+    #[test]
+    fn cuts_push_no_saved_file_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = (0..100).map(|i| saved_line(&format!("s{i}"), "felt", 10, Y2025));
+        let mut lines: Vec<String> = saved.collect();
+        lines.extend(cuts("c", 1000, "felt", 10_000, Y2026));
+        write_raw(dir.path(), &lines);
+        append(dir.path(), &entry("now", "felt", 10)).unwrap();
+        let log = read(dir.path());
+        assert!(log.get("c0").is_none(), "the log was compacted");
+        assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
+        assert!(archived(dir.path(), 2025).is_empty());
+    }
+
+    #[test]
+    fn nobody_is_asked_how_it_went() {
+        let mut e = saved("file", "felt", 3, Y2026);
+        assert!(!asks_after(&e.target));
+        assert!(asks_after(&Target::Usb));
+        let step = |tool: &str| -> LoggedStep {
+            serde_json::from_value(serde_json::json!({
+                "name": "Felt", "tool": tool, "material_id": "felt", "material": "Felt",
+                "speed": 5, "force": 10, "passes": 1, "state": "done",
+            }))
+            .unwrap()
+        };
+        // The person can say it: they do cut it later.
+        e.steps = vec![step("blade")];
+        assert_eq!(e.rateable(), Ok(()));
+        e.steps = vec![step("pen")];
+        assert_eq!(e.rateable(), Err(PEN_NOT_RATED));
     }
 }

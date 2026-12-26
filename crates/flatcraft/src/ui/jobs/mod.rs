@@ -66,7 +66,7 @@ pub const MISSING: &str = "The file was moved or deleted.";
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 /// Clear and its card.
 pub const CLEAR: &str = "Clear";
-pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list: done, failed, stopped and cancelled on the plotter. Jobs that run, wait for you or wait in line stay. Nothing is deleted on disk: the journal stays as it is, and so does the data to run these jobs again. Undo clear brings the rows back.";
+pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list: done, failed, stopped, cancelled on the plotter and saved as file. Jobs that run, wait for you or wait in line stay. Nothing is deleted on disk: the journal stays as it is, and so does the data to run these jobs again. Undo clear brings the rows back.";
 /// What Clear turns into, and its card.
 pub const UNDO_CLEAR: &str = "Undo clear";
 pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
@@ -370,6 +370,11 @@ pub(crate) enum Ask {
     },
     /// "Use these settings" of a cut log entry.
     UseSettings(String),
+    /// "Save as file..." of a cut log entry, or of one step of it.
+    SaveFile {
+        entry: String,
+        step: Option<usize>,
+    },
     Mark(MarkAsk),
     /// The Jobs bar's Clear, Undo clear and "Open the journal".
     Clear,
@@ -381,6 +386,8 @@ pub(crate) enum Ask {
 #[derive(Default)]
 pub struct JobsState {
     pub rows: Vec<JobRow>,
+    /// A "Save as file..." is being made or written, as this frame has it.
+    pub file_busy: bool,
     /// The main view of Jobs: its pan and zoom, where it was drawn (the
     /// notices stand over it) and what it keeps between frames.
     pub preview: preview::PreviewState,
@@ -396,6 +403,9 @@ pub struct JobsState {
     /// The keys of this session's finished jobs at the last build, also
     /// those not listed.
     finished: HashSet<RowKey>,
+    /// When the window started, in seconds since 1970: files saved since
+    /// then count as this session's for Clear.
+    pub(crate) since: Option<i64>,
     /// What the rows were built from: the runner (its address), the
     /// shape of its jobs ([`shape`]: not their progress), the cut log
     /// (held, so a new read is a new log), the Developer switch and the
@@ -531,6 +541,10 @@ impl JobsState {
             })
             .collect();
         self.rows = tree::build(input, &self.cleared);
+        if let Some(since) = self.since {
+            let saved = self.rows.iter().filter(|r| r.saved && r.at >= since);
+            self.finished.extend(saved.map(|r| r.key.clone()));
+        }
         self.builds += 1;
         let keys: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
         if let Some(p) = &mut self.picked
@@ -776,6 +790,7 @@ impl FlatCraftApp {
                 Ask::Rate(entry) => self.rate(&entry),
                 Ask::RunAgain { entry, step } => self.run_again(ctx, entry, step),
                 Ask::UseSettings(entry) => self.use_settings_of(&entry),
+                Ask::SaveFile { entry, step } => self.save_old_job(ctx, entry, step),
                 Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
                 Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),
                 Ask::Clear => {
@@ -793,7 +808,7 @@ impl FlatCraftApp {
     }
 
     /// The time of the wall clock, in seconds since 1970.
-    fn now_seconds(&self) -> i64 {
+    pub(crate) fn now_seconds(&self) -> i64 {
         (self.wall_clock)()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))

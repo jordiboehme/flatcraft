@@ -11,6 +11,7 @@ pub mod debug;
 pub mod edit;
 pub mod export;
 pub mod group;
+pub mod handwriting;
 pub mod job;
 pub mod jobs;
 pub mod journal;

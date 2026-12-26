@@ -9,7 +9,7 @@ use flatcraft_device::PlotterProfile;
 use serde_json::{Value, json};
 
 use super::{Redactor, SERIAL_MARK};
-use crate::cutlog::CutEntry;
+use crate::cutlog::{CutEntry, Target};
 use crate::jobs::JobView;
 use crate::jobs::log::LogRow;
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
@@ -49,6 +49,8 @@ pub(crate) struct MachineCopy {
     /// The preset is one of the person's own.
     pub own_preset: bool,
     pub modified_fields: Vec<String>,
+    /// For each of its tools: FlatCraft gave it its name.
+    pub given_tool_names: Vec<bool>,
 }
 
 /// The placeholders of a report: which label each machine, own preset and
@@ -65,6 +67,10 @@ pub(crate) struct Names {
     preset_markers: Vec<(String, String)>,
     /// Own material ids, in the order they were first seen.
     materials: Vec<String>,
+    /// Tool names a person typed, in the order they were first seen.
+    tools: Vec<String>,
+    /// Step names a person typed, in the order they were first seen.
+    steps: Vec<String>,
     /// Every system preset id: any other preset id is the person's own.
     system_presets: BTreeSet<String>,
     pub redactor: Redactor,
@@ -99,6 +105,8 @@ impl Names {
             presets: Vec::new(),
             preset_markers: Vec::new(),
             materials: Vec::new(),
+            tools: Vec::new(),
+            steps: Vec::new(),
             system_presets,
             redactor,
         };
@@ -131,6 +139,11 @@ impl Names {
             }
             names.machines.insert(m.id.clone(), label.clone());
             names.machine_names.push((m.name.clone(), label));
+        }
+        for c in machines {
+            for (tool, given) in c.machine.tools.iter().zip(&c.given_tool_names) {
+                names.tool(&tool.name, *given);
+            }
         }
         names
     }
@@ -181,6 +194,56 @@ impl Names {
         self.redactor.replace(id, &format!("own-material-{n}"));
         self.redactor.replace(name, &format!("own material {n}"));
         n
+    }
+
+    /// The name of a tool as the report writes it: as it is when FlatCraft
+    /// gave it, else "own tool <n>". The name is a needle for other texts
+    /// only when it has more than one word: "speed" or "pen" are also keys
+    /// and words of the report itself, so each field that holds the name of
+    /// a tool is written through here.
+    pub fn tool(&mut self, name: &str, given: bool) -> String {
+        if given || name.is_empty() {
+            self.redactor.given_tool(name);
+            return name.to_string();
+        }
+        let n = match self.tools.iter().position(|t| t == name) {
+            Some(i) => i + 1,
+            None => {
+                self.tools.push(name.to_string());
+                self.tools.len()
+            }
+        };
+        let label = format!("own tool {n}");
+        self.redactor.typed_tool(name, &label);
+        if name.trim().contains(char::is_whitespace) {
+            self.redactor.replace(name, &label);
+        }
+        label
+    }
+
+    /// The name of a step as the report writes it: "Step n" and the force
+    /// ladder's are FlatCraft's and stay, any other is "own step <n>". As
+    /// with a tool, only a name of more than one word is a needle for other
+    /// texts.
+    pub fn step(&mut self, name: &str) -> String {
+        let numbered = name
+            .strip_prefix("Step ")
+            .is_some_and(|n| n.parse::<u32>().is_ok());
+        if name.is_empty() || numbered || name == crate::materials::LADDER_STEP {
+            return name.to_string();
+        }
+        let n = match self.steps.iter().position(|s| s == name) {
+            Some(i) => i + 1,
+            None => {
+                self.steps.push(name.to_string());
+                self.steps.len()
+            }
+        };
+        let label = format!("own step {n}");
+        if name.trim().contains(char::is_whitespace) {
+            self.redactor.replace(name, &label);
+        }
+        label
     }
 
     /// A serial left out of the report.
@@ -264,7 +327,9 @@ fn kind_word(kind: MachineKind) -> &'static str {
 
 /// One machine of `machines[]`: `{label, id, kind, name, default_name,
 /// profile_id, preset, modified_fields, serial, blade, new_blade_at,
-/// folder, marks, current}`.
+/// tool_in, tools, folder, marks, current}`. Of a tool, the fields that were
+/// not read (of a newer FlatCraft, or damaged) are named without their
+/// values: a person may have typed them.
 pub(crate) fn machine(
     names: &mut Names,
     c: &MachineCopy,
@@ -290,6 +355,23 @@ pub(crate) fn machine(
         Some(SaveTo::Ask) => json!("(asks at every send)"),
         Some(SaveTo::Remember(None)) | None => Value::Null,
     };
+    let tools: Vec<Value> = (m.tools.iter().zip(&c.given_tool_names))
+        .map(|(t, given)| {
+            json!({
+                "id": t.id,
+                "kind": t.kind,
+                "name": names.tool(&t.name, *given),
+                "default_name": given,
+                "angle_deg": t.angle_deg,
+                "offset_mm": t.offset_mm,
+                "numbered_cap": t.numbered_cap,
+                "new_blade_at": t.new_blade_at,
+                "speed": t.speed,
+                "force": t.force,
+                "not_read": t.rest.keys().collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     json!({
         "label": name,
         "id": m.id.0,
@@ -301,7 +383,9 @@ pub(crate) fn machine(
         "modified_fields": c.modified_fields,
         "serial": m.serial.as_ref().filter(|_| serials),
         "blade": m.blade,
-        "new_blade_at": m.new_blade_at,
+        "new_blade_at": m.new_blade_mark(),
+        "tool_in": m.tool_in().map(|t| &t.id),
+        "tools": tools,
         "folder": folder,
         "marks": {
             "needs_reset": m.needs_reset,
@@ -331,6 +415,11 @@ pub(crate) fn jobs(names: &mut Names, jobs: &[JobView]) -> Vec<Value> {
         .map(|j| {
             let mut v = serde_json::to_value(j).unwrap_or(Value::Null);
             v["machine_name"] = json!(names.machine_of(&j.machine, &j.machine_name));
+            if let Some(steps) = v.get_mut("steps").and_then(Value::as_array_mut) {
+                for (sv, (name, _)) in steps.iter_mut().zip(&j.steps) {
+                    sv[0] = json!(names.step(name));
+                }
+            }
             if j.machine.0.starts_with("simulator:") {
                 v["machine"] = json!(names.preset_id(&j.machine.0));
             }
@@ -430,8 +519,21 @@ pub(crate) fn cut_entry(names: &mut Names, e: &CutEntry) -> Value {
         v["material_id"] = json!(format!("own-material-{n}"));
         v["material"] = json!(format!("own material {n}"));
     }
+    // The names of saved files hold the machine, the material, the tool
+    // and the step: each becomes its number with its ending.
+    if let Target::Saved { files } = &e.target {
+        let neutral = |(i, file): (usize, &std::path::PathBuf)| {
+            let ending = file
+                .extension()
+                .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+            format!("saved file {}{ending}", i + 1)
+        };
+        let files: Vec<String> = files.iter().enumerate().map(neutral).collect();
+        v["target"]["files"] = json!(files);
+    }
     if let Some(steps) = v.get_mut("steps").and_then(Value::as_array_mut) {
         for (sv, s) in steps.iter_mut().zip(&e.steps) {
+            sv["name"] = json!(names.step(&s.name));
             if own(&s.material_id) {
                 let n = names.own_material(&s.material_id, &s.material);
                 sv["material_id"] = json!(format!("own-material-{n}"));

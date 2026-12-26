@@ -365,6 +365,10 @@ pub struct Object {
         skip_serializing_if = "crate::line_style::LineStyles::is_empty"
     )]
     pub line_styles: crate::line_style::LineStyles,
+    /// The words and settings when this object is handwriting; linked
+    /// copies share it. Its source holds the strokes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handwriting: Option<crate::handwriting::Handwriting>,
 }
 
 /// Two bridges agree on the shared fields; two plain objects agree; a
@@ -416,6 +420,7 @@ impl Object {
             basic_shape: None,
             line_style: Default::default(),
             line_styles: Default::default(),
+            handwriting: None,
         }
     }
 
@@ -466,7 +471,8 @@ impl Object {
     /// True if `self` and `other` agree on every field linked copies share:
     /// the same geometry and source bytes (one `Arc` each), the same source
     /// with its trace settings, cut options, keep mode, file link, test
-    /// pattern, text, local bounds, frame, scale and shape edits.
+    /// pattern, text, handwriting, local bounds, frame, scale and shape
+    /// edits.
     pub fn shares_with(&self, other: &Object) -> bool {
         let bytes = |o: &Object| match &o.source {
             Source::Svg { bytes, .. }
@@ -481,6 +487,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
             && self.line_style == other.line_style
             && self.line_styles == other.line_styles
@@ -508,6 +515,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
             && self.line_style == other.line_style
             && self.line_styles == other.line_styles
@@ -538,6 +546,7 @@ impl Object {
         self.link = from.link.clone();
         self.test_pattern = from.test_pattern.clone();
         self.text = from.text.clone();
+        self.handwriting = from.handwriting.clone();
         self.basic_shape = from.basic_shape.clone();
         self.line_style = from.line_style.clone();
         self.line_styles = from.line_styles.clone();
@@ -707,6 +716,45 @@ pub struct Step {
         with = "crate::colour::hex_opt"
     )]
     pub material_colour: Option<[u8; 3]>,
+    /// The tool of the machine the person picked for this step, by its id.
+    /// It stays when a machine does not have that tool: a similar one steps
+    /// in there. New in 0.5.0, like the next two (older versions read the
+    /// file and drop them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    /// The name of the tool `tool_id`, to find a similar one on another
+    /// machine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_name: String,
+    /// The values of the tool `tool_id`, for the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_like: Option<ToolLike>,
+    /// The id of the blade `speed`, `force` and `passes` were typed for, on
+    /// a machine with several. New in 0.5.0, not written while unset (older
+    /// versions read the file and drop it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values_for: Option<String>,
+}
+
+/// The values of the tool a person picked for a step: angle and offset of a
+/// blade, speed and force of a pen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolLike {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<u8>,
+}
+
+/// The speed and the force a plotter preset allows, lowest and highest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PenRanges {
+    pub speed: [u8; 2],
+    pub force: [u8; 2],
 }
 
 impl Step {
@@ -730,6 +778,54 @@ impl Step {
             material_type: String::new(),
             material_name: String::new(),
             material_colour: None,
+            tool_id: None,
+            tool_name: String::new(),
+            tool_like: None,
+            values_for: None,
+        }
+    }
+
+    /// Takes the tool the person picked for `from`: the kind, and the one of
+    /// the machine's list. Speed and force belong to it, so they go along.
+    pub fn take_tool(&mut self, from: &Self) {
+        self.tool = from.tool;
+        self.tool_id.clone_from(&from.tool_id);
+        self.tool_name.clone_from(&from.tool_name);
+        self.tool_like.clone_from(&from.tool_like);
+    }
+
+    /// Forgets which tool of the machine's list the person picked: the step
+    /// uses the blade its material was last cut well with, else the one in
+    /// the machine, or any pen.
+    pub fn forget_tool(&mut self) {
+        self.tool_id = None;
+        self.tool_name.clear();
+        self.tool_like = None;
+    }
+
+    /// Settles the step once a speed, force or passes was taken away:
+    /// whoever takes one away calls it. A pen the person picked brings its
+    /// own speed and force back, so it never draws with a material's: kept
+    /// inside `ranges`, those of the preset the step is cut with now (`None`
+    /// while it cannot be read), as the preset may allow less than it did
+    /// when the pen was picked. The blade the values were typed for is
+    /// forgotten once none is left.
+    pub fn settle_values_for(&mut self, ranges: Option<PenRanges>) {
+        if self.tool == Tool::Pen
+            && self.tool_id.is_some()
+            && let Some(like) = &self.tool_like
+        {
+            let within = |v: Option<u8>, range: Option<[u8; 2]>| match range {
+                Some([lo, hi]) => v.map(|v| v.clamp(lo, hi.max(lo))),
+                None => v,
+            };
+            let speed = within(like.speed, ranges.map(|r| r.speed));
+            let force = within(like.force, ranges.map(|r| r.force));
+            self.speed = self.speed.or(speed);
+            self.force = self.force.or(force);
+        }
+        if self.speed.is_none() && self.force.is_none() && self.passes.is_none() {
+            self.values_for = None;
         }
     }
 }
@@ -862,7 +958,8 @@ impl JobSettings {
     /// A new step for the end of the job: named "Step n" with the smallest
     /// free n, with the material (id, type and name), speed, force, passes
     /// and blade setting of
-    /// step `after` (the first step when `after` is unknown).
+    /// step `after` (the first step when `after` is unknown). It is a blade
+    /// step, with the blade the person picked for that one.
     pub fn new_step(&self, after: StepId) -> Step {
         let from = self.step(after).unwrap_or_else(|| self.primary());
         let n = (1..)
@@ -878,7 +975,11 @@ impl JobSettings {
         step.speed = from.speed;
         step.force = from.force;
         step.passes = from.passes;
+        step.values_for.clone_from(&from.values_for);
         step.blade_setting = from.blade_setting;
+        if from.tool == step.tool {
+            step.take_tool(from);
+        }
         step.colour = self.next_colour();
         step
     }
@@ -984,6 +1085,11 @@ pub struct Document {
     /// person turned off. Not written when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_groups: Vec<ObjectId>,
+    /// Every other hint about the design the person hid in this project.
+    /// New in 0.5.0, not written when there are none (older versions read
+    /// the file and drop them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_issues: Vec<HiddenIssue>,
     /// The step being edited and the hidden steps. Not an edit: undo keeps
     /// the current one. Not written while it is the default.
     #[serde(default = "unset_step_view")]
@@ -1009,6 +1115,27 @@ impl IgnoredPair {
     }
 }
 
+/// One hint that is hidden in this project: the hint's code (as the
+/// engine's report names it, like `hairline`) and the objects it was about
+/// when it was hidden, the lowest id first. A code this version does not
+/// know stays in the file and hides nothing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HiddenIssue {
+    pub code: String,
+    pub ids: Vec<ObjectId>,
+}
+
+impl HiddenIssue {
+    /// The hint `code` about `ids`, in any order.
+    pub fn new(code: &str, ids: impl IntoIterator<Item = ObjectId>) -> Self {
+        let ids: std::collections::BTreeSet<ObjectId> = ids.into_iter().collect();
+        Self {
+            code: code.to_string(),
+            ids: ids.into_iter().collect(),
+        }
+    }
+}
+
 impl Document {
     pub fn new(job: JobSettings) -> Self {
         let step_view = StepView {
@@ -1025,6 +1152,7 @@ impl Document {
             next_id: 1,
             ignored_pairs: Vec::new(),
             ignored_groups: Vec::new(),
+            hidden_issues: Vec::new(),
             step_view,
         }
     }
@@ -1057,20 +1185,25 @@ impl Document {
         }
     }
 
-    /// Forgets the ignored pairs with an object that is gone, and the
-    /// ignored groups that are gone.
-    pub fn prune_ignored_pairs(&mut self) {
+    /// Forgets which hints are hidden for objects and groups that are gone:
+    /// a pair with one of its two, a group, and of every other hint only
+    /// the object, as the others may still have the problem.
+    pub fn prune_hidden_issues(&mut self) {
         if !self.ignored_groups.is_empty() {
             let groups: std::collections::BTreeSet<ObjectId> =
                 self.groups.iter().map(|g| g.id).collect();
             self.ignored_groups.retain(|g| groups.contains(g));
         }
-        if self.ignored_pairs.is_empty() {
+        if self.ignored_pairs.is_empty() && self.hidden_issues.is_empty() {
             return;
         }
         let ids: std::collections::BTreeSet<u64> = self.objects.iter().map(|o| o.id.0).collect();
         self.ignored_pairs
             .retain(|p| p.ids.iter().all(|id| ids.contains(id)));
+        self.hidden_issues.retain_mut(|h| {
+            h.ids.retain(|id| ids.contains(&id.0));
+            !h.ids.is_empty()
+        });
     }
 
     /// True if the hint `code` about objects `a` and `b` is turned off.
@@ -1119,6 +1252,7 @@ impl Document {
             basic_shape: None,
             line_style: Default::default(),
             line_styles: Default::default(),
+            handwriting: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;

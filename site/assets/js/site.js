@@ -207,6 +207,44 @@
     };
   }
 
+  // Handwriting: a line is written the first time it is on screen, and the
+  // button shows the next try. Without JS, or with reduced motion, the
+  // finished line stands there.
+  var still = motionQuery && motionQuery.matches;
+  var write = function (el) {
+    el.classList.remove("waiting", "writing");
+    if (motionQuery && motionQuery.matches) return;
+    el.getBoundingClientRect(); // starts the animation over
+    el.classList.add("writing");
+  };
+  var handLine = document.getElementById("hand-line");
+  var handList = document.getElementById("hand-list");
+  if (handLine && handList && "IntersectionObserver" in window && !still) {
+    var hands = new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i++) {
+        if (!entries[i].isIntersecting) continue;
+        hands.unobserve(entries[i].target);
+        if (entries[i].target.classList.contains("waiting")) write(entries[i].target);
+      }
+    }, { threshold: 0.4 });
+    [handLine, handList].forEach(function (el) {
+      el.classList.add("waiting");
+      hands.observe(el);
+    });
+  }
+  var handAgain = document.getElementById("hand-again");
+  if (handLine && handAgain) {
+    var tries = handLine.querySelectorAll(".take");
+    var now = 0;
+    handAgain.parentNode.hidden = false;
+    handAgain.addEventListener("click", function () {
+      tries[now].classList.add("off");
+      now = (now + 1) % tries.length;
+      tries[now].classList.remove("off");
+      write(handLine);
+    });
+  }
+
   // Download buttons: pick the file for this computer. Without JS they point
   // at the platform list, which works on its own.
   var dlButtons = document.querySelectorAll("[data-dl]");

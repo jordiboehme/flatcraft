@@ -7,7 +7,7 @@ use super::command::{HpPoint, HpglCommand};
 use super::{points_per_command, trailer};
 use crate::gpgl::EmitError;
 use crate::gpgl::quantize::device_grid;
-use crate::job::{EmitPath, EmittedJob, GeometryKind, ListingLine, at_one_speed};
+use crate::job::{EmitPath, EmittedJob, GeometryKind, JobEnd, ListingLine, at_one_speed};
 use crate::profile::{
     HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglVariant, JobLanguage, KnifeCompensation, Media,
     PlotterProfile, Protocol, hpgl_units_error,
@@ -142,6 +142,22 @@ type Line<'a> = (HpglCommand, Option<&'a str>);
 /// its note.
 type Cut<'a> = (Vec<(HpPoint, u16)>, &'a str);
 
+/// The end of a job that cuts `cut` on `media` (hpgl.md section 5, "The end
+/// of a job on a roll"). Behind the last cut means the largest feed number
+/// the job wrote, so it never goes further than the job already was, and the
+/// carriage number 0. A mat always goes back to 0,0.
+fn end_command(cut: &[Cut], media: &Media, swap_xy: bool, end: JobEnd) -> HpglCommand {
+    if end == JobEnd::Origin || !media.is_roll() {
+        return HpglCommand::EndAtOrigin;
+    }
+    let points = cut.iter().flat_map(|(points, _)| points);
+    let feed = points.map(|(p, _)| if swap_xy { p.x } else { p.y }).max();
+    HpglCommand::EndBehindLastCut(match (feed.unwrap_or(0), swap_xy) {
+        (feed, true) => HpPoint { x: feed, y: 0 },
+        (feed, false) => HpPoint { x: 0, y: feed },
+    })
+}
+
 /// The commands of the five PA forms (hpgl.md section 5). `set` is the speed
 /// of a move without one of its own; without a `speed` every move has it.
 fn pa_commands<'a>(
@@ -149,6 +165,7 @@ fn pa_commands<'a>(
     variant: HpglVariant,
     speed: Option<u16>,
     set: u16,
+    end: HpglCommand,
 ) -> Vec<Line<'a>> {
     let pen_select = variant == HpglVariant::PenSelect;
     let chunk = points_per_command(variant);
@@ -185,7 +202,7 @@ fn pa_commands<'a>(
     if sent != set {
         commands.push((HpglCommand::Speed(set), None));
     }
-    commands.push((HpglCommand::EndAtOrigin, None));
+    commands.push((end, None));
     if pen_select {
         commands.push((HpglCommand::SelectPen(0), None));
     }
@@ -194,9 +211,9 @@ fn pa_commands<'a>(
 
 /// The commands of the Jinka page form (hpgl.md section 5): `IN;`, each
 /// path as `PU` to its first point and one `PD` per further point, then
-/// `PU0,0;` and `PG;` with its CR LF. The form has no `VS`; [`emit_job`]
+/// the `PU` of the end and `PG;` with its CR LF. The form has no `VS`; [`emit_job`]
 /// refuses speeds for it.
-fn jinka_commands<'a>(cut: &[Cut<'a>]) -> Vec<Line<'a>> {
+fn jinka_commands<'a>(cut: &[Cut<'a>], end: HpglCommand) -> Vec<Line<'a>> {
     let mut commands: Vec<Line<'a>> = vec![(HpglCommand::Init, None)];
     for (points, note) in cut {
         let note = Some(*note);
@@ -205,7 +222,7 @@ fn jinka_commands<'a>(cut: &[Cut<'a>]) -> Vec<Line<'a>> {
             commands.push((HpglCommand::PenDownTo(*p), note));
         }
     }
-    commands.push((HpglCommand::EndAtOrigin, None));
+    commands.push((end, None));
     commands.push((HpglCommand::Page, None));
     commands
 }
@@ -226,6 +243,18 @@ pub fn emit_job(
     geometry: GeometryKind,
     plotter: &PlotterProfile,
     media_id: &str,
+) -> Result<EmittedJob, EmitError> {
+    emit_job_ending(paths, geometry, plotter, media_id, JobEnd::Origin)
+}
+
+/// [`emit_job`] with the end the caller asks for. On a mat it is always
+/// `PU0,0;` (hpgl.md section 5, "The end of a job on a roll").
+pub fn emit_job_ending(
+    paths: &[EmitPath],
+    geometry: GeometryKind,
+    plotter: &PlotterProfile,
+    media_id: &str,
+    end: JobEnd,
 ) -> Result<EmittedJob, EmitError> {
     let Protocol::Hpgl {
         variant,
@@ -311,10 +340,11 @@ pub fn emit_job(
         return Err(EmitError::EmptyJob);
     }
 
+    let end = end_command(&cut, media, swap_xy, end);
     let commands = if jinka {
-        jinka_commands(&cut)
+        jinka_commands(&cut, end)
     } else {
-        pa_commands(&cut, variant, speed, set)
+        pa_commands(&cut, variant, speed, set, end)
     };
 
     let mut bytes = Vec::new();

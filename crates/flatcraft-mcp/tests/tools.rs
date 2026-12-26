@@ -91,6 +91,7 @@ async fn list_commands_includes_job_send() {
         .map(|c| c["id"].as_str().unwrap())
         .collect();
     assert!(ids.contains(&"job.send"), "{ids:?}");
+    assert!(ids.contains(&"job.save_file"), "{ids:?}");
     let filtered = call(&f, "list_commands", json!({ "filter": "job." })).await;
     let list: Value = serde_json::from_str(&text(&filtered)).unwrap();
     assert!(list.as_array().unwrap().len() < ids.len());
@@ -473,7 +474,7 @@ async fn an_agent_troubleshoots_like_the_window() {
     let want = {
         let s = f.session.lock().unwrap();
         let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
-        let good = s.last_good_cut(s.doc().id());
+        let good = s.last_good(s.doc().id());
         checklist(&input, Symptom::NotThrough, good.as_ref())
     };
     // The command adds what the material database knows (your setting,
@@ -510,6 +511,39 @@ async fn an_agent_troubleshoots_like_the_window() {
     )
     .await;
     assert_eq!(r.is_error, Some(true), "{}", text(&r));
+}
+
+/// It needs nobody at the window, since nothing moves.
+#[tokio::test]
+async fn an_agent_saves_the_job_of_a_plotter_as_a_file() {
+    let f = connect().await;
+    {
+        let mut s = f.session.lock().unwrap();
+        let all = s.profiles.plotters();
+        let info = all.iter().find(|p| p.id == "silhouette-cameo-2").unwrap();
+        s.machines.add(info, false);
+        s.machines.save(f._dir.path()).unwrap();
+    }
+    exec(&f, "job.set_plotter", json!({ "id": "silhouette-cameo-2" })).await;
+    exec(
+        &f,
+        "object.import_svg",
+        json!({ "name": "fox", "svg": SVG }),
+    )
+    .await;
+    let save =
+        |to: std::path::PathBuf| json!({ "command": "job.save_file", "params": { "path": to } });
+    // The output folder of these tests lies in the config folder.
+    let r = call(&f, "execute", save(f._dir.path().join("output/fox.gpgl"))).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("config directory"), "{}", text(&r));
+    let out = tempfile::tempdir().unwrap();
+    let to = out.path().join("fox.gpgl");
+    let r = call(&f, "execute", save(to.clone())).await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let r: Value = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(r["files"][0]["path"], json!(to));
+    assert_eq!(r["bytes"], std::fs::metadata(&to).unwrap().len());
 }
 
 #[tokio::test]
@@ -862,4 +896,123 @@ fn instructions_name_journal_note() {
         "{text}"
     );
     assert!(!text.contains('\u{2014}'));
+}
+
+#[test]
+fn instructions_say_how_tools_work() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    assert!(text.contains("blades and pens"), "{text}");
+    assert!(text.contains("tool_id"), "{text}");
+    assert!(
+        text.contains("only the person adds or changes them"),
+        "{text}"
+    );
+}
+
+/// Writing by hand takes seconds: the server answers other calls
+/// meanwhile, and refuses a second handwriting.
+#[tokio::test]
+async fn agents_write_off_the_lock() {
+    use flatcraft_engine::handwriting::{BUSY_AGENT, Handwriter, LineWriter, Strokes};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const WAIT: Duration = Duration::from_secs(60);
+    let f = connect().await;
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let ends = Mutex::new((entered_tx, release_rx));
+    let pen: LineWriter = Arc::new(move |_, _, _, _| {
+        let ends = ends.lock().unwrap();
+        ends.0.send(()).unwrap();
+        let _ = ends.1.recv_timeout(WAIT);
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
+            hard_to_read: false,
+        })
+    });
+    f.session.lock().unwrap().handwriter = Arc::new(Handwriter::made_up("pen", pen));
+    let args = json!({
+        "command": "object.handwriting",
+        "params": { "lines": ["Liebe Marta"], "at": { "x": 50.0, "y": 60.0 } },
+    });
+    let other = async {
+        tokio::task::spawn_blocking(move || entered.recv_timeout(WAIT))
+            .await
+            .unwrap()
+            .expect("it writes");
+        let version = call(&f, "version", json!({})).await;
+        assert_ne!(version.is_error, Some(true), "{}", text(&version));
+        let second = call(&f, "execute", args.clone()).await;
+        assert_eq!(second.is_error, Some(true));
+        assert!(text(&second).contains(BUSY_AGENT), "{}", text(&second));
+        release.send(()).unwrap();
+    };
+    let (written, ()) = tokio::join!(call(&f, "execute", args.clone()), other);
+    assert_ne!(written.is_error, Some(true), "{}", text(&written));
+    let reply: Value = serde_json::from_str(&text(&written)).unwrap();
+    assert_eq!(reply["written"], json!([1]));
+}
+
+/// A client that cancels its call stops the writing: nobody waits for it
+/// any more, and the next one can write.
+#[tokio::test]
+async fn a_cancelled_call_stops_the_writing() {
+    use flatcraft_engine::handwriting::{Handwriter, LineWriter, Strokes};
+    use rmcp::model::{CallToolRequest, ClientRequest};
+    use rmcp::service::PeerRequestOptions;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_secs(20);
+    let f = connect().await;
+    let (events_tx, events) = mpsc::channel();
+    let events_tx = Mutex::new(events_tx);
+    let pen: LineWriter = Arc::new(move |_, _, _, control| {
+        let events = events_tx.lock().unwrap();
+        events.send("writes").unwrap();
+        // The network looks at its control between two steps, too.
+        let end = Instant::now() + WAIT;
+        while !control.is_cancelled() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let cancelled = control.is_cancelled();
+        events
+            .send(if cancelled { "stopped" } else { "went on" })
+            .unwrap();
+        Ok(Strokes {
+            paths: Arc::new(vec![vec![[0.0, -1.0], [2.0, 0.0]]]),
+            hard_to_read: false,
+        })
+    });
+    let handwriter = Arc::new(Handwriter::made_up("pen", pen));
+    f.session.lock().unwrap().handwriter = handwriter.clone();
+    let args = json!({
+        "command": "object.handwriting",
+        "params": { "lines": ["one", "two"], "at": { "x": 50.0, "y": 60.0 } },
+    });
+    let params =
+        CallToolRequestParams::new("execute").with_arguments(args.as_object().unwrap().clone());
+    let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+    let running = f
+        .client
+        .send_cancellable_request(request, PeerRequestOptions::default())
+        .await
+        .unwrap();
+    let next = async |events: mpsc::Receiver<&'static str>| {
+        tokio::task::spawn_blocking(move || (events.recv_timeout(2 * WAIT), events))
+            .await
+            .unwrap()
+    };
+    let (first, events) = next(events).await;
+    assert_eq!(first, Ok("writes"));
+    running.cancel(None).await.unwrap();
+    let (then, _events) = next(events).await;
+    assert_eq!(then, Ok("stopped"));
+    // The second line is not started, and nothing is stored.
+    let end = Instant::now() + WAIT;
+    while handwriter.busy().is_some() {
+        assert!(Instant::now() < end, "the turn is free again");
+        tokio::task::yield_now().await;
+    }
+    let s = f.session.lock().unwrap();
+    assert!(s.doc().document.objects.is_empty());
 }
