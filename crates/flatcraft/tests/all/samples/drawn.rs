@@ -32,6 +32,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
 use flatcraft_core::document::{Object, StepId};
+use flatcraft_core::nodes::GroupNode;
 use flatcraft_engine::handwriting::{Handwriter, LineWriter, Strokes};
 use flatcraft_engine::session::CommandError;
 use kurbo::{Affine, Point, Rect, Vec2};
@@ -566,6 +567,7 @@ pub struct PenLine {
 /// What the pens draw.
 pub struct Drawn {
     pub objects: Vec<Object>,
+    pub groups: Vec<GroupNode>,
     /// The lines that are no words.
     pub lines: Vec<PenLine>,
     /// The strokes of the words.
@@ -575,7 +577,7 @@ pub struct Drawn {
 impl Drawn {
     pub fn of(s: &Session) -> Self {
         let doc = s.lock().unwrap().doc().document.clone();
-        let objects = doc.objects;
+        let (objects, groups) = (doc.objects, doc.groups);
         let (mut lines, mut strokes) = (Vec::new(), Vec::new());
         for (object, o) in objects.iter().enumerate() {
             let to = o.transform.affine(o.local_bounds);
@@ -591,6 +593,7 @@ impl Drawn {
         }
         Self {
             objects,
+            groups,
             lines,
             strokes,
         }
@@ -622,6 +625,24 @@ impl Drawn {
             .filter(|h| which(&h.words()))
             .map(|h| h.size_mm)
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The points of the lines of the object `name` in the group `group`,
+    /// all pens.
+    pub fn points_of(&self, group: &str, name: &str) -> Vec<Point> {
+        let wanted = |o: &Object| {
+            let parent = self.groups.iter().find(|g| Some(g.id) == o.parent);
+            o.name == name
+                && o.handwriting.is_none()
+                && parent.is_some_and(|g| g.name.starts_with(group))
+        };
+        let lines = self
+            .lines
+            .iter()
+            .filter(|l| wanted(&self.objects[l.object]));
+        let points: Vec<Point> = lines.flat_map(|l| l.points.clone()).collect();
+        assert!(!points.is_empty(), "no {name} in {group}");
+        points
     }
 
     /// The box of everything drawn.
