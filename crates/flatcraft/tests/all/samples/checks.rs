@@ -51,13 +51,13 @@ pub fn limit_mm(material_id: &str) -> f64 {
 pub struct BladeLine {
     /// The name of its object.
     pub name: String,
-    step: StepId,
+    pub step: StepId,
     /// [`limit_mm`] of its step.
     pub limit: f64,
     /// A closed line repeats its first point at the end.
-    closed: bool,
+    pub closed: bool,
     /// One dash of a fold, tear-off or dashed line.
-    dash: bool,
+    pub dash: bool,
     /// How many dots the letters of its text have; `None` when it is no text.
     dots: Option<usize>,
     /// Its object, for the lines that belong together.

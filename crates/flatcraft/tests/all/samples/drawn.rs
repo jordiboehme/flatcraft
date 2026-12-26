@@ -1030,34 +1030,39 @@ pub fn check_names_have_room(id: &str, room: Room) {
 
 /// The project opens as it was made with no model there. A change of a name
 /// says what is missing and leaves the name.
+pub fn check_file_opens_without_a_model(file: &str, name: &str) {
+    let (_dir, s) = open(file);
+    s.lock().unwrap().set_handwriter(Handwriter::none());
+    let project = || {
+        let doc = s.lock().unwrap().doc().document.clone();
+        flatcraft_core::project::to_archive(&doc, None).unwrap()
+    };
+    let as_made = project();
+    let before = s.lock().unwrap().doc().document.clone();
+    let words = before.objects.iter().filter(|o| o.handwriting.is_some());
+    assert!(words.clone().all(|o| !o.geometry.is_empty()));
+    let word = words
+        .clone()
+        .find(|o| o.handwriting.as_ref().unwrap().words() == name)
+        .unwrap_or_else(|| panic!("{file} has no {name}"));
+    let refused = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.set_handwriting",
+            json!({ "id": word.id.0, "lines": ["Another name"] }),
+            Origin::User,
+        )
+        .unwrap_err();
+    let missing = CommandError::Refused(flatcraft_engine::handwriting::MISSING.into());
+    assert_eq!(refused, missing, "{file}");
+    assert!(project() == as_made, "{file}: the project is as before");
+}
+
+/// [`check_file_opens_without_a_model`] for all versions of a drawing.
 pub fn check_opens_without_a_model(id: &str, name: &str) {
     for sheet in Sheet::ALL {
-        let (_dir, s) = open(&sheet.file(id));
-        s.lock().unwrap().set_handwriter(Handwriter::none());
-        let project = || {
-            let doc = s.lock().unwrap().doc().document.clone();
-            flatcraft_core::project::to_archive(&doc, None).unwrap()
-        };
-        let as_made = project();
-        let before = s.lock().unwrap().doc().document.clone();
-        let words = before.objects.iter().filter(|o| o.handwriting.is_some());
-        assert!(words.clone().all(|o| !o.geometry.is_empty()));
-        let word = words
-            .clone()
-            .find(|o| o.handwriting.as_ref().unwrap().words() == name)
-            .unwrap_or_else(|| panic!("{sheet:?} has no {name}"));
-        let refused = s
-            .lock()
-            .unwrap()
-            .execute(
-                "object.set_handwriting",
-                json!({ "id": word.id.0, "lines": ["Another name"] }),
-                Origin::User,
-            )
-            .unwrap_err();
-        let missing = CommandError::Refused(flatcraft_engine::handwriting::MISSING.into());
-        assert_eq!(refused, missing, "{sheet:?}");
-        assert!(project() == as_made, "{sheet:?}: the project is as before");
+        check_file_opens_without_a_model(&sheet.file(id), name);
     }
 }
 

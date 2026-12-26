@@ -1251,7 +1251,7 @@ pub const SAMPLES: [Sample; 7] = [
         id: "make-something",
         title: "Make something",
         sentence: "Ringed planets, a rocket and a stencil headline - FlatCraft's best tricks on one mat. Ignition!",
-        hint: "Opens a copy of a showcase for cardstock. The headline is text with Keep set to Stencil: the letters fall out and the sheet stays, and Auto bridges hold the middles of letters like O, A and D, so they stay in your stencil. The planets wear linked outlines (Offset): change a planet and its outline follows. The planets and the rocket are cut in pieces with a gap between them, so they come apart cleanly. The stars are an Auto-copy group that fills its frame with copies. The small line of text is drawn as Centre line, one stroke along the middle of each letter. The peel test in the corner is a small test cut: cut it first to check your blade before the real job.",
+        hint: "Opens a copy of the project that shows how things are done: blue and orange card, then a pen and the blade on white card. The headline is a stencil: the letters fall out, and Auto bridges hold the middles of letters like O, A and D. The rocket stands on a table, in a stand with a fold line, cut in short dashes so the card bends there. The frames of the sparkles are linked outlines (Offset) and follow their sparkle. The stars are an Auto-copy group that fills its frame with copies. The pen writes one line drawn as Centre line, one stroke along the middle of each letter, and one in Handwriting. The notes say how to make it.",
         bytes: sample_bytes!("make-something"),
     },
     Sample {
