@@ -4125,7 +4125,7 @@ pub fn default_gap(mm: f64) -> String {
 }
 
 /// Its card, and why it is dimmed.
-pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings, Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
+pub const DEFAULT_GAP_CARD: &str = "Puts back your default from Settings > Jobs. A project keeps the distance you drag the band to or type in the Machine list.";
 pub const DEFAULT_GAP_NOW: &str = "The job has this distance already.";
 
 /// The menu of a right click on the band: the switch, the default distance,

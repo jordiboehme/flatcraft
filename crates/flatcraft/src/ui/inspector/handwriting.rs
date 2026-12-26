@@ -42,7 +42,7 @@ pub const TITLE: &str = "Handwriting";
 pub const NAME: &str = "Handwriting section";
 
 /// The section's hover card.
-pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it writes them. Change what you like, then click Apply: until then nothing changes on the mat. Each Apply is one step to undo.";
+pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it writes them. Change what you like, then press Apply: until then nothing changes on the mat. Each Apply is one step to undo.";
 
 /// The labels of the section's rows, in their order.
 pub const ROWS: [&str; 5] = [WORDS, "Size", "Line spacing", "Align", NEATNESS];
@@ -71,7 +71,7 @@ pub const DISCARD: &str = "Discard changes";
 pub const STOP_OWN: &str = "Stop writing";
 
 /// The rows' cards.
-pub const WORDS_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you click Apply.";
+pub const WORDS_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you press Apply.";
 pub const SIZE_CARD: &str = "The height of a capital letter. New words keep it, so the writing gets longer or shorter. A new Size makes all letters larger or smaller, and the point where the first line starts stays in place.";
 pub const LINE_SPACING_CARD: &str = "How far the lines are apart. 1.0 is two letter heights. The letters stay the same, they only move.";
 pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the starting point. That side stays in place when the words get longer or shorter.";
@@ -104,7 +104,7 @@ pub const NOTHING_CHANGED: &str = "Nothing changed yet. Edit the words or a sett
 pub const APPLY_FIRST: &str = "Apply your changes first.";
 /// Why Write it again is dimmed for a new handwriting.
 pub const NOTHING_TO_REPEAT: &str =
-    "Nothing is written here yet. Type your words and click Apply first.";
+    "Nothing is written here yet. Type your words and press Apply first.";
 pub const AGENT_WRITES: &str =
     "An agent is writing by hand right now. {button} works again when it is done.";
 pub const OTHER_WRITES: &str =
@@ -113,9 +113,9 @@ pub const MOVES: &str = "FlatCraft moves the lines. {button} works again in a mo
 /// The accessible name of the progress bar.
 pub const PROGRESS: &str = "Writing progress";
 pub const STOPPING: &str = "Stopping...";
-pub const FIELDS_WAIT: &str = "FlatCraft is writing. Click Stop to change something.";
+pub const FIELDS_WAIT: &str = "FlatCraft is writing. Press Stop to change something.";
 /// Also for Break apart.
-pub const CONVERT_WAITS: &str = "Wait until the writing is done, or click Stop.";
+pub const CONVERT_WAITS: &str = "Wait until the writing is done, or press Stop.";
 
 /// The notes.
 /// In place of the engine's `STOPPED_FIRST` for a new handwriting.
@@ -128,7 +128,7 @@ pub const OUTLINE_ONLY: &str =
 /// The object itself is cut with a knife; the card says all of it.
 pub const PEN_ONLY: &str = "Made for a pen, but its step cuts with a blade. Move it into a step with a pen, or use Offset to cut the words out of vinyl.";
 /// The way to a pen, in the card of [`PEN_ONLY`].
-pub const PEN_HOW: &str = "To write with a pen: right-click the handwriting, then Move to step, New step. Click on the empty mat and set Tool to Pen in the panel.";
+pub const PEN_HOW: &str = "To write with a pen: right-click the handwriting, then Move to step, New step. Click on the empty mat and set Tool to Pen in the Job card.";
 /// [`PEN_ONLY`] while the project has one step: the Tool row of the Job
 /// card makes it a pen step.
 pub const PEN_ONLY_ONE_STEP: &str = "Made for a pen, but its step cuts with a blade. Click on the empty mat and set Tool to Pen in the Job card, or move it into a new step with a pen. To cut the words out of vinyl, use Offset.";
@@ -138,7 +138,7 @@ pub const PEN_HOW_ONE_STEP: &str = "To write with a pen: click on the empty mat 
 pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
 /// The field cannot show all the words of the object.
-pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and click Apply, the rest is gone. Undo brings it back.";
+pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and press Apply, the rest is gone. Undo brings it back.";
 
 /// The rows of the Words field.
 const WORDS_ROWS: usize = metrics::HANDWRITING_LINES;
@@ -276,6 +276,10 @@ pub fn section(
     blocks::section_live_named(ui, SECTION, TITLE, NAME, &card, &folded, live, true, |ui| {
         body(ui, state, snap, o, draft, fields, writes, t, actions)
     });
+    // With one step the Tool row of the job comes next, without a header.
+    if o.is_none() && !job::several(snap) {
+        blocks::rule(ui);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

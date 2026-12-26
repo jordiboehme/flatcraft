@@ -63,7 +63,7 @@ impl HelpItem {
                 "Opens a form on GitHub in your browser to ask for support of your cutting plotter. Name the maker and model."
             }
             HelpItem::About => {
-                "Shows the FlatCraft version and build, the credits and the licences of the parts it is built from."
+                "Shows the FlatCraft version and build, the credits and the licenses of the parts it is built from."
             }
         }
     }

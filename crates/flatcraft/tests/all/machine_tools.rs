@@ -1377,3 +1377,17 @@ fn the_window_never_sets_the_machines_of_the_session_itself() {
     }
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// The field of a typed angle has no label beside it, so its card says its
+/// name.
+#[test]
+fn the_card_of_a_typed_angle_has_a_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    segment(h, "Angle: Other");
+    let name = "Angle (degrees)";
+    assert!(card_says(h, Role::TextInput, name, name));
+}

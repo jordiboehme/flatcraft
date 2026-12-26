@@ -15,6 +15,7 @@ use flatcraft_sim::{SimSettings, simulate};
 use kurbo::Point;
 
 use super::Action;
+use super::groups;
 use super::icons::{self, Icon};
 use super::rng::XorShift;
 use super::settings_handwriting::DUCTUS_URL;
@@ -38,6 +39,19 @@ pub const PITCH_LINES: [&str; 2] = [
 pub const KOFI_URL: &str = "https://ko-fi.com/V7V31T6CL9";
 pub const PAYPAL_URL: &str = "https://paypal.me/jordiboehmelopez";
 pub const GITHUB_URL: &str = "https://github.com/jordiboehme/flatcraft";
+
+/// The hover cards of the buttons and links.
+pub const KOFI_CARD: &str =
+    "Opens Ko-fi in your browser. You can buy me a coffee there, if FlatCraft helps you.";
+pub const PAYPAL_CARD: &str =
+    "Opens PayPal in your browser. You can support FlatCraft there with any amount.";
+pub const GITHUB_CARD: &str =
+    "Opens FlatCraft on GitHub in your browser, with the source code and all versions.";
+pub const DUCTUS_CARD: &str = "Opens Ductus on GitHub in your browser. FlatCraft writes by hand with it, and you can train it on your own writing.";
+pub const IAM_CARD: &str = "Opens the page of the database in your browser: the handwriting of many people. Ductus learned to write from it.";
+pub const LICENSES_CARD: &str =
+    "Shows the licenses of the fonts, the icons, the handwriting model and the code in FlatCraft.";
+pub const BACK_CARD: &str = "Goes back to the credits.";
 
 pub const BUILT_WITH: &str =
     "Built with egui, kurbo, usvg, visioncortex and i_overlay. Set in IBM Plex, icons by Lucide.";
@@ -753,13 +767,20 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
     });
     centered_row(ui, "buttons", |ui| {
         let (fill, ink) = t.cut_button();
-        for (name, url) in [("Ko-fi", KOFI_URL), ("PayPal", PAYPAL_URL)] {
+        for (name, url, card) in [
+            ("Ko-fi", KOFI_URL, KOFI_CARD),
+            ("PayPal", PAYPAL_URL, PAYPAL_CARD),
+        ] {
             let support = egui::Button::new(RichText::new(name).color(ink)).fill(fill);
-            if ui.add(support).clicked() {
+            let r = ui.add(support);
+            groups::card(&r, name, card, None, false);
+            if r.clicked() {
                 actions.push(Action::OpenUrl(url.to_string()));
             }
         }
-        if ui.button("GitHub").clicked() {
+        let r = ui.button("GitHub");
+        groups::card(&r, "GitHub", GITHUB_CARD, None, false);
+        if r.clicked() {
             actions.push(Action::OpenUrl(GITHUB_URL.to_string()));
         }
     });
@@ -781,10 +802,9 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
                 // The words bring their own spaces.
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.label(small(before));
-                if ui
-                    .link(RichText::new(link).font(metrics::secondary()))
-                    .clicked()
-                {
+                let r = ui.link(RichText::new(link).font(metrics::secondary()));
+                groups::card(&r, link, [DUCTUS_CARD, IAM_CARD][row], None, false);
+                if r.clicked() {
                     actions.push(Action::OpenUrl(url.to_string()));
                 }
                 ui.label(small(after));
@@ -802,10 +822,9 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
             .alt_text("❤️"),
         );
         ui.label(small(MADE_FOR));
-        if ui
-            .link(RichText::new(LICENSES).font(metrics::secondary()))
-            .clicked()
-        {
+        let r = ui.link(RichText::new(LICENSES).font(metrics::secondary()));
+        groups::card(&r, LICENSES, LICENSES_CARD, None, false);
+        if r.clicked() {
             st.licenses = true;
         }
     });
@@ -823,7 +842,9 @@ fn licenses(ui: &mut Ui, st: &mut AboutState) {
         .inner_margin(egui::Margin::same(metrics::WINDOW_PAD as i8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Back").clicked() {
+                let r = ui.button("Back");
+                groups::card(&r, "Back", BACK_CARD, None, false);
+                if r.clicked() {
                     st.licenses = false;
                 }
                 ui.label(RichText::new("Third-party licenses").font(metrics::title()));

@@ -524,6 +524,15 @@ pub fn section_live_named(
     )
 }
 
+/// A line across the panel, as the headers have it, for rows after a
+/// section that have no header of their own.
+pub fn rule(ui: &mut Ui) {
+    let size = vec2(ui.available_width(), metrics::SPACE_8);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let stroke = egui::Stroke::new(1.0, tokens(ui).border);
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+}
+
 /// What a header is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind<'a> {
