@@ -1,0 +1,251 @@
+sheet 260 195
+part blue | Frame | Lines
+m30 30 25940 0 0 19440-25940 0 0-19440m120 120 25700 0 0 19200-25700 0 0-19200m0 1900 25700 0m0 6900-25700 0m0 70 25700 0m0 3570-6970 0m0-3570 0 9470m6970 0-25700 0m8650 0 0-9470m-1050-70 0-6900m8800 0 0 6900
+part blue | Ruler | 100 mm
+m7944 19055 10000 0
+part blue | Ruler | Marks
+m7944 18715 0 340m500 0 0-140m500-100 0 240m500 0 0-140m500-100 0 240m500 0 0-140m500-100 0 240m500 0 0-140m500-100 0 240m500 0 0-140m500 140 0-340m500 200 0 140m500 0 0-240m500 100 0 140m500 0 0-240m500 100 0 140m500 0 0-240m500 100 0 140m500 0 0-240m500 100 0 140m500 0 0-340
+part blue | Fig. 1 The drag knife | Lines
+m2884 3100 200-80 350 160 250-80 0 3290-700 910-100-1060 0-3140
+part blue | Fig. 1 The drag knife | Shading
+m3404 3300 0 3320m70-80 0-3240m70 0 0 3160m70-80 0-3080m-94 3640 500 500m254 0-500-500m255 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m137-118-382-382m254 0 128 127m-180 743-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m101-370-281-282m36-218 500 500m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500
+part red | Fig. 1 The drag knife | Lines
+m3284 2920 0 5520m0-160 400 0m-700 0-400 0m400 160 0-1000
+part blue | Fig. 1 The drag knife | Film, glue, backing
+m684 6940 5000 0 0 1120-5000 0 0-1120m0 500 5000 0m0 120-5000 0
+part red | Fig. 1 The drag knife | Arrows
+m1084 6440 1300 0m-180 70 180-70-180-70m600 1840 180 70-180 70m660 0-180-70 180-70
+part red | Fig. 1 The drag knife | Pointers
+m3684 4175 973-548m487-127-3 37-8 36-13 35-18 32-22 30-26 26-30 23-32 17-35 13-36 8-37 3-37-3-37-8-34-13-33-17-30-23-26-26-22-30-18-32-13-35-8-36-2-37 2-37 8-36 13-35 18-33 22-29 26-27 30-22 33-18 34-13 37-8 37-2 37 2 36 8 35 13 32 18 30 22 26 27 22 29 18 33 13 35 8 36 3 37m0 1300-3 37-8 36-13 35-18 32-22 30-26 26-30 23-32 17-35 13-36 8-37 3-37-3-37-8-34-13-33-17-30-23-26-26-22-30-18-32-13-35-8-36-2-37 2-37 8-36 13-35 18-33 22-29 26-27 30-22 33-18 34-13 37-8 37-2 37 2 36 8 35 13 32 18 30 22 26 27 22 29 18 33 13 35 8 36 3 37m-518 35-1342 185m1372 1306-1612 894m2100-1020-3 37-8 36-13 35-18 32-22 30-26 26-30 23-32 17-35 13-36 8-37 3-37-3-37-8-34-13-33-17-30-23-26-26-22-30-18-32-13-35-8-36-2-37 2-37 8-36 13-35 18-33 22-29 26-27 30-22 33-18 34-13 37-8 37-2 37 2 36 8 35 13 32 18 30 22 26 27 22 29 18 33 13 35 8 36 3 37
+part blue | Fig. 2 Offset set right? | Lines
+m8140 3364 1960 0 0 1960-1960 0 0-1960m4400 0 90 9 86 26 80 42 69 58 57 69 43 80 26 86 9 90 0 1040-9 90-26 86-43 79-57 70-69 57-80 43-86 26-90 9-1040 0-90-9-86-26-80-43-69-57-57-70-43-79-26-86-9-90 0-1040 9-90 26-86 43-80 57-69 69-58 80-42 86-26 90-9 1040 0m2860 0 620-60 140 40-20 160-240 360 0 960 60 620-40 140-160-20-360-240-960 0-620 60-140-40 20-160 240-360 0-960-60-620 40-140 160 20 360 240 960 0
+part blue | Fig. 2 Offset set right? | Shading
+m8218 3661 1584 1584m220-148-1655-1655m368 0 1287 1287m0-368-920-919m368 0 552 552m0-368-184-184m1280 467 1337 1336m288-79-1545-1545m212-156 1489 1489m23-345-1168-1167m368 0 800 800m0-368-432-432m1475-92 1902 1902m-151 217-1712-1712m14 382 1107 1106m-368 0-739-738m-35 332 414 414m-335 33-226-227m-1749 186-969-968m0 368 601 600m-2284 0-1217-1216m0 368 849 848m-368 0-481-481m0 368 114 113m5985-1910 1510 1510m-5-373-1030-1030m368 0 662 662m66-301-375-375m335-33 187 187
+part blue | Fig. 3 Which blade? | Lines
+m16920 6414 2700 0m230 0 2700 0m230 0 2700 0
+part blue | Fig. 3 Which blade? | Blade 30
+m17220 6414 0-2960 330-90 440 180 330-90 0 2325-1100 635
+part blue | Fig. 3 Which blade? | Shading
+m18080 3654 0 2184m80-46 0-2138m80 0 0 2092m2770-272 0-1820m80 0 0 1740m80-80 0-1660m2770 0 0 1191m80-139 0-1052m80 0 0 914
+part red | Fig. 3 Which blade? | Angle 30 from the material
+m18606 5614 44 82 39 85 35 86 29 89 24 89 19 92 13 92 8 92 3 93
+part blue | Fig. 3 Which blade? | Blade 45
+m20150 6414 0-2960 330-90 440 180 330-90 0 1860-1100 1100
+part red | Fig. 3 Which blade? | Angle 45 from the material
+m21281 5283 67 70 61 75 58 77 52 82 48 84 42 87 37 89 32 91 26 93 20 95 14 96 9 96 3 96
+part blue | Fig. 3 Which blade? | Blade 60
+m23080 6414 0-2960 330-90 440 180 330-90 0 1055-1100 1905
+part red | Fig. 3 Which blade? | Angle 60 from the material
+m23880 5029 84 52 80 57 77 61 73 67 68 70 65 75 59 79 54 82 50 85 44 89 38 90 33 93 27 95 21 96 15 98 9 98 3 98
+part red | Fig. 3 Which blade? | Angle 30 from the shaft
+m23080 5154 82 3 82 8 82 14 80 18 79 24 77 29 75 34 73 39
+part red | Fig. 3 Which blade? | Lines
+m22740 4754 660 400
+part blue | Fig. 4 The test cut, seen from the side | Film, glue, backing
+m695 11209 2300 0 0 1120-2300 0 0-1120m0 500 2300 0m0 120-2300 0m2630 0 2300 0m0-120-2300 0m0-500 2300 0 0 1120-2300 0 0-1120m2630 0 2300 0 0 1120-2300 0 0-1120m0 500 2300 0m0 120-2300 0
+part blue | Fig. 4 The test cut, seen from the side | Shading
+m831 11209 500 500m-254 0-382-382m0 255 127 127m53 370 140 0m460 0 140 0m160 0 140 0m160 0 140 0m-120-370-500-500m254 0 500 500m255 0-500-500m255 0 500 500m136-118-382-382m255 0 127 127m330-9 382 382m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m255 0-500-500m254 0 382 382m0-255-127-127m457 118 382 382m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m255 0-500-500m254 0 382 382m0-255-127-127m-53 870-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-53-370-127-127m-510 497-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-53-370-127-127m-510 497-140 0m-835-370-500-500m-254 0 500 500
+part blue | Fig. 4 The test cut, seen from the side | Knife cuts
+m1215 11209 55 680 55-680m1040 0 55 680 55-680m1370 0 55 320 55-320m1040 0 55 320 55-320m1370 0 55 1120 55-1120m1040 0 55 1120 55-1120
+part red | Fig. 4 The test cut, seen from the side | Arrows
+m1270 10669 0 440m-70-180 70 180 70-180m1010 0 70 180 70-180m-70 180 0-440m1410 260 70 180 70-180m-70 180 0-440m1080 260 70 180 70-180m-70 180 0-440m1410 260 70 180 70-180m-70 180 0-440m1080 260 70 180 70-180m-70 180 0-440
+part blue | Fig. 6 Overcut | Lines
+m19239 10349 2300 0 0 1840-2300 0 0-1840
+part blue | Fig. 6 Overcut | Shading
+m19416 10449 1640 1640m-367 0-1350-1350m0 368 982 982m-368 0-614-614m0 367 246 247m199-1640 1640 1640m15-353-1287-1287m367 0 920 919m0-367-552-552m368 0 184 184
+part red | Fig. 6 Overcut | Lines
+m20479 10169-3 23-9 22-15 19-18 14-22 9-23 3-24-3-21-9-19-14-14-19-9-22-3-23 3-23 9-22 14-19 19-14 21-9 24-3 23 3 22 9 18 14 15 19 9 22 3 23
+part red | Fig. 6 Overcut | Arrows
+m20479 10169 750 0m-180 70 180-70-180-70
+part red | Fig. 7 Iron-on film | Arrows
+m22035 13859 660 0m-180 70 180-70-180-70
+part blue | Fig. 7 Iron-on film | Dots
+m20098 14796-3 20-8 20-13 16-16 13-19 8-21 3-21-3-19-8-17-13-12-16-8-20-3-20 3-21 8-19 12-17 17-13 19-8 21-2 21 2 19 8 16 13 13 17 8 19 3 21m0 980-3 21-8 19-13 17-16 13-19 8-21 2-21-2-19-8-17-13-12-17-8-19-3-21 3-20 8-20 12-16 17-13 19-8 21-3 21 3 19 8 16 13 13 16 8 20 3 20m0 510-3 21-8 19-13 17-16 12-19 8-21 3-21-3-19-8-17-12-12-17-8-19-3-21 3-21 8-19 12-17 17-12 19-8 21-3 21 3 19 8 16 12 13 17 8 19 3 21m0 510-3 20-8 20-13 16-16 13-19 8-21 3-21-3-19-8-17-13-12-16-8-20-3-20 3-21 8-19 12-17 17-13 19-8 21-2 21 2 19 8 16 13 13 17 8 19 3 21m0 509-3 21-8 19-13 17-16 12-19 8-21 3-21-3-19-8-17-12-12-17-8-19-3-21 3-21 8-19 12-16 17-13 19-8 21-3 21 3 19 8 16 13 13 16 8 19 3 21
+part blue | Fig. 5 One job, step by step | Circles
+m10527 11371-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55m2300 0-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55m2460 0-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55m2620 0-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55m-1230 2800-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55m-2460 0-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55m-2460 0-3 54-8 54-14 52-20 51-24 49-30 45-34 43-39 38-42 34-46 30-48 25-51 19-53 14-53 9-55 3-54-3-54-9-52-14-51-19-49-25-45-30-43-34-38-38-34-43-30-45-25-49-19-51-14-52-9-54-3-54 3-55 9-53 14-53 19-51 25-48 30-46 34-42 38-39 43-34 45-30 49-24 51-20 52-14 54-8 54-3 55 3 53 8 53 14 51 20 48 24 46 30 42 34 39 39 34 42 30 46 24 48 20 51 14 53 8 53 3 55
+part red | Fig. 5 One job, step by step | Arrows
+m10707 11371 900 0m-180 70 180-70-180-70m1580 70 1060 0m-180 70 180-70-180-70m1580 70 1220 0m-180 70 180-70-180-70m-1050 2870-1060 0m880 70 180-70-180-70m-2280 70-1060 0m880 70 180-70-180-70
+words blue | Title | centre | 130 9 0 | 6 1 | 1 | bold
+  The Cutting Plotter
+words red | Title | centre | 130 17.5 0 | 2.9 1 | 1
+  How a small knife that drags behind makes sharp corners.
+words blue | Ruler | right | 77.44 190.55 0 | 2.4 1 | 1
+  0
+words blue | Ruler | left | 181.44 190.55 0 | 2.4 1 | 1
+  100 mm
+words red | Fig. 1 The drag knife | left | 5.1 27.32 0 | 3.2 1 | 2
+  Fig. 1.
+words blue | Fig. 1 The drag knife | left | 21.11 27.32 0 | 3.2 1 | 1
+  The drag knife
+words red | Fig. 1 The drag knife | left | 38.24 84.8 0 | 2.6 1 | 1
+  offset
+words red | Fig. 1 The drag knife | centre | 17.34 62.4 0 | 2.4 1 | 1
+  moves
+words red | Fig. 1 The drag knife | centre | 48.69 36.2 0 | 2.4 1 | 1
+  1
+words blue | Fig. 1 The drag knife | left | 53.24 33.78 0 | 2.6 0.9062 | 1 1
+  The shaft
+  turns freely
+words red | Fig. 1 The drag knife | centre | 48.69 49.2 0 | 2.4 1 | 1
+  2
+words blue | Fig. 1 The drag knife | left | 53.24 46.78 0 | 2.6 0.9062 | 1 1
+  Middle of the
+  shaft
+words red | Fig. 1 The drag knife | centre | 48.69 63.2 0 | 2.4 1 | 1
+  3
+words blue | Fig. 1 The drag knife | left | 53.24 60.78 0 | 2.6 0.9062 | 1 1
+  Tip: a little
+  behind it
+words red | Fig. 2 Offset set right? | left | 81.1 27.32 0 | 3.2 1 | 2
+  Fig. 2.
+words blue | Fig. 2 Offset set right? | left | 96.79 27.32 0 | 3.2 1 | 1
+  Offset set right?
+words blue | Fig. 2 Offset set right? | centre | 91.2 61.84 0 | 3.2 1 | 1
+  Right
+words red | Fig. 2 Offset set right? | centre | 91.2 67.64 0 | 2.6 0.9062 | 1 1
+  corners are
+  sharp
+words blue | Fig. 2 Offset set right? | centre | 120.2 61.84 0 | 3.2 1 | 1
+  Too small
+words red | Fig. 2 Offset set right? | centre | 120.2 67.64 0 | 2.6 0.9062 | 1 1
+  corners are
+  round
+words blue | Fig. 2 Offset set right? | centre | 149.2 61.84 0 | 3.2 1 | 1
+  Too large
+words red | Fig. 2 Offset set right? | centre | 149.2 67.64 0 | 2.6 0.9062 | 1 1
+  corners have
+  horns
+words blue | Fig. 2 Offset set right? | centre | 121.5 80.25 0 | 2.6 0.9062 | 1 1
+  The offset belongs to the blade.
+  The packet or the shop names it.
+words red | Fig. 3 Which blade? | left | 169.1 27.32 0 | 3.2 1 | 2
+  Fig. 3.
+words blue | Fig. 3 Which blade? | left | 185.68 27.32 0 | 3.2 1 | 1
+  Which blade?
+words red | Fig. 3 Which blade? | left | 189 60.14 0 | 2.9 1 | 1
+  30°
+words blue | Fig. 3 Which blade? | centre | 182.7 70.54 0 | 2.6 1 | 1
+  thin film
+words red | Fig. 3 Which blade? | left | 218.1 56.74 0 | 2.9 1 | 1
+  45°
+words blue | Fig. 3 Which blade? | centre | 212 70.54 0 | 2.6 1 | 1
+  most jobs
+words red | Fig. 3 Which blade? | left | 247.4 56.74 0 | 2.9 1 | 1
+  60°
+words red | Fig. 3 Which blade? | right | 226.6 47.74 0 | 2.4 1 | 1
+  30°
+words blue | Fig. 3 Which blade? | centre | 241.3 70.54 0 | 2.6 1 | 1
+  thick material
+words red | Fig. 3 Which blade? | centre | 212 77.64 0 | 2.6 0.9062 | 1 1
+  One blade, two names: 60° from the material, 30°
+  from the shaft. Ask the shop which one it means.
+words red | Fig. 4 The test cut, seen from the side | left | 5.1 97.02 0 | 3.2 1 | 2
+  Fig. 4.
+words blue | Fig. 4 The test cut, seen from the side | left | 22.45 97.02 0 | 3.2 1 | 1
+  The test cut, seen from the side
+words blue | Fig. 4 The test cut, seen from the side | centre | 18.45 129.09 0 | 2.9 1 | 1
+  Good
+words red | Fig. 4 The test cut, seen from the side | centre | 18.45 134.09 0 | 2.4 0.9042 | 1 1 1 1
+  film comes off,
+  only a light
+  trace on the
+  backing
+words blue | Fig. 4 The test cut, seen from the side | centre | 44.75 129.09 0 | 2.9 1 | 1
+  Not deep enough
+words red | Fig. 4 The test cut, seen from the side | centre | 44.75 134.09 0 | 2.4 0.9042 | 1 1
+  film tears or
+  stays
+words blue | Fig. 4 The test cut, seen from the side | centre | 71.05 129.09 0 | 2.9 1 | 1
+  Too deep
+words red | Fig. 4 The test cut, seen from the side | centre | 71.05 134.09 0 | 2.4 0.9042 | 1 1 1
+  the backing is
+  cut and falls
+  apart
+words blue | Fig. 4 The test cut, seen from the side | centre | 44.75 154.33 0 | 2.4 0.9042 | 1 1
+  Glue and backing are the
+  two layers under the film.
+words red | Fig. 4 The test cut, seen from the side | centre | 44.75 164.5 0 | 2.6 0.9062 | 1 1
+  New material, new blade:
+  cut a small test first.
+words red | Fig. 6 Overcut | left | 192.4 97.02 0 | 3.2 1 | 2
+  Fig. 6.
+words blue | Fig. 6 Overcut | left | 207.58 97.02 0 | 3.2 1 | 1
+  Overcut
+words red | Fig. 6 Overcut | right | 201.89 101.89 0 | 2.4 1 | 1
+  start
+words blue | Fig. 6 Overcut | left | 220.39 102.15 0 | 2.6 0.9062 | 1 1 1 1 1
+  The knife goes a little
+  past the start, about
+  0.5 to 1 mm. Then
+  the shape comes out
+  clean.
+words red | Fig. 7 Iron-on film | left | 192.4 132.72 0 | 3.2 1 | 2
+  Fig. 7.
+words blue | Fig. 7 Iron-on film | left | 210.39 132.72 0 | 3.2 1 | 1
+  Iron-on film
+words blue | Fig. 7 Iron-on film | left | 201.88 141.59 0 | 6.1 1 | 1
+  ABC
+words blue | Fig. 7 Iron-on film | left | 228.95 141.59 0 | 6.1 1 | 1 | mirror
+  ABC
+words blue | Fig. 7 Iron-on film | left | 203.28 149.1 0 | 2.6 0.9062 | 1 1
+  Mirror the design. Printed film:
+  read the packet.
+words blue | Fig. 7 Iron-on film | left | 203.28 158.9 0 | 2.6 1 | 1
+  To cut: shiny side down.
+words blue | Fig. 7 Iron-on film | left | 203.28 164 0 | 2.6 1 | 1
+  Cut, weed, press.
+words blue | Fig. 7 Iron-on film | left | 203.28 169.1 0 | 2.6 1 | 1
+  To press: shiny side up.
+words blue | Fig. 7 Iron-on film | left | 203.28 174.19 0 | 2.6 1 | 1
+  Cut a test piece first.
+words red | Fig. 7 Iron-on film | left | 204.24 180.29 0 | 2.6 1 | 1
+  Mirror it once, not twice.
+words red | Fig. 5 One job, step by step | left | 91.6 97.02 0 | 3.2 1 | 2
+  Fig. 5.
+words blue | Fig. 5 One job, step by step | left | 108.31 97.02 0 | 3.2 1 | 1
+  One job, step by step
+words red | Fig. 5 One job, step by step | centre | 99.87 115.61 0 | 3.8 1 | 1
+  1
+words blue | Fig. 5 One job, step by step | centre | 100.07 124.31 0 | 2.9 1 | 1
+  Test
+words blue | Fig. 5 One job, step by step | centre | 100.07 128.91 0 | 2.4 1 | 1
+  small shape
+words red | Fig. 5 One job, step by step | centre | 122.87 115.61 0 | 3.8 1 | 1
+  2
+words blue | Fig. 5 One job, step by step | centre | 123.07 124.31 0 | 2.9 1 | 1
+  Cut
+words blue | Fig. 5 One job, step by step | centre | 123.07 128.91 0 | 2.4 1 | 1
+  film up
+words red | Fig. 5 One job, step by step | centre | 147.47 115.61 0 | 3.8 1 | 1
+  3
+words blue | Fig. 5 One job, step by step | centre | 147.67 124.31 0 | 2.9 1 | 1
+  Weed
+words blue | Fig. 5 One job, step by step | centre | 147.67 128.91 0 | 2.4 1 | 1
+  pull the rest off
+words red | Fig. 5 One job, step by step | centre | 173.67 115.61 0 | 3.8 1 | 1
+  4
+words blue | Fig. 5 One job, step by step | centre | 173.87 124.31 0 | 2.9 1 | 1
+  Tape
+words blue | Fig. 5 One job, step by step | centre | 173.87 128.91 0 | 2.4 1 | 1
+  over the design
+words red | Fig. 5 One job, step by step | centre | 112.17 143.61 0 | 3.8 1 | 1
+  5
+words blue | Fig. 5 One job, step by step | centre | 112.37 152.31 0 | 2.9 1 | 1
+  Rub, turn
+words blue | Fig. 5 One job, step by step | centre | 112.37 156.91 0 | 2.4 1 | 1
+  peel the backing
+words red | Fig. 5 One job, step by step | centre | 136.77 143.61 0 | 3.8 1 | 1
+  6
+words blue | Fig. 5 One job, step by step | centre | 136.97 152.31 0 | 2.9 1 | 1
+  Stick
+words blue | Fig. 5 One job, step by step | centre | 136.97 156.91 0 | 2.4 1 | 1
+  and rub again
+words red | Fig. 5 One job, step by step | centre | 161.37 143.61 0 | 3.8 1 | 1
+  7
+words blue | Fig. 5 One job, step by step | centre | 161.57 152.31 0 | 2.9 1 | 1
+  Peel
+words blue | Fig. 5 One job, step by step | centre | 161.57 156.91 0 | 2.4 1 | 1
+  the tape, flat
+words red | Fig. 5 One job, step by step | centre | 138.4 163.94 0 | 2.6 0.9062 | 1 1
+  Most iron-on film needs no
+  tape: it brings its own carrier.
