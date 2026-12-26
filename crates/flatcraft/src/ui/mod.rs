@@ -6412,9 +6412,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.sends.ask_first(job);
                 ctx.request_repaint();
             }
-            toasts::Event::Action(_, toasts::ToastAction::ShowFile(file)) => {
-                app.apply(&ctx, vec![Action::Reveal(file)]);
-            }
             toasts::Event::Action(_, toasts::ToastAction::ShowJob(job)) => {
                 app.show_job(job);
                 ctx.request_repaint();

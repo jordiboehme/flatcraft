@@ -119,8 +119,6 @@ pub fn up_next_notice(machine: &str) -> String {
 pub enum ToastAction {
     /// Opens the folder picker for this job, which waits for a folder.
     PickFolder(flatcraft_engine::jobs::JobId),
-    /// Shows this saved file in the file manager.
-    ShowFile(PathBuf),
     /// Switches to Jobs and picks this job (its waiting step, if any), its
     /// start check card unfolded.
     ShowJob(flatcraft_engine::jobs::JobId),
@@ -213,7 +211,6 @@ impl ToastAction {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
-            Self::ShowFile(_) => super::files::show_in_label(),
             Self::ShowJob(_) => SHOW_JOB,
             Self::ShowFile { .. } => super::files::show_in_label(),
             Self::Undo { .. }
@@ -232,7 +229,6 @@ impl ToastAction {
     pub fn card(&self) -> &str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
-            Self::ShowFile(_) => SHOW_SAVED_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
             Self::ShowFile { card, .. } => card,

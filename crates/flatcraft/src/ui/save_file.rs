@@ -237,7 +237,10 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
     if !lines.is_empty() {
         toast = toast.with_detail(lines.join("\n"));
     }
-    toast.with_action(ToastAction::ShowFile(first.clone()))
+    toast.with_action(ToastAction::ShowFile {
+        file: first.clone(),
+        card: super::toasts::SHOW_SAVED_CARD.to_string(),
+    })
 }
 
 impl FlatCraftApp {
