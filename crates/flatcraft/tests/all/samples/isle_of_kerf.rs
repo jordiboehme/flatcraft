@@ -24,7 +24,7 @@ Draw the map
 3. Stick the paper on the mat with its top left corner at 0,0 of the grid.
 4. Put the blue pen in the holder and start the step Blue pen.
 5. Leave the mat in the plotter. Put in the red pen and start the step Red pen.
-Take your time: a map like this has thousands of small lines, so it takes about half an hour or longer.
+Take your time: a map like this has thousands of small lines. It can take longer than FlatCraft shows: that time is an estimate, without the change of the pens.
 
 Change the names
 1. Double-click a name on the mat. The names are a group, so this picks only the one.

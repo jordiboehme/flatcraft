@@ -40,7 +40,7 @@ Draw the sheet
 3. Stick the paper on the mat with its top left corner at 0,0 of the grid.
 4. Put the blue pen in the holder and start the step Blue pen.
 5. Leave the mat in the plotter. Put in the red pen and start the step Red pen.
-Take your time: this sheet has hundreds of small lines and words.
+Take your time: this sheet has hundreds of small lines and words. It can take longer than FlatCraft shows: that time is an estimate, without the change of the pens.
 
 What is true to size
 {true_size}

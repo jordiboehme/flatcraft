@@ -20,6 +20,7 @@ mod drawing;
 mod drawn;
 mod lettering;
 mod made_up_sheets;
+mod notes;
 mod old_media;
 mod old_samples;
 mod plates;

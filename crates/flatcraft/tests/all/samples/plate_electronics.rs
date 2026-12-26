@@ -28,7 +28,7 @@ const PLATE: Plate = Plate {
     limits: "- The sheet is for batteries and small supplies up to 12 V. Never use it for mains power.
 - The resistors are for normal small LEDs with about 10 mA. LEDs with much light need another way.
 - The voltage of an LED is about 2 V or 3 V. The data sheet of your LED is better.
-- The colours to have at home are for resistors with 4 bands. With 5 bands the same value has other colours.
+- The colours under Good to have are for resistors with 4 bands. With 5 bands the same value has other colours.
 - ohm is the unit that is often written with a Greek letter. 1 k ohm is 1000 ohm.
 - After you measured amps, put the red plug back at once. This mistake breaks many meters.",
 };

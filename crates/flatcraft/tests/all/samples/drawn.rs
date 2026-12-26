@@ -83,7 +83,7 @@ impl Sheet {
                 "The drawing is 195 x 260 mm. It fits on A4 and US Letter paper, also with a plotter that is 8 inches wide."
             }
             Self::A4Landscape => {
-                "The drawing is 260 x 195 mm. It fits on A4 and US Letter paper that lies on its side.\nOn a mat that is 8 inches wide it lies turned by 90 degrees: select all, set Angle to 90 and drag it into the corner of the mat."
+                "The drawing is 260 x 195 mm. It fits on A4 and US Letter paper that lies on its side.\nIs your plotter 8 inches wide? Use the A4 version of this example."
             }
         }
     }
@@ -1066,8 +1066,8 @@ pub fn check_opens_without_a_model(id: &str, name: &str) {
     }
 }
 
-/// Nothing is drawn outside the sheet, and the A4 ones lie on A4, Letter
-/// and on the narrowest plotter for 8 inches.
+/// Nothing is drawn outside the sheet, the A4 ones lie on A4 and Letter, and
+/// the upright one also on the narrowest plotter for 8 inches.
 pub fn check_the_a4_drawings_fit(id: &str) {
     for sheet in Sheet::ALL {
         let (_dir, s) = open(&sheet.file(id));
@@ -1084,20 +1084,9 @@ pub fn check_the_a4_drawings_fit(id: &str) {
             let paper = Rect::new(0.0, 0.0, w, h).inflate(-4.0, -4.0);
             assert_eq!(paper.union(ink), paper, "{sheet:?} on {w} x {h}: {ink:?}");
         }
+        // Only the upright one is for a plotter that is 8 inches wide.
         if sheet == Sheet::A4Landscape {
-            // On a mat 8 inches wide it lies turned, as the notes say.
-            let ids: Vec<u64> = {
-                let st = s.lock().unwrap();
-                st.doc().document.objects.iter().map(|o| o.id.0).collect()
-            };
-            run(&s, "object.rotate", json!({ "ids": ids, "degrees": 90 }));
-            let now = Drawn::of(&s).bounds();
-            let by = (5.1 - now.x0, 12.0 - now.y0);
-            run(
-                &s,
-                "object.move",
-                json!({ "ids": ids, "dx_mm": by.0, "dy_mm": by.1 }),
-            );
+            continue;
         }
         for plotter in [
             "silhouette-portrait-1",

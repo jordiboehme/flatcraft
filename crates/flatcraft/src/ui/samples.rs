@@ -62,13 +62,13 @@ pub const ROWS: [Row; 2] = [
     Row {
         title: "To cut",
         note: "Samples for the blade. Each one opens as a copy.",
-        hint: "Samples for the blade. Each one opens as a copy, so you can change all of it. Most of them have notes that say what to do, step by step.",
+        hint: "Samples for the blade. Each one opens as a copy, so you can change all of it. The notes say what to do, step by step. They are under Notes, below the Objects list.",
         samples: TO_CUT,
     },
     Row {
         title: "To draw with a pen",
         note: "Samples for a pen in place of the blade. Each one opens as a copy.",
-        hint: "Samples for a plotter with a pen in the holder in place of the blade. Nothing is cut. Each one opens as a copy, so you can change all of it. The notes say what to do, step by step.",
+        hint: "Samples for a plotter with a pen in the holder in place of the blade. Nothing is cut. Each one opens as a copy, so you can change all of it. The notes say what to do, step by step. They are under Notes, below the Objects list.",
         samples: TO_DRAW,
     },
 ];
@@ -201,7 +201,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Folded paper star",
         sentence: "Sixteen leaves, some glue and a string. It looks like a lot more work than it is.",
-        about: "Sixteen equal leaves make a star with 8 points, about 18 cm wide. The fold lines are cut as short dashes, so the paper folds there by itself. The notes say how to fold and glue it, step by step.",
+        about: "Sixteen equal leaves make a star with 8 points, about 18 cm wide. The fold lines are cut as short dashes, so the paper folds there by itself. The notes say how to fold and glue it, step by step. They are under Notes, below the Objects list.",
         files: &[File {
             id: "folded-paper-star",
             choice: "",

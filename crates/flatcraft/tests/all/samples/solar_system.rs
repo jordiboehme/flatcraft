@@ -27,12 +27,11 @@ Draw the sheet
 3. Stick the paper on the mat with its top left corner at 0,0 of the grid.
 4. Put the blue pen in the holder and start the step Blue pen.
 5. Leave the mat in the plotter. Put in the red pen and start the step Red pen.
-Take your time: this sheet has thousands of small lines, so it takes about half an hour or longer.
+Take your time: this sheet has thousands of small lines. It can take longer than FlatCraft shows: that time is an estimate, without the change of the pens.
 
 What is true to size
-- Fig. 7 shows the Sun and the planets in true size to each other. Of the Sun you see only the edge.
-- The four moons in Fig. 1 have the right size next to Jupiter, but they are much too close to it.
-- The other figures are not to scale. The real distances do not fit on any sheet.
+- Only Fig. 7 shows true sizes: the Sun and the planets next to each other. Of the Sun you see only the edge.
+- All other figures are not to scale. The real distances do not fit on any sheet.
 
 Make it your own
 1. Double-click some words on the mat. They are in a group, so this picks only them.
@@ -42,7 +41,8 @@ The first time FlatCraft may ask to load the handwriting for a changed word.
 Do you not like how a word looks? Click Write it again for another try.
 Longer words can touch the lines around them. Make Size smaller, or move the words a little.
 The title is three copies side by side, so it looks bold. Change one, and all three change.
-Do you not need a figure? Click it and then its eye in the Objects list. What is hidden is not drawn.";
+Do you not need a figure? Click it and then its eye in the Objects list. What is hidden is not drawn.
+The red part of a figure and some headings, like Fig. 2., have an eye of their own. Click that one too.";
 
 fn plate(s: &Session, sheet: Sheet) {
     draw(

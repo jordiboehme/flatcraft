@@ -169,7 +169,41 @@ fn maker_quotes(s: &Session) {
         "job.set_material",
         json!({ "id": "adhesive-vinyl-permanent" }),
     );
+    run(
+        s,
+        "document.set_notes",
+        json!({ "description": DESCRIPTION, "notes": NOTES }),
+    );
 }
+
+const DESCRIPTION: &str = "Six quotes by makers and one motto, cut from one colour of vinyl";
+
+const NOTES: &str = "Seven stickers in one colour of vinyl: six quotes by makers and one motto.
+Each one has solid letters inside a frame. The name below a quote is an object of its own.
+The words are drawn shapes, not text, so you can't retype them.
+It needs a 12 x 12 inch mat.
+
+Cut and weed
+1. Cut vinyl with the shiny side up.
+2. Peel off the vinyl around the frames and the names.
+3. Weed the vinyl inside the frames, around the letters. The frames and the letters stay.
+4. Weed the insides of letters like A, O and R.
+5. Wipe the surface with alcohol and let it dry.
+6. Put transfer tape on a sticker and rub it down. It keeps the letters in their places.
+7. Stick the sticker on the surface and rub it down.
+8. Peel the tape off slowly.
+
+Cut only some of the stickers
+1. In the Objects list, point at a quote or a name you do not need.
+2. Click its eye. What is hidden is not cut.
+Do not make a sticker smaller. Its finest lines and gaps are only about 1 mm wide.
+
+Iron them on a shirt or a bag
+1. In Prepare, under Material, pick Heat transfer vinyl (smooth), or the kind you have.
+2. Under Mirror, click Whole layout. FlatCraft flips the cut for you.
+3. Put the vinyl on the mat with the shiny side down and cut it.
+4. Weed it in the same way. Leave the shiny carrier film in place. It holds the letters, so you need no transfer tape.
+5. Iron it on with the carrier film up, as the maker of your vinyl says.";
 
 #[test]
 fn the_maker_quotes_are_word_for_word_with_their_authors_apart() {
