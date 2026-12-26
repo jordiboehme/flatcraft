@@ -5,7 +5,7 @@
 //! plates are typed from the facts that were checked, not taken from the
 //! drawing, and every number in the drawing is compared with them.
 
-use kurbo::Rect;
+use kurbo::{Point, Rect};
 
 use super::*;
 
@@ -20,6 +20,15 @@ pub struct Plate {
     /// The lines under "Good to know", each starts with "- ".
     pub limits: &'static str,
 }
+
+const PLATES: [&str; 6] = [
+    "screws-nuts-and-holes",
+    "wood-screws",
+    "3d-printing",
+    "cutting-plotter",
+    "stitches-needles-and-thread",
+    "electronics-for-now-and-then",
+];
 
 const NOTES: &str = "{intro}
 It is drawn with a blue and a red pen. Nothing is cut.
@@ -68,7 +77,7 @@ pub fn line_box(l: &PenLine) -> Rect {
 }
 
 /// Runs `check` for the three versions of the plate `id`.
-pub fn each_sheet(id: &str, check: impl Fn(Sheet, &Drawn)) {
+pub fn each_sheet(id: &str, mut check: impl FnMut(Sheet, &Drawn)) {
     for sheet in Sheet::ALL {
         let (_dir, s) = open(&sheet.file(id));
         check(sheet, &Drawn::of(&s));
@@ -122,15 +131,19 @@ pub struct WordLine {
 
 /// Every line of words in the group `group`.
 pub fn word_lines(drawn: &Drawn, group: &str) -> Vec<WordLine> {
+    words_in(drawn, |name| name.is_some_and(|n| n.starts_with(group)))
+}
+
+/// Every line of words whose group, if it has one, is `wanted`.
+fn words_in(drawn: &Drawn, wanted: impl Fn(Option<&str>) -> bool) -> Vec<WordLine> {
     let mut out = Vec::new();
     for (i, o) in drawn.objects.iter().enumerate() {
         let Some(h) = &o.handwriting else { continue };
         let parent = drawn.groups.iter().find(|g| Some(g.id) == o.parent);
-        if !parent.is_some_and(|g| g.name.starts_with(group)) {
+        if !wanted(parent.map(|g| &*g.name)) {
             continue;
         }
-        let start =
-            o.transform.affine(o.local_bounds) * kurbo::Point::new(h.baseline[0], h.baseline[1]);
+        let start = o.transform.affine(o.local_bounds) * Point::new(h.baseline[0], h.baseline[1]);
         let mut strokes = drawn.strokes.iter().filter(|l| l.object == i);
         for (k, line) in h.lines.iter().enumerate() {
             let ink = strokes.by_ref().take(line.strokes).map(line_box);
@@ -272,6 +285,101 @@ pub fn check_says(id: &str, tables: &[&str], words: &[&str]) {
         );
         assert_eq!(found, wanted, "{sheet:?}");
     });
+}
+
+/// The heading of a figure: its number, where it starts and its title.
+#[derive(Debug, Clone)]
+struct Heading {
+    number: usize,
+    at: Point,
+    title: String,
+}
+
+fn headings(drawn: &Drawn) -> Vec<Heading> {
+    let heads = words_in(drawn, |_| true).into_iter().filter_map(|w| {
+        let number = w.words.strip_prefix("Fig. ")?.strip_suffix('.')?;
+        let start = format!("Fig. {number} ");
+        let mut groups = drawn.groups.iter();
+        let title = groups.find_map(|g| g.name.strip_prefix(&start));
+        Some(Heading {
+            number: number.parse().ok()?,
+            at: Point::new(w.ink.x0, w.y),
+            title: title.unwrap_or_else(|| panic!("no group {start}")).into(),
+        })
+    });
+    heads.collect()
+}
+
+/// The headings in the order in which people read them. A line right across
+/// the figures cuts the sheet: first what is above it, then what is below.
+/// Without such a line one from top to bottom does it: first left, then
+/// right. Figures without a line between them stand below each other.
+fn as_read(mut heads: Vec<Heading>, cuts: &[(Point, Point)]) -> Vec<Heading> {
+    if heads.len() < 2 {
+        return heads;
+    }
+    let of = |v: fn(&Point) -> f64| {
+        let all = heads.iter().map(|h| v(&h.at));
+        let first = v(&heads[0].at);
+        all.fold((first, first), |(a, b), v| (a.min(v), b.max(v)))
+    };
+    let (left, right) = of(|p| p.x);
+    let (top, bottom) = of(|p| p.y);
+    let across = cuts.iter().find(|(a, b)| {
+        a.y == b.y && top < a.y && a.y < bottom && a.x.min(b.x) < left && right < a.x.max(b.x)
+    });
+    let down = cuts.iter().find(|(a, b)| {
+        a.x == b.x && left < a.x && a.x < right && a.y.min(b.y) < top && bottom < a.y.max(b.y)
+    });
+    let (first, rest): (Vec<_>, Vec<_>) = match (across, down) {
+        (Some((a, _)), _) => heads.into_iter().partition(|h| h.at.y < a.y),
+        (None, Some((a, _))) => heads.into_iter().partition(|h| h.at.x < a.x),
+        (None, None) => {
+            assert!(right - left < 5.0, "side by side, no line: {heads:?}");
+            heads.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+            return heads;
+        }
+    };
+    let mut out = as_read(first, cuts);
+    out.extend(as_read(rest, cuts));
+    out
+}
+
+/// People read from left to right and from top to bottom, and the numbers of
+/// the figures follow that. A figure has the same number in every version.
+#[test]
+fn the_figures_stand_in_the_order_of_their_numbers() {
+    let mut wrong = Vec::new();
+    for id in PLATES {
+        let mut titles: Option<Vec<String>> = None;
+        each_sheet(id, |sheet, drawn| {
+            let frame = drawn.lines.iter().filter(|l| {
+                let o = &drawn.objects[l.object];
+                o.name == "Lines" && o.parent.is_none()
+            });
+            let cuts: Vec<_> = frame
+                .flat_map(|l| l.points.windows(2).map(|w| (rounded(w[0]), rounded(w[1]))))
+                .collect();
+            let read = as_read(headings(drawn), &cuts);
+            let numbers: Vec<_> = read.iter().map(|h| h.number).collect();
+            if numbers != (1..=read.len()).collect::<Vec<_>>() {
+                wrong.push(format!("{id} {sheet:?}: {numbers:?}"));
+            }
+            let mut heads = read;
+            heads.sort_by_key(|h| h.number);
+            let found: Vec<_> = heads.into_iter().map(|h| h.title).collect();
+            assert!(found.len() >= 4, "{id} {sheet:?}: {found:?}");
+            let first = titles.get_or_insert_with(|| found.clone());
+            assert_eq!(*first, found, "{id} {sheet:?}: other figures");
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// To the nearest 0.01 mm, so that a straight line is straight.
+fn rounded(p: Point) -> Point {
+    let near = |v: f64| (v * 100.0).round() / 100.0;
+    Point::new(near(p.x), near(p.y))
 }
 
 /// The checks every plate has to pass.

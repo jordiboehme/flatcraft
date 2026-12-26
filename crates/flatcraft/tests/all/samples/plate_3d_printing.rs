@@ -86,7 +86,7 @@ fn the_inserts_have_the_checked_numbers() {
 fn the_materials_have_the_checked_numbers() {
     check_cells(
         ID,
-        "Fig. 5",
+        "Fig. 6",
         &[
             &["", "PLA", "PETG", "ABS / ASA", "TPU 95A"],
             &[
@@ -192,6 +192,14 @@ fn it_says_the_checked_words() {
             "10 mm",
             "bridge, usually fine",
             "Fig. 5.",
+            "Walls and layers",
+            "2 lines at least, 4 for strong parts",
+            "0.45",
+            "0.9",
+            "1.35",
+            "1.8",
+            "Layer 0.1 to 0.3 mm, normal 0.2 mm",
+            "Fig. 6.",
             "Materials",
             "PLA",
             "PETG",
@@ -224,14 +232,6 @@ fn it_says_the_checked_words() {
             "60 to 70, 4 to 8 h",
             "Over 240 °C only with an all-metal hot end. A PTFE tube in it gives off toxic fumes.",
             "Your spool says something else? The spool wins.",
-            "Fig. 6.",
-            "Walls and layers",
-            "2 lines at least, 4 for strong parts",
-            "0.45",
-            "0.9",
-            "1.35",
-            "1.8",
-            "Layer 0.1 to 0.3 mm, normal 0.2 mm",
             "Fig. 7.",
             "The nozzle",
             "layers",

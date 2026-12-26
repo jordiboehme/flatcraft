@@ -29,9 +29,9 @@ part red | Fig. 4 Without support | Leaning line
 m12685 12318-2250 2250
 part red | Fig. 4 Without support | Arrows
 m15865 13268 1800 0m-180 70 180-70-180-70m-1440 0-180 70 180 70
-part blue | Fig. 6 Walls and layers | Lines
+part blue | Fig. 5 Walls and layers | Lines
 m20172 12857 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m1153 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m295 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m1107 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m295 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m295 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m1063 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m295 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m295 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0 255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m295 0 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55m0-255 160 0 45 55 0 100-45 55-160 0-45-55 0-100 45-55
-part blue | Fig. 5 Materials | Lines
+part blue | Fig. 6 Materials | Lines
 m1500 16620 25000 0m0 660-25000 0m0 660 25000 0m0 660-25000 0m0 660 25000 0m0 660-25000 0m0 1070 25000 0m-5300 0 0-5230m-5600 0 0 5230m-4900 0 0-5230m-4900 0 0 5230
 part blue | Fig. 7 The nozzle | Lines
 m7258 22858 0 500 550 850 80 0-120-650 0-700m380 0 0 700-120 650 80 0 550-850 0-500m-620 1420-3872 0m0 260 6000 0m0 260-6000 0m0 260 6000 0m-6300 310 6600 0 0 240-6600 0 0-240
@@ -147,96 +147,96 @@ words red | Fig. 4 Without support | centre | 167.65 137.68 0 | 2.6 1 | 1
   10 mm
 words blue | Fig. 4 Without support | centre | 167.65 151.68 0 | 2.4 1 | 1
   bridge, usually fine
-words red | Fig. 6 Walls and layers | left | 193 118.72 0 | 3.2 1 | 2
-  Fig. 6.
-words blue | Fig. 6 Walls and layers | left | 208.18 118.72 0 | 3.2 1 | 1
-  Walls and layers
-words blue | Fig. 6 Walls and layers | centre | 227 124.8 0 | 2.4 1 | 1
-  2 lines at least, 4 for strong parts
-words red | Fig. 6 Walls and layers | centre | 202.52 146.22 0 | 2.6 1 | 1
-  0.45
-words red | Fig. 6 Walls and layers | centre | 215.52 146.22 0 | 2.6 1 | 1
-  0.9
-words red | Fig. 6 Walls and layers | centre | 231.02 146.22 0 | 2.6 1 | 1
-  1.35
-words red | Fig. 6 Walls and layers | centre | 249.02 146.22 0 | 2.6 1 | 1
-  1.8
-words blue | Fig. 6 Walls and layers | centre | 227 152.11 0 | 2.4 1 | 1
-  Layer 0.1 to 0.3 mm, normal 0.2 mm
-words red | Fig. 5 Materials | left | 18.6 163.2 0 | 3.2 1 | 2
+words red | Fig. 5 Walls and layers | left | 193 118.72 0 | 3.2 1 | 2
   Fig. 5.
-words blue | Fig. 5 Materials | left | 35.31 163.2 0 | 3.2 1 | 1
+words blue | Fig. 5 Walls and layers | left | 209.71 118.72 0 | 3.2 1 | 1
+  Walls and layers
+words blue | Fig. 5 Walls and layers | centre | 227 124.8 0 | 2.4 1 | 1
+  2 lines at least, 4 for strong parts
+words red | Fig. 5 Walls and layers | centre | 202.52 146.22 0 | 2.6 1 | 1
+  0.45
+words red | Fig. 5 Walls and layers | centre | 215.52 146.22 0 | 2.6 1 | 1
+  0.9
+words red | Fig. 5 Walls and layers | centre | 231.02 146.22 0 | 2.6 1 | 1
+  1.35
+words red | Fig. 5 Walls and layers | centre | 249.02 146.22 0 | 2.6 1 | 1
+  1.8
+words blue | Fig. 5 Walls and layers | centre | 227 152.11 0 | 2.4 1 | 1
+  Layer 0.1 to 0.3 mm, normal 0.2 mm
+words red | Fig. 6 Materials | left | 18.6 163.2 0 | 3.2 1 | 2
+  Fig. 6.
+words blue | Fig. 6 Materials | left | 33.78 163.2 0 | 3.2 1 | 1
   Materials
-words blue | Fig. 5 Materials | centre | 82.5 163.6 0 | 3.3 1 | 1
+words blue | Fig. 6 Materials | centre | 82.5 163.6 0 | 3.3 1 | 1
   PLA
-words blue | Fig. 5 Materials | centre | 131.5 163.6 0 | 3.3 1 | 1
+words blue | Fig. 6 Materials | centre | 131.5 163.6 0 | 3.3 1 | 1
   PETG
-words blue | Fig. 5 Materials | centre | 184 163.6 0 | 3.3 1 | 1
+words blue | Fig. 6 Materials | centre | 184 163.6 0 | 3.3 1 | 1
   ABS / ASA
-words blue | Fig. 5 Materials | centre | 238.5 163.6 0 | 3.3 1 | 1
+words blue | Fig. 6 Materials | centre | 238.5 163.6 0 | 3.3 1 | 1
   TPU 95A
-words red | Fig. 5 Materials | left | 18.6 170.85 0 | 2.6 1.269 | 1 1 | name Names of the red rows
+words red | Fig. 6 Materials | left | 18.6 170.85 0 | 2.6 1.269 | 1 1 | name Names of the red rows
   Nozzle °C
   Bed °C
-words blue | Fig. 5 Materials | left | 18.6 184.05 0 | 2.6 1 | 1
+words blue | Fig. 6 Materials | left | 18.6 184.05 0 | 2.6 1 | 1
   Gets soft at °C
-words blue | Fig. 5 Materials | left | 18.6 190.65 0 | 2.6 1 | 1
+words blue | Fig. 6 Materials | left | 18.6 190.65 0 | 2.6 1 | 1
   Good for
-words blue | Fig. 5 Materials | left | 18.6 197.25 0 | 2.6 1 | 1
+words blue | Fig. 6 Materials | left | 18.6 197.25 0 | 2.6 1 | 1
   Watch out
-words blue | Fig. 5 Materials | left | 18.6 205.9 0 | 2.6 1 | 1
+words blue | Fig. 6 Materials | left | 18.6 205.9 0 | 2.6 1 | 1
   Dry it, °C
-words red | Fig. 5 Materials | centre | 82.5 170.8 0 | 2.9 1.138 | 1 1 | name PLA: nozzle and bed
+words red | Fig. 6 Materials | centre | 82.5 170.8 0 | 2.9 1.138 | 1 1 | name PLA: nozzle and bed
   190 to 230
   35 to 65
-words blue | Fig. 5 Materials | centre | 82.5 184 0 | 2.9 1 | 1 | name PLA: gets soft
+words blue | Fig. 6 Materials | centre | 82.5 184 0 | 2.9 1 | 1 | name PLA: gets soft
   about 55
-words blue | Fig. 5 Materials | centre | 82.5 189.9 0 | 2.4 1 | 1 | name PLA: good for
+words blue | Fig. 6 Materials | centre | 82.5 189.9 0 | 2.4 1 | 1 | name PLA: good for
   models, easy to print
-words blue | Fig. 5 Materials | centre | 82.5 196.2 0 | 2.4 1 | 1 | name PLA: watch out
+words blue | Fig. 6 Materials | centre | 82.5 196.2 0 | 2.4 1 | 1 | name PLA: watch out
   hot cars
-words blue | Fig. 5 Materials | centre | 82.5 203.05 0 | 2.4 0.875 | 1 1 | name PLA: dry it
+words blue | Fig. 6 Materials | centre | 82.5 203.05 0 | 2.4 0.875 | 1 1 | name PLA: dry it
   45 to 55,
   6 to 8 h
-words red | Fig. 5 Materials | centre | 131.5 170.8 0 | 2.9 1.138 | 1 1 | name PETG: nozzle and bed
+words red | Fig. 6 Materials | centre | 131.5 170.8 0 | 2.9 1.138 | 1 1 | name PETG: nozzle and bed
   220 to 270
   60 to 90
-words blue | Fig. 5 Materials | centre | 131.5 184 0 | 2.9 1 | 1 | name PETG: gets soft
+words blue | Fig. 6 Materials | centre | 131.5 184 0 | 2.9 1 | 1 | name PETG: gets soft
   about 70
-words blue | Fig. 5 Materials | centre | 131.5 189.9 0 | 2.4 1 | 1 | name PETG: good for
+words blue | Fig. 6 Materials | centre | 131.5 189.9 0 | 2.4 1 | 1 | name PETG: good for
   tough parts
-words blue | Fig. 5 Materials | centre | 131.5 196.2 0 | 2.4 1 | 1 | name PETG: watch out
+words blue | Fig. 6 Materials | centre | 131.5 196.2 0 | 2.4 1 | 1 | name PETG: watch out
   strings
-words blue | Fig. 5 Materials | centre | 131.5 203.05 0 | 2.4 0.875 | 1 1 | name PETG: dry it
+words blue | Fig. 6 Materials | centre | 131.5 203.05 0 | 2.4 0.875 | 1 1 | name PETG: dry it
   55 to 65,
   6 to 8 h
-words red | Fig. 5 Materials | centre | 184 170.8 0 | 2.9 1.138 | 1 1 | name ABS / ASA: nozzle and bed
+words red | Fig. 6 Materials | centre | 184 170.8 0 | 2.9 1.138 | 1 1 | name ABS / ASA: nozzle and bed
   230 to 280
   80 to 110
-words blue | Fig. 5 Materials | centre | 184 184 0 | 2.9 1 | 1 | name ABS / ASA: gets soft
+words blue | Fig. 6 Materials | centre | 184 184 0 | 2.9 1 | 1 | name ABS / ASA: gets soft
   85 to 100
-words blue | Fig. 5 Materials | centre | 184 189.9 0 | 2.4 1 | 1 | name ABS / ASA: good for
+words blue | Fig. 6 Materials | centre | 184 189.9 0 | 2.4 1 | 1 | name ABS / ASA: good for
   warm places, ASA outdoors
-words blue | Fig. 5 Materials | centre | 184 196.2 0 | 2.4 1 | 1 | name ABS / ASA: watch out
+words blue | Fig. 6 Materials | centre | 184 196.2 0 | 2.4 1 | 1 | name ABS / ASA: watch out
   warps; fumes: fresh air
-words blue | Fig. 5 Materials | centre | 184 203.05 0 | 2.4 0.875 | 1 1 | name ABS / ASA: dry it
+words blue | Fig. 6 Materials | centre | 184 203.05 0 | 2.4 0.875 | 1 1 | name ABS / ASA: dry it
   80,
   4 to 8 h
-words red | Fig. 5 Materials | centre | 238.5 170.8 0 | 2.9 1.138 | 1 1 | name TPU 95A: nozzle and bed
+words red | Fig. 6 Materials | centre | 238.5 170.8 0 | 2.9 1.138 | 1 1 | name TPU 95A: nozzle and bed
   210 to 245
   30 to 75
-words blue | Fig. 5 Materials | centre | 238.5 184 0 | 2.9 1 | 1 | name TPU 95A: gets soft
+words blue | Fig. 6 Materials | centre | 238.5 184 0 | 2.9 1 | 1 | name TPU 95A: gets soft
   -
-words blue | Fig. 5 Materials | centre | 238.5 189.9 0 | 2.4 1 | 1 | name TPU 95A: good for
+words blue | Fig. 6 Materials | centre | 238.5 189.9 0 | 2.4 1 | 1 | name TPU 95A: good for
   soft, flexible parts
-words blue | Fig. 5 Materials | centre | 238.5 196.2 0 | 2.4 1 | 1 | name TPU 95A: watch out
+words blue | Fig. 6 Materials | centre | 238.5 196.2 0 | 2.4 1 | 1 | name TPU 95A: watch out
   print it slowly
-words blue | Fig. 5 Materials | centre | 238.5 203.05 0 | 2.4 0.875 | 1 1 | name TPU 95A: dry it
+words blue | Fig. 6 Materials | centre | 238.5 203.05 0 | 2.4 0.875 | 1 1 | name TPU 95A: dry it
   60 to 70,
   4 to 8 h
-words red | Fig. 5 Materials | left | 71.11 214.96 0 | 2.6 1 | 1
+words red | Fig. 6 Materials | left | 72.44 214.96 0 | 2.6 1 | 1
   Over 240 °C only with an all-metal hot end. A PTFE tube in it gives off toxic fumes.
-words blue | Fig. 5 Materials | left | 100.96 220.26 0 | 2.6 1 | 1
+words blue | Fig. 6 Materials | left | 100.96 220.26 0 | 2.6 1 | 1
   Your spool says something else? The spool wins.
 words red | Fig. 7 The nozzle | left | 19 230.51 0 | 3.2 1 | 2
   Fig. 7.

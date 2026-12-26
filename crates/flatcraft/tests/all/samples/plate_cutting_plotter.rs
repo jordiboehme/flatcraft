@@ -131,7 +131,7 @@ fn every_figure_has_its_words() {
     );
     check_stacks(
         ID,
-        "Fig. 5",
+        "Fig. 6",
         &[
             &["Test", "small shape"],
             &["Cut", "film up"],
@@ -204,6 +204,10 @@ fn it_says_the_checked_words() {
             "Glue and backing are the two layers under the film.",
             "New material, new blade: cut a small test first.",
             "Fig. 5.",
+            "Overcut",
+            "start",
+            "The knife goes a little past the start, about 0.5 to 1 mm. Then the shape comes out clean.",
+            "Fig. 6.",
             "One job, step by step",
             "1",
             "Test",
@@ -227,10 +231,6 @@ fn it_says_the_checked_words() {
             "Peel",
             "the tape, flat",
             "Most iron-on film needs no tape: it brings its own carrier.",
-            "Fig. 6.",
-            "Overcut",
-            "start",
-            "The knife goes a little past the start, about 0.5 to 1 mm. Then the shape comes out clean.",
             "Fig. 7.",
             "Iron-on film",
             "ABC",

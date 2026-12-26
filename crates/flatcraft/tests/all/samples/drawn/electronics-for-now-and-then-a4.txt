@@ -32,7 +32,7 @@ m1345 11944 0 1200m400 0 0-1200m800 160 0 880m400 0 0-880m780 0 0 880m400 0 0-88
 part blue | Fig. 4 Read a resistor | Shading
 m1391 11944 354 353m0-141-212-212m141 0 71 71m-400 24 400 400m0 141-400-400m0 142 400 400m0 141-400-400m0 141 400 400m-2 140-398-398m0 141 256 257m-141 0-115-115m1200-123 78 78m141 0-219-220m0-141 361 361m39-102-400-400m0-142 400 400m0-141-400-400m46-95 354 353m0-141-212-212m141 0 71 71m780 0 71-71m141 0-212 212m0 141 354-353m46 95-400 400m0 141 400-400m0 142-400 400m39 102 361-361m0 141-219 220m141 0 78-78m1180-12 400 0m0-100-400 0m0-100 400 0m0-100-400 0m0-100 400 0m0-100-400 0m0-100 400 0m0-100-400 0m0-100 400 0m0-100-400 0m0 1000 400 0m0 100-400 0
 part blue | Fig. 4 The colours | Lines
-m8010 10930 0 1660m1226 0 0-1660m1225 0 0 1660m1226 0 0-1660m1225 0 0 1660m1470 0 0-1660m1226 0 0 1660m1225 0 0-1660m1226 0 0 1660
+m7966 10930 0 1660m1231 0 0-1660m1231 0 0 1660m1231 0 0-1660m1231 0 0 1660m1520 0 0-1660m1231 0 0 1660m1231 0 0-1660m1231 0 0 1660
 part blue | Fig. 5 The breadboard, holes in true size | Lines
 m570 17615 6950 0 0 4136-6950 0 0-4136m200 724 6550 0m-100 1705-6350 0m0 100 6350 0
 part red | Fig. 5 The breadboard, holes in true size | Holes
@@ -170,65 +170,65 @@ words blue | Fig. 4 Read a resistor | centre | 55.05 140.64 0 | 2.4 1 | 1
   gold
 words red | Fig. 4 Read a resistor | centre | 35.25 147.84 0 | 3.3 1 | 1
   33 x 10 = 330 ohm
-words blue | Fig. 4 The colours | centre | 73.97 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 73.5 112.9 0 | 2.6 1 | 1
   black
-words red | Fig. 4 The colours | centre | 73.97 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 73.5 120 0 | 3.8 1 | 1
   0
-words blue | Fig. 4 The colours | centre | 73.97 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 73.5 125.3 0 | 2.4 1 | 1
   x 1
-words blue | Fig. 4 The colours | centre | 86.23 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 85.81 112.9 0 | 2.6 1 | 1
   brown
-words red | Fig. 4 The colours | centre | 86.23 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 85.81 120 0 | 3.8 1 | 1
   1
-words blue | Fig. 4 The colours | centre | 86.23 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 85.81 125.3 0 | 2.4 1 | 1
   x 10
-words blue | Fig. 4 The colours | centre | 98.48 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 98.12 112.9 0 | 2.6 1 | 1
   red
-words red | Fig. 4 The colours | centre | 98.48 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 98.12 120 0 | 3.8 1 | 1
   2
-words blue | Fig. 4 The colours | centre | 98.48 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 98.12 125.3 0 | 2.4 1 | 1
   x 100
-words blue | Fig. 4 The colours | centre | 110.74 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 110.43 112.9 0 | 2.6 1 | 1
   orange
-words red | Fig. 4 The colours | centre | 110.74 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 110.43 120 0 | 3.8 1 | 1
   3
-words blue | Fig. 4 The colours | centre | 110.74 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 110.43 125.3 0 | 2.4 1 | 1
   x 1 k
-words blue | Fig. 4 The colours | centre | 123 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 122.75 112.9 0 | 2.6 1 | 1
   yellow
-words red | Fig. 4 The colours | centre | 123 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 122.75 120 0 | 3.8 1 | 1
   4
-words blue | Fig. 4 The colours | centre | 123 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 122.75 125.3 0 | 2.4 1 | 1
   x 10 k
-words blue | Fig. 4 The colours | centre | 136.47 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 136.5 112.9 0 | 2.6 1 | 1
   green
-words red | Fig. 4 The colours | centre | 136.47 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 136.5 120 0 | 3.8 1 | 1
   5
-words blue | Fig. 4 The colours | centre | 136.47 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 136.5 125.3 0 | 2.4 1 | 1
   x 100 k
-words blue | Fig. 4 The colours | centre | 149.95 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 150.26 112.9 0 | 2.6 1 | 1
   blue
-words red | Fig. 4 The colours | centre | 149.95 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 150.26 120 0 | 3.8 1 | 1
   6
-words blue | Fig. 4 The colours | centre | 149.95 125.3 0 | 2.4 1 | 1
+words blue | Fig. 4 The colours | centre | 150.26 125.3 0 | 2.4 1 | 1
   x 1 M
-words blue | Fig. 4 The colours | centre | 162.21 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 162.57 112.9 0 | 2.6 1 | 1
   violet
-words red | Fig. 4 The colours | centre | 162.21 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 162.57 120 0 | 3.8 1 | 1
   7
-words blue | Fig. 4 The colours | centre | 174.46 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 174.88 112.9 0 | 2.6 1 | 1
   grey
-words red | Fig. 4 The colours | centre | 174.46 120 0 | 3.8 1 | 1
+words red | Fig. 4 The colours | centre | 174.88 120 0 | 3.8 1 | 1
   8
-words blue | Fig. 4 The colours | centre | 186.72 112.9 0 | 2.6 1 | 1
+words blue | Fig. 4 The colours | centre | 187.19 112.9 0 | 2.6 1 | 1
   white
-words red | Fig. 4 The colours | centre | 186.72 120 0 | 3.8 1 | 2
+words red | Fig. 4 The colours | centre | 187.19 120 0 | 3.8 1 | 2
   9
 words blue | Fig. 4 The bands | left | 72.3 133.81 0 | 2.6 1 | 1
   4 bands: two digits, zeros, how exact.
 words blue | Fig. 4 The bands | left | 72.3 139.1 0 | 2.6 1 | 1
   5 bands: three digits, zeros, how exact.
-words red | Fig. 4 The bands | left | 143.89 139.1 0 | 2.6 1 | 1
+words red | Fig. 4 The bands | left | 143.53 139.1 0 | 2.6 1 | 1
   Good to have (4 bands)
 words blue | Fig. 4 The bands | centre | 82.55 145.48 0 | 2.9 1 | 1
   220 ohm

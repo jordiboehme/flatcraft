@@ -42,24 +42,24 @@ m10550 14924 82 3 82 8 82 14 80 18 79 24 77 29 75 34 73 39
 part red | Fig. 3 Which blade? | Lines
 m10210 14524 660 400
 part blue | Fig. 4 The test cut, seen from the side | Film, glue, backing
-m14650 13683 3300 0 0 1120-3300 0 0-1120m0 500 3300 0m0 120-3300 0m3950 0 3300 0m0-120-3300 0m0-500 3300 0 0 1120-3300 0 0-1120m3950 0 3300 0 0 1120-3300 0 0-1120m0 500 3300 0m0 120-3300 0
+m14607 13683 3300 0 0 1120-3300 0 0-1120m0 500 3300 0m0 120-3300 0m3950 0 3300 0m0-120-3300 0m0-500 3300 0 0 1120-3300 0 0-1120m3950 0 3300 0 0 1120-3300 0 0-1120m0 500 3300 0m0 120-3300 0
 part blue | Fig. 4 The test cut, seen from the side | Shading
-m14768 13683 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m255 0 500 500m136-118-382-382m255 0 127 128m650 9 363 363m-254 0-109-109m118-391 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m255 0 500 500m136-118-382-382m255 0 127 128m650 9 363 363m-254 0-109-109m118-391 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m255 0 500 500m136-118-382-382m255 0 127 128m-230 742-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-1110 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-1110 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-121-370-109-109m0-254 363 363
+m14725 13683 500 500m-254 0-364-363m0 254 109 109m121 370 140 0m160 0 140 0m203-370-500-500m255 0 500 500m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m254 0-500-500m255 0 500 500m136-118-381-382m254 0 127 128m650 9 364 363m254 0-500-500m255 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m255 0 381 382m0-254-127-128m777 137 364 363m254 0-500-500m255 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m254 0 500 500m255 0-500-500m255 0 381 382m0-254-127-128m-103 870-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-121-370-109-109m-880 479-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-121-370-109-109m-880 479-140 0m-160 0-140 0m-460 0-140 0m-160 0-140 0m-160 0-140 0m-160 0-140 0
 part blue | Fig. 4 The test cut, seen from the side | Knife cuts
-m15420 13683 55 680 55-680m1540 0 55 680 55-680m2190 0 55 320 55-320m1540 0 55 320 55-320m2190 0 55 1120 55-1120m1540 0 55 1120 55-1120
+m15377 13683 55 680 55-680m1540 0 55 680 55-680m2190 0 55 320 55-320m1540 0 55 320 55-320m2190 0 55 1120 55-1120m1540 0 55 1120 55-1120
 part red | Fig. 4 The test cut, seen from the side | Arrows
-m15475 13143 0 440m-70-180 70 180 70-180m1510 0 70 180 70-180m-70 180 0-440m2230 260 70 180 70-180m-70 180 0-440m1580 260 70 180 70-180m-70 180 0-440m2230 260 70 180 70-180m-70 180 0-440m1580 260 70 180 70-180m-70 180 0-440
-part blue | Fig. 6 Overcut | Lines
+m15432 13143 0 440m-70-180 70 180 70-180m1510 0 70 180 70-180m-70 180 0-440m2230 260 70 180 70-180m-70 180 0-440m1580 260 70 180 70-180m-70 180 0-440m2230 260 70 180 70-180m-70 180 0-440m1580 260 70 180 70-180m-70 180 0-440
+part blue | Fig. 5 Overcut | Lines
 m3000 21038 2800 0 0 2240-2800 0 0-2240
-part blue | Fig. 6 Overcut | Shading
+part blue | Fig. 5 Overcut | Shading
 m3310 21138 2040 2040m350-18-2022-2022m367 0 1655 1655m0-368-1287-1287m368 0 919 919m0-367-552-552m368 0 184 184m-718 1856-1882-1882m0 368 1515 1514m-368 0-1147-1147m0 368 779 779m-367 0-412-411m0 367 44 44
-part red | Fig. 6 Overcut | Lines
+part red | Fig. 5 Overcut | Lines
 m4490 20858-3 23-9 22-14 19-19 14-22 9-23 3-23-3-22-9-19-14-14-19-9-22-3-23 3-23 9-22 14-19 19-14 22-9 23-3 23 3 22 9 19 14 14 19 9 22 3 23
-part red | Fig. 6 Overcut | Arrows
+part red | Fig. 5 Overcut | Arrows
 m4490 20858 750 0m-180 70 180-70-180-70
-part blue | Fig. 5 One job, step by step | Circles
+part blue | Fig. 6 One job, step by step | Circles
 m9427 20708-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54m1500 2400-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54m1500-2400-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54m1500 2400-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54m1500-2400-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54m1500 2400-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54m1500-2400-3 55-8 53-14 53-20 51-24 48-30 46-34 42-39 39-42 34-46 30-48 24-51 20-53 14-53 8-55 3-54-3-54-8-52-14-51-20-49-24-45-30-43-34-38-39-34-42-30-46-25-48-19-51-14-53-9-53-3-55 3-54 9-54 14-52 19-51 25-49 30-45 34-43 38-38 43-34 45-30 49-25 51-19 52-14 54-9 54-3 55 3 53 9 53 14 51 19 48 25 46 30 42 34 39 38 34 43 30 45 24 49 20 51 14 52 8 54 3 54
-part red | Fig. 5 One job, step by step | Arrows
+part red | Fig. 6 One job, step by step | Arrows
 m9607 20708 1600 0m-180 70 180-70-180-70m1580 70 1600 0m-180 70 180-70-180-70m1580 70 1600 0m-180 70 180-70-180-70m-1320 2470-1600 0m-1400 0-1600 0m1420 70 180-70-180-70m3000 0 180 70-180 70
 part red | Fig. 7 Iron-on film | Arrows
 m22820 20699 660 0m-180 70 180-70-180-70
@@ -139,82 +139,82 @@ words red | Fig. 4 The test cut, seen from the side | left | 144 125.22 0 | 3.2 
   Fig. 4.
 words blue | Fig. 4 The test cut, seen from the side | left | 161.35 125.22 0 | 3.2 1 | 1
   The test cut, seen from the side
-words blue | Fig. 4 The test cut, seen from the side | centre | 163 153.83 0 | 2.9 1 | 1
+words blue | Fig. 4 The test cut, seen from the side | centre | 162.57 153.83 0 | 2.9 1 | 1
   Good
-words red | Fig. 4 The test cut, seen from the side | centre | 163 158.83 0 | 2.4 0.9042 | 1 1 1
+words red | Fig. 4 The test cut, seen from the side | centre | 162.57 158.83 0 | 2.4 0.9042 | 1 1 1
   film comes off, only a
   light trace on the
   backing
-words blue | Fig. 4 The test cut, seen from the side | centre | 202.5 153.83 0 | 2.9 1 | 1
+words blue | Fig. 4 The test cut, seen from the side | centre | 202.07 153.83 0 | 2.9 1 | 1
   Not deep enough
-words red | Fig. 4 The test cut, seen from the side | centre | 202.5 158.83 0 | 2.4 1 | 1
+words red | Fig. 4 The test cut, seen from the side | centre | 202.07 158.83 0 | 2.4 1 | 1
   film tears or stays
-words blue | Fig. 4 The test cut, seen from the side | centre | 242 153.83 0 | 2.9 1 | 1
+words blue | Fig. 4 The test cut, seen from the side | centre | 241.57 153.83 0 | 2.9 1 | 1
   Too deep
-words red | Fig. 4 The test cut, seen from the side | centre | 242 158.83 0 | 2.4 0.9042 | 1 1
+words red | Fig. 4 The test cut, seen from the side | centre | 241.57 158.83 0 | 2.4 0.9042 | 1 1
   the backing is cut and
   falls apart
 words blue | Fig. 4 The test cut, seen from the side | centre | 202.5 174.73 0 | 2.4 1 | 1
   Glue and backing are the two layers under the film.
 words red | Fig. 4 The test cut, seen from the side | centre | 202.5 180.56 0 | 2.6 1 | 1
   New material, new blade: cut a small test first.
-words red | Fig. 6 Overcut | left | 19 195.92 0 | 3.2 1 | 2
-  Fig. 6.
-words blue | Fig. 6 Overcut | left | 34.18 195.92 0 | 3.2 1 | 1
+words red | Fig. 5 Overcut | left | 19 195.92 0 | 3.2 1 | 2
+  Fig. 5.
+words blue | Fig. 5 Overcut | left | 35.71 195.92 0 | 3.2 1 | 1
   Overcut
-words red | Fig. 6 Overcut | right | 42 208.78 0 | 2.4 1 | 1
+words red | Fig. 5 Overcut | right | 42 208.78 0 | 2.4 1 | 1
   start
-words blue | Fig. 6 Overcut | centre | 44 239.44 0 | 2.6 0.9062 | 1 1 1
+words blue | Fig. 5 Overcut | centre | 44 239.44 0 | 2.6 0.9062 | 1 1 1
   The knife goes a little past the
   start, about 0.5 to 1 mm. Then
   the shape comes out clean.
-words red | Fig. 5 One job, step by step | left | 77 195.92 0 | 3.2 1 | 2
-  Fig. 5.
-words blue | Fig. 5 One job, step by step | left | 93.71 195.92 0 | 3.2 1 | 1
+words red | Fig. 6 One job, step by step | left | 77 195.92 0 | 3.2 1 | 2
+  Fig. 6.
+words blue | Fig. 6 One job, step by step | left | 92.18 195.92 0 | 3.2 1 | 1
   One job, step by step
-words red | Fig. 5 One job, step by step | centre | 88.87 208.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 88.87 208.98 0 | 3.8 1 | 1
   1
-words blue | Fig. 5 One job, step by step | centre | 89.07 217.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 89.07 217.68 0 | 2.9 1 | 1
   Test
-words blue | Fig. 5 One job, step by step | centre | 89.07 222.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 89.07 222.28 0 | 2.4 1 | 1
   small shape
-words red | Fig. 5 One job, step by step | centre | 118.87 208.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 118.87 208.98 0 | 3.8 1 | 1
   2
-words blue | Fig. 5 One job, step by step | centre | 119.07 217.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 119.07 217.68 0 | 2.9 1 | 1
   Cut
-words blue | Fig. 5 One job, step by step | centre | 119.07 222.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 119.07 222.28 0 | 2.4 1 | 1
   film up
-words red | Fig. 5 One job, step by step | centre | 148.87 208.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 148.87 208.98 0 | 3.8 1 | 1
   3
-words blue | Fig. 5 One job, step by step | centre | 149.07 217.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 149.07 217.68 0 | 2.9 1 | 1
   Weed
-words blue | Fig. 5 One job, step by step | centre | 149.07 222.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 149.07 222.28 0 | 2.4 1 | 1
   pull the rest off
-words red | Fig. 5 One job, step by step | centre | 178.87 208.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 178.87 208.98 0 | 3.8 1 | 1
   4
-words blue | Fig. 5 One job, step by step | centre | 179.07 217.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 179.07 217.68 0 | 2.9 1 | 1
   Tape
-words blue | Fig. 5 One job, step by step | centre | 179.07 222.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 179.07 222.28 0 | 2.4 1 | 1
   over the design
-words red | Fig. 5 One job, step by step | centre | 103.87 232.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 103.87 232.98 0 | 3.8 1 | 1
   5
-words blue | Fig. 5 One job, step by step | centre | 104.07 241.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 104.07 241.68 0 | 2.9 1 | 1
   Rub, turn
-words blue | Fig. 5 One job, step by step | centre | 104.07 246.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 104.07 246.28 0 | 2.4 1 | 1
   peel the backing
-words red | Fig. 5 One job, step by step | centre | 133.87 232.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 133.87 232.98 0 | 3.8 1 | 1
   6
-words blue | Fig. 5 One job, step by step | centre | 134.07 241.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 134.07 241.68 0 | 2.9 1 | 1
   Stick
-words blue | Fig. 5 One job, step by step | centre | 134.07 246.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 134.07 246.28 0 | 2.4 1 | 1
   and rub again
-words red | Fig. 5 One job, step by step | centre | 163.87 232.98 0 | 3.8 1 | 1
+words red | Fig. 6 One job, step by step | centre | 163.87 232.98 0 | 3.8 1 | 1
   7
-words blue | Fig. 5 One job, step by step | centre | 164.07 241.68 0 | 2.9 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 164.07 241.68 0 | 2.9 1 | 1
   Peel
-words blue | Fig. 5 One job, step by step | centre | 164.07 246.28 0 | 2.4 1 | 1
+words blue | Fig. 6 One job, step by step | centre | 164.07 246.28 0 | 2.4 1 | 1
   the tape, flat
-words red | Fig. 5 One job, step by step | centre | 135.5 253.31 0 | 2.6 1 | 1
+words red | Fig. 6 One job, step by step | centre | 135.5 253.31 0 | 2.6 1 | 1
   Most iron-on film needs no tape: it brings its own carrier.
 words red | Fig. 7 Iron-on film | left | 202 195.92 0 | 3.2 1 | 2
   Fig. 7.
