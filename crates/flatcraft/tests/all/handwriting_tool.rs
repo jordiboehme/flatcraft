@@ -469,6 +469,20 @@ fn a_fresh_marker_has_nothing_to_write_or_discard() {
     assert!(d.has(NOT_WRITTEN) && d.has(DISCARD));
 }
 
+/// The Tool row of the Job card follows the section of a new handwriting:
+/// it belongs to the job, so it does not stand right under the buttons.
+#[test]
+fn the_tool_row_stands_apart_from_a_new_handwriting() {
+    let mut d = desk();
+    d.take_tool();
+    d.click_mat(50.0, 60.0);
+    let button = |label: &str| d.h.get_by_role_and_label(Role::Button, label).rect();
+    let buttons = button(AGAIN).bottom();
+    let tool = d.h.get_by_role_and_label(Role::ComboBox, "Tool").rect();
+    let gap = tool.top() - buttons;
+    assert!(gap >= flatcraft::ui::metrics::SPACE_12, "{gap}");
+}
+
 #[test]
 fn another_tab_ends_the_tool() {
     let mut d = desk();

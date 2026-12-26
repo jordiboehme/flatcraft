@@ -6857,7 +6857,7 @@ pub const CLOSE_ANYWAY: &str = "Close anyway";
 pub const KEEP_OPEN: &str = "Keep open";
 pub const CLOSE_ANYWAY_HINT: &str = "Close and forget the words. This cannot be undone.";
 pub const KEEP_OPEN_WORDS_HINT: &str =
-    "Stop here. Click Apply in the Handwriting section to write the words.";
+    "Stop here. Press Apply in the Handwriting section to write the words.";
 /// Somebody else closed a project with such words.
 pub const WORDS_CLOSED: &str =
     "A project was closed, and its new words for handwriting are gone. They were not written yet.";

@@ -34,9 +34,9 @@ pub const FILE_CARD: &str = "A model you trained on your own writing with Ductus
 pub const PICK: &str = "Pick file...";
 /// Why Pick file is dimmed.
 pub const CHECK_RUNS: &str =
-    "FlatCraft is checking a file already. Wait until it is done, or click Stop.";
+    "FlatCraft is checking a file already. Wait until it is done, or press Stop.";
 /// Why OK is dimmed: it would throw the check away.
-pub const OK_WAITS: &str = "FlatCraft is still checking your file for handwriting. Wait until it is done, or click Stop on the Handwriting page.";
+pub const OK_WAITS: &str = "FlatCraft is still checking your file for handwriting. Wait until it is done, or press Stop on the Handwriting page.";
 pub const HOW_TO: &str = "How to make your own";
 pub const HOW_TO_CARD: &str = "Opens the page of Ductus in your browser. Ductus is a free program by Daniel Yordanov: it records your writing and trains a model on it.";
 pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";

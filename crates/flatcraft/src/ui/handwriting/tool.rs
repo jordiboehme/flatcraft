@@ -28,11 +28,11 @@ pub const HINT: &str = "Click where the first line starts. Esc: back to selectin
 pub const MARKER_CARD: &str = "The first line starts at the marker on the mat. Apply writes it.";
 
 /// Esc with words that are not written: they stay.
-pub const WORDS_WAIT: &str = "Your words are still here and not written yet. Click Apply to write them, or Discard changes to forget them.";
+pub const WORDS_WAIT: &str = "Your words are still here and not written yet. Press Apply to write them, or Discard changes to forget them.";
 
 /// A click while the first writing is made.
 pub const STILL_WRITING: &str =
-    "FlatCraft is still writing here. Wait until it is done, or click Stop.";
+    "FlatCraft is still writing here. Wait until it is done, or press Stop.";
 
 /// The marker, in points: an arm of the cross, and the baseline.
 const ARM: f32 = 4.0;
