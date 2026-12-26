@@ -2654,6 +2654,9 @@ impl FlatCraftApp {
             if command == "object.split_by_colour" && self.long.has(command) {
                 return None;
             }
+            if command == "object.split_by_colour" {
+                self.split_asked(doc_id, &params);
+            }
             // Off the session lock on a worker; its result is taken in
             // `finish_long`, in this frame when it is quick.
             self.run_long(long::LongJob {
@@ -3083,6 +3086,8 @@ impl FlatCraftApp {
                     doc_id,
                     revision,
                     after: Some(later.into()),
+                    asked: None,
+                    split: None,
                 }),
             None => toast.with_detail(later),
         });
@@ -3491,6 +3496,51 @@ impl FlatCraftApp {
         self.shape_resets(command, doc_id, result);
     }
 
+    /// A colour split of document `doc_id` was asked for: the way back to
+    /// the files' places that is still good remembers it.
+    fn split_asked(&mut self, doc_id: u64, params: &Value) {
+        let current = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::OwnPlaces {
+                doc_id: d,
+                revision,
+                asked,
+                split: None,
+                ..
+            }) = &mut t.action
+                && *d == doc_id
+                && current == Some(*revision)
+            {
+                *asked = Some(params.clone());
+            }
+        }
+    }
+
+    /// The colour split that was asked for has landed. When it is the only
+    /// change since, the way back to the files' places stays.
+    fn split_landed(&mut self, doc_id: u64, landed: Option<u64>, now: Option<u64>) {
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::OwnPlaces {
+                doc_id: d,
+                revision,
+                asked,
+                split,
+                ..
+            }) = &mut t.action
+                && *d == doc_id
+                && landed == Some(*revision + 1)
+                && let Some(now) = now
+                && let Some(params) = asked.take()
+            {
+                *revision = now;
+                *split = Some(params);
+            }
+        }
+    }
+
     /// After Split by colour in document `doc_id`: every step that got a
     /// part shows, and a toast counts the steps, with an Undo while nothing
     /// else changed since the split landed. `elsewhere` is the name of a document that is not the
@@ -3521,7 +3571,10 @@ impl FlatCraftApp {
                 let show = json!({ "id": id, "hidden": false });
                 let _ = s.execute_in(doc_id, "steps.show", show, Origin::User);
             }
-            now(&s).filter(|_| alone)
+            let now = now(&s).filter(|_| alone);
+            drop(s);
+            self.split_landed(doc_id, result["revision"].as_u64(), now);
+            now
         };
         let text = inside::split_notice(result);
         let mut toast = Toast::info(match elsewhere {
@@ -3780,6 +3833,9 @@ impl FlatCraftApp {
         if !undoable && self.ui.prepare.resets.is_empty() {
             return;
         }
+        // A split that runs has changed its document before its result is
+        // taken: the button waits for it.
+        let splitting = self.long.has("object.split_by_colour");
         let s = lock(&self.session);
         let doc = |doc_id: u64| s.doc_index(doc_id).ok().map(|i| &s.docs[i]);
         for t in &mut self.ui.toasts {
@@ -3798,7 +3854,10 @@ impl FlatCraftApp {
                 doc_id,
                 revision,
                 after,
+                asked,
+                ..
             }) = &t.action
+                && !(splitting && asked.is_some())
                 && doc(*doc_id).is_none_or(|d| d.revision() != *revision)
             {
                 t.detail = after.clone();
@@ -5761,6 +5820,8 @@ fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>)
         doc_id,
         revision,
         after,
+        asked: None,
+        split: None,
     })
 }
 
@@ -6608,15 +6669,34 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
+                let mut again = None;
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
-                    && let Some(toasts::ToastAction::OwnPlaces { after, .. }) = t.action.take()
+                    && let Some(toasts::ToastAction::OwnPlaces { after, split, .. }) =
+                        t.action.take()
                 {
                     t.detail = after;
+                    again = split;
                 }
                 // The notice names the change it takes back, so its Undo
                 // works in every workspace (the app bar's does not).
                 if current == Some(revision) {
                     app.execute("edit.undo", json!({ "doc_id": doc_id }));
+                    // A colour split lies on top of the arranging: it was
+                    // just taken back, the next step is the arranging, and
+                    // the split runs again on the files' own places.
+                    if let Some(params) = again {
+                        app.execute("edit.undo", json!({ "doc_id": doc_id }));
+                        app.run_long(long::LongJob {
+                            work: long::Work::Command {
+                                doc_id: Some(doc_id),
+                                command: "object.split_by_colour",
+                                params,
+                            },
+                            then: long::Then::Command {
+                                doc_id: Some(doc_id),
+                            },
+                        });
+                    }
                 }
                 ctx.request_repaint();
             }

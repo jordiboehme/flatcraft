@@ -469,3 +469,145 @@ fn an_agent_import_keeps_each_file_where_it_lands_alone() {
         .unwrap();
     assert_eq!(boxes(&s), [alone(&files[0]), alone(&files[1])]);
 }
+
+/// One file per colour, on one page, and one file of two colours.
+fn colour_files(dir: &tempfile::TempDir) -> Vec<PathBuf> {
+    let svg = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">{body}</svg>"#
+        );
+        std::fs::write(&path, svg).unwrap();
+        path
+    };
+    vec![
+        svg(
+            "red.svg",
+            r##"<rect x="20" y="30" width="40" height="40" fill="#ff0000"/>"##,
+        ),
+        svg(
+            "blue.svg",
+            r##"<rect x="30" y="40" width="10" height="10" fill="#0000ff"/>"##,
+        ),
+        svg(
+            "both.svg",
+            r##"<rect x="62" y="30" width="8" height="8" fill="#ff0000"/><rect x="80" y="50" width="8" height="8" fill="#0000ff"/>"##,
+        ),
+    ]
+}
+
+/// The box of everything, step by step, in the order of the steps: what a
+/// split leaves where, whatever ids its parts got.
+fn by_step(s: &SharedSession) -> Vec<Vec<String>> {
+    let st = s.lock().unwrap();
+    let document = &st.doc().document;
+    document
+        .job
+        .steps
+        .iter()
+        .map(|step| {
+            let mut found: Vec<String> = document
+                .objects
+                .iter()
+                .filter(|o| o.step == step.id)
+                .map(|o| {
+                    let b = o
+                        .placed_paths()
+                        .iter()
+                        .map(|p| p.path.bounding_box())
+                        .reduce(|a, b| a.union(b))
+                        .unwrap();
+                    format!("{} {:.2} {:.2} {:.2} {:.2}", o.name, b.x0, b.y0, b.x1, b.y1)
+                })
+                .collect();
+            found.sort();
+            found
+        })
+        .collect()
+}
+
+/// What a split of the files at their own places gives.
+fn split_at_own_places() -> Vec<Vec<String>> {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut g = s.lock().unwrap();
+    let r = g
+        .execute(
+            "object.import",
+            json!({ "paths": colour_files(&dir) }),
+            Origin::User,
+        )
+        .unwrap();
+    g.execute(
+        "object.split_by_colour",
+        json!({ "ids": r["imported"] }),
+        Origin::User,
+    )
+    .unwrap();
+    drop(g);
+    by_step(&s)
+}
+
+fn click_split(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Make one step per colour")
+        .click();
+    h.run_plan();
+    wait_for_long(h);
+}
+
+#[test]
+fn the_button_stays_after_the_colour_split_and_keeps_the_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let mut h = dropped(&dir, &s, &colour_files(&dir));
+    click_split(&mut h);
+    let arranged = by_step(&s);
+    assert_eq!(arranged.len(), 2, "{arranged:?}");
+    assert!(has_button(&h), "{:?}", titles(&h));
+    click_button(&mut h);
+    assert_eq!(by_step(&s), split_at_own_places());
+    assert!(!has_button(&h));
+    assert_eq!(undo_len(&s), undo + 2, "the import and the split");
+    undo_key(&mut h, &s);
+    assert_eq!(by_step(&s).len(), 1, "the split alone is taken back");
+    assert_eq!(boxes(&s).len(), 3);
+}
+
+#[test]
+fn a_change_after_the_colour_split_still_takes_the_button_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &colour_files(&dir));
+    click_split(&mut h);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [], "dx_mm": 1.0 }),
+            Origin::Agent,
+        )
+        .unwrap();
+    h.run_plan();
+    assert!(!has_button(&h));
+}
+
+#[test]
+fn an_undo_of_the_colour_split_takes_the_button_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &colour_files(&dir));
+    click_split(&mut h);
+    undo_key(&mut h, &s);
+    assert!(!has_button(&h));
+}
+
+#[test]
+fn the_colour_split_after_the_button_works_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &colour_files(&dir));
+    click_button(&mut h);
+    click_split(&mut h);
+    assert_eq!(by_step(&s), split_at_own_places());
+}

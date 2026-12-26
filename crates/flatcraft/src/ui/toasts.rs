@@ -147,6 +147,12 @@ pub enum ToastAction {
         doc_id: u64,
         revision: u64,
         after: Option<String>,
+        /// The parameters of a colour split that was asked for while the
+        /// button was there and has not landed yet.
+        asked: Option<serde_json::Value>,
+        /// Those of the one colour split that landed since. The button
+        /// takes it back with the arranging and runs it again.
+        split: Option<serde_json::Value>,
     },
     /// Gives machine `machine` its preset `preset` back
     /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
