@@ -31,6 +31,7 @@ mod jar_labels;
 mod make_something;
 mod maker_quotes;
 mod pantry_labels;
+mod parts_labels;
 mod plate_3d_printing;
 mod plate_cutting_plotter;
 mod plate_electronics;
@@ -118,7 +119,7 @@ impl Design {
 }
 
 /// The designs of every file of this folder.
-const DESIGNS: [&[Design]; 20] = [
+const DESIGNS: [&[Design]; 21] = [
     make_something::DESIGNS,
     folded_star::DESIGNS,
     warning_signs::DESIGNS,
@@ -126,6 +127,7 @@ const DESIGNS: [&[Design]; 20] = [
     solar_system::DESIGNS,
     jar_labels::DESIGNS,
     space_stickers::DESIGNS,
+    parts_labels::DESIGNS,
     eat_sleep_make_repeat::DESIGNS,
     maker_quotes::DESIGNS,
     plate_screws::DESIGNS,
