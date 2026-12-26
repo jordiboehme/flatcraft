@@ -9,7 +9,7 @@
 //! the machine or the blade has had every value they get back in use right
 //! there, so for them Undo gives back exactly what was.
 
-use flatcraft_core::document::{Document, JobSettings, Step, Tool};
+use flatcraft_core::document::{Document, JobSettings, PenRanges, Step, Tool};
 use flatcraft_device::PlotterProfile;
 
 use crate::destination::Goes;
@@ -36,25 +36,33 @@ impl BladeIn {
 /// The speed, force and passes a preset allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Limits {
-    speed: [u32; 2],
-    force: [u32; 2],
+    speed: [u8; 2],
+    force: [u8; 2],
     passes: [u32; 2],
 }
 
 impl Limits {
     pub fn of(p: &PlotterProfile) -> Self {
         Self {
-            speed: p.speed_range.map(u32::from),
-            force: p.force_range.map(u32::from),
+            speed: p.speed_range,
+            force: p.force_range,
             passes: p.passes_range,
+        }
+    }
+
+    /// What a pen may draw with.
+    pub fn pen(&self) -> PenRanges {
+        PenRanges {
+            speed: self.speed,
+            force: self.force,
         }
     }
 
     /// Whether the value `name` ("speed", "force" or "passes") is allowed.
     fn allow(&self, name: &str, value: u32) -> bool {
         let [lo, hi] = match name {
-            "speed" => self.speed,
-            "force" => self.force,
+            "speed" => self.speed.map(u32::from),
+            "force" => self.force.map(u32::from),
             _ => [self.passes[0].max(1), self.passes[1]],
         };
         (lo..=hi).contains(&value)
@@ -105,6 +113,16 @@ struct LastMachine {
     name: String,
 }
 
+/// Whose values hold in place of those left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instead {
+    Material,
+    /// The pen the person picked for the step.
+    Pen,
+    /// The pen's for some, the material's for others.
+    Both,
+}
+
 /// The values an Undo or a Redo left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
@@ -117,6 +135,7 @@ pub struct LeftOut {
     pub not_allowed: bool,
     /// The design still has values of its own.
     pub others: bool,
+    pub instead: Instead,
 }
 
 /// The values `step` has of its own, with their names.
@@ -353,21 +372,22 @@ impl Session {
                     gone.push(name);
                 }
             }
-            step.settle_values_for();
+            step.settle_values_for(goes.limits.map(|l| l.pen()));
         }
         // A picked pen takes its own value again: what stands there as
         // before was not left out.
+        let (mut pens, mut materials) = (false, false);
         gone.retain(|name| {
-            state
-                .document
-                .job
-                .steps
-                .iter()
-                .zip(&whole)
-                .any(|(now, was)| {
-                    let of = |s| values_of(s).find(|v| v.0 == *name).map(|v| v.1);
-                    of(now) != of(was)
-                })
+            let of = |s| values_of(s).find(|v| v.0 == *name).map(|v| v.1);
+            let mut left = false;
+            for (now, was) in state.document.job.steps.iter().zip(&whole) {
+                if of(now) != of(was) {
+                    left = true;
+                    pens |= of(now).is_some();
+                    materials |= of(now).is_none();
+                }
+            }
+            left
         });
         let order = ["speed", "force", "passes"];
         gone.sort_by_key(|n| order.iter().position(|o| o == n));
@@ -376,6 +396,11 @@ impl Session {
             from,
             not_allowed,
             others: (state.document.job.steps.iter()).any(|s| values_of(s).next().is_some()),
+            instead: match (pens, materials) {
+                (true, true) => Instead::Both,
+                (true, false) => Instead::Pen,
+                (false, _) => Instead::Material,
+            },
         });
         state.in_use.whole = None;
         if !gone.is_empty() {

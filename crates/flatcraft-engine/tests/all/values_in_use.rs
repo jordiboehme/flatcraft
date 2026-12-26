@@ -537,3 +537,93 @@ fn a_pen_value_that_comes_back_the_same_is_not_said_to_be_left_out() {
     assert_eq!(reply["cleared_overrides"], Value::Null, "{reply}");
     assert!(s.take_left_out().is_empty());
 }
+
+/// Kitchen with a preset of its own made from `base`, a design for it, and
+/// the pen "Marker" (speed 8, force 17) picked for the step.
+fn marker_on_an_own_preset(d: &Dirs, base: &str) -> (Session, u64) {
+    let mut s = session(d);
+    allow(&mut s, base, 10, 33);
+    let kitchen = add(&mut s, base, "Kitchen");
+    let m = s.machines.list.iter_mut().find(|m| m.id == kitchen);
+    m.unwrap().profile_id = "own".into();
+    s.machines.save(d.config.path()).unwrap();
+    run(&mut s, "job.set_plotter", json!({ "id": "own" }));
+    let doc = s.doc().id();
+    s.pick_machine(doc, Some(kitchen.clone()));
+    let square = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M0 0H20V20H0Z"/></svg>"#;
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": square, "name": "square" }),
+    );
+    let marker = NewTool::Pen {
+        name: "Marker".into(),
+        speed: 8,
+        force: 17,
+    };
+    let marker = s.add_tool(&kitchen, marker, None).unwrap();
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "tool": "pen", "tool_id": marker }),
+    );
+    assert_eq!((values(&s).0, values(&s).1), (Some(8), Some(17)));
+    (s, doc)
+}
+
+/// The preset "own", made from `base`, takes these values at most.
+fn allow(s: &mut Session, base: &str, speed: u8, force: u8) {
+    s.note_in_use();
+    let mut p = s.profiles.plotter(base).unwrap();
+    p.id = "own".into();
+    p.speed_range = [1, speed];
+    p.force_range = [1, force];
+    s.profiles.save_user_plotter(&p, base).unwrap();
+}
+
+/// The pen's own values come back only as far as the preset allows them now,
+/// and the job goes through, on a Silhouette and on an HPGL cutter.
+#[test]
+fn undo_brings_the_values_of_a_pen_back_inside_the_ranges() {
+    for base in [JINKA, CAMEO] {
+        let d = dirs();
+        let (mut s, _) = marker_on_an_own_preset(&d, base);
+        set(&mut s, json!({ "speed": 2, "force": 5 }));
+        allow(&mut s, base, 6, 12);
+        let reply = agent(&mut s, "edit.undo");
+        let job = s.execute("job.preview", json!({}), Origin::User);
+        assert_eq!(
+            (values(&s).0, values(&s).1),
+            (Some(6), Some(12)),
+            "{base}: {reply}, {job:?}"
+        );
+        assert_eq!(reply["cleared_overrides"], json!(["speed", "force"]));
+        let left = s.take_left_out();
+        assert!(left[0].1.not_allowed);
+        let job = job.unwrap();
+        assert_eq!(job["settings"]["speed"], 6, "{base}");
+        assert_eq!(job["settings"]["force"], 12, "{base}");
+        // Nothing is lost: with the old ranges the pen's own hold again.
+        agent(&mut s, "edit.redo");
+        assert_eq!((values(&s).0, values(&s).1), (Some(2), Some(5)), "{base}");
+        allow(&mut s, base, 10, 33);
+        agent(&mut s, "edit.undo");
+        assert_eq!((values(&s).0, values(&s).1), (Some(8), Some(17)), "{base}");
+    }
+}
+
+/// The same when the person takes the typed values away.
+#[test]
+fn a_cleared_override_brings_the_values_of_a_pen_back_inside_the_ranges() {
+    for clear in [
+        json!({ "clear": true }),
+        json!({ "speed": null, "force": null }),
+    ] {
+        let d = dirs();
+        let (mut s, _) = marker_on_an_own_preset(&d, CAMEO);
+        set(&mut s, json!({ "speed": 2, "force": 5 }));
+        allow(&mut s, CAMEO, 6, 12);
+        set(&mut s, clear.clone());
+        assert_eq!((values(&s).0, values(&s).1), (Some(6), Some(12)), "{clear}");
+    }
+}

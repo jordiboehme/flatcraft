@@ -662,27 +662,6 @@ pub struct SideBySideParams {
     pub ids: Vec<u64>,
 }
 
-/// The top-left corners of boxes of `sizes` laid out in reading order from
-/// the top left of `area`, `gap` apart, a new row when the next one would
-/// pass its right edge. A box wider than the area has a row to itself. The
-/// rows go on below the area when it has no room for them.
-fn rows(sizes: &[kurbo::Size], area: Rect, gap: f64) -> Vec<kurbo::Point> {
-    const EPS: f64 = 1e-6;
-    let (mut x, mut y, mut height) = (area.x0, area.y0, 0.0_f64);
-    sizes
-        .iter()
-        .map(|size| {
-            if x > area.x0 && x + size.width > area.x1 + EPS {
-                (x, y, height) = (area.x0, y + height + gap, 0.0);
-            }
-            let at = kurbo::Point::new(x, y);
-            x += size.width + gap;
-            height = height.max(size.height);
-            at
-        })
-        .collect()
-}
-
 fn run_side_by_side(
     s: &mut Session,
     p: SideBySideParams,
@@ -708,7 +687,14 @@ fn run_side_by_side(
         })
         .collect();
     let sizes: Vec<kurbo::Size> = items.iter().map(|(_, b)| b.size()).collect();
-    let places = rows(&sizes, area, DEFAULT_SPACING_MM);
+    // The projections of what moves follow it, so they take no place.
+    let mut moved: Vec<ObjectId> = items.iter().flat_map(|(l, _)| l.clone()).collect();
+    let set: std::collections::BTreeSet<ObjectId> = moved.iter().copied().collect();
+    moved.extend(doc.objects.iter().map(|o| o.id).filter(|id| {
+        !set.contains(id) && set.contains(&crate::projection::redirect_one(doc, *id))
+    }));
+    let taken = beside_of(doc, &moved, mw).taken;
+    let places = placement::side_by_side(&sizes, &taken, area, DEFAULT_SPACING_MM);
     let doc = &mut s.doc_mut().document;
     for ((leaves, from), to) in items.into_iter().zip(places) {
         let d = to - from.origin();
@@ -733,7 +719,7 @@ command!(
     mutates: true,
     params: SideBySideParams,
     run: run_side_by_side,
-    description: "Puts objects next to each other in reading order, in one undo step: from the top left of the cutting area to the right, 5 mm apart, a new row when the row is full, in the order of ids. Rows the mat has no room for go on below it (the report says outside_area); a roll has the length for them. Other objects are not looked at. The window runs it after an import of several files, so one edit.undo gives each file the place object.import gave it. A group moves as one. Refused for an object inside an Auto-arrange or Auto-copy group. An empty ids list means the current selection. Units mm, origin the 0,0 of the grid printed on the mat, y down. Returns {ids, report: {shapes, issues}}: the checks of the objects at their new places.",
+    description: "Puts objects next to each other in reading order, in one undo step: from the top left of the cutting area to the right, 5 mm apart, a new row when the row is full, in the order of ids. Other objects stay where they are, and a place less than 5 mm from one is skipped: every other visible object counts by its box, in every step, and so does the frame of every Auto-arrange or Auto-copy group that keeps clear of other objects (as for object.place_beside). An object the rows have no room for takes the first free place of the cutting area; only when there is none do the rows go on below it (the report says outside_area). A roll has the length for more rows. The window runs it after an import of several files, so one edit.undo gives each file the place object.import gave it. A group moves as one. Refused for an object inside an Auto-arrange or Auto-copy group. An empty ids list means the current selection. Units mm, origin the 0,0 of the grid printed on the mat, y down. Returns {ids, report: {shapes, issues}}: the checks of the objects at their new places.",
 );
 
 #[cfg(test)]
