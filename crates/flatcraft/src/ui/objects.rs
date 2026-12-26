@@ -452,11 +452,33 @@ fn step_heading(
                 return;
             }
             let ink = if step.hidden { t.text_dim } else { t.text };
-            ui.add(
-                egui::Label::new(RichText::new(&step.name).color(ink).strong())
-                    .truncate()
-                    .selectable(false),
+            // The name gives way to the tool and the count, so nothing
+            // reaches the eye. In a very narrow panel the tool goes first,
+            // then the count.
+            let count = egui::WidgetText::from(
+                RichText::new(format!("{}", step.objects)).color(t.text_dim),
+            )
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
             );
+            let gap = ui.spacing().item_spacing.x;
+            let room = ui.available_width() - gap - count.size().x;
+            let badge = metrics::ICON_COMPACT + gap;
+            let with_badge = room >= badge;
+            let name_w = if with_badge { room - badge } else { room };
+            if name_w >= metrics::ICON_COMPACT {
+                ui.scope(|ui| {
+                    ui.set_max_width(name_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(&step.name).color(ink).strong())
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+            }
             let (icon, tool, tool_card) = match step.tool {
                 flatcraft_core::document::Tool::Blade => {
                     (Icon::Cut, "Blade", "This step cuts with the blade.")
@@ -467,11 +489,12 @@ fn step_heading(
                     "This step draws with a pen in the tool holder.",
                 ),
             };
-            badge_with(ui, icon, tool, tool_card, t.text_dim);
-            ui.add(
-                egui::Label::new(RichText::new(format!("{}", step.objects)).color(t.text_dim))
-                    .selectable(false),
-            );
+            if with_badge {
+                badge_with(ui, icon, tool, tool_card, t.text_dim);
+            }
+            if room >= 0.0 {
+                ui.add(egui::Label::new(count).selectable(false));
+            }
         },
     );
     if let Some(name) = renamed {

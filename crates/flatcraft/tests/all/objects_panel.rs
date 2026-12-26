@@ -637,3 +637,68 @@ fn bridges_share_one_row() {
     assert!(!row(&h, &name));
     assert_eq!(icon_lefts(&h, "Bridge").len(), 1);
 }
+
+/// The heading of a step keeps its parts apart: the name gives way, and
+/// the count of its objects never lies under the eye.
+#[test]
+fn a_long_step_name_leaves_room_for_the_count_and_the_eye() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for _ in 0..12 {
+        common::import_square(&s);
+    }
+    let name = "White card: cut out and fold the rocket stand";
+    exec(&s, "steps.add", json!({}));
+    exec(&s, "steps.set", json!({ "id": 1, "name": name }));
+    let mut h = harness_sized(&dir, s.clone(), [1440.0, 900.0], 8, |a| a);
+    to_layout(&mut h);
+    h.run_plan();
+    // As it opens, narrow, and as far left as its edge goes.
+    for (drag_to, narrowest) in [(None, false), (Some(150.0), false), (Some(5.0), true)] {
+        if let Some(end) = drag_to {
+            let from = egui::pos2(app(&h).ui.prepare.canvas_rect.left() - 1.0, 700.0);
+            let before = from.x;
+            h.drag_at(from);
+            h.step();
+            for x in [from.x - 20.0, end + 5.0, end] {
+                h.hover_at(egui::pos2(x, 700.0));
+                h.step();
+            }
+            h.drop_at(egui::pos2(end, 700.0));
+            h.run_plan();
+            let now = app(&h).ui.prepare.canvas_rect.left();
+            assert!(now < before - 20.0, "the panel is narrower: {now}");
+        }
+        let eye = h
+            .get_by_role_and_label(Role::Button, &format!("Hide step {name}"))
+            .rect();
+        let edge = app(&h).ui.prepare.canvas_rect.left();
+        // The texts of the heading, left to right.
+        let mut on_row: Vec<(String, Rect, bool)> = common::painted(&h)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) => {
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    (eye.y_range().contains(r.center().y) && r.left() < edge)
+                        .then(|| (t.galley.text().to_string(), r, t.galley.elided))
+                }
+                _ => None,
+            })
+            .collect();
+        on_row.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        for (text, r, _) in &on_row {
+            assert!(
+                r.right() <= eye.left(),
+                "{text} {r:?} under the eye {eye:?}"
+            );
+        }
+        for w in on_row.windows(2) {
+            assert!(w[0].1.right() <= w[1].1.left(), "{w:?}");
+        }
+        let has = |text: &str| on_row.iter().find(|x| x.0 == text);
+        if !narrowest {
+            assert!(has("12").is_some(), "the count shows: {on_row:?}");
+            assert!(has(name).expect("the name").2, "the name is shortened");
+        }
+    }
+}
