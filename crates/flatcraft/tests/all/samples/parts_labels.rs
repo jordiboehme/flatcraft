@@ -59,6 +59,7 @@ fn labels() -> Vec<Label> {
                     format!("Empty label {empty}")
                 }
                 w if w.starts_with('M') && w != "MAGNETS" => format!("{w} label"),
+                "LEDS" => "LEDs label".to_string(),
                 w => format!("{}{} label", &w[..1], w[1..].to_lowercase()),
             };
             let path = ["plate_d", "icon_d", "line_d"]
@@ -240,6 +241,7 @@ fn the_sheet_holds_24_labels_19_of_them_with_their_names() {
     assert_eq!(groups.len(), 19);
     for (group, word) in groups.iter().zip(words) {
         assert!(group.ends_with(" label"), "{group}");
+        assert_ne!(group, "Leds label");
         assert_eq!(group.to_uppercase(), format!("{word} LABEL"));
     }
     let empty: Vec<String> = object_names(&s)

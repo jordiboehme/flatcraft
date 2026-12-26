@@ -5,12 +5,7 @@
 
 use super::*;
 
-pub const DESIGNS: &[Design] =
-    &[Design::new("space-stickers", space_stickers).with_narrow_spots(NARROW)];
-
-/// The one place of the finished drawing under 1 mm: vinyl between the smile
-/// of the Astronaut and the edge beside it.
-const NARROW: &[(&str, f64)] = &[("Astronaut", 0.85)];
+pub const DESIGNS: &[Design] = &[Design::new("space-stickers", space_stickers)];
 
 /// The finished drawing.
 const SHEET: &str = include_str!("stickers/space-stickers.svg");
@@ -96,8 +91,7 @@ Make a sticker larger or smaller
 3. In Scale, type 150 to make it half as big again, or 90 to make it a little smaller.
 4. Press Enter.
 Do not make a sticker smaller than 90 percent of the size it comes in. The finest gap, in the Space cat, is about 1.1 mm and would get under 1 mm.
-The holes of The Watcher are only 2 mm wide. When you make it smaller, weed them with care.
-The Astronaut has one thin strip of vinyl beside the smile, a little under 1 mm. Weed it gently.";
+The holes of The Watcher are only 2 mm wide. When you make it smaller, weed them with care.";
 
 /// The names of the objects, in their order.
 fn names(s: &Session) -> Vec<String> {
@@ -167,18 +161,8 @@ fn resized(percent: f64) -> (tempfile::TempDir, Session) {
     (dir, s)
 }
 
-/// The narrowest place is 1 mm or more, but for the named one.
-#[test]
-fn the_astronaut_has_the_only_narrow_place() {
-    let (_dir, s) = open("space-stickers");
-    let narrow = narrow_places(&BladeLines::of(&s));
-    assert_eq!(narrow.keys().collect::<Vec<_>>(), ["Astronaut"]);
-    let width = narrow["Astronaut"].0;
-    assert!((0.84..0.87).contains(&width), "{width}");
-}
-
-/// The finest gap, in the Space cat, is 1.13 mm: at 90 % it is still 1 mm, as
-/// the notes say, and at 85 % it is not.
+/// No place is under 1 mm. The finest gap, in the Space cat, is 1.13 mm: at
+/// 90 % it is still 1 mm, as the notes say, and at 85 % it is not.
 #[test]
 fn the_stickers_can_be_made_down_to_90_percent() {
     let under = |percent: f64| {
@@ -188,7 +172,7 @@ fn the_stickers_can_be_made_down_to_90_percent() {
         (narrow, small_parts(&blade))
     };
     let (narrow, small) = under(90.0);
-    assert_eq!(narrow, ["Astronaut"]);
+    assert!(narrow.is_empty(), "{narrow:?}");
     // Only the 2 mm holes of The Watcher get under 2 mm.
     assert!(!small.is_empty());
     assert!(
