@@ -168,10 +168,19 @@ pub const REMOVE_FAILED: &str = "Could not remove the jobs: ";
 /// not be written.
 pub const PUT_BACK_FAILED: &str = "Could not put the jobs back: ";
 
-/// "Show the file" in the detail area.
-pub const SHOW_FILE: &str = "Show the file";
+/// "Show the project file" in the detail area.
+pub const SHOW_FILE: &str = "Show the project file";
 pub const SHOW_FILE_CARD: &str =
     "Opens the folder of the project file this job was sent from, with the file selected.";
+/// The same words for a job that was saved as a file and never sent.
+pub const SHOW_SAVED_FILE_CARD: &str =
+    "Opens the folder of the project file this job was saved from, with the file selected.";
+pub const OPEN_SAVED_FILE_CARD: &str =
+    "Opens the project file this job was saved from as a document, so you can cut it again.";
+pub const NO_FILE_SAVED: &str =
+    "This job was saved from a document that was never saved, so there is no file to show.";
+pub const USE_SAVED_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes back on it, as one change you can undo. Then change what you like and send it from Prepare.";
+pub const USE_NO_FILE_SAVED: &str = "This design had no project file when the job was saved as a file. Press Use on the open design to put the settings on the design you have open.";
 /// "Open the file" in the detail area.
 pub const OPEN_FILE: &str = "Open the file";
 pub const OPEN_FILE_CARD: &str =

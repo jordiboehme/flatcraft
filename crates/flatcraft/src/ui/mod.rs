@@ -1311,6 +1311,7 @@ impl FlatCraftApp {
                 || self.unfinished_jobs() > 0
                 || !self.dirty_docs().is_empty()
                 || !self.docs_with_words(&[]).is_empty()
+                || self.file_save.writing()
                 || self.notes_hold_a_quit());
         q.set_ask_first(ask);
         q.save_first(self.typed_notes_saver());
@@ -1454,8 +1455,6 @@ impl FlatCraftApp {
                 };
                 self.apply_one(ctx, a);
             }
-            // Like the Send menu's item: only in Prepare, and only while its
-            // gate lets it run (a late click does nothing).
             // Like the Send menu's item (a late click does nothing).
             Cmd::SaveFile => {
                 if self.ui.workspace != Workspace::Prepare || text {
@@ -1470,6 +1469,8 @@ impl FlatCraftApp {
                     self.apply_one(ctx, a);
                 }
             }
+            // Like the Send menu's item: only in Prepare, and only while its
+            // gate lets it run (a late click does nothing).
             Cmd::SendSelected => {
                 if self.ui.workspace != Workspace::Prepare || text {
                     return;
@@ -4391,6 +4392,8 @@ impl FlatCraftApp {
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             // The jobs are stopping for a quit: it goes on by itself.
             Action::Quit if self.ui.quit_after_stop.is_some() => {}
+            // A file is being written for a quit: the same.
+            Action::Quit if self.file_save.quitting() => {}
             Action::Quit => {
                 let dirty = self.dirty_docs();
                 if !dirty.is_empty() {
@@ -4568,6 +4571,16 @@ impl FlatCraftApp {
 
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
+        if self.file_save.writing() {
+            self.ui.unsaved = None;
+            self.hold_quit_for_file();
+            return;
+        }
+        self.close_now(ctx);
+    }
+
+    /// [`Self::close_window`] without waiting for a file being written.
+    fn close_now(&mut self, ctx: &egui::Context) {
         self.store_typed_name();
         self.store_typed_tool();
         self.ui.closing = true;
@@ -5844,6 +5857,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_clipboard();
     app.pump_run_again(&ctx);
     app.pump_save_file(&ctx);
+    app.quit_when_saved(&ctx);
+    // Jobs takes files saved from now on as this session's.
+    let now = app.now_seconds();
+    app.ui.jobs.since.get_or_insert(now);
     app.ui.cut.file_busy = app.file_save.busy();
     app.ui.jobs.file_busy = app.file_save.busy();
     app.pump_sends(&ctx);
@@ -6558,8 +6575,9 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if app.ui.closing {
         return;
     }
-    // The jobs are stopping for a quit: the window closes by itself.
-    if app.ui.quit_after_stop.is_some() {
+    // The jobs are stopping for a quit, or a file is being written: the
+    // window closes by itself.
+    if app.ui.quit_after_stop.is_some() || app.file_save.quitting() {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         return;
     }
@@ -6568,6 +6586,11 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let jobs = app.unfinished_jobs() > 0;
     let words = !app.docs_with_words(&[]).is_empty();
     if dirty.is_empty() && !words && !busy && !jobs {
+        if app.file_save.writing() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            app.close_window(ctx);
+            return;
+        }
         // The window closes now: a machine's name or a tool's value typed
         // and not left yet counts, as it does when Machines is left.
         app.store_typed_name();
@@ -7193,6 +7216,7 @@ impl eframe::App for FlatCraftApp {
         }
         guard_close(ctx, self);
         self.quit_when_stopped(ctx);
+        self.quit_when_saved(ctx);
         self.pump_awake();
         self.pump_os_quit(ctx);
         // A job may have put another tool into its machine.

@@ -32,7 +32,9 @@ use flatcraft_engine::machines::{Machine, MachineId, Machines, blade_cut_m};
 use flatcraft_engine::materials::recent_materials;
 use flatcraft_engine::mirror::CHOOSE_FIRST;
 use flatcraft_engine::registry;
-use flatcraft_engine::save_file::{self, Saved, Taken, can_save, file_names};
+use flatcraft_engine::save_file::{
+    self, LADDER_NOT_KEPT, Saved, TEST_NOT_KEPT, Taken, can_save, file_names,
+};
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_engine::unlocked;
 use flatcraft_materials::record::CutResult;
@@ -1949,4 +1951,42 @@ fn a_saved_file_is_not_among_the_done_jobs() {
     };
     assert_eq!(shown(None), 2);
     assert_eq!(shown(Some(EndKind::Done)), 1);
+}
+
+/// A job that can never run again says why, though nothing went wrong.
+#[test]
+fn the_reply_says_why_a_job_cannot_run_again() {
+    let mut b = shop(CAMEO);
+    let ladder = json!({ "id": CARD });
+    run(&mut b.s, "materials.force_ladder", ladder);
+    let to = json!({ "path": b.out("ladder.gpgl") });
+    let reply = run(&mut b.s, "job.save_file", to);
+    assert_eq!(reply["not_stored"], json!(LADDER_NOT_KEPT), "{reply}");
+
+    let mut b = shop(CAMEO);
+    let made = run(
+        &mut b.s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    );
+    let to = json!({ "path": b.out("test.gpgl"), "ids": [made["id"]] });
+    let reply = run(&mut b.s, "job.save_file", to);
+    assert_eq!(reply["not_stored"], json!(TEST_NOT_KEPT), "{reply}");
+}
+
+/// Whether the path is a folder is asked off the session lock, so a disk
+/// that sleeps holds nothing else up.
+#[test]
+fn the_disk_is_looked_at_off_the_lock() {
+    use flatcraft_engine::session::UnlockedHook;
+    let b = shop(CAMEO);
+    let path = b.out("fox.gpgl");
+    let made = path.clone();
+    let s = Arc::new(Mutex::new(b.s));
+    s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |_: &str| {
+        std::fs::create_dir_all(&made).unwrap();
+    })));
+    let e =
+        unlocked::execute(&s, "job.save_file", json!({ "path": path }), Origin::Agent).unwrap_err();
+    assert!(e.to_string().contains("is a folder"), "{e}");
 }

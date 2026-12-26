@@ -2338,7 +2338,7 @@ fn filed(id: &str, doc: &str, path: Option<&std::path::Path>) -> CutEntry {
 
 #[test]
 fn the_detail_texts_are_as_written() {
-    assert_eq!(jn::SHOW_FILE, "Show the file");
+    assert_eq!(jn::SHOW_FILE, "Show the project file");
     assert_eq!(
         jn::SHOW_FILE_CARD,
         "Opens the folder of the project file this job was sent from, with the file selected."

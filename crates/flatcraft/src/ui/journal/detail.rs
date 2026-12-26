@@ -10,14 +10,15 @@ use flatcraft_engine::journal as log_view;
 use super::{
     ADD_NOTE, ADD_NOTE_CARD, AGAIN_FROM, AGAIN_FROM_CARD, Do, EARLIER_GONE, EARLIER_REMOVED_CARD,
     EARLIER_UNREAD, Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT,
-    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL,
-    NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, PLOTTER, RATING, RECIPE,
-    RECIPE_CARD, RECIPE_HERE_OWN, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD,
-    REMOVED_WHY, RENAME, RENAME_CARD, SAME_NAME_WHY, SAVED_FROM, SAVED_ON, SAVED_TO, SENT,
-    SHOW_FILE, SHOW_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD, UNSAVED_CHANGES,
+    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_FILE_SAVED, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED,
+    NONE_PICKED_RAIL, NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD,
+    OPEN_SAVED_FILE_CARD, PLOTTER, RATING, RECIPE, RECIPE_CARD, RECIPE_HERE_OWN, RECIPE_NAME,
+    RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME, RENAME_CARD,
+    SAME_NAME_WHY, SAVED_FROM, SAVED_ON, SAVED_TO, SENT, SHOW_FILE, SHOW_FILE_CARD,
+    SHOW_SAVED_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD, UNSAVED_CHANGES,
     UNSAVED_CHANGES_SAVED, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY, USE_HERE_OWN,
-    USE_NO_FILE, end_of, list_when, many_picked, many_picked_rail, note_line_in, remove_note_name,
-    sent_text, use_here_card,
+    USE_NO_FILE, USE_NO_FILE_SAVED, USE_SAVED_CARD, end_of, list_when, many_picked,
+    many_picked_rail, note_line_in, remove_note_name, sent_text, use_here_card,
 };
 use crate::ui::files::show_in_label;
 use crate::ui::frame::FrameCx;
@@ -635,6 +636,7 @@ fn use_ui(
     let gone = st.is_removed(&e.id).then_some(REMOVED_WHY);
     let file_why = match file_why {
         Some(NO_FILE) => Some(USE_NO_FILE),
+        Some(NO_FILE_SAVED) => Some(USE_NO_FILE_SAVED),
         Some(GONE) => Some(USE_GONE),
         why => why,
     };
@@ -647,7 +649,13 @@ fn use_ui(
                 RECIPE_HERE_OWN,
                 Do::MakeAgain(e.id.clone()),
             ),
-            None => (USE, USE_CARD, USE_HERE_OWN, Do::Use(e.id.clone())),
+            None => {
+                let card = match e.is_saved_file() {
+                    true => USE_SAVED_CARD,
+                    false => USE_CARD,
+                };
+                (USE, card, USE_HERE_OWN, Do::Use(e.id.clone()))
+            }
         };
         if button(ui, label, text, gone.or(file_why).or(facts.held)) {
             out.push(act);
@@ -709,8 +717,13 @@ pub(super) fn detail_ui(
                         .wrap(),
                 );
             }
+            // A job that was saved as a file was never sent.
+            let (show_card, open_card, no_file) = match e.is_saved_file() {
+                true => (SHOW_SAVED_FILE_CARD, OPEN_SAVED_FILE_CARD, NO_FILE_SAVED),
+                false => (SHOW_FILE_CARD, OPEN_FILE_CARD, NO_FILE),
+            };
             let why = match &e.path {
-                None => Some(NO_FILE),
+                None => Some(no_file),
                 Some(file) => match st.files.there(file) {
                     Some(true) => None,
                     Some(false) => Some(GONE),
@@ -719,12 +732,12 @@ pub(super) fn detail_ui(
             };
             ui.add_space(metrics::SPACE_4);
             ui.horizontal_wrapped(|ui| {
-                if button(ui, SHOW_FILE, SHOW_FILE_CARD, why)
+                if button(ui, SHOW_FILE, show_card, why)
                     && let Some(p) = &e.path
                 {
                     out.push(Do::Reveal(p.clone()));
                 }
-                if button(ui, OPEN_FILE, OPEN_FILE_CARD, why)
+                if button(ui, OPEN_FILE, open_card, why)
                     && let Some(p) = &e.path
                 {
                     out.push(Do::OpenFile(p.clone()));

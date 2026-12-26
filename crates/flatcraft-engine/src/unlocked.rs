@@ -656,7 +656,8 @@ fn save_file(
         (click, path, s.unlocked_hook.clone())
     };
     compute(id, hook, || {
-        use crate::save_file::{Taken, reply, save};
+        use crate::save_file::{Taken, not_a_folder, reply, save};
+        not_a_folder(&path)?;
         let job = click.freeze(None)?.into_job();
         let saved = save(session, &job, &path, Taken::Refuse, origin)?;
         Ok(reply(&job, &saved))

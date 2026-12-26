@@ -9,6 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use flatcraft_device::{PlotterProfile, TransportSpec};
 use flatcraft_engine::CommandError;
@@ -52,6 +53,10 @@ pub const NOT_KEPT: &str = "FlatCraft could not keep the data to run this job ag
 pub const SAVING_FILE: &str =
     "FlatCraft is still saving a file. This is ready again when that is done.";
 
+/// The note while a quit waits for the files being written.
+pub const QUIT_SAVING: &str =
+    "Still saving. FlatCraft quits once that is done, in 10 seconds at most.";
+
 /// The title of the dialog for one file, and for one file per step.
 const DIALOG: &str = "Save as file";
 const DIALOG_STEPS: &str = "Save as files, one for each step";
@@ -65,8 +70,9 @@ pub fn card_of(card: &str, profile: Option<&PlotterProfile>) -> String {
     }
 }
 
-/// What to say of the stick for a plotter; nothing where a tester cut such
-/// a file from one (a Jinka, issue 76), and for a machine that saves none.
+/// What to say of the stick for a plotter; nothing for a Jinka, where a
+/// tester cuts `.plt` files of another program from one (issue 76), and for
+/// a machine that saves none.
 fn stick_note(profile: &PlotterProfile) -> Option<&'static str> {
     if !matches!(profile.transport, TransportSpec::Usb { .. }) {
         return None;
@@ -77,6 +83,9 @@ fn stick_note(profile: &PlotterProfile) -> Option<&'static str> {
         _ => Some(NOT_EVERY_PLOTTER),
     }
 }
+
+/// How long a quit waits for a disk that does not finish a file.
+pub const QUIT_SAVE_WAIT: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------- the work
 
@@ -102,9 +111,21 @@ enum Running {
 #[derive(Default)]
 pub struct FileSave {
     running: Option<Running>,
+    /// A quit waits for the files being written, until then at the latest.
+    quit_by: Option<Instant>,
 }
 
 impl FileSave {
+    /// Whether a quit waits for them: it goes on by itself.
+    pub fn quitting(&self) -> bool {
+        self.quit_by.is_some()
+    }
+
+    /// Whether files are being written: a quit waits for that.
+    pub fn writing(&self) -> bool {
+        matches!(self.running, Some(Running::Writing(_)))
+    }
+
     /// Whether a job is planned or written.
     pub fn busy(&self) -> bool {
         self.running.is_some()
@@ -160,6 +181,34 @@ fn request(job: &FrozenJob, last: Option<PathBuf>) -> FileRequest {
     }
 }
 
+/// Most warnings of a job the note spells out.
+const WARNINGS_SAID: usize = 2;
+
+/// What the `files` do not hold, and what to watch out for: the steps left
+/// out and the warnings of the job.
+fn missing(job: &FrozenJob, files: usize) -> Vec<String> {
+    let in_what = if files == 1 { "file" } else { "files" };
+    let mut lines: Vec<String> = job
+        .left_out
+        .iter()
+        .map(|step| format!("{step} is not in the {in_what}: nothing to cut."))
+        .collect();
+    let mut warnings: Vec<&String> = Vec::new();
+    for w in job.steps.iter().flat_map(|s| &s.summary.warnings) {
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
+    let more = warnings.len().saturating_sub(WARNINGS_SAID);
+    lines.extend(warnings.into_iter().take(WARNINGS_SAID).cloned());
+    match more {
+        0 => {}
+        1 => lines.push("And 1 more warning.".into()),
+        n => lines.push(format!("And {n} more warnings.")),
+    }
+    lines
+}
+
 /// The note after `saved`: what was saved, which files go on the same
 /// sheet, and what did not work. It stays until the person closes it.
 fn note(job: &FrozenJob, saved: &Saved) -> Toast {
@@ -174,6 +223,7 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
         n => saved_files(n),
     };
     lines.extend(save_file::sheet_notes(job, &saved.same_sheet));
+    lines.extend(missing(job, saved.files.len()));
     if saved.not_stored.is_some() {
         lines.push(NOT_KEPT.to_string());
     }
@@ -233,6 +283,12 @@ impl FlatCraftApp {
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
+    }
+
+    /// [`Self::save_old_job`], for tests.
+    #[doc(hidden)]
+    pub fn save_old_job_now(&mut self, ctx: &egui::Context, entry: String, step: Option<usize>) {
+        self.save_old_job(ctx, entry, step);
     }
 
     /// "Save as file..." of the older job of the journal's `entry`, or of its
@@ -298,11 +354,47 @@ impl FlatCraftApp {
             Some(Running::Writing(rx)) => {
                 let Some(answer) = take(rx) else { return };
                 self.file_save.running = None;
+                // A write that failed keeps the window: the person has to
+                // know.
+                let quit = self.file_save.quit_by.take().is_some();
                 match answer {
-                    Ok(w) => self.toast(note(&w.job, &w.saved)),
+                    Ok(w) => {
+                        self.toast(note(&w.job, &w.saved));
+                        if quit {
+                            self.close_window(ctx);
+                        }
+                    }
                     Err(e) => self.toast(Toast::error(person_text(&e))),
                 }
             }
+        }
+    }
+
+    /// Holds a quit back while files are written, for
+    /// [`QUIT_SAVE_WAIT`] at most.
+    pub(crate) fn hold_quit_for_file(&mut self) {
+        if self.file_save.quit_by.is_none() {
+            self.file_save.quit_by = Some((self.clock)() + QUIT_SAVE_WAIT);
+            self.toast(Toast::info(QUIT_SAVING));
+        }
+    }
+
+    /// Goes on with a held quit: once the files are written
+    /// ([`Self::pump_save_file`]), or when a disk hangs for too long.
+    /// Never waits in the frame.
+    pub(crate) fn quit_when_saved(&mut self, ctx: &egui::Context) {
+        if !self.file_save.quitting() {
+            return;
+        }
+        self.pump_save_file(ctx);
+        let Some(by) = self.file_save.quit_by else {
+            return;
+        };
+        if (self.clock)() >= by {
+            self.file_save.quit_by = None;
+            self.close_now(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -314,6 +406,11 @@ impl FlatCraftApp {
         };
         let session = std::sync::Arc::clone(&self.session);
         let started = spawn(ctx, move || {
+            // The hook of a test stands here: a disk that takes its time.
+            let hook = lock(&session).unlocked_hook.clone();
+            if let Some(hook) = hook {
+                (hook.0)("job.save_file");
+            }
             // The dialog asked about the name it gave back, and only that
             // one is replaced.
             let saved = save_file::save(&session, &job, &path, Taken::Replace, Origin::User)?;

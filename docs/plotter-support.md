@@ -48,7 +48,7 @@ Please look into the zip before you attach it. It is your data.
 
 | Plotter | What I know | Source |
 |---|---|---|
-| Jinka | Cuts the `.plt` file from a stick and adds no blade offset of its own. Set the start point on its panel for each file. | A tester, [issue 76](https://github.com/jordiboehme/flatcraft/issues/76) |
+| Jinka | Cuts `.plt` files of another program from a stick and adds no blade offset of its own, so a file from FlatCraft, which has the offset in it, should cut right. Nobody has told me yet that a FlatCraft file was cut this way. Set the start point on its panel for each file. | A tester, [issue 76](https://github.com/jordiboehme/flatcraft/issues/76) |
 | Silhouette Cameo 2 and 3 | Cut Silhouette Studio files from a stick. I do not know yet whether they read the `.gpgl` file of FlatCraft. | [Silhouette support](https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000280291-cameo-3), [Silhouette School](https://www.silhouetteschoolblog.com/2016/08/cut-from-usb-silhouette-cameo.html) |
 | Other Silhouette plotters | I do not know yet. | |
 | All others | I do not know yet. | |

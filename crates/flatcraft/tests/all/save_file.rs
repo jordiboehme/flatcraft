@@ -5,6 +5,9 @@ use crate::common;
 use common::RunPlan;
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::held::add_machine;
 use common::{
@@ -13,20 +16,26 @@ use common::{
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::os_quit::{OsQuit, Reply};
 use flatcraft::ui::files::{FilePicker, FileRequest, show_in_label};
 use flatcraft::ui::jobs::again as ra;
 use flatcraft::ui::jobs::panel;
 use flatcraft::ui::jobs::tree::{CanRun, RowKey};
 use flatcraft::ui::jobs::{Pick, RATE};
+use flatcraft::ui::journal::{self, NO_FILE_SAVED, USE_NO_FILE_SAVED};
+use flatcraft::ui::outcome;
+use flatcraft::ui::save_file::QUIT_SAVING;
 use flatcraft::ui::save_file::{
     CARD, ITEM, NOT_EVERY_PLOTTER, OLD_CARD, SAVED, SILHOUETTE_UNKNOWN, saved_files,
 };
-use flatcraft::ui::{Workspace, cut};
+use flatcraft::ui::{Action, Workspace, cut};
 use flatcraft_engine::cutlog::{self, Target};
 use flatcraft_engine::jobs::JobState;
 use flatcraft_engine::jobs::{again, stored};
+use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::session::Origin;
+use flatcraft_engine::session::UnlockedHook;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -765,4 +774,430 @@ fn a_long_path_of_a_saved_file_is_shortened() {
     h.event(egui::Event::PointerMoved(shortened.center()));
     h.run_plan();
     assert!(h.query_all_by_label_contains(&folder).count() > 0);
+}
+
+/// Holds the write of the next file until the sender says so: a slow disk.
+fn slow_disk(s: &SharedSession) -> Sender<()> {
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |id: &str| {
+        // Other work off the lock goes on.
+        if id == "job.save_file" {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(60));
+        }
+    })));
+    go
+}
+
+/// A way out of FlatCraft.
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    Menu,
+    CloseButton,
+    System,
+}
+
+const WAYS: [Way; 3] = [Way::Menu, Way::CloseButton, Way::System];
+
+/// A window that answers the system's quits and has a clock of its own.
+struct Leaving {
+    h: AppHarness,
+    system: &'static OsQuit,
+    clock: Arc<Mutex<Instant>>,
+    go: Sender<()>,
+    _dir: tempfile::TempDir,
+}
+
+/// One whose file is being written to `to` (inside its folder).
+fn leaving(to: &str) -> (Leaving, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let to = dir.path().join(to);
+    let system: &'static OsQuit = Box::leak(Box::new(OsQuit::new()));
+    let clock = Arc::new(Mutex::new(Instant::now()));
+    let (picker, c) = (FakePicker::answering([to.clone()]), clock.clone());
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_file_picker(picker)
+            .with_os_quit(system)
+            .with_clock(move || *c.lock().unwrap())
+    });
+    // The design counts as saved: a quit has nothing else to ask.
+    s.lock().unwrap().docs[0].dirty = false;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let go = slow_disk(&s);
+    let w = Leaving {
+        h,
+        system,
+        clock,
+        go,
+        _dir: dir,
+    };
+    (w, to)
+}
+
+impl Leaving {
+    fn start_writing(&mut self) {
+        open_menu(&mut self.h);
+        self.h.get_by_role_and_label(Role::Button, ITEM).click();
+        self.h.step();
+        wait_until(&mut self.h, |a| !a.file_save.writing());
+    }
+
+    fn quit(&mut self, way: Way) {
+        let ctx = self.h.ctx.clone();
+        match way {
+            Way::Menu => app_mut(&mut self.h).apply(&ctx, vec![Action::Quit]),
+            Way::CloseButton => {
+                let viewports = &mut self.h.input_mut().viewports;
+                let root = viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                root.events.push(egui::ViewportEvent::Close);
+            }
+            Way::System => {
+                app_mut(&mut self.h).pump_os_quit(&ctx);
+                assert_eq!(self.system.decide(), Reply::Cancel, "the system waits");
+                app_mut(&mut self.h).pump_os_quit(&ctx);
+            }
+        }
+        self.h.step();
+    }
+
+    /// Lets the disk finish and takes its answer.
+    fn finish(&mut self) {
+        self.go.send(()).unwrap();
+        wait_until(&mut self.h, |a| a.file_save.busy());
+    }
+
+    fn closing(&self) -> bool {
+        app(&self.h).ui.closing
+    }
+}
+
+#[test]
+fn a_quit_waits_for_the_file_being_written() {
+    for way in WAYS {
+        let (mut w, to) = leaving("fox.plt");
+        w.start_writing();
+        w.quit(way);
+        w.h.step();
+        assert!(!w.closing(), "{way:?}");
+        let held = toasts(&w.h);
+        assert!(
+            held.iter().any(|t| t.starts_with(QUIT_SAVING)),
+            "{way:?}: {held:?}"
+        );
+        w.finish();
+        assert!(w.closing(), "{way:?}");
+        assert!(to.is_file(), "{way:?}");
+    }
+}
+
+#[test]
+fn a_write_that_fails_keeps_the_window_open() {
+    for way in WAYS {
+        let (mut w, _) = leaving("no-such-folder/fox.plt");
+        w.start_writing();
+        w.quit(way);
+        assert!(!w.closing(), "{way:?}");
+        w.finish();
+        assert!(!w.closing(), "{way:?}");
+        assert!(
+            toasts(&w.h).iter().any(|t| t.contains("no-such-folder")),
+            "{way:?}: {:?}",
+            toasts(&w.h)
+        );
+        // The next quit has nothing to wait for.
+        let ctx = w.h.ctx.clone();
+        app_mut(&mut w.h).apply(&ctx, vec![Action::Quit]);
+        assert!(w.closing(), "{way:?}");
+    }
+}
+
+#[test]
+fn a_disk_that_hangs_does_not_keep_the_window_open() {
+    for way in WAYS {
+        let (mut w, _) = leaving("fox.plt");
+        w.start_writing();
+        w.quit(way);
+        *w.clock.lock().unwrap() += Duration::from_secs(9);
+        w.h.step();
+        assert!(!w.closing(), "{way:?}");
+        *w.clock.lock().unwrap() += Duration::from_secs(2);
+        w.h.step();
+        assert!(w.closing(), "{way:?}");
+        w.go.send(()).unwrap();
+    }
+}
+
+/// Before anything is written there is nothing to lose.
+#[test]
+fn a_quit_goes_through_while_the_job_is_only_planned() {
+    let (mut w, to) = leaving("fox.plt");
+    open_menu(&mut w.h);
+    w.h.get_by_role_and_label(Role::Button, ITEM).click();
+    w.h.step();
+    let ctx = w.h.ctx.clone();
+    if !app(&w.h).file_save.writing() {
+        app_mut(&mut w.h).apply(&ctx, vec![Action::Quit]);
+        assert!(w.closing());
+    }
+    assert!(!to.exists() || w.closing());
+    let _ = w.go.send(());
+}
+
+/// The system dialog asked about this very name.
+#[test]
+fn a_file_that_is_there_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let expected = reference(&dir, &s, "a.plt");
+    let stick = folder(&dir, "stick");
+    let to = stick.join("fox.plt");
+    std::fs::write(&to, b"old").unwrap();
+    let (mut h, ..) = window(&dir, &s, vec![to.clone()]);
+    save(&mut h);
+    assert_eq!(std::fs::read(&to).unwrap(), expected);
+    assert_eq!(std::fs::read_dir(&stick).unwrap().count(), 1);
+}
+
+#[test]
+fn a_change_after_the_click_is_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let expected = reference(&dir, &s, "a.plt");
+    let to = folder(&dir, "stick").join("fox.plt");
+    let (mut h, ..) = window(&dir, &s, vec![to.clone()]);
+    let ctx = h.ctx.clone();
+    let doc_id = s.lock().unwrap().doc().id();
+    let click = Action::SaveFile {
+        doc_id,
+        plotter_id: None,
+    };
+    app_mut(&mut h).apply(&ctx, vec![click]);
+    // Before the thread's answer is taken.
+    import_square(&s);
+    wait_until(&mut h, |a| a.file_save.busy());
+    assert_eq!(std::fs::read(&to).unwrap(), expected);
+}
+
+/// A picker that changes something while its dialog is open.
+struct Meanwhile(Box<dyn FnMut() + Send>, PathBuf);
+
+impl FilePicker for Meanwhile {
+    fn pick_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+    fn save_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        (self.0)();
+        Some(self.1.clone())
+    }
+    fn pick_folder(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn the_machine_may_change_while_the_dialog_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, machine) = shop(&dir, JINKA, "Jinka");
+    let expected = reference(&dir, &s, "a.plt");
+    let to = folder(&dir, "stick").join("fox.plt");
+    let other = add_machine(&s, CAMEO, "Cameo", None);
+    let (t, m, o) = (s.clone(), machine.clone(), other.clone());
+    let change = move || {
+        let mut g = t.lock().unwrap();
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 30.0,
+            offset_mm: 0.9,
+            name: "Other blade".into(),
+        };
+        g.add_tool(&m, new, Some(30.0)).unwrap();
+        let id = g.doc().id();
+        g.pick_machine(id, Some(o.clone()));
+    };
+    let picker = Meanwhile(Box::new(change), to.clone());
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    save(&mut h);
+    assert_eq!(std::fs::read(&to).unwrap(), expected);
+    let entry = cutlog::read(dir.path()).entries.pop().unwrap();
+    assert_eq!(entry.machine_id, Some(machine));
+}
+
+#[test]
+fn only_one_file_is_saved_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let stick = folder(&dir, "stick");
+    let to = [stick.join("a.plt"), stick.join("b.plt")];
+    let (mut h, picker, _) = window(&dir, &s, to.to_vec());
+    save(&mut h);
+    let entry = newest(&dir);
+    let go = slow_disk(&s);
+    let ctx = h.ctx.clone();
+    let doc_id = s.lock().unwrap().doc().id();
+    let click = || Action::SaveFile {
+        doc_id,
+        plotter_id: None,
+    };
+    app_mut(&mut h).apply(&ctx, vec![click()]);
+    app_mut(&mut h).apply(&ctx, vec![click()]);
+    wait_until(&mut h, |a| !a.file_save.writing());
+    // The menu and an older job wait too.
+    app_mut(&mut h).apply(&ctx, vec![click()]);
+    app_mut(&mut h).save_old_job_now(&ctx, entry, None);
+    go.send(()).unwrap();
+    wait_until(&mut h, |a| a.file_save.busy());
+    h.run_plan();
+    assert_eq!(picker.kinds.lock().unwrap().len(), 2);
+    assert_eq!(log(&dir), 2);
+}
+
+#[test]
+fn an_older_job_keeps_its_bytes_through_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let stick = folder(&dir, "stick");
+    let to = [stick.join("then.plt"), stick.join("again.plt")];
+    let (mut h, ..) = window(&dir, &s, to.to_vec());
+    save(&mut h);
+    let entry = newest(&dir);
+    let then = std::fs::read(&to[0]).unwrap();
+    // Another square: today's design gives other bytes.
+    import_square(&s);
+    assert_ne!(reference(&dir, &s, "now.plt"), then);
+    pick(&mut h, &entry, None);
+    let row = app(&h).ui.jobs.picked_row().unwrap().name.clone();
+    wait_until(&mut h, |a| {
+        a.ui.jobs
+            .picked_row()
+            .is_none_or(|r| r.can_run != CanRun::Yes)
+    });
+    h.run_plan();
+    open_run_menu(&mut h, &row);
+    h.get_by_role_and_label(Role::Button, &under(&row)).click();
+    h.step();
+    wait_until(&mut h, |a| a.file_save.busy());
+    assert_eq!(std::fs::read(&to[1]).unwrap(), then);
+}
+
+#[test]
+fn a_rating_of_a_saved_file_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, ..) = saved_once(&dir, &["fox.plt"]);
+    app_mut(&mut h).ui.toasts.clear();
+    let entry = newest(&dir);
+    pick(&mut h, &entry, None);
+    h.get_by_role_and_label(Role::Button, RATE).click();
+    wait_until(&mut h, |a| a.ui.outcome.is_none());
+    h.run_plan();
+    for choice in [outcome::THROUGH_YES, outcome::BACKING_NO] {
+        h.get_by_role_and_label(Role::RadioButton, choice).click();
+        h.run_plan();
+    }
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label(outcome::THROUGH_Q).is_some())
+        .expect("the question is open")
+        .get_by_role_and_label(Role::Button, outcome::SAVE)
+        .click();
+    h.run_plan();
+    wait_until(&mut h, |a| a.ui.outcome.is_some());
+    let e = cutlog::read(dir.path()).entries.pop().unwrap();
+    assert!(e.rating.is_some(), "{:?}", e.rating);
+    assert!(e.was_cut());
+}
+
+/// Clear takes the files saved since the start off Recent too; the journal
+/// keeps them, and Undo clear brings them back.
+#[test]
+fn clear_takes_saved_files_off_recent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, ..) = saved_once(&dir, &["fox.plt"]);
+    app_mut(&mut h).ui.toasts.clear();
+    let entry = newest(&dir);
+    // One of an earlier run of FlatCraft stays.
+    let mut old = cutlog::read(dir.path()).entries.pop().unwrap();
+    old.id = "old".into();
+    old.date = "2026-01-02T10:00:00Z".into();
+    let mut lines = std::fs::read_to_string(dir.path().join(cutlog::FILE)).unwrap();
+    let mut line = serde_json::to_value(&old).unwrap();
+    line["kind"] = json!("saved_file");
+    lines.push_str(&format!("{line}\n"));
+    std::fs::write(dir.path().join(cutlog::FILE), lines).unwrap();
+    pick(&mut h, &entry, None);
+    let listed = |h: &AppHarness, id: &str| {
+        let key = RowKey::Entry(id.into());
+        app(h).ui.jobs.rows.iter().any(|r| r.key == key)
+    };
+    assert!(listed(&h, &entry));
+    assert!(app(&h).ui.jobs.can_clear());
+    app_mut(&mut h).ui.jobs.clear();
+    h.run_plan();
+    assert!(!listed(&h, &entry));
+    assert_eq!(log(&dir), 2);
+    app_mut(&mut h).ui.jobs.undo_clear();
+    h.run_plan();
+    assert!(listed(&h, &entry));
+}
+
+/// What the files do not hold is said after the save.
+#[test]
+fn the_note_names_what_was_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    step(&s, "blade");
+    run(&s, "steps.add", json!({ "name": "Empty one" }));
+    let to = folder(&dir, "stick").join("fox.plt");
+    let (mut h, ..) = window(&dir, &s, vec![to]);
+    save(&mut h);
+    let said = toasts(&h).join("\n");
+    assert!(
+        said.contains("Empty one is not in the files: nothing to cut."),
+        "{said}"
+    );
+}
+
+/// The journal says "saved" of a job that was never sent.
+#[test]
+fn a_saved_job_is_not_called_sent_in_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, ..) = saved_once(&dir, &["fox.plt"]);
+    app_mut(&mut h).ui.toasts.clear();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.run_plan();
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    let rect = app(&h).ui.journal.rect.unwrap();
+    let at = h
+        .query_all_by_label("Unsaved design")
+        .map(|n| n.rect().center())
+        .find(|c| rect.contains(*c))
+        .expect("the job's row");
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_plan();
+    for (button, why) in [
+        ("Show the project file", NO_FILE_SAVED),
+        (journal::USE, USE_NO_FILE_SAVED),
+    ] {
+        let at = h
+            .get_by_role_and_label(Role::Button, button)
+            .rect()
+            .center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_plan();
+        assert!(h.query_all_by_label_contains(why).count() > 0, "{why}");
+    }
 }

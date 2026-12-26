@@ -287,8 +287,9 @@ fn run_save_file(
     p: SaveFileParams,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    use crate::save_file::{Taken, reply, save_in};
+    use crate::save_file::{Taken, not_a_folder, reply, save_in};
     let (click, path) = save_click(s, s.active, p, origin)?;
+    not_a_folder(&path)?;
     let job = click.freeze(None)?.into_job();
     let saved = save_in(s, &job, &path, Taken::Refuse, origin)?;
     Ok(reply(&job, &saved))

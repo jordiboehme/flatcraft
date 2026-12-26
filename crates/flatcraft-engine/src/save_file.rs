@@ -97,6 +97,13 @@ pub struct Saved {
 
 // -------------------------------------------------------- what is said of it
 
+/// Why a job with a force ladder cannot run again.
+pub const LADDER_NOT_KEPT: &str =
+    "The job has a force ladder, so it cannot run again from the journal.";
+/// Why a job of test patterns alone cannot.
+pub const TEST_NOT_KEPT: &str =
+    "The job holds only test patterns, so it cannot run again from the journal.";
+
 /// What the person has to know about the files that go on the same sheet
 /// (`same_sheet` of [`Saved`]), one line for each run of them.
 pub fn sheet_notes(job: &FrozenJob, same_sheet: &[Vec<usize>]) -> Vec<String> {
@@ -165,8 +172,34 @@ pub(crate) fn reply(job: &FrozenJob, saved: &Saved) -> Value {
         "warnings": numbers["warnings"],
         "entry_id": saved.entry_id,
         "log_error": saved.log_error,
-        "not_stored": saved.not_stored,
+        "not_stored": saved.not_stored.as_deref().or_else(|| never_kept(job)),
     })
+}
+
+/// Why a job of this kind is never kept to run again.
+fn never_kept(job: &FrozenJob) -> Option<&'static str> {
+    match stored::not_kept(job)? {
+        stored::NotKept::Ladder => Some(LADDER_NOT_KEPT),
+        stored::NotKept::TestCut => Some(TEST_NOT_KEPT),
+        // Refused before: the Simulator saves no file.
+        stored::NotKept::Simulator => None,
+    }
+}
+
+/// Refuses a `path` that is a folder. It asks the disk, so call it off the
+/// session lock.
+pub(crate) fn not_a_folder(path: &Path) -> Result<(), CommandError> {
+    if path.is_dir() {
+        return Err(folder(path));
+    }
+    Ok(())
+}
+
+fn folder(path: &Path) -> CommandError {
+    let shown = path.display();
+    CommandError::InvalidParams(format!(
+        "'{shown}' is a folder. Add the name of the file, like fox.plt."
+    ))
 }
 
 /// Refuses a `path` that is not the full path of a file: an agent has no
@@ -180,10 +213,8 @@ pub(crate) fn full_path(path: &Path) -> Result<(), CommandError> {
         ));
     }
     let ends = path.to_string_lossy().ends_with(std::path::is_separator);
-    if ends || path.file_name().is_none() || path.is_dir() {
-        return wrong(format!(
-            "'{shown}' is a folder. Add the name of the file, like fox.plt."
-        ));
+    if ends || path.file_name().is_none() {
+        return Err(folder(path));
     }
     Ok(())
 }
@@ -809,9 +840,11 @@ fn log(
     let kept = stored::not_kept(job).is_none();
     let (appended, not_stored) =
         entry::log_then_store(dir, angles, &entry, kept, || entry::store(dir, job, &entry));
+    let several = job.steps.len() > 1;
     let logged = appended.map(|()| entry.id).map_err(|e| {
-        eprintln!("warning: a job was saved as a file, but the cut log could not be written: {e}");
-        format!("The file was saved, but the cut log could not be written: {e}")
+        let files = if several { "files were" } else { "file was" };
+        eprintln!("warning: the {files} saved, but the cut log could not be written: {e}");
+        format!("The {files} saved, but the cut log could not be written: {e}")
     });
     (logged, not_stored)
 }
