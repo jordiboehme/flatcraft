@@ -1183,13 +1183,7 @@ pub fn draw_tool(
     } else {
         FRAME_PROMPT
     };
-    painter.text(
-        rect.left_top() + egui::Vec2::splat(canvas::RULER + super::metrics::SPACE_8),
-        egui::Align2::LEFT_TOP,
-        prompt,
-        super::fonts::medium(super::metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    canvas::draw_note(painter, rect, prompt, t);
 }
 
 /// The count badge of an Auto-copy group's frame while it is drawn or

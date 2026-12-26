@@ -14,6 +14,7 @@ mod beside_the_roll;
 mod bridges;
 mod calc_fields;
 mod canvas_cut;
+mod canvas_hints;
 mod ci_paths;
 mod clipboard;
 mod common;
