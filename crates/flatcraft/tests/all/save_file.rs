@@ -1014,7 +1014,11 @@ fn the_machine_may_change_while_the_dialog_is_open() {
         };
         g.add_tool(&m, new, Some(30.0)).unwrap();
         let id = g.doc().id();
+        // As the window's Machine list does it: the pick and its preset.
         g.pick_machine(id, Some(o.clone()));
+        g.execute("job.set_plotter", json!({ "id": CAMEO }), Origin::User)
+            .unwrap();
+        assert_eq!(g.goes_to(id).machine.as_ref(), Some(&o));
     };
     let picker = Meanwhile(Box::new(change), to.clone());
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
