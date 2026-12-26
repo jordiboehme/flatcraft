@@ -4894,7 +4894,8 @@ impl FlatCraftApp {
         // the files go into the document active when their import begins.
         let params = match files.as_slice() {
             [one] => json!({ "path": one }),
-            _ => json!({ "paths": files }),
+            // Never a hidden stack of files.
+            _ => json!({ "paths": files, "apart": true }),
         };
         self.run_long(long::LongJob {
             work: long::Work::Command {

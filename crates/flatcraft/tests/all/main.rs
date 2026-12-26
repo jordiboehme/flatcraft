@@ -42,6 +42,7 @@ mod help;
 mod hide_hints;
 mod home;
 mod import_dialog;
+mod import_placing;
 mod import_report;
 mod inspector;
 mod job_card_setting;

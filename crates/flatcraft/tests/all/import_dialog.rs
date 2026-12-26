@@ -21,7 +21,7 @@ use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
 /// A black ring (outer radius 80 px, hole 40 px) on white, 200 x 200 px.
-fn write_ring(path: &Path) {
+pub(crate) fn write_ring(path: &Path) {
     let mut px = tiny_skia::Pixmap::new(200, 200).unwrap();
     px.fill(tiny_skia::Color::WHITE);
     let mut paint = tiny_skia::Paint::default();
@@ -428,7 +428,7 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-fn drop_files(h: &mut AppHarness, paths: &[PathBuf]) {
+pub(crate) fn drop_files(h: &mut AppHarness, paths: &[PathBuf]) {
     for p in paths {
         h.input_mut()
             .dropped_files

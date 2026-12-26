@@ -433,6 +433,9 @@ pub struct ImportParams {
     /// Where the new objects go: as_in_file (default, where the file puts them) or beside (moved as one block to the free spot nearest to where they landed, clear of the design).
     #[serde(default)]
     pub place: ImportPlace,
+    /// Only with paths: files without a place of their own on the mat (pictures, and drawings whose page position is outside the cutting area) are put side by side in rows, 5 mm apart, instead of all in the top-left corner. Default false.
+    #[serde(default)]
+    pub apart: bool,
 }
 
 /// Where `object.import` puts the new objects.
@@ -501,7 +504,7 @@ fn run_import(s: &mut Session, p: ImportParams, origin: Origin) -> Result<Value,
 fn run_import_here(s: &mut Session, p: ImportParams, _: Origin) -> Result<Value, CommandError> {
     let mut out = match (p.path, p.paths.is_empty()) {
         (Some(path), true) => import_one(s, &path),
-        (None, false) => import_many(s, &p.paths),
+        (None, false) => import_many(s, &p.paths, p.apart),
         _ => Err(CommandError::InvalidParams(
             "give exactly one of path and paths".into(),
         )),
@@ -589,16 +592,110 @@ pub(crate) fn import_only_issues(out: &Value) -> Vec<Issue> {
         .collect()
 }
 
+/// Whether object `id`, just imported from `path`, lies where its page
+/// puts it. A picture has no page: where its shapes sit in the image is
+/// no place on the mat. A drawing was left alone by [`add_object`] when
+/// its centre is still that of its own coordinates.
+fn on_its_page(s: &Session, id: ObjectId, path: &std::path::Path) -> bool {
+    !matches!(file_kind(path), Ok(FileKind::Raster))
+        && s.doc()
+            .document
+            .get(id)
+            .is_some_and(|o| o.transform.center_mm == o.local_bounds.center())
+}
+
+/// Puts the objects `loose` side by side in the cutting area, in their
+/// order, clear of the other objects of the same import `ids`. Objects
+/// that were there before do not count, as for one file. Rows that the
+/// mat has no room for go on below it, where the checks say so. True when
+/// something moved.
+fn spread(s: &mut Session, ids: &[ObjectId], loose: &[ObjectId]) -> Result<bool, CommandError> {
+    if loose.is_empty() {
+        return Ok(false);
+    }
+    let area = cutting_area(s)?;
+    let mw = knife_of(s);
+    let doc = &mut s.doc_mut().document;
+    let bounds = |id: &ObjectId| {
+        doc.get(*id)
+            .and_then(|o| super::arrange_bounds(o, mw))
+            .map(|b| (*id, b))
+    };
+    let (ids_of_loose, boxes): (Vec<ObjectId>, Vec<Rect>) = loose.iter().filter_map(bounds).unzip();
+    let keep: Vec<Rect> = ids
+        .iter()
+        .filter(|id| !loose.contains(id))
+        .filter_map(|id| bounds(id).map(|(_, b)| b))
+        .collect();
+    let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
+    let places = rows(&boxes, &keep, area.x1, spacing);
+    let mut moved = false;
+    for ((id, from), to) in ids_of_loose.into_iter().zip(boxes).zip(places) {
+        let d = to - from.origin();
+        if d != Vec2::ZERO {
+            translate(object_mut(doc, id)?, d);
+            moved = true;
+        }
+    }
+    Ok(moved)
+}
+
+/// The top-left corners of `boxes` laid out in reading order, `gap`
+/// apart: the first keeps its own, the next go to its right, and a new row
+/// starts at that left edge when the next one would pass `right`. None
+/// comes within `gap` of a box of `keep`. A box wider than the row has one
+/// to itself.
+fn rows(boxes: &[Rect], keep: &[Rect], right: f64, gap: f64) -> Vec<Point> {
+    const EPS: f64 = 1e-6;
+    let Some(start) = boxes.first().map(Rect::origin) else {
+        return Vec::new();
+    };
+    let (mut x, mut y) = (start.x, start.y);
+    // The height of this row so far, and the highest lower edge of the
+    // kept boxes in its way, for a row that has nothing else.
+    let (mut height, mut under) = (0.0_f64, f64::INFINITY);
+    let mut places = Vec::with_capacity(boxes.len());
+    for b in boxes {
+        let (w, h) = (b.width(), b.height());
+        loop {
+            if x > start.x && x + w > right + EPS {
+                y = if height > 0.0 { y + height } else { under } + gap;
+                (x, height, under) = (start.x, 0.0, f64::INFINITY);
+            }
+            let in_the_way = keep.iter().find(|k| {
+                x < k.x1 + gap - EPS
+                    && k.x0 < x + w + gap - EPS
+                    && y < k.y1 + gap - EPS
+                    && k.y0 < y + h + gap - EPS
+            });
+            let Some(k) = in_the_way else { break };
+            under = under.min(k.y1);
+            x = k.x1 + gap;
+        }
+        places.push(Point::new(x, y));
+        x += w + gap;
+        height = height.max(h);
+    }
+    places
+}
+
 /// Imports several files as one command. It never fails because of a
 /// file: a file that cannot be imported is listed in `failed`, and a call
 /// that imported nothing changes nothing (no undo step, not dirty).
-fn import_many(s: &mut Session, paths: &[PathBuf]) -> Result<Value, CommandError> {
+fn import_many(s: &mut Session, paths: &[PathBuf], apart: bool) -> Result<Value, CommandError> {
     let (mut ids, mut failed, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+    // The new objects without a place of their own.
+    let mut loose = Vec::new();
     let mut all = Report::default();
     for path in paths {
         match import_one(s, path) {
             Ok(out) => {
-                ids.extend(out["id"].as_u64().map(ObjectId));
+                if let Some(id) = out["id"].as_u64().map(ObjectId) {
+                    ids.push(id);
+                    if apart && !on_its_page(s, id, path) {
+                        loose.push(id);
+                    }
+                }
                 if let Ok(r) = serde_json::from_value::<Report>(out["report"].clone()) {
                     all.extend(r);
                 }
@@ -615,6 +712,11 @@ fn import_many(s: &mut Session, paths: &[PathBuf]) -> Result<Value, CommandError
     if !ids.is_empty() {
         s.doc_mut().selection = ids.iter().copied().collect();
     }
+    if spread(s, &ids, &loose)? {
+        // What the files had stays; the checks of the new places.
+        let found = all.issues.into_iter().filter(|i| i.code.import_only());
+        all = report_of(s, &ids, found.collect());
+    }
     Ok(json!({
         "imported": ids_json(&ids),
         "failed": failed,
@@ -630,7 +732,7 @@ command!(
     mutates: true,
     params: ImportParams,
     run: run_import,
-    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the line mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step). Each file lands where it would alone, so several files without a page position lie on top of each other; apart: true puts those side by side in rows instead (files that keep their page position stay, rows without room on the mat go on below it); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the line mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
