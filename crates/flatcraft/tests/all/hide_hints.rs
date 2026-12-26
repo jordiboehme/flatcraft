@@ -524,6 +524,35 @@ fn the_x_of_a_group_card_hides_the_hint_for_the_group() {
 }
 
 #[test]
+fn a_hint_good_to_know_says_so_and_a_warning_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _) = window(&dir, &OVERLAP);
+    h.get_by_label("Good to know");
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _) = window(&dir, &CLOSE);
+    assert_eq!(xs(&h), 2);
+    assert!(h.query_by_label("Good to know").is_none());
+}
+
+#[test]
+fn the_x_of_a_card_is_level_with_its_title() {
+    let dir = tempfile::tempdir().unwrap();
+    for places in [&OVERLAP[..], &CLOSE[..]] {
+        let (_s, h, _) = window(&dir, places);
+        let x = h.query_all_by_label(HIDE_HERE).next().unwrap().rect();
+        let title = if places.len() == 2 {
+            Code::ObjectsOverlap
+        } else {
+            Code::ObjectsClose
+        };
+        let title = h.query_all_by_label(title.title()).next().unwrap().rect();
+        let off = x.center().y - title.center().y;
+        // Text snaps to whole pixels, so a point either way.
+        assert!(off.abs() <= 1.0, "{off}: {x:?} {title:?}");
+    }
+}
+
+#[test]
 fn the_x_is_dimmed_while_the_objects_are_checked_again() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h, ids) = window(&dir, &OVERLAP);

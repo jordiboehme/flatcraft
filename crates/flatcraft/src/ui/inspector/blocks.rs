@@ -1467,13 +1467,15 @@ pub fn hint_card_slot(
 }
 
 /// How loud a hint card is: red for what stops the cut, amber for what
-/// is worth a look, neutral for what is only good to know (an empty
-/// document, a hint of severity info).
+/// is worth a look, neutral for what there is to tell (an empty
+/// document). A hint of severity info is neutral too and says by its sign
+/// that it is only good to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Danger,
     Warn,
     Info,
+    GoodToKnow,
 }
 
 impl Tone {
@@ -1483,10 +1485,30 @@ impl Tone {
         match severity {
             Severity::Error => Tone::Danger,
             Severity::Warning => Tone::Warn,
-            Severity::Info => Tone::Info,
+            Severity::Info => Tone::GoodToKnow,
         }
     }
 }
+
+/// The sign of a hint that is only good to know, so it differs from a
+/// warning without its colour and for a screen reader.
+fn good_to_know_sign(ui: &mut Ui, t: &Tokens) {
+    let tex = icons::texture(ui.ctx(), Icon::Info, metrics::ICON_SMALL);
+    let r = ui.add(
+        egui::Image::from_texture(egui::load::SizedTexture::new(
+            tex.id(),
+            egui::Vec2::splat(metrics::ICON_SMALL),
+        ))
+        .tint(t.text_dim)
+        .sense(Sense::hover()),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, GOOD_TO_KNOW));
+    groups::card(&r, GOOD_TO_KNOW, GOOD_TO_KNOW_CARD, None, false);
+}
+
+pub const GOOD_TO_KNOW: &str = "Good to know";
+pub const GOOD_TO_KNOW_CARD: &str =
+    "A note, not a warning. Nothing has to change for the cut to work.";
 
 /// [`hint_card_slot`] in the given [`Tone`].
 #[allow(clippy::too_many_arguments)]
@@ -1550,7 +1572,7 @@ pub fn tone_card_with(
             t.warn.gamma_multiply(0.6),
             t.warn_text,
         ),
-        Tone::Info => (t.surface, t.border, t.text),
+        Tone::Info | Tone::GoodToKnow => (t.surface, t.border, t.text),
     };
     let mut dismiss = dismiss;
     if let Some(Dismiss::Tip(id)) = &dismiss
@@ -1568,25 +1590,36 @@ pub fn tone_card_with(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-            if title.is_some() || dismiss.is_some() {
-                ui.horizontal(|ui| {
-                    if let Some((title, card)) = title {
-                        let r = ui.label(
-                            RichText::new(title)
-                                .font(metrics::section_title())
-                                .color(title_ink),
-                        );
-                        groups::card(&r, title, card, None, false);
+            let heading = |ui: &mut Ui| {
+                if tone == Tone::GoodToKnow {
+                    good_to_know_sign(ui, t);
+                }
+                if let Some((title, card)) = title {
+                    let r = ui.label(
+                        RichText::new(title)
+                            .font(metrics::section_title())
+                            .color(title_ink),
+                    );
+                    groups::card(&r, title, card, None, false);
+                }
+            };
+            if let Some(dismiss) = &mut dismiss {
+                // One row for both, as tall as a button, so the X is level
+                // with the title.
+                let height = ui.spacing().interact_size.y.max(HIDE_TIP_TARGET);
+                let row = vec2(ui.available_width(), height);
+                let right = Layout::right_to_left(Align::Center);
+                ui.allocate_ui_with_layout(row, right, |ui| {
+                    match dismiss {
+                        Dismiss::Tip(_) => hide = hide_tip_button(ui, t),
+                        Dismiss::Here { card, why, clicked } => {
+                            **clicked = x_button(ui, t, super::hide::HIDE_HERE, card, *why);
+                        }
                     }
-                    if let Some(dismiss) = &mut dismiss {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match dismiss {
-                            Dismiss::Tip(_) => hide = hide_tip_button(ui, t),
-                            Dismiss::Here { card, why, clicked } => {
-                                **clicked = x_button(ui, t, super::hide::HIDE_HERE, card, *why);
-                            }
-                        });
-                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), heading);
                 });
+            } else if title.is_some() {
+                ui.horizontal(heading);
             }
             body(ui);
             if !actions.is_empty() {

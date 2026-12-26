@@ -2020,15 +2020,16 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                     why,
                     clicked: &mut x_clicked,
                 });
-                let clicked = blocks::hint_card_with(
+                let clicked = blocks::tone_card(
                     ui,
                     t,
                     dismiss,
                     Some((issue.code.title(), &issue.hint)),
                     &issue.message,
+                    &[],
                     detail,
-                    // An error stops the cut: red, like the import card.
-                    issue.severity == flatcraft_engine::report::Severity::Error,
+                    // Red, amber or quiet, like the Plan panel's cards.
+                    blocks::Tone::of(issue.severity),
                     &buttons,
                 );
                 if let Some(i) = clicked {

@@ -929,13 +929,16 @@ fn angle_line(ui: &mut Ui, t: &Tokens) {
     if blocks::tip_hidden(ui.ctx(), ANGLE_TIP) {
         return;
     }
+    // Under the whole row, not only under the field: the line is long, and
+    // in the field's column it stands six lines high.
+    let font = metrics::secondary();
+    let row = ui.fonts_mut(|f| f.row_height(&font));
     ui.horizontal_top(|ui| {
-        ui.allocate_exact_size(vec2(LABEL_W, 0.0), Sense::hover());
         let w = ui.available_width() - blocks::HIDE_TIP_TARGET - metrics::SPACE_8;
         ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
-            let text = RichText::new(COUNT_ANGLE)
-                .font(metrics::secondary())
-                .color(t.text_dim);
+            // Its first line level with the X.
+            ui.add_space((blocks::HIDE_TIP_TARGET - row) / 2.0);
+            let text = RichText::new(COUNT_ANGLE).font(font).color(t.text_dim);
             ui.add(egui::Label::new(text).wrap());
         });
         if blocks::hide_tip_button(ui, t) {

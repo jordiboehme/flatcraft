@@ -1277,6 +1277,16 @@ fn the_angle_line_can_be_hidden() {
     open_dialog(h);
     segment(h, "Angle: Other");
     assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 1);
+    // The line has the width of the dialog, and the X is level with its
+    // first line.
+    let text = h.get_by_label(COUNT_ANGLE).rect();
+    let x = h.get_by_role_and_label(Role::Button, HIDE_TIP).rect();
+    let row = h
+        .ctx
+        .fonts_mut(|f| f.row_height(&flatcraft::ui::metrics::secondary()));
+    let off = x.center().y - (text.top() + row / 2.0);
+    assert!(off.abs() <= 0.5, "{off}: {x:?} {text:?}");
+    assert!(text.width() > 220.0, "{text:?}");
     click_button(h, HIDE_TIP);
     assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 0);
     assert!(h.query_by_label(HIDE_TIP).is_none());
