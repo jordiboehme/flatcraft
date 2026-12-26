@@ -6,27 +6,23 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::machines::{FILE_NAME, Machines};
+use crate::machines_problem::{MachinesProblem, ProblemState, ReadError};
 
 /// How long after a change another one may have the same time in the file:
 /// the coarsest file system (FAT) counts in steps of 2 s.
 const FRESH: Duration = Duration::from_secs(2);
 
-/// The time and the size of the file; `None` when there is none.
-type Stamp = Option<(Option<SystemTime>, u64)>;
+/// The time, the size and the permissions of the file; `None` when there is
+/// none. The permissions: taking them away changes neither time nor size.
+type Stamp = Option<(Option<SystemTime>, u64, u32)>;
 
 fn stamp(config_dir: &Path) -> Stamp {
     let m = std::fs::metadata(config_dir.join(FILE_NAME)).ok()?;
-    Some((m.modified().ok(), m.len()))
-}
-
-/// The machines of the file. An empty file is a broken one: FlatCraft writes
-/// `machine = []` for no machines.
-pub(crate) fn read(config_dir: &Path) -> Result<Machines, String> {
-    let read = Machines::read(config_dir)?;
-    if read.list.is_empty() && stamp(config_dir).is_none_or(|(_, size)| size == 0) {
-        return Err(format!("{FILE_NAME} is empty"));
-    }
-    Ok(read)
+    #[cfg(unix)]
+    let mode = std::os::unix::fs::PermissionsExt::mode(&m.permissions());
+    #[cfg(not(unix))]
+    let mode = u32::from(m.permissions().readonly());
+    Some((m.modified().ok(), m.len(), mode))
 }
 
 /// Who asks.
@@ -55,6 +51,8 @@ pub(crate) struct MachinesWatch {
     held: Machines,
     /// [`crate::jobs::JobRunner::tools_put_in`] at the last look.
     tools_put_in: u64,
+    /// Why the file cannot be read, if it cannot.
+    problem: ProblemState,
 }
 
 impl MachinesWatch {
@@ -67,7 +65,17 @@ impl MachinesWatch {
             settled: false,
             held,
             tools_put_in: 0,
+            problem: ProblemState::default(),
         }
+    }
+
+    /// What the load at the start of the session found.
+    pub(crate) fn started_with(&mut self, config_dir: &Path, error: Option<&ReadError>) {
+        self.problem.take(config_dir, error, true);
+    }
+
+    pub(crate) fn problem(&self) -> Option<&MachinesProblem> {
+        self.problem.get()
     }
 
     /// The session has a new job runner, which counts from 0.
@@ -75,9 +83,10 @@ impl MachinesWatch {
         self.tools_put_in = 0;
     }
 
-    /// The machines of the file, when it changed since the last look. A file
-    /// that is missing, broken or half written changes nothing, and is read
-    /// again at the next look. `tools_put_in`: a job of this process that
+    /// The machines of the file, when it changed since the last look, or when
+    /// it can be read again. A file that is missing, broken or half written
+    /// changes nothing but [`MachinesWatch::problem`], and is read again at
+    /// the next look. `tools_put_in`: a job of this process that
     /// changed the file is never missed.
     pub(crate) fn look(
         &mut self,
@@ -93,14 +102,21 @@ impl MachinesWatch {
         if !due && !by_a_job {
             return None;
         }
-        self.took(read(config_dir), now)
+        let read = Machines::read_checked(config_dir);
+        let was_broken = self.problem.get().is_some();
+        self.problem.take(config_dir, read.as_ref().err(), false);
+        // Whatever the session holds by now, the file counts again.
+        if was_broken && self.problem.get().is_none() {
+            self.held = Machines::default();
+        }
+        self.took(read.ok(), now)
     }
 
     /// The session took over `new`, most often its own change. When that is
     /// what the file has, it is no news at the next look. When it could not
     /// be written, or another FlatCraft was faster, nothing changes here.
     pub(crate) fn session_has(&mut self, config_dir: &Path, new: &Machines) {
-        if self.held != *new && read(config_dir).is_ok_and(|read| read == *new) {
+        if self.held != *new && Machines::read(config_dir).is_ok_and(|read| read == *new) {
             self.held = new.clone();
         }
     }
@@ -118,9 +134,8 @@ impl MachinesWatch {
 
     /// Takes what the file read at `now` holds; the machines when they are
     /// not those of the last read.
-    fn took(&mut self, read: Result<Machines, String>, now: Instant) -> Option<Machines> {
+    fn took(&mut self, read: Option<Machines>, now: Instant) -> Option<Machines> {
         self.last_read = Some(now);
-        let read = read.ok();
         self.settled = read.is_some() && since(self.first_seen, now) >= FRESH;
         let read = read.filter(|read| *read != self.held)?;
         self.held = read.clone();
@@ -142,6 +157,7 @@ mod tests {
         Some((
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
             size,
+            0,
         ))
     }
 
@@ -155,7 +171,7 @@ mod tests {
             let t = Duration::from_secs(1) * frame / 60;
             let file = at(u64::from(frame >= 300), 9);
             if w.due(file, start + t, Look::Frame) {
-                w.took(Ok(Machines::default()), start + t);
+                w.took(Some(Machines::default()), start + t);
                 reads.push(t.as_secs());
             }
         }
@@ -177,13 +193,13 @@ mod tests {
         ] {
             assert_eq!(w.due(at(1, 9), start + after, Look::Command), reads);
             if reads {
-                w.took(Ok(Machines::default()), start + after);
+                w.took(Some(Machines::default()), start + after);
             }
         }
         // Another time, also an older one, or another size.
         for file in [at(0, 9), at(0, 8), None] {
             assert!(w.due(file, start + FRESH * 101, Look::Command));
-            w.took(Ok(Machines::default()), start + FRESH * 101);
+            w.took(Some(Machines::default()), start + FRESH * 101);
         }
     }
 
@@ -194,13 +210,13 @@ mod tests {
         for n in 0..5 {
             let now = start + FRESH * n;
             assert!(w.due(at(1, 9), now, Look::Command), "{n}");
-            assert_eq!(w.took(Err("broken".into()), now), None);
+            assert_eq!(w.took(None, now), None);
             assert!(!w.due(at(1, 9), now + LATER, Look::Frame), "{n}");
         }
         let new = Machines::seeded(None);
         let now = start + FRESH * 5;
         assert!(w.due(at(1, 9), now, Look::Frame));
-        assert_eq!(w.took(Ok(new.clone()), now), Some(new.clone()));
-        assert_eq!(w.took(Ok(new), now), None, "nothing new");
+        assert_eq!(w.took(Some(new.clone()), now), Some(new.clone()));
+        assert_eq!(w.took(Some(new), now), None, "nothing new");
     }
 }

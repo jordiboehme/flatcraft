@@ -181,6 +181,9 @@ pub enum ToastAction {
         doc_id: u64,
         hint: super::inspector::hide::HintRef,
     },
+    /// Shows `file` in the file manager; the toast stays. `card` is the
+    /// button's hover card.
+    ShowFile { file: PathBuf, card: String },
     /// The thanks note's "Change...": opens How did it go? for `entry`
     /// with the answer in it. The one action that keeps the toast's
     /// success lifetime (it fades as before).
@@ -212,6 +215,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowFile(_) => super::files::show_in_label(),
             Self::ShowJob(_) => SHOW_JOB,
+            Self::ShowFile { .. } => super::files::show_in_label(),
             Self::Undo { .. }
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
@@ -231,6 +235,7 @@ impl ToastAction {
             Self::ShowFile(_) => SHOW_SAVED_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::ShowFile { card, .. } => card,
             Self::PresetBack { card, .. }
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,

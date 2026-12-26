@@ -605,8 +605,9 @@ impl Session {
     /// count. Leaving out the record of the current setting does not end
     /// the setting.
     pub fn set_hidden(&mut self, point: HiddenPoint, hidden: bool) -> Result<(), String> {
+        // As the file has it now: never written over while it does not read.
+        let mut set = self.own_on_disk("hidden.toml", "hidden points")?.hidden;
         let data = &self.materials.data;
-        let mut set = data.own.hidden.clone();
         let gone = || "That point is gone.".to_string();
         match &point {
             HiddenPoint::Report { file_id, cut } => {
@@ -1061,7 +1062,18 @@ impl Session {
         before: &[u8],
         after: &[u8],
     ) -> Result<(), String> {
-        let mut set = self.materials.data.own.hidden.clone();
+        let mut set = match self.own_on_disk("hidden.toml", "hidden points") {
+            Ok(own) => own.hidden,
+            // None of this record is known to be hidden: nothing to move.
+            Err(why) => {
+                let known = &self.materials.data.own.hidden.own;
+                return match known.iter().any(|(id, _)| id == record) {
+                    true => Err(why),
+                    false => Ok(()),
+                };
+            }
+        };
+        let stored = set.clone();
         let mine: Vec<usize> = (set.own.iter())
             .filter(|(id, _)| id == record)
             .map(|(_, cut)| *cut)
@@ -1076,7 +1088,7 @@ impl Session {
                 set.own.insert((record.to_string(), to));
             }
         }
-        if set == self.materials.data.own.hidden {
+        if set == stored {
             return Ok(());
         }
         let saved = own::save_hidden(&self.config_dir, &set);

@@ -1142,8 +1142,9 @@ impl Session {
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
-        let machines = Machines::load(&config_dir);
-        let machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
+        let (machines, unread) = Machines::load_reporting(&config_dir);
+        let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
+        machines_watch.started_with(&config_dir, unread.as_ref());
         let mut s = Self {
             docs: Vec::new(),
             active: 0,
@@ -1347,7 +1348,7 @@ impl Session {
         // The file and the profiles are read before the watch is taken:
         // the watch is held for work in memory only (lock order: session,
         // watch, runner).
-        let Ok(saved) = crate::machines_watch::read(&self.config_dir) else {
+        let Ok(saved) = Machines::read(&self.config_dir) else {
             // The marks cannot be read: the listing is still taken.
             lock(&self.devices).take_listing(listing);
             return;
@@ -1451,6 +1452,11 @@ impl Session {
         if differs {
             self.materials.revision += 1;
         }
+    }
+
+    /// Why `machines.toml` cannot be read right now, if it cannot.
+    pub fn machines_problem(&self) -> Option<&crate::machines_problem::MachinesProblem> {
+        self.machines_watch.as_ref().and_then(|w| w.problem())
     }
 
     /// The gate every save of this session passes, so two saves never

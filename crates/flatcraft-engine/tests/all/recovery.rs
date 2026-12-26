@@ -499,3 +499,26 @@ fn flush_takes_a_poisoned_lock() {
     assert!(shared.is_poisoned());
     assert_eq!(flush(&shared, inst.dir(), 1), 1);
 }
+
+/// A copy whose sidecar cannot be read is not offered, but it is the only
+/// one of that work: its folder stays, also after its other copies are gone.
+#[test]
+fn a_copy_with_an_unreadable_sidecar_is_never_deleted() {
+    let d = dirs();
+    let cfg = d.config.path();
+    let mut s = session(&d);
+    import_svg(&mut s, "square", SQUARE);
+    let dead = cfg.join(recovery::DIR).join("5-1");
+    fs::create_dir_all(&dead).unwrap();
+    write_all(&s, &dead, 5);
+    let id = found(cfg, None)[0].doc_id;
+    let damaged = dead.join(format!("{}.json", id + 1));
+    fs::write(&damaged, b"{ not json").unwrap();
+    let archive = dead.join(format!("{}.flatcraft", id + 1));
+    fs::copy(dead.join(format!("{id}.flatcraft")), &archive).unwrap();
+    let all = found(cfg, None);
+    assert_eq!(all.len(), 1);
+    discard(&all[0]).unwrap();
+    assert!(found(cfg, None).is_empty());
+    assert!(archive.is_file() && damaged.is_file());
+}

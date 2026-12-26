@@ -57,6 +57,7 @@ mod line_styles;
 mod machine_tools;
 mod machines;
 mod machines_panel;
+mod machines_unreadable;
 mod manage_machines;
 mod material_colours;
 mod materials;

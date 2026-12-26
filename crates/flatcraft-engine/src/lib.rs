@@ -39,6 +39,7 @@ pub mod locks;
 pub mod machine_preset;
 pub mod machine_tools;
 pub mod machines;
+pub mod machines_problem;
 mod machines_watch;
 pub mod materials;
 mod memo;
