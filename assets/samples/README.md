@@ -56,7 +56,7 @@ curves a sample may have. The small notches IBM Plex cuts into some joins for pr
 are closed when the lettering is outlined, since vinyl has no ink to trap.
 
 Each file is a FlatCraft project: a zip archive with `project.json`, the sources
-and, when a card shows it, a `thumbnail.png` in the size of the card. The files are written by the
+and, when a card shows it, a `thumbnail.png` in the size of the card, with only the sheet on it. The files are written by the
 test `regenerate_samples` in `crates/flatcraft/tests/all/samples/`, which holds the
 designs, one file per example:
 

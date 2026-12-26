@@ -258,15 +258,8 @@ fn regenerate_samples() {
         let pen = cards::ROWS[1].samples.iter();
         let pen = pen.flat_map(|x| x.files).any(|f| f.id == design.id);
         let thumbnail = shown.then(|| {
-            if pen {
-                return smaller(&sheet_of(&profiles, &doc));
-            }
-            let png = flatcraft_engine::commands::project::thumbnail_png(
-                &profiles,
-                &doc,
-                flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
-            );
-            smaller(&png.unwrap_or_else(|| panic!("{} has no picture", design.id)))
+            let sheet = if pen { A4_MM } else { SHEET_MM };
+            smaller(&sheet_of(&profiles, &doc, sheet, pen))
         });
         let bytes = flatcraft_core::project::to_archive(&doc, thumbnail.as_deref())
             .unwrap()
@@ -278,26 +271,35 @@ fn regenerate_samples() {
 
 /// A sheet of A4 paper: width and height in mm.
 const A4_MM: (f64, f64) = (210.0, 297.0);
+/// A sheet for the blade, 12 x 12 inch.
+const SHEET_MM: (f64, f64) = (304.8, 304.8);
 
-/// The sheet of A4 paper of a pen drawing, which lies at the 0,0 of the
-/// mat: on the whole mat the drawings would be small and look alike.
+/// The sheet of `size` that lies at the 0,0 of the mat: on the whole mat the
+/// designs would be small and look alike. A design to cut is only outlines,
+/// so its lines are as wide as in the picture of a job; the many lines of a
+/// drawing with a `pen` would run into each other.
 fn sheet_of(
     profiles: &flatcraft_device::ProfileStore,
     doc: &flatcraft_core::document::Document,
+    size: (f64, f64),
+    pen: bool,
 ) -> Vec<u8> {
+    use flatcraft_engine::preview;
     let plotter = &profiles.plotter(&doc.job.plotter_id).unwrap();
-    let png = flatcraft_engine::preview::render_document_png(
-        plotter,
-        doc,
-        2 * cards::PICTURE_PX as u32,
-        flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
-    );
+    let light = flatcraft_device::DEFAULT_MAT_COLOR_LIGHT;
+    let px = 2 * cards::PICTURE_PX as u32;
+    let png = if pen {
+        preview::render_document_png(plotter, doc, px, light)
+    } else {
+        let cut = preview::document_cut_geometry(plotter, doc, None);
+        preview::render_job_png(plotter, doc, &cut, px, light, None)
+    };
     let mat = image::load_from_memory(&png.unwrap()).unwrap();
     let (media, _) = flatcraft_engine::commands::effective_media(plotter, &doc.job).unwrap();
     let scale = f64::from(mat.height()) / media.height_mm;
     let px = |mm: f64| (mm * scale).round() as u32;
     let (x, y) = (px(media.grid.origin_x_mm), px(media.grid.origin_y_mm));
-    let sheet = mat.crop_imm(x, y, px(A4_MM.0), px(A4_MM.1));
+    let sheet = mat.crop_imm(x, y, px(size.0), px(size.1));
     let mut png = std::io::Cursor::new(Vec::new());
     sheet.write_to(&mut png, image::ImageFormat::Png).unwrap();
     png.into_inner()
@@ -613,16 +615,12 @@ fn sample_pictures_come_from_the_sample_files() {
             "{}",
             file.id
         );
-        // A pen drawing shows its sheet of paper, not a mat half empty.
-        if cards::ROWS[1]
-            .samples
-            .iter()
-            .any(|x| x.title == sample.title)
-        {
-            let shape = f64::from(there.width()) / f64::from(there.height());
-            let a4 = A4_MM.0 / A4_MM.1;
-            assert!((shape - a4).abs() < 0.01, "{}: {shape}", file.id);
-        }
+        // The picture shows the sheet, not the mat around it.
+        let mut pens = cards::ROWS[1].samples.iter();
+        let pen = pens.any(|x| x.title == sample.title);
+        let (w, h) = if pen { A4_MM } else { SHEET_MM };
+        let shape = f64::from(there.width()) / f64::from(there.height());
+        assert!((shape - w / h).abs() < 0.01, "{}: {shape}", file.id);
         // No card shows the other files of a choice, so they carry none.
         for other in &sample.files[1..] {
             let png = flatcraft_core::project::thumbnail_from_bytes(other.bytes).unwrap();
