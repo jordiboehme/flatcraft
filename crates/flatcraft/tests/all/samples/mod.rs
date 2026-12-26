@@ -20,8 +20,10 @@ mod drawing;
 mod drawn;
 mod lettering;
 mod made_up_sheets;
+mod old_media;
 mod rules;
 
+mod disk_labels;
 mod eat_sleep_make_repeat;
 mod folded_star;
 mod gift_tags;
@@ -41,6 +43,7 @@ mod plate_wood_screws;
 mod solar_system;
 mod space_stickers;
 mod stencil;
+mod tape_labels;
 mod warning_signs;
 mod window_star;
 
@@ -119,7 +122,7 @@ impl Design {
 }
 
 /// The designs of every file of this folder.
-const DESIGNS: [&[Design]; 21] = [
+const DESIGNS: [&[Design]; 23] = [
     make_something::DESIGNS,
     folded_star::DESIGNS,
     warning_signs::DESIGNS,
@@ -128,6 +131,8 @@ const DESIGNS: [&[Design]; 21] = [
     jar_labels::DESIGNS,
     space_stickers::DESIGNS,
     parts_labels::DESIGNS,
+    tape_labels::DESIGNS,
+    disk_labels::DESIGNS,
     eat_sleep_make_repeat::DESIGNS,
     maker_quotes::DESIGNS,
     plate_screws::DESIGNS,

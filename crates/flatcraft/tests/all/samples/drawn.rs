@@ -522,22 +522,7 @@ fn write(s: &Session, words: &Words, corner: (f64, f64)) -> Vec<u64> {
         .as_u64()
         .unwrap();
     if words.turn != 0.0 {
-        // The app turns an object around its middle, a map its words around
-        // their starting point.
-        let (x0, y0, x1, y1) = bounds(s, id);
-        let middle = Vec2::new((x0 + x1) / 2.0 - x, (y0 + y1) / 2.0 - y);
-        let turned = Affine::rotate(words.turn.to_radians()) * middle.to_point();
-        let by = turned.to_vec2() - middle;
-        run(
-            s,
-            "object.rotate",
-            json!({ "ids": [id], "degrees": words.turn }),
-        );
-        run(
-            s,
-            "object.move",
-            json!({ "ids": [id], "dx_mm": by.x, "dy_mm": by.y }),
-        );
+        turn_about(s, id, (x, y), words.turn);
     }
     let mut ids = vec![id];
     if words.bold {
@@ -553,6 +538,45 @@ fn write(s: &Session, words: &Words, corner: (f64, f64)) -> Vec<u64> {
         run(s, "object.link", json!({ "ids": ids }));
     }
     ids
+}
+
+/// Turns the object `id` around the point `at` of the mat. The app turns an
+/// object around its middle, a drawing its words around their starting point.
+pub fn turn_about(s: &Session, id: u64, at: (f64, f64), degrees: f64) {
+    let (x0, y0, x1, y1) = bounds(s, id);
+    let middle = Vec2::new((x0 + x1) / 2.0 - at.0, (y0 + y1) / 2.0 - at.1);
+    let turned = Affine::rotate(degrees.to_radians()) * middle.to_point();
+    let by = turned.to_vec2() - middle;
+    run(
+        s,
+        "object.rotate",
+        json!({ "ids": [id], "degrees": degrees }),
+    );
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": by.x, "dy_mm": by.y }),
+    );
+}
+
+/// One line of handwriting that starts at `at` on the mat: the writing
+/// `n` of `line` in [`Hand`], its capitals `cap` mm high.
+pub fn handwrite(s: &Session, line: &str, n: usize, at: (f64, f64), cap: f64) -> u64 {
+    let words = Words {
+        pen: 0,
+        group: String::new(),
+        align: "left".into(),
+        at,
+        turn: 0.0,
+        cap,
+        spacing: 1.0,
+        writings: vec![n],
+        bold: false,
+        lines: vec![line.into()],
+    };
+    let id = write(s, &words, (0.0, 0.0))[0];
+    s.lock().unwrap().set_handwriter(Handwriter::none());
+    id
 }
 
 // ---------------------------------------------------------------- checks
