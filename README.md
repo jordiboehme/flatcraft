@@ -97,9 +97,13 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 ### A look inside
 
-![FlatCraft's Layout workspace in the Light theme with the Make something sample. The Layout tab of the ribbon is on top, the Objects list on the left, the Job panel on the right with Machine, Mat and Material, then your setting and FlatCraft's suggestion, and the pink Go to Prepare button at its foot. On the 12 x 12 inch mat "DOWNLOAD AND MAKE SOMETHING!" is cut as a stencil, with Auto bridges holding the middles of letters like O, A and D. Below it two ringed planets wear 3 mm outlines and a little rocket flies towards them, over the line "ONE SMALL CUT FOR A MAKER" drawn as Centre line. A row of stars made by an Auto-copy group fills the bottom.](docs/images/layout.png)
+![FlatCraft's Layout workspace in the Light theme with the Make something sample. The Layout tab of the ribbon is on top, the Objects list on the left, the Job panel on the right with Machine, Mat and Material, then your setting and FlatCraft's suggestion, and the pink Go to Prepare button at its foot. The Objects list has four steps: blue card, orange card, a pen and white card. On the 12 x 12 inch mat "DOWNLOAD AND MAKE SOMETHING!" is cut as a stencil, with Auto bridges holding the middles of letters like O, A and D. Below it are two ringed planets and a rocket in blue and orange card with an outline for their white backs, two sparkles and the stand of the rocket with a dashed fold line. A pen draws "ONE SMALL CUT FOR A MAKER" as Centre line and "and one giant mess on the table." in Handwriting. A row of stars made by an Auto-copy group fills the bottom.](docs/images/layout.png)
 
-*Layout: the bundled Make something sample. A stencil headline held by Auto bridges, planets in linked outlines, a rocket, a Centre line text and a row of Auto-copy stars. Load it, place it, cut it.*
+*Layout: the bundled Make something sample. A stencil headline held by Auto bridges, planets and a rocket in two colours of card, a line in Centre line, one in Handwriting and a row of Auto-copy stars. Load it, place it, cut it.*
+
+![The Layout workspace in the Light theme with a birthday card on the mat. Inside its outline with round corners stand two lines in handwriting: "Happy birthday, Anna!" and "Live long and prosper." They are selected, so the Handwriting section is open on the right, with the words, Size, Line spacing, Align, a Neatness slider from wild to neat, and the buttons Apply, Write it again and Convert to paths. The Objects list has two steps: Write with a pen and Cut out with the blade.](docs/images/handwriting.png)
+
+*Handwriting: type the words, press Apply, and FlatCraft writes them. A pen draws the lines in the first step, the blade cuts the card out in the second. Not the hand you had in mind? Write it again.*
 
 ![FlatCraft's Prepare workspace in the Light theme with a rocket, a planet and stars in yellow, red and turquoise vinyl. The Prepare bar on top has the groups Machine, Material, Mirror, Cut order, Weeding and Show. The cuts of the yellow step have their order numbers, a dot where each one starts and an arrow for its direction, and dotted lines show the travel. The Plan panel on the right lists the three steps with their time, the details and the pink Send to Cameo 2 button. A playback bar runs along the bottom.](docs/images/prepare.png)
 
@@ -131,7 +135,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 <table>
   <tr>
-    <td width="33%"><a href="docs/images/home.png"><img src="docs/images/home.png" width="280" alt="FlatCraft's Home: New project, Import design, Open and Test patterns, and the bundled samples with their pictures."></a></td>
+    <td width="33%"><a href="docs/images/home.png"><img src="docs/images/home.png" width="280" alt="FlatCraft's Home: New project, Import design, Open and Test patterns, and the samples with their pictures in two rows, To cut and To draw with a pen."></a></td>
     <td width="33%"><a href="docs/images/prepare-dark.png"><img src="docs/images/prepare-dark.png" width="280" alt="Prepare in the Dark theme, with the same design in three colours, its cut order and the pink Send button."></a></td>
     <td width="33%"><a href="docs/images/simulation.png"><img src="docs/images/simulation.png" width="280" alt="The knife simulation in Prepare on a Cameo 2: the blade path in blue on the mat, the lines Your plotter: Not graded and With FlatCraft's correction with its grade, the numbers of the simulated cut, and the strategies Quality, Fast and Outlines last side by side."></a></td>
   </tr>

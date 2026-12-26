@@ -10,7 +10,10 @@ cargo xtask readme-shots
 
 This writes every PNG in this folder and in `site/assets/shots/` again, and the animated WebPs of
 the website. It needs `ffmpeg` with `libwebp` for the animations (`brew install ffmpeg`); without it
-the run stops before it starts with a message that says so. Then make the PNGs small (256 colours, no dithering;
+the run stops before it starts with a message that says so. The `handwriting` film also needs the
+handwriting model, which is not in the repository: get it with
+`.github/scripts/handwriting-model.sh` and name the file in `FLATCRAFT_HANDWRITING_MODEL`. Without
+the model that one film stays as it is, and the run says so. Then make the PNGs small (256 colours, no dithering;
 maximum coverage keeps rare colours too, like an amber dot) and look at each one before you commit it:
 
 ```sh
@@ -74,6 +77,17 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   which say they are ready to every question, and the window polls the bus on the frame thread, so
   the machines show as connected. Every shot sets the Machines panel to folded (a slim rail), so the
   crops keep their framing.
+- Every shot has a hand that is ready but writes nothing (`idle_hand`), so Handwriting in the ribbon
+  is not dimmed, as in a release.
+- `handwriting.png` opens `handwriting-card.flatcraft`, whose strokes were written once with the real
+  model: they differ a little from computer to computer. To write the card again, for other words
+  or another take (`CARD_WORDS`, `CARD_TAKES`), run
+  `FLATCRAFT_HANDWRITING_MODEL=<file> cargo xtask handwriting-card`.
+- The `handwriting` film writes with the real model while it is made. The app takes new random
+  numbers for every line; the film gives it fixed ones (`FILM_TAKES`), picked by eye, so two runs on one
+  computer write the same. The hand waits before each line until the frames of that moment are
+  taken, so the film shows each line for 2 s (`LINE_FRAMES`), about what a short line takes. The film
+  leaves out the second or so in which the app loads the model before the first line of a session.
 - The Machines shot also adds a Cricut export machine (`tests/all/common/held.rs`); File Output asks
   where to save, so no temp folder shows.
 - The Jobs shot sends "Moon shot" to the fake Cameo 2 and starts the first step. The job waits at the
@@ -92,11 +106,12 @@ changes nothing in the repository.
 | File | What it shows |
 |---|---|
 | `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: a stencil headline with Auto bridges, two ringed planets and a rocket in blue and orange card with their white backs, the stand of the rocket, sparkles with linked outlines, Auto-copy stars, a Centre line text and a line in Handwriting; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
+| `handwriting.png` | Layout with a birthday card (`handwriting-card.flatcraft`): two lines in Handwriting for a pen, selected, so the Handwriting section is open, and the card's outline in a second step for the blade |
 | `prepare.png` | Prepare with a mat on a Cameo 2: "Moon shot", a design in three colours (drawn by the test), split into the steps Yellow, Red and Turquoise and shown in its vinyl; the cut order, the start arrows and the travel of the yellow step, the Plan panel on the right |
 | `prepare-dark.png` | The same in the Dark theme |
 | `prepare-roll.png` | Prepare with a roll 300 mm wide on a Jinka XL Pro 721: the yellow band "Start of the roll" at the lower edge, and a shop sign in light turquoise vinyl (a cup drawn by the test and the words GOOD COFFEE) right at it |
 | `simulation.png` | Prepare with the simulation of the rocket tags open on a Cameo 2: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders. Hints is folded, so all three show whole |
-| `home.png` | Home with the first of its two rows of samples, "To cut" |
+| `home.png` | Home with its two rows of samples: "To cut" whole and the top of "To draw with a pen" |
 | `jobs.png` | Jobs: "Moon shot" on a Cameo 2, its yellow step is done and its red step waits at the start check: the large preview of the red step, what to do by hand, the sheet's colour and the buttons at the foot |
 | `machines.png` | The workspace Machines: a Cameo 2 and a Jinka XL Pro 721 on USB, connected, File Output and a Cricut export machine. The tab Presets shows the Cameo 2's plotter preset with the blade offset changed to 0.5 mm, so "Save for Cameo 2" and Revert are there |
 | `materials-list.png` | Materials, its list on copy paper: your settings of six materials and the suggestions in the list, the details on the right |
@@ -123,6 +138,7 @@ README and to this table.
 | `weeding` | The iron-on shirt sample in Prepare with a weed box and weed lines, zoomed in on them. The order numbers and the travel are switched off in Show |
 | `materials` | An 800 x 500 point crop of Materials from the top left corner of its main view, rendered at 2x (1600 x 1000 pixels): the line that names the step and the list sorted by Your setting, so the materials with a setting come first, copy paper picked |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | Samples of FlatCraft 0.4.0, no longer on the Start page (`crates/flatcraft/tests/fixtures/samples-0.4.0`), in Layout, each on the material its card on the website names: 800 x 500 points of the canvas, zoomed to the design, rendered at 2x (1600 x 1000 pixels) |
+| `sample-space-stickers`, `sample-folded-paper-star`, `sample-isle-of-kerf`, `sample-screws-nuts-and-holes` | Samples of the Start page in Layout, on their own material: 800 x 500 points of the canvas, zoomed to the design with a small edge, rendered at 2x (1600 x 1000 pixels). The two drawings are the A4 landscape files, which fill the card. Not on the page yet |
 | `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 | `steps` | A sticker sheet in two steps on permanent adhesive vinyl: step 1 "Kiss cut" (blade setting 3) holds the planet (drawn by the test) and the traced rocket, step 2 "Cut through" (blade setting 6, with a note) holds their projections with a 3 mm outline around them. Step 2 is active, so its borders lie on top and step 1 is dimmed. Nothing is selected, so the right panel shows the step's settings |
 | `line-styles` | A crop of 800 x 500 of the right of the window. A small gift box net, read from `box-net.svg` in this folder, as one object: the outline Cut, the folds between the sides and of the flaps Fold, the two edges of a tear strip Tear-off and a glue guide None, drawn dotted. Inside the object the fold lines of two top flaps are picked, so the inspector's Line style row says Fold |
@@ -142,3 +158,4 @@ all 960 x 600:
 | `auto-groups` | Five gift tags (two of the sample's tag and three at 62 %, so three small ones make a row as wide as two big ones) about the mat, selected, with the Objects panel folded to its rail (so the frame tool's prompt at the canvas's top left is not cut in half). Real clicks on the Arrange group's list and its Auto-arrange group row start the frame tool, a real drag draws a 95 x 135 mm frame, and the tags pack inside it in two rows. A real drag of the frame's right handle pulls it to 70 mm, and the small tags flow into a column of three beside the big ones while it moves (the live preview), then back to 95 mm, and they flow back. Real picks in the Auto-arrange section switch Layout to Grid and Across to Spread, and both rows line up from edge to edge. Snapping is off for this film, so every step of the drags shows |
 | `auto-copy` | One gift tag at 62 %, selected. A real drag of the Objects panel's edge makes the panel as wide as the part of the window left of the crop, so the canvas starts at the crop's left edge and the frame tool's prompt shows whole. Real clicks on the Arrange group's list and its Auto-copy group row start the frame tool, and a real drag draws a frame of five columns and three rows of tags from the tag's corner while the count badge next to the pointer counts along; the 15 copies fill it when the drag lets go. A real drag of the frame's right handle pulls it to two columns, and the copies that go show faint while it moves, then back to five, and they come again. A real click turns As many as fit off, 9 is typed into Copies, and six copies go. A last drag pulls the frame to three columns, and the 9 flow into three rows of three. Snapping is off for this film, so every step of the drags shows |
 | `bridges` | A paper stencil of the word BOOK (paths drawn by the test, the engine tests' `book.svg`), 45 mm tall, in the middle of the cutting area on copy paper, with the Objects panel as wide as the part of the window left of the crop. Keep is set to Stencil before the film starts, so the check's card "Parts that fall out" says "'BOOK': 4 parts fall out when you cut it.". A real click on its Auto bridges... opens the Auto bridges card: the preview puts two bridges on each of the 4 middles; 1 typed into Bridges per island makes it 4, 2 again makes it 8, and OK adds them. B starts the Bridge tool, and a real drag with Shift across the K's upper arm, aimed at 33 degrees, draws one more bridge at 30 (snapping stays on). Esc twice leaves the tool and the selection, and real clicks on the View tab and its Kept & waste show every middle held. Each step waits for the bridge worker |
+| `handwriting` | A blank birthday card on the mat, in a window of 1180 x 900 points, so the crop starts in front of the ribbon's Create group. A real click on Handwriting starts the tool, a click on the card sets where the first line starts, and "Happy birthday, Anna!" and "Live long and prosper." are typed letter by letter. Apply writes them, and each line shows when it is finished. Then 90 is typed into Neatness and Apply writes both lines again, and Write it again gives one more take. Not on the page yet |
