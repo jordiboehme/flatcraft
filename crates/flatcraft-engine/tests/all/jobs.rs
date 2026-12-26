@@ -2515,6 +2515,45 @@ fn with_jobs_but_none_to_note_the_newest_logged_job_takes_it() {
     b.s.jobs.cancel(waiting);
 }
 
+/// A job saved as a file is noted like one that ended: the newer of both, the
+/// same before and after a restart. A job that runs comes first.
+#[test]
+fn a_saved_file_counts_for_the_note_when_no_job_runs() {
+    let mut b = bench();
+    let ran = b.submit("File Output", "ran");
+    b.wait_done(ran);
+    let ran = b.s.jobs.get(ran).unwrap().cut_log_entry.unwrap();
+    let restarted = |b: &Bench| {
+        let profiles = ProfileStore::load(b.config.path()).unwrap();
+        let prefs = b.s.prefs.clone();
+        Session::new(profiles, prefs, false, b.config.path().to_path_buf()).note_target()
+    };
+    let save = |b: &Bench, id: &str, date: String| {
+        let mut e = b.log().get(&ran).unwrap().clone();
+        (e.id, e.date) = (id.into(), date);
+        e.target = cutlog::Target::Saved {
+            files: vec!["/Volumes/STICK/Fox.plt".into()],
+        };
+        cutlog::append(b.config.path(), &e).unwrap();
+    };
+    save(&b, "before", "2026-01-01T10:00:00Z".into());
+    assert_eq!(target_of(b.s.note_target()), Err(ran.clone()));
+    assert_eq!(target_of(restarted(&b)), Err(ran.clone()));
+    save(&b, "after", cutlog::now());
+    assert_eq!(target_of(b.s.note_target()), Err("after".into()));
+    assert_eq!(target_of(restarted(&b)), Err("after".into()));
+
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two");
+    b.wait_waiting(id);
+    assert_eq!(target_of(b.s.note_target()), Err("after".into()));
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_check(id, 1);
+    let entry_id = b.s.jobs.get(id).unwrap().entry_id;
+    save(&b, "meanwhile", cutlog::now());
+    assert_eq!(target_of(b.s.note_target()), Ok((id, entry_id)));
+}
+
 #[test]
 fn a_note_on_a_running_job_shows_once_it_ends() {
     let mut b = bench();

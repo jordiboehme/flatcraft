@@ -218,3 +218,25 @@ fn agents_see_that_it_was_saved_as_a_file() {
         assert!(c.description().contains(word), "{id}: {word}");
     }
 }
+
+/// A note without an id goes to the newer of the last job that ended and the
+/// newest saved file, and to the same one after a restart. The reply says
+/// that it is a file.
+#[test]
+fn a_note_goes_to_the_newer_of_cut_and_file() {
+    let d = dirs();
+    let (mut s, m) = on_a_cameo(&d);
+    let note = |s: &mut Session| {
+        let text = json!({ "text": "It tore" });
+        let v = s.execute("journal.note", text, Origin::Agent).unwrap();
+        (v["entry_id"].clone(), v.get("saved_files").cloned())
+    };
+    let files = Some(json!(["/Volumes/STICK/Fox.gpgl"]));
+    add(&d, &entry("cut", "2026-12-03T10:00:00Z", &m, Target::Usb));
+    add(&d, &entry("file", "2026-12-04T10:00:00Z", &m, saved()));
+    assert_eq!(note(&mut s), (json!("file"), files.clone()));
+    assert_eq!(note(&mut session(&d)), (json!("file"), files));
+    add(&d, &entry("cut-2", "2026-12-05T10:00:00Z", &m, Target::Usb));
+    assert_eq!(note(&mut s), (json!("cut-2"), None));
+    assert_eq!(note(&mut session(&d)), (json!("cut-2"), None));
+}

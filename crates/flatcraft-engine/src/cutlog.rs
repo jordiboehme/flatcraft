@@ -3531,8 +3531,13 @@ mod tests {
         // Moved as it was written, with what belongs to it.
         let a25 = archived(dir.path(), 2025);
         assert_eq!(a25[..3], [lines[0].clone(), note("old"), recipe]);
+        for i in 3..6 {
+            assert!(a25.contains(&lines[i]) == (i != 4), "{}", lines[i]);
+        }
         let log = log_lines(dir.path());
         assert!(!log.contains(&lines[0]) && !log.contains(&note("old")));
+        assert!(!log.contains(&lines[3]) && !log.contains(&note("rated")));
+        assert!(log.contains(&lines[4]), "a rating stays in the log");
         assert!(
             log.contains(&lines[7]),
             "a rated one for an HPGL cutter stays"
@@ -3571,6 +3576,21 @@ mod tests {
         let first = 1000 - KEEP_PER_MATERIAL;
         assert!((first..1000).all(|i| log.get(&format!("c{i}")).is_some()));
         assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
+    }
+
+    /// Nor do many newer cuts push out the files saved before them.
+    #[test]
+    fn cuts_push_no_saved_file_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = (0..100).map(|i| saved_line(&format!("s{i}"), "felt", 10, Y2025));
+        let mut lines: Vec<String> = saved.collect();
+        lines.extend(cuts("c", 1000, "felt", 10_000, Y2026));
+        write_raw(dir.path(), &lines);
+        append(dir.path(), &entry("now", "felt", 10)).unwrap();
+        let log = read(dir.path());
+        assert!(log.get("c0").is_none(), "the log was compacted");
+        assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
+        assert!(archived(dir.path(), 2025).is_empty());
     }
 
     #[test]

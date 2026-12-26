@@ -151,13 +151,15 @@ fn recorded() -> Value {
     serde_json::from_str(include_str!("../fixtures/bytes-0.4.0.json")).unwrap()
 }
 
-/// `bytes` with the last move of 0.4.0. It went back to 0,0. On the roll of an
-/// HPGL cutter a job stops behind its last cut since then, at the carriage
-/// number 0 (`roll_end` tests where), and all before that move is as it was.
-fn ending_as_0_4_0(bytes: Vec<u8>) -> Vec<u8> {
-    if !bytes.starts_with(b"IN") {
+/// `bytes` for `preset` with the last move of 0.4.0. It went back to 0,0. On
+/// the roll of an HPGL cutter a job stops behind its last cut since then, at
+/// the carriage number 0 (`roll_end` tests where), and all before that move is
+/// as it was.
+fn ending_as_0_4_0(preset: &str, bytes: Vec<u8>) -> Vec<u8> {
+    let plotter = ProfileStore::system().plotter(preset).unwrap();
+    let Protocol::Hpgl { swap_xy, .. } = plotter.protocol else {
         return bytes; // GPGL, which ends as before
-    }
+    };
     let text = String::from_utf8(bytes).unwrap();
     let last = text.rmatch_indices("PU").find_map(|(at, _)| {
         let to = text[at + 2..].split(';').next()?;
@@ -165,7 +167,9 @@ fn ending_as_0_4_0(bytes: Vec<u8>) -> Vec<u8> {
     });
     let (at, to) = last.unwrap();
     let (x, y) = to.split_once(',').unwrap();
-    assert!(x == "0" || y == "0", "{to}");
+    // With swapped axes the feed comes first.
+    let carriage = if swap_xy { y } else { x };
+    assert_eq!(carriage, "0", "{preset} ends at {to}");
     format!("{}0,0{}", &text[..at], &text[at + to.len()..]).into_bytes()
 }
 
@@ -175,7 +179,7 @@ fn sends_what_was_recorded(change: impl Fn(&mut Session, &MachineId)) {
     assert_eq!(presets.len(), recorded.as_object().unwrap().len());
     for p in presets {
         for tool in ["blade", "pen"] {
-            let now = sha(&ending_as_0_4_0(star_bytes(&p.id, tool, &change)));
+            let now = sha(&ending_as_0_4_0(&p.id, star_bytes(&p.id, tool, &change)));
             let was = &recorded[&p.id];
             let was = match &was["blade_curved_warm_up"] {
                 curved if tool == "blade" && !curved.is_null() => curved,
@@ -344,10 +348,13 @@ fn two_steps_two_offsets() {
     for (i, bytes) in both.iter().enumerate() {
         let (offset, alone) = job(Some(i));
         assert_eq!(offset, [offsets[i]]);
-        // A step before another one on the same sheet goes back to the start,
-        // alone it stops behind its cut.
-        let same_end = |b: &[u8]| ending_as_0_4_0(b.to_vec());
-        assert!(same_end(&alone[0]) == same_end(bytes), "step {}", i + 1);
+        // The first step goes back to the start for the one after it on the
+        // same sheet. Alone it stops behind its cut, as the last step does.
+        let alone = match i {
+            0 => ending_as_0_4_0(JINKA, alone[0].clone()),
+            _ => alone[0].clone(),
+        };
+        assert!(alone == *bytes, "step {}", i + 1);
     }
 }
 

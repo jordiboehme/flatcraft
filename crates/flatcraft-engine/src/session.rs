@@ -1957,9 +1957,11 @@ impl Session {
     /// `CheckReason::NextStep | Resume` (target `Job`), or that ended with
     /// a cut log entry (target that entry). Preparing, Queued, first-start
     /// checks and Cancelled jobs are skipped, and so is an ended job whose
-    /// entry is not in [`Session::cut_log`] (removed). With no such job (a
-    /// fresh start of the app), the entry of `cut_log()` with the latest
-    /// `date`. `None` only when the log has no entry either.
+    /// entry is not in [`Session::cut_log`] (removed). While no job is
+    /// Running, Paused or Waiting so, the entry of `cut_log()` with the
+    /// latest `date`: the job that ended last, or a job saved as a file after
+    /// it, the same before and after a restart. `None` only when the log has
+    /// no entry either.
     pub fn note_target(&self) -> Option<OwnedNoteTarget> {
         // The jobs first, the log after them: the runner writes a job's
         // entry before it marks the job ended, so every job seen ended
@@ -1968,7 +1970,8 @@ impl Session {
         // would go to an older job.
         let jobs = self.jobs.jobs();
         let log = self.cut_log();
-        for v in jobs.into_iter().rev() {
+        let one_runs = jobs.iter().any(|v| started(&v.state));
+        for v in jobs.into_iter().rev().filter(|_| one_runs) {
             if started(&v.state) {
                 return Some(OwnedNoteTarget::Job {
                     job: v.id,

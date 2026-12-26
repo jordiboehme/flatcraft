@@ -233,10 +233,18 @@ fn entry_json(e: &CutEntry) -> Value {
         })).collect::<Vec<_>>(),
     });
     // Its end is "done" like that of a cut, so this says that it is none.
-    if let Target::Saved { files } = &e.target {
-        v["saved_files"] = files.iter().map(|f| f.display().to_string()).collect();
+    if let Some(files) = saved_files(e) {
+        v["saved_files"] = files;
     }
     v
+}
+
+/// The full paths of a job that was saved as a file, `None` for any other.
+fn saved_files(e: &CutEntry) -> Option<Value> {
+    match &e.target {
+        Target::Saved { files } => Some(files.iter().map(|f| f.display().to_string()).collect()),
+        _ => None,
+    }
 }
 
 /// `journal.list`. [`Session::execute`] runs it under the lock (tests,
@@ -274,8 +282,8 @@ const LIST_DESCRIPTION: &str = "Finds the jobs of the past in the whole journal 
 pub struct NoteParams {
     /// The job's id from journal.list (or cut_log_entry from job.send,
     /// jobs.get or job.history). Without it the note goes to the newest
-    /// job of this session that is running or has ended, else to the
-    /// newest job in the journal.
+    /// job of this session that is running, else to the newest job in the
+    /// journal, a cut or a job saved as a file.
     pub entry_id: Option<String>,
     /// The note, 1 to 1000 characters.
     pub text: String,
@@ -374,9 +382,9 @@ fn add(
 ) -> Result<Value, CommandError> {
     // A job that has not ended has no entry yet, and the document name
     // its entry gets (the saved file's, else the job's) is not known.
-    let (entry_id, document) = match &target {
-        NoteTarget::Entry(e) => (e.id.clone(), Some(e.document.clone())),
-        NoteTarget::Job { entry_id, .. } => (entry_id.clone(), None),
+    let (entry_id, document, files) = match &target {
+        NoteTarget::Entry(e) => (e.id.clone(), Some(e.document.clone()), saved_files(e)),
+        NoteTarget::Job { entry_id, .. } => (entry_id.clone(), None, None),
     };
     let job_id = s
         .jobs
@@ -387,7 +395,7 @@ fn add(
     let note = s
         .add_journal_note(target, text, note_by(origin))
         .map_err(invalid)?;
-    Ok(json!({
+    let mut v = json!({
         "entry_id": entry_id,
         "note_id": note.note,
         "at": note.at,
@@ -395,7 +403,11 @@ fn add(
         "text": note.text,
         "document": document,
         "job_id": job_id,
-    }))
+    });
+    if let Some(files) = files {
+        v["saved_files"] = files;
+    }
+    Ok(v)
 }
 
 /// `journal.note`. [`Session::execute`] runs it all under the lock
@@ -430,4 +442,4 @@ impl Command for JournalNote {
     }
 }
 
-const NOTE_DESCRIPTION: &str = "Adds a short note to a job in the journal, like \"the vinyl lifted at the corners\". Without entry_id the note goes to the newest job of this session that is running or has ended, or, with none, to the newest job in the journal. text: 1 to 1000 characters; a job takes at most 100 notes. Notes are only ever added: agents never change or remove a note, a rating or a journal entry. Returns {entry_id, note_id, at, by, text, document, job_id}.";
+const NOTE_DESCRIPTION: &str = "Adds a short note to a job in the journal, like \"the vinyl lifted at the corners\". Without entry_id the note goes to the newest job of this session that is running (or ended after it), or, with none running, to the newest job in the journal. A job saved as a file counts there too: when there is both a cut and a newer file, ask the person which one they mean, or pass entry_id. text: 1 to 1000 characters; a job takes at most 100 notes. Notes are only ever added: agents never change or remove a note, a rating or a journal entry. Returns {entry_id, note_id, at, by, text, document, job_id, saved_files (only when the job was saved as a file: the paths of these files)}.";
