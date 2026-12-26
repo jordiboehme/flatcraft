@@ -24,6 +24,32 @@ fn new_project_card_starts_an_empty_project_in_prepare() {
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
+/// Several files chosen on Home go into one new project, in one step.
+#[test]
+fn import_card_takes_several_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files: Vec<PathBuf> = ["b.svg", "a.svg"]
+        .iter()
+        .map(|f| {
+            let path = dir.path().join(f);
+            std::fs::write(&path, common::SQUARE_SVG).unwrap();
+            path
+        })
+        .collect();
+    let picker = FakePicker::choosing(files);
+    let mut h = harness_with(&dir, s.clone(), |a| a.with_file_picker(picker.clone()));
+    h.get_by_role_and_label(Role::Button, "Import design...")
+        .click();
+    h.run_plan();
+    common::wait_for_long(&mut h);
+    let st = s.lock().unwrap();
+    let objects = &st.doc().document.objects;
+    let names: Vec<&str> = objects.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(app(&h).ui.workspace, Workspace::Layout);
+}
+
 #[test]
 fn import_card_asks_first_and_imports_into_a_new_project() {
     let dir = tempfile::tempdir().unwrap();

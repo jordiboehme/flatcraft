@@ -2756,7 +2756,7 @@ impl FlatCraftApp {
             sysclip::Read::Files(_) if lock(&self.session).doc().id() != req.doc_id => {
                 self.toast(Toast::warning(OTHER_DOC_ACTIVE));
             }
-            sysclip::Read::Files(files) => self.import_dropped(files),
+            sysclip::Read::Files(files) => self.import_files(None, files),
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
@@ -3801,9 +3801,8 @@ impl FlatCraftApp {
                 // An import selects what it brings: the object inside is
                 // left first, also when the dialog is cancelled.
                 inside::leave(&mut self.ui.prepare);
-                if let Some(path) = self.files.pick_file(&import_dialog::import_request()) {
-                    self.run_on(doc_id, "object.import", json!({ "path": path }));
-                }
+                let files = self.pick_imports();
+                self.import_picked(doc_id, files);
             }
             Action::GoInside {
                 doc_id,
@@ -3861,7 +3860,7 @@ impl FlatCraftApp {
                 for path in paths {
                     match import_dialog::drop_kind(&path) {
                         import_dialog::DropKind::Project => {
-                            self.import_dropped(std::mem::take(&mut files));
+                            self.import_files(None, std::mem::take(&mut files));
                             self.apply_one(ctx, Action::Open(path));
                         }
                         import_dialog::DropKind::Import => files.push(path),
@@ -3870,7 +3869,7 @@ impl FlatCraftApp {
                         }
                     }
                 }
-                self.import_dropped(files);
+                self.import_files(None, files);
             }
             Action::Reconnect { doc_id, id } => {
                 use flatcraft_engine::commands::sources::{FileKind, source_kind};
@@ -4459,11 +4458,12 @@ impl FlatCraftApp {
             }
             home::Start::Open => self.apply_one(ctx, Action::OpenDialog),
             home::Start::Import => {
-                let Some(path) = self.files.pick_file(&import_dialog::import_request()) else {
+                let files = self.pick_imports();
+                if files.is_empty() {
                     return;
-                };
+                }
                 if let Some(doc_id) = self.new_project() {
-                    self.run_on(doc_id, "object.import", json!({ "path": path }));
+                    self.import_picked(doc_id, files);
                 }
             }
             // No question first: the Quick check is the usual start, and
@@ -4863,8 +4863,28 @@ impl FlatCraftApp {
             .unwrap_or_else(|| self.ui.untitled_name(doc_id))
     }
 
-    /// Imports dropped files into the active document, as one command.
-    fn import_dropped(&mut self, files: Vec<PathBuf>) {
+    /// Asks for the files to import, in the order of their names: the
+    /// platform dialogs do not agree on an order. Empty when cancelled.
+    fn pick_imports(&mut self) -> Vec<PathBuf> {
+        let mut files = self.files.pick_files(&import_dialog::import_request());
+        import_dialog::sort_by_name(&mut files);
+        files
+    }
+
+    /// Imports the files picked in the Import dialog into `doc_id`. One
+    /// file is imported on its own, several go as a drop of them does.
+    fn import_picked(&mut self, doc_id: u64, files: Vec<PathBuf>) {
+        match files.as_slice() {
+            [one] => {
+                self.run_on(doc_id, "object.import", json!({ "path": one }));
+            }
+            _ => self.import_files(Some(doc_id), files),
+        }
+    }
+
+    /// Imports dropped, pasted or picked files as one command, into the
+    /// document `doc_id` or else the active one.
+    fn import_files(&mut self, doc_id: Option<u64>, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
         }
@@ -4878,7 +4898,7 @@ impl FlatCraftApp {
         };
         self.run_long(long::LongJob {
             work: long::Work::Command {
-                doc_id: None,
+                doc_id,
                 command: "object.import",
                 params,
             },

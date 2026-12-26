@@ -387,6 +387,10 @@ impl FilePicker for Changing {
         self.0.pick_file(req)
     }
 
+    fn pick_files(&mut self, req: &FileRequest) -> Vec<PathBuf> {
+        self.0.pick_files(req)
+    }
+
     fn save_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
         run(
             &self.1,
@@ -986,6 +990,9 @@ struct Meanwhile(Box<dyn FnMut() + Send>, PathBuf);
 impl FilePicker for Meanwhile {
     fn pick_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
         None
+    }
+    fn pick_files(&mut self, _: &FileRequest) -> Vec<PathBuf> {
+        Vec::new()
     }
     fn save_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
         (self.0)();

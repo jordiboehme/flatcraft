@@ -74,7 +74,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::Import,
         title: "Import design...",
         line: || "SVG, PDF or a picture into a new project".into(),
-        hint: "Pick a design file. It lands in a new project, ready to place. SVG and PDF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
+        hint: "Pick one or more design files. They land in a new project, ready to place. SVG and PDF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
     },
     NewCard {
         start: Start::Open,

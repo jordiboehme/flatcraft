@@ -455,7 +455,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Import,
         G::Files,
         Big,
-        "Bring a design or a picture onto the mat. A design is an SVG file, the drawing format most design apps save, or a PDF. A picture gets traced into cut lines.",
+        "Bring a design or a picture onto the mat. A design is an SVG file, the drawing format most design apps save, or a PDF. A picture gets traced into cut lines. You can pick several files at once.",
     ),
     tool(
         "trace",
