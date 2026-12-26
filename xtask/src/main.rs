@@ -59,6 +59,9 @@ enum Task {
         /// File names in assets/samples, without ".flatcraft". Default: all of them.
         names: Vec<String>,
     },
+    /// Write docs/images/handwriting-card.flatcraft again with the handwriting model that
+    /// FLATCRAFT_HANDWRITING_MODEL names. Only for new words or another take.
+    HandwritingCard,
     /// Tasks for the material database in `materials/`.
     Materials {
         #[command(subcommand)]
@@ -83,6 +86,7 @@ fn main() -> Result<()> {
         Task::BenchQuality { write } => run_bench(write),
         Task::ReadmeShots => run_readme_shots(),
         Task::SamplePictures { names } => run_sample_pictures(&names),
+        Task::HandwritingCard => run_handwriting_card(),
         Task::Materials {
             action: MaterialsTask::Check,
         } => run_materials_check(&workspace_root()),
@@ -171,15 +175,15 @@ fn copy_shots_test(root: &Path) -> Result<RemoveOnDrop> {
     Ok(RemoveOnDrop(test))
 }
 
-/// Runs the one test of the screenshots that opens samples, for `names` or
-/// for all of them, and says where the pictures are.
-fn run_sample_pictures(names: &[String]) -> Result<()> {
+/// Runs the one test `name` of the screenshots file; `FLATCRAFT_SAMPLES`
+/// holds `samples`.
+fn run_one_shots_test(name: &str, samples: &[String]) -> Result<()> {
     let root = workspace_root();
     let _remove = copy_shots_test(&root)?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let status = Command::new(cargo)
         .current_dir(&root)
-        .env("FLATCRAFT_SAMPLES", names.join(" "))
+        .env("FLATCRAFT_SAMPLES", samples.join(" "))
         // The whole workspace, so the crates built for the tests are used.
         .args([
             "test",
@@ -192,17 +196,34 @@ fn run_sample_pictures(names: &[String]) -> Result<()> {
             "--",
             "--ignored",
             "--exact",
-            "sample_pictures",
+            name,
         ])
         .status()
         .context("run cargo test")?;
     if !status.success() {
-        bail!("the sample pictures failed");
+        bail!("the test {name} failed");
     }
+    Ok(())
+}
+
+/// Opens the samples `names`, or all of them, and says where the pictures
+/// are.
+fn run_sample_pictures(names: &[String]) -> Result<()> {
+    run_one_shots_test("sample_pictures", names)?;
     println!(
         "wrote the pictures to {}",
-        root.join("target/sample-pictures").display()
+        workspace_root().join("target/sample-pictures").display()
     );
+    Ok(())
+}
+
+/// Writes the card the picture of the handwriting opens.
+fn run_handwriting_card() -> Result<()> {
+    if std::env::var_os("FLATCRAFT_HANDWRITING_MODEL").is_none() {
+        bail!("FLATCRAFT_HANDWRITING_MODEL names no model file, see docs/images/README.md.");
+    }
+    run_one_shots_test("handwriting_card", &[])?;
+    println!("wrote docs/images/handwriting-card.flatcraft");
     Ok(())
 }
 
@@ -235,6 +256,8 @@ fn run_readme_shots() -> Result<()> {
             "--test-threads=1",
             "--skip",
             "sample_pictures",
+            "--skip",
+            "handwriting_card",
         ])
         .status()
         .context("run cargo test")?;
