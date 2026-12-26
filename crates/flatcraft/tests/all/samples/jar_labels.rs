@@ -34,7 +34,10 @@ const GROOVE: f64 = 3.6;
 
 /// The nine names and their pictures, in the order on the mat. A picture is
 /// drawn around 0,0, the middle of its place on the label.
-const LABELS: [(&str, fn() -> String); 9] = [
+/// Draws a picture around 0,0.
+type Picture = fn() -> String;
+
+const LABELS: [(&str, Picture); 9] = [
     ("COFFEE", cup),
     ("FLOUR", wheat),
     ("PASTA", farfalle),
@@ -372,7 +375,7 @@ Change a name
 1. Double-click the name and type yours in capital letters.
 2. Double-click again if the first one only opens the group.
 
-Ten letters fit. A wide name with two Ws or Ms needs 7 mm letters.
+Ten letters fit. Make a wide name with two Ws or Ms smaller, down to 7 mm high.
 B and G have a very fine slit in this font at this size. Weed them gently.
 
 Cut and weed
@@ -418,8 +421,8 @@ fn a_name_of_ten_letters_stays_inside_every_label() {
     for (words, cap) in [
         ("PEPPERCORN", CAP),
         ("CORNFLAKES", CAP),
-        ("MARSHMALLO", 7.2),
-        ("WHOLEWHEAT", 7.2),
+        ("MARSHMALLO", 7.0),
+        ("WHOLEWHEAT", 7.0),
     ] {
         for &id in &at {
             run(
