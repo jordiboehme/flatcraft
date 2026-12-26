@@ -521,7 +521,7 @@ pub const START_GAP: &str = "Distance from the edge";
 /// Its card; `default` is the distance of Settings ("5 mm").
 pub fn start_gap_card(default: &str) -> String {
     format!(
-        "How much room stays between the edge of the roll and the first cut. Empty takes {default}, your default from Settings, Jobs. 0 starts right at the origin. More room only goes along the feed."
+        "How much room stays between the edge of the roll and the first cut. Empty takes {default}, your default from Settings > Jobs. 0 starts right at the origin. More room only goes along the feed."
     )
 }
 
