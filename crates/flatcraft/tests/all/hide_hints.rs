@@ -626,7 +626,7 @@ fn only_a_hint_good_to_know_has_the_sign() {
             let mut h = egui_kittest::Harness::builder()
                 .with_context_setup(flatcraft::ui::fonts::install)
                 .build_ui(ui);
-            h.run();
+            h.step();
             assert_eq!(
                 h.query_by_label(blocks::GOOD_TO_KNOW).is_some(),
                 severity == Severity::Info && code.good_to_know(),
