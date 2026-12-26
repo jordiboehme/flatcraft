@@ -28,7 +28,7 @@ use super::canvas::{self, CanvasView};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
 use super::timeline::SimClock;
-use super::{Action, fonts, lock};
+use super::{Action, lock};
 
 /// The note on the canvas and in the panel while a simulation runs.
 pub const SIMULATING: &str = "Simulating...";
@@ -1359,17 +1359,7 @@ pub fn centred(view: &CanvasView, rect: Rect, at: kurbo::Point) -> CanvasView {
 
 /// The note at the top left of the canvas.
 pub fn canvas_note(painter: &egui::Painter, rect: Rect, text: &str, t: &Tokens) {
-    let galley = painter.layout_no_wrap(
-        text.to_string(),
-        fonts::medium(metrics::TEXT_SECONDARY),
-        t.text_dim,
-    );
-    let at = rect.left_top()
-        + Vec2::new(
-            canvas::RULER + metrics::SPACE_8,
-            canvas::RULER + metrics::SPACE_8,
-        );
-    painter.galley(at, galley, t.text_dim);
+    canvas::draw_note(painter, rect, text, t);
 }
 
 // ---------------------------------------------------------------- panel

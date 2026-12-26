@@ -1821,13 +1821,7 @@ pub fn show(
         && !st.text_tool
         && !st.handwriting_tool
     {
-        painter.text(
-            rect.left_top() + Vec2::splat(RULER + metrics::SPACE_8),
-            egui::Align2::LEFT_TOP,
-            super::kept::NO_PLAN,
-            super::fonts::medium(metrics::TEXT_SECONDARY),
-            t.text_dim,
-        );
+        draw_note(&painter, rect, super::kept::NO_PLAN, t);
     }
     let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
         super::offset_preview::greyed(snap, p, &st.offset_preview)
@@ -2086,6 +2080,57 @@ pub fn show(
     if let Some(at) = st.rotate_cursor {
         rotate_cursor(ui, at, t);
     }
+}
+
+/// The room between the text of a note on the canvas and its edge.
+const NOTE_PAD: Vec2 = vec2(metrics::SPACE_8, metrics::SPACE_4);
+
+/// The text of a note on the canvas `rect`, wrapped where the canvas ends.
+pub fn note_galley(
+    painter: &egui::Painter,
+    rect: Rect,
+    text: &str,
+    t: &Tokens,
+) -> std::sync::Arc<egui::Galley> {
+    let room = rect.width() - RULER - 2.0 * (metrics::SPACE_8 + NOTE_PAD.x);
+    painter.layout(
+        text.to_owned(),
+        super::fonts::medium(metrics::TEXT_SECONDARY),
+        t.text,
+        room.max(0.0),
+    )
+}
+
+/// The size a note with `galley` takes on the canvas.
+pub fn note_size(galley: &egui::Galley) -> Vec2 {
+    galley.size() + 2.0 * NOTE_PAD
+}
+
+/// A note with its top left corner at `at`. It has a ground of its own:
+/// the mat keeps its colour in both themes, so the text of the dark theme
+/// cannot be read on it.
+pub fn note_at(
+    painter: &egui::Painter,
+    at: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    t: &Tokens,
+) {
+    painter.rect(
+        Rect::from_min_size(at, note_size(&galley)),
+        t.radius,
+        t.surface,
+        Stroke::new(metrics::HAIRLINE, t.border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(at + NOTE_PAD, galley, t.text);
+}
+
+/// What a tool or a view has to say, at the top left of the canvas `rect`.
+/// Every hint on a canvas is drawn with it.
+pub fn draw_note(painter: &egui::Painter, rect: Rect, text: &str, t: &Tokens) {
+    let galley = note_galley(painter, rect, text, t);
+    let at = rect.left_top() + Vec2::splat(RULER + metrics::SPACE_8);
+    note_at(painter, at, galley, t);
 }
 
 /// egui has no rotate cursor: it hides the pointer and paints a turning

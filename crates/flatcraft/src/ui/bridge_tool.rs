@@ -545,13 +545,7 @@ pub fn draw_hint(painter: &egui::Painter, rect: egui::Rect, d: &Drawing, t: &Tok
     } else {
         HINT
     };
-    painter.text(
-        rect.left_top() + egui::Vec2::splat(super::canvas::RULER + super::metrics::SPACE_8),
-        egui::Align2::LEFT_TOP,
-        text,
-        super::fonts::medium(super::metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    super::canvas::draw_note(painter, rect, text, t);
 }
 
 #[cfg(test)]

@@ -2,17 +2,17 @@
 //! starts, and the Handwriting section takes the words. Nothing gets into
 //! the project before Apply.
 
-use egui::{Align2, Color32, Painter, Pos2, Rect, Response, Stroke, Ui, Vec2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
 use flatcraft_core::text::Align;
 use kurbo::Point;
 use serde_json::json;
 
+use super::super::Action;
 use super::super::canvas::{self, CanvasView};
 use super::super::inspector::InspectorView;
 use super::super::prepare::{PrepareState, Snapshot};
 use super::super::rails::SidePanel;
 use super::super::theme::Tokens;
-use super::super::{Action, fonts, metrics};
 use super::{Draft, HandwritingState, Of};
 
 /// The title of the tool.
@@ -193,11 +193,5 @@ pub fn draw_marker(
 
 /// The hint while the tool is on.
 pub fn draw_hint(painter: &Painter, rect: Rect, t: &Tokens) {
-    painter.text(
-        rect.left_top() + Vec2::splat(canvas::RULER + metrics::SPACE_8),
-        Align2::LEFT_TOP,
-        HINT,
-        fonts::medium(metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    canvas::draw_note(painter, rect, HINT, t);
 }

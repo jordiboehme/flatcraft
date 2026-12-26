@@ -4405,6 +4405,7 @@ fn cut_canvas(
         Some(Ok(prev)) if job.is_none() && st.planning() && !sim_view => Some(prev.clone()),
         _ => None,
     };
+    let mut note = None;
     if let Some(prev) = &previous {
         // Never at another place than the objects, and never the other way
         // round: a mirror can leave the box, and so the start, as it was.
@@ -4415,17 +4416,7 @@ fn cut_canvas(
         if prev.start == snap.place.start && prev.cut_mirror == now {
             draw_previous(&painter, &view, prev, contrast);
         }
-        let galley = painter.layout_no_wrap(
-            PLANNING.to_string(),
-            fonts::medium(metrics::TEXT_SECONDARY),
-            t.text_dim,
-        );
-        let at = rect.left_top()
-            + Vec2::new(
-                canvas::RULER + metrics::SPACE_8,
-                canvas::RULER + metrics::SPACE_8,
-            );
-        painter.galley(at, galley, t.text_dim);
+        note = Some(PLANNING);
     }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
     // The toolpaths on top are the cut; under them the objects show as
@@ -4492,12 +4483,8 @@ fn cut_canvas(
         if crowded {
             // Above the notices while they show there, so both stay
             // readable, and always inside the canvas.
-            let galley = painter.layout_no_wrap(
-                ZOOM_HINT.to_string(),
-                fonts::medium(metrics::TEXT_SECONDARY),
-                t.text_dim,
-            );
-            let size = galley.size();
+            let galley = canvas::note_galley(&painter, rect, ZOOM_HINT, t);
+            let size = canvas::note_size(&galley);
             let at =
                 rect.left_bottom() + Vec2::new(canvas::RULER + metrics::SPACE_8, -metrics::SPACE_8);
             let hint =
@@ -4511,10 +4498,14 @@ fn cut_canvas(
                 at.x,
                 at.y.max(lowest_top).min(rect.bottom() - metrics::SPACE_8),
             );
-            painter.galley(at - Vec2::new(0.0, size.y), galley, t.text_dim);
+            canvas::note_at(&painter, at - Vec2::new(0.0, size.y), galley, t);
         }
     }
     canvas::draw_area(&painter, snap, area, &roll_view, t, contrast);
+    if let Some(text) = note {
+        // Over the objects, which may lie at the top left too.
+        canvas::draw_note(&painter, rect, text, t);
+    }
     if let Some(band) = &band {
         draw_start_words(ui, &painter, band, (snap, st.start_drag.as_ref()), t);
     }

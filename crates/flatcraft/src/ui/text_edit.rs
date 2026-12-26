@@ -1580,13 +1580,7 @@ pub fn draw_selected(
 /// The Text tool's hint, at the canvas's top left (where the frame tool
 /// shows its prompt).
 pub fn draw_hint(painter: &egui::Painter, rect: egui::Rect, t: &Tokens) {
-    painter.text(
-        rect.left_top() + egui::Vec2::splat(super::canvas::RULER + super::metrics::SPACE_8),
-        egui::Align2::LEFT_TOP,
-        TEXT_HINT,
-        super::fonts::medium(super::metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    super::canvas::draw_note(painter, rect, TEXT_HINT, t);
 }
 
 #[cfg(test)]

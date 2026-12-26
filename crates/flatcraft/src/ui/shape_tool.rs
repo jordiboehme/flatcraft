@@ -455,13 +455,7 @@ pub fn draw(
 /// The tool's hint at the canvas's top left (where the Text and Bridge
 /// tools show theirs).
 pub fn draw_hint(painter: &egui::Painter, rect: egui::Rect, kind: BasicKind, t: &Tokens) {
-    painter.text(
-        rect.left_top() + egui::Vec2::splat(super::canvas::RULER + super::metrics::SPACE_8),
-        egui::Align2::LEFT_TOP,
-        hint(kind),
-        super::fonts::medium(super::metrics::TEXT_SECONDARY),
-        t.text,
-    );
+    super::canvas::draw_note(painter, rect, &hint(kind), t);
 }
 
 /// The two ends of the line `o` on the mat, in the order `ends_mm` takes
