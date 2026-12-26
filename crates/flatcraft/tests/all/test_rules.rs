@@ -572,6 +572,27 @@ fn every_test_file_is_part_of_the_program() {
             missing.is_empty(),
             "{name}: add a `mod` line to tests/all/main.rs for {missing:?}"
         );
+        // A folder of tests has its `mod` lines in its own mod.rs.
+        for dir in std::fs::read_dir(tests.join("all")).unwrap() {
+            let dir = dir.unwrap().path();
+            let Ok(list) = std::fs::read_to_string(dir.join("mod.rs")) else {
+                continue;
+            };
+            let has = |f: &String| {
+                let line = format!("mod {f};");
+                list.lines()
+                    .any(|l| l.strip_prefix("pub ").unwrap_or(l) == line)
+            };
+            let missing: Vec<_> = names(&dir)
+                .into_iter()
+                .filter(|f| f != "mod" && !has(f))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "add a `mod` line to {}/mod.rs for {missing:?}",
+                dir.display()
+            );
+        }
         // `cargo xtask readme-shots` puts its copy here while it runs.
         let beside: Vec<_> = names(&tests)
             .into_iter()

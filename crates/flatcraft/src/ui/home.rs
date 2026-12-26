@@ -180,20 +180,24 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
     recent(ui, app, t, &mut missing, actions);
     ui.add_space(metrics::SPACE_24);
 
-    heading(ui, t, "Samples");
-    samples(ui, app, t, width, &mut missing, actions);
+    super::samples::show(ui, app, t, &mut missing, actions);
     start_worker(app, ui.ctx(), missing);
 }
 
 /// A section heading: small, dim capitals.
 pub(super) fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
-    let resp = ui.label(
+    let resp = title(ui, t, text);
+    ui.add_space(metrics::SPACE_8);
+    resp
+}
+
+/// The words of a [`heading`], without the room under them.
+pub(super) fn title(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
+    ui.label(
         RichText::new(text.to_uppercase())
             .font(metrics::caption())
             .color(t.text_dim),
-    );
-    ui.add_space(metrics::SPACE_8);
-    resp
+    )
 }
 
 /// Lays out `n` cards in rows of `cols`, each `height` tall, filling
@@ -221,12 +225,18 @@ pub fn card_grid(
 }
 
 /// The frame of a card: the panel colour, a thin border, 2 pt corners. A
-/// hovered or focused card gets the surface colour and an accent border.
+/// hovered or focused card gets the surface colour and a teal border.
 pub fn card_frame(ui: &Ui, t: &Tokens, rect: Rect, resp: &egui::Response) {
     let hot = resp.hovered() || resp.has_focus();
     let r = t.ribbon_radius;
     let fill = if hot { t.surface } else { t.panel };
-    let stroke = if hot { t.accent_layout } else { t.border };
+    // The accent is too pale around a card on the light page for who finds
+    // the way with the keyboard, so the focus takes the darker teal there.
+    let stroke = match (resp.has_focus(), hot) {
+        (true, _) => t.layout_ink,
+        (false, true) => t.accent_layout,
+        (false, false) => t.border,
+    };
     ui.painter().rect(
         rect,
         r,
@@ -483,9 +493,13 @@ fn texture(ctx: &egui::Context, id: &str, png: &[u8]) -> Option<egui::TextureHan
     ))
 }
 
+/// The version of a sample's picture: it comes with the app and never
+/// changes while the app runs.
+pub(super) const BUNDLED: &str = "bundled";
+
 /// What a picture is drawn from.
 #[derive(Debug, Clone)]
-enum Source {
+pub(super) enum Source {
     /// A project file, with [`FlatCraftApp::thumbnailer`].
     File(PathBuf),
     /// A sample's project file.
@@ -493,11 +507,11 @@ enum Source {
 }
 
 /// A picture to draw: id, version and what it is drawn from.
-type Wanted = (String, String, Source);
+pub(super) type Wanted = (String, String, Source);
 
 /// The picture `id` at `version`: from memory, or queued for the worker
 /// (`missing`).
-fn thumb_for(
+pub(super) fn thumb_for(
     app: &mut FlatCraftApp,
     id: String,
     version: &str,
@@ -1215,201 +1229,6 @@ pub(super) fn trunc(
     job
 }
 
-// ---------------------------------------------------------------- samples
-
-/// The height of the picture on a sample card.
-const SAMPLE_PICTURE: f32 = 170.0;
-/// The height of a sample card.
-pub const SAMPLE_CARD_HEIGHT: f32 = SAMPLE_PICTURE + 92.0;
-/// A sample card is never narrower than this while there are 3 columns.
-const SAMPLE_CARD_MIN: f32 = 260.0;
-
-/// A sample project built into the app: an original design made for
-/// FlatCraft, bundled under MPL-2.0 (`assets/samples`).
-pub struct Sample {
-    /// The file name in `assets/samples`, without ".flatcraft".
-    pub id: &'static str,
-    /// The card title, also its accessible name.
-    pub title: &'static str,
-    /// The one sentence on the card.
-    pub sentence: &'static str,
-    /// The hover card.
-    pub hint: &'static str,
-    /// The project file.
-    pub bytes: &'static [u8],
-}
-
-macro_rules! sample_bytes {
-    ($id:literal) => {
-        include_bytes!(concat!("../../../../assets/samples/", $id, ".flatcraft"))
-    };
-}
-
-/// The samples, in order.
-pub const SAMPLES: [Sample; 7] = [
-    Sample {
-        id: "make-something",
-        title: "Make something",
-        sentence: "Ringed planets, a rocket and a stencil headline - FlatCraft's best tricks on one mat. Ignition!",
-        hint: "Opens a copy of a showcase for cardstock. The headline is text with Keep set to Stencil: the letters fall out and the sheet stays, and Auto bridges hold the middles of letters like O, A and D, so they stay in your stencil. The planets wear linked outlines (Offset): change a planet and its outline follows. The planets and the rocket are cut in pieces with a gap between them, so they come apart cleanly. The stars are an Auto-copy group that fills its frame with copies. The small line of text is drawn as Centre line, one stroke along the middle of each letter. The peel test in the corner is a small test cut: cut it first to check your blade before the real job.",
-        bytes: sample_bytes!("make-something"),
-    },
-    Sample {
-        id: "pantry-labels",
-        title: "Pantry labels",
-        sentence: "A whole sheet of tidy labels from one design - edit one and all the copies follow.",
-        hint: "Opens a copy of 12 pantry labels: one label and 11 linked copies in a grid. Linked copies share their shape, size and cut options, so a change to one changes them all. Try Scale on one of them. Cut them from vinyl, chalkboard vinyl or sticker paper. The job uses Outlines last: every inner cut comes before the outlines, so the sheet holds together until the end.",
-        bytes: sample_bytes!("pantry-labels"),
-    },
-    Sample {
-        id: "iron-on-shirt",
-        title: "Iron-on shirt motif",
-        sentence: "Your design reads right on the canvas, and FlatCraft mirrors the cut for you. No more backwards shirts.",
-        hint: "Opens a copy of a shirt motif for heat transfer vinyl (HTV, the iron-on kind). HTV lies shiny side down on the mat and is cut from the back, so the cut must be mirrored: it reads backwards on the mat and right on the shirt. Forgetting to mirror is the classic first iron-on mistake. Here the canvas shows the design the right way round, and the job's Mirror is set to Whole layout, so FlatCraft flips only the cut. Weed it (peel away the vinyl you don't want), iron it on and wear it.",
-        bytes: sample_bytes!("iron-on-shirt"),
-    },
-    Sample {
-        id: "stencil",
-        title: "Stencil",
-        sentence: "The letters CUT fall out of a sheet you paint through.",
-        hint: "Opens a copy of a stencil: the letters C, U and T cut out of the sheet on the mat. Its Keep mode is Stencil: you keep the sheet with the holes, and the letters fall out as waste. So the blade starts its cuts inside the letters and never nicks your stencil. The Prepare workspace shows the kept sheet as plain paper and the waste hatched; in Layout, turn on Show kept and waste in View. The letters have no closed inner parts, so nothing falls out that you need.",
-        bytes: sample_bytes!("stencil"),
-    },
-    Sample {
-        id: "gift-tags",
-        title: "Gift tags",
-        sentence: "Six tags in a circular pattern, each with a hole for the ribbon.",
-        hint: "Opens a copy of six gift tags, made as linked copies in a circular pattern. Each tag has a hole: the hole is cut before the tag, so the paper stays in place while the blade works.",
-        bytes: sample_bytes!("gift-tags"),
-    },
-    Sample {
-        id: "window-star",
-        title: "Window star",
-        sentence: "Paper cut work with 25 inner shapes, cut from the inside out.",
-        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Prepare workspace: the numbers on the mat.",
-        bytes: sample_bytes!("window-star"),
-    },
-    Sample {
-        id: "maker-quotes",
-        title: "Maker quotes",
-        sentence: "Maker wisdom to stick on your toolbox, laptop or shirt. For iron-on, FlatCraft mirrors the cut for you.",
-        hint: "Opens a copy of seven vinyl stickers with maker quotes: solid letters inside a frame. Every line and gap is at least 1 mm wide and the background inside each frame comes out in one piece, so it is easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Prepare. Leave the design on the canvas as it is: only the cut is flipped.",
-        bytes: sample_bytes!("maker-quotes"),
-    },
-];
-
-/// The picture id of a sample.
-pub fn sample_id(sample: &Sample) -> String {
-    format!("sample:{}", sample.id)
-}
-
-/// The sample cards.
-fn samples(
-    ui: &mut Ui,
-    app: &mut FlatCraftApp,
-    t: &Tokens,
-    width: f32,
-    missing: &mut Vec<Wanted>,
-    actions: &mut Vec<Action>,
-) {
-    let thumbs: Vec<Thumb> = SAMPLES
-        .iter()
-        .map(|x| {
-            let version = flatcraft_engine::thumbnails::bytes_version(x.bytes);
-            thumb_for(
-                app,
-                sample_id(x),
-                &version,
-                Source::Sample(x.bytes),
-                missing,
-            )
-        })
-        .collect();
-    let cols = columns(width, SAMPLE_CARD_MIN, &[3, 2, 1]);
-    card_grid(
-        ui,
-        width,
-        cols,
-        SAMPLE_CARD_HEIGHT,
-        SAMPLES.len(),
-        |ui, i, size| {
-            let sample = &SAMPLES[i];
-            let resp = sample_card(ui, t, sample, &thumbs[i], size);
-            groups::card_inside(&resp, sample.title, sample.hint);
-            if resp.clicked() {
-                actions.push(Action::OpenSample(i));
-            }
-        },
-    );
-}
-
-/// One sample card: the picture of the mat, the title and the sentence.
-fn sample_card(
-    ui: &mut Ui,
-    t: &Tokens,
-    sample: &Sample,
-    thumb: &Thumb,
-    size: Vec2,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, sample.title));
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    card_frame(ui, t, rect, &resp);
-    let painter = ui.painter();
-    let pic = Rect::from_min_size(
-        rect.min + Vec2::splat(1.0),
-        Vec2::new(rect.width() - 2.0, SAMPLE_PICTURE),
-    );
-    painter.rect_filled(
-        pic,
-        egui::CornerRadius {
-            nw: t.ribbon_radius,
-            ne: t.ribbon_radius,
-            sw: 0,
-            se: 0,
-        },
-        t.rail,
-    );
-    if let Thumb::Ready(tex) = thumb {
-        let [w, h] = tex.resolution();
-        let room = pic.shrink(10.0);
-        let s = (room.width() / w as f32).min(room.height() / h as f32);
-        let img = Rect::from_center_size(room.center(), Vec2::new(w as f32 * s, h as f32 * s));
-        painter.image(
-            tex.id(),
-            img,
-            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        painter.rect_stroke(
-            img,
-            0,
-            egui::Stroke::new(1.0, t.border),
-            egui::StrokeKind::Outside,
-        );
-    }
-    painter.hline(
-        pic.x_range(),
-        pic.bottom(),
-        egui::Stroke::new(1.0, t.border),
-    );
-    let x = rect.left() + 14.0;
-    let text_w = rect.width() - 28.0;
-    let title = painter.layout(sample.title.to_string(), metrics::heading(), t.text, text_w);
-    let line = painter.layout(
-        sample.sentence.to_string(),
-        metrics::secondary(),
-        t.text_dim,
-        text_w,
-    );
-    let top = pic.bottom() + 12.0;
-    painter.galley(egui::pos2(x, top), title.clone(), t.text);
-    painter.galley(egui::pos2(x, top + title.size().y + 3.0), line, t.text_dim);
-    resp
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1466,55 +1285,11 @@ mod tests {
         );
     }
 
-    /// The title and the sentence of every sample fit under its picture,
-    /// on the narrowest card.
-    #[test]
-    fn sample_texts_fit_their_cards() {
-        let ctx = egui::Context::default();
-        crate::ui::fonts::install(&ctx);
-        let mut out = ctx.run_ui(Default::default(), |_| {});
-        out.textures_delta.clear();
-        let width = SAMPLE_CARD_MIN - 28.0;
-        for x in &SAMPLES {
-            let (title, line) = ctx.fonts_mut(|f| {
-                (
-                    f.layout(x.title.into(), metrics::heading(), Color32::WHITE, width)
-                        .size()
-                        .y,
-                    f.layout(
-                        x.sentence.into(),
-                        metrics::secondary(),
-                        Color32::WHITE,
-                        width,
-                    )
-                    .size()
-                    .y,
-                )
-            });
-            // 12 above the title, 3 between, at least 8 below.
-            let used = 12.0 + title + 3.0 + line + 8.0;
-            assert!(
-                used <= SAMPLE_CARD_HEIGHT - SAMPLE_PICTURE - 1.0,
-                "{}: {used}",
-                x.id
-            );
-        }
-        let mut out = ctx.run_ui(Default::default(), |_| {});
-        out.textures_delta.clear();
-    }
-
     #[test]
     fn texts_are_plain() {
         let mut all = vec![TITLE.to_string(), SUBTITLE.to_string()];
         for c in &NEW_CARDS {
             all.extend([c.title.to_string(), (c.line)(), c.hint.to_string()]);
-        }
-        for x in &SAMPLES {
-            all.extend([
-                x.title.to_string(),
-                x.sentence.to_string(),
-                x.hint.to_string(),
-            ]);
         }
         all.extend(
             [

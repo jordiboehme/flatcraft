@@ -87,6 +87,7 @@ mod ribbon_tabs;
 mod roll;
 mod roll_from;
 mod rotate;
+mod sample_cards;
 mod samples;
 mod save_file;
 mod save_offer;

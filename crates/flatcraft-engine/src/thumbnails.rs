@@ -6,8 +6,6 @@
 
 use std::path::Path;
 
-use crate::commands::sources::sha256_hex;
-
 /// The id of a project file: its absolute path.
 pub fn project_id(path: &Path) -> String {
     std::path::absolute(path)
@@ -45,12 +43,6 @@ pub fn embedded_in(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn usable(png: Vec<u8>) -> Option<Vec<u8>> {
     tiny_skia::Pixmap::decode_png(&png).ok().map(|_| png)
-}
-
-/// The version of a picture of bytes that are no file (a sample): their
-/// hash.
-pub fn bytes_version(bytes: &[u8]) -> String {
-    sha256_hex(bytes)[..16].to_string()
 }
 
 #[cfg(test)]
@@ -92,11 +84,5 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(embedded_in(&bytes), None);
         assert_eq!(embedded(&dir.path().join("gone.flatcraft")), None);
-    }
-
-    #[test]
-    fn bytes_version_follows_the_content() {
-        assert_eq!(bytes_version(b"a"), bytes_version(b"a"));
-        assert_ne!(bytes_version(b"a"), bytes_version(b"b"));
     }
 }

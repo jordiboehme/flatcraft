@@ -103,13 +103,20 @@ fn shot_session_on(
     s
 }
 
+/// Opens the bundled sample `id`, or the one of FlatCraft 0.4.0 with this
+/// name: some shots show designs that are no longer on the Start page.
 fn open_sample(s: &SharedSession, id: &str) {
-    let sample = flatcraft::ui::home::SAMPLES
-        .iter()
-        .find(|x| x.id == id)
-        .unwrap();
+    let bytes = match flatcraft::ui::samples::file(id) {
+        Some((_, file)) => file.bytes.to_vec(),
+        None => {
+            let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/samples-0.4.0")
+                .join(format!("{id}.flatcraft"));
+            std::fs::read(&old).unwrap_or_else(|e| panic!("{}: {e}", old.display()))
+        }
+    };
     let mut st = s.lock().unwrap();
-    flatcraft_engine::commands::project::open_bytes(&mut st, sample.bytes, sample.title).unwrap();
+    flatcraft_engine::commands::project::open_bytes(&mut st, &bytes, id).unwrap();
 }
 
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
@@ -332,12 +339,23 @@ fn home(theme: Theme, name: &str) {
     };
     let (_dir, mut h) = window(1.0);
     let (w, ht, mut raw) = steady(&mut h);
-    let cards: Vec<egui::Rect> = flatcraft::ui::home::SAMPLES
-        .iter()
+    let cards: Vec<egui::Rect> = flatcraft::ui::samples::all()
         .filter_map(|x| h.query_by_role_and_label(Role::Button, x.title))
         .map(|n| n.rect())
         .collect();
-    assert!(cards.len() >= 6, "the samples show: {cards:?}");
+    // The rows of samples are as wide as the cards under "New", and cut
+    // their cards off there.
+    let edge = |name| h.get_by_role_and_label(Role::Button, name).rect();
+    let row = egui::Rect::from_x_y_ranges(
+        edge("New project").left()..=edge("Test patterns").right(),
+        0.0..=ht as f32,
+    );
+    let cards: Vec<egui::Rect> = cards
+        .into_iter()
+        .map(|c| c.intersect(row))
+        .filter(|c| c.width() > 8.0 && c.height() > 8.0)
+        .collect();
+    assert!(cards.len() >= 3, "the samples show: {cards:?}");
     let (_fine_dir, mut fine) = window(FINE as f32);
     let (fw, _, fine) = steady(&mut fine);
     assert_eq!(fw, w * FINE);
@@ -711,13 +729,14 @@ fn saved_sample(dir: &tempfile::TempDir, s: &SharedSession, id: &str) {
     save_as(dir, s, sample_title(id));
 }
 
-/// The title of a bundled sample.
+/// The title of a sample [`open_sample`] opens.
 fn sample_title(id: &str) -> &'static str {
-    flatcraft::ui::home::SAMPLES
-        .iter()
-        .find(|x| x.id == id)
-        .unwrap()
-        .title
+    match id {
+        "gift-tags" => "Gift tags",
+        "iron-on-shirt" => "Iron-on shirt motif",
+        "stencil" => "Stencil",
+        _ => flatcraft::ui::samples::file(id).unwrap().0.title,
+    }
 }
 
 /// A website card of a bundled sample: 800 x 500 points of the canvas in
@@ -1075,6 +1094,9 @@ fn journal(theme: Theme, out: Out) {
                 material_type: e.material_id.clone(),
                 bounds: None,
                 material_colour: None,
+                cut_mm: None,
+                blade_cut_m: None,
+                blade_name: None,
             }];
             e
         };
@@ -3108,6 +3130,38 @@ fn line_styles_card(theme: Theme) {
         .min(seen.height() / (net.height() as f32 * 1.4));
     view_on(&mut h, net.center(), seen.center(), px);
     save_site_crop(&mut h, "line-styles", theme, crop);
+}
+
+/// The files of `assets/samples`, on the Start page or not yet, each opened
+/// in Layout as a person sees it first: all of them, or the ones named in
+/// `FLATCRAFT_SAMPLES`. Only for looking at a design; nothing in the
+/// repository changes.
+#[test]
+#[ignore = "renders the samples: cargo xtask sample-pictures"]
+fn sample_pictures() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let samples = root.join("assets/samples");
+    let wanted = std::env::var("FLATCRAFT_SAMPLES").unwrap_or_default();
+    let mut names: Vec<String> = wanted.split_whitespace().map(str::to_string).collect();
+    if names.is_empty() {
+        names = std::fs::read_dir(&samples)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter_map(|n| n.strip_suffix(".flatcraft").map(str::to_string))
+            .collect();
+    }
+    for name in names {
+        let file = samples.join(format!("{name}.flatcraft"));
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let dir = tempfile::tempdir().unwrap();
+        let s = shot_session(&dir, Theme::Light);
+        flatcraft_engine::commands::project::open_bytes(&mut s.lock().unwrap(), &bytes, &name)
+            .unwrap();
+        run(&s, "object.select", json!({ "ids": [] }));
+        let mut h = harness(&dir, s);
+        app_mut(&mut h).ui.workspace = Workspace::Layout;
+        save_to(&mut h, &root.join("target/sample-pictures"), &name);
+    }
 }
 
 #[test]
