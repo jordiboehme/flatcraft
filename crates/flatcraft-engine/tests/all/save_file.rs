@@ -1301,7 +1301,13 @@ fn an_agent_gives_a_name_for_every_computer() {
     let mut b = shop(CAMEO);
     let job = b.job();
     let out = b.d.out.path().to_path_buf();
-    let mut bad: Vec<String> = r#"<>:"|?*\"#.chars().map(|c| format!("a{c}b.gpgl")).collect();
+    // Two letters in front: on Windows "a:" is a drive. There a backslash
+    // makes a folder, and that is never part of a name.
+    let mut bad: Vec<String> = r#"<>:"|?*\"#
+        .chars()
+        .filter(|&c| !std::path::is_separator(c))
+        .map(|c| format!("ab{c}cd.gpgl"))
+        .collect();
     for name in [
         "a\nb",
         "a\u{7f}.gpgl",
@@ -1329,8 +1335,8 @@ fn an_agent_gives_a_name_for_every_computer() {
     }
     // The names of several files are made of plain letters anyway.
     let two = with_steps(&job, 2);
-    let (_b, saved) = b.save_as(&two, &out.join("a:b.gpgl"), Taken::Refuse, Origin::Agent);
-    assert!(names_in(&out).iter().any(|n| n.starts_with("a_b_1_")));
+    let (_b, saved) = b.save_as(&two, &out.join("ab:cd.gpgl"), Taken::Refuse, Origin::Agent);
+    assert!(names_in(&out).iter().any(|n| n.starts_with("ab_cd_1_")));
     assert_eq!(saved.unwrap().files.len(), 2);
 }
 

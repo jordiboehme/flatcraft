@@ -404,7 +404,7 @@ fn the_bundled_samples_are_the_designs_of_this_file() {
         // A source file is named by the hash of its text, and the last
         // written digit of a coordinate (sin, cos, font outlines) can differ
         // between the maths libraries of two systems. So the texts are
-        // compared, with numbers within 0.002.
+        // compared, with a little room.
         let (mut a, mut b) = (Vec::new(), Vec::new());
         svg_files(&ours.project, &mut a);
         svg_files(&bundled.project, &mut b);

@@ -1,13 +1,23 @@
 //! Whether a sample file is still its design.
 
-/// `a` and `b` agree, numbers within 1e-6 (a JSON round trip may change
-/// the last digit). Returns the path of the first difference.
+/// How far a point of a line may lie from the bundled one, in mm. The maths
+/// library of each system rounds in its own way, and the centre line of a
+/// letter makes that larger: 0.00201 mm on Windows. A step of a plotter is
+/// 0.05 mm.
+const POINT: f64 = 0.01;
+
+/// The same for a number of the project, like the frame of a text: 0.000012
+/// on Windows.
+const NUMBER: f64 = 1e-4;
+
+/// `a` and `b` agree, numbers within [`NUMBER`]. Returns the path of the
+/// first difference.
 pub fn differs(a: &serde_json::Value, b: &serde_json::Value, at: &str) -> Option<String> {
     use serde_json::Value;
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => {
             let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
-            ((x - y).abs() > 1e-6).then(|| format!("{at}: {x} != {y}"))
+            ((x - y).abs() > NUMBER).then(|| format!("{at}: {x} != {y}"))
         }
         (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x
             .iter()
@@ -49,7 +59,7 @@ pub fn svg_files(v: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// Two SVG texts are the same, numbers within 0.002.
+/// Two SVG texts are the same, numbers within [`POINT`].
 pub fn same_svg(a: &str, b: &str) -> bool {
     fn parts(s: &str) -> Vec<Result<f64, String>> {
         let mut out: Vec<Result<f64, String>> = Vec::new();
@@ -91,13 +101,13 @@ pub fn same_svg(a: &str, b: &str) -> bool {
 fn same_parts(a: &[Result<f64, String>], b: &[Result<f64, String>]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| match (x, y) {
-            (Ok(x), Ok(y)) => (x - y).abs() <= 0.002,
+            (Ok(x), Ok(y)) => (x - y).abs() <= POINT,
             (Err(x), Err(y)) => x == y,
             _ => false,
         })
 }
 
-/// Two path data agree: the same commands, and every point within 0.002,
+/// Two path data agree: the same commands, and every point within [`POINT`],
 /// or both on the straight line between the same two neighbours. When a
 /// curve that is really a straight line is flattened, where its middle
 /// point lands is rounding noise, and it changes nothing that is cut.
@@ -117,11 +127,11 @@ fn same_path(a: &[Result<f64, String>], b: &[Result<f64, String>]) -> bool {
         return false;
     }
     let (pa, pb) = (points(a), points(b));
-    let near = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).hypot(p.1 - q.1) <= 0.002;
+    let near = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).hypot(p.1 - q.1) <= POINT;
     let on_line = |p: (f64, f64), s: (f64, f64), e: (f64, f64)| {
         let (dx, dy) = (e.0 - s.0, e.1 - s.1);
         let len = dx.hypot(dy);
-        len > 0.0 && ((p.0 - s.0) * dy - (p.1 - s.1) * dx).abs() / len <= 0.002
+        len > 0.0 && ((p.0 - s.0) * dy - (p.1 - s.1) * dx).abs() / len <= POINT
     };
     pa.len() == pb.len()
         && (0..pa.len()).all(|i| {
@@ -133,4 +143,17 @@ fn same_path(a: &[Result<f64, String>], b: &[Result<f64, String>]) -> bool {
                     && on_line(pa[i], pa[i - 1], pa[i + 1])
                     && on_line(pb[i], pa[i - 1], pa[i + 1]))
         })
+}
+
+#[test]
+fn a_sample_that_changed_is_seen() {
+    let svg = |x: f64| format!("<svg width=\"9mm\"><path d=\"M 1 2 L {x} 7 L 3 9\"/></svg>");
+    assert!(same_svg(&svg(5.0), &svg(5.0021)));
+    assert!(!same_svg(&svg(5.0), &svg(5.02)));
+    let project = |x: f64| serde_json::json!({ "objects": [{ "x1": x }] });
+    assert_eq!(differs(&project(40.0), &project(40.00002), "p"), None);
+    assert_eq!(
+        differs(&project(40.0), &project(40.001), "p").unwrap(),
+        "p.objects[0].x1: 40 != 40.001"
+    );
 }
