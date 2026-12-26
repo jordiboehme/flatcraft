@@ -209,3 +209,17 @@ pub fn check_plate(id: &str) {
     check_all_versions_say_the_same(id, |_| false);
     check_the_pen_takes_short_ways(id);
 }
+
+/// The drawings for pens hold every word as lines, so they are the largest
+/// samples, and every copy of FlatCraft carries them.
+#[test]
+fn all_pen_drawings_together_stay_small() {
+    let pens = designs().filter(|d| drawn_file(&format!("{}.txt", d.id)).exists());
+    let sizes: Vec<(&str, usize)> = pens.map(|d| (d.id, bytes_of(d.id).len())).collect();
+    let sum: usize = sizes.iter().map(|(_, n)| n).sum();
+    println!("{} files, {sum} bytes", sizes.len());
+    assert!(sizes.len() >= 9, "{sizes:?}");
+    // Not a hard limit, only here to notice when they grow: the maps and the
+    // plates in three versions, with all words as lines, need about 3.5 MB.
+    assert!(sum < 3_600_000, "{sum} bytes: {sizes:#?}");
+}

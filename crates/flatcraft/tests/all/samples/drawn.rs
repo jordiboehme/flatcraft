@@ -107,7 +107,7 @@ pub const PEN_MM: f64 = 0.3;
 /// How far the copies of bold words lie from the first one, mm.
 const BOLD: [(f64, f64); 2] = [(-0.24, 0.19), (0.24, -0.19)];
 
-fn drawn_file(name: &str) -> PathBuf {
+pub fn drawn_file(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/all/samples/drawn")
         .join(name)
