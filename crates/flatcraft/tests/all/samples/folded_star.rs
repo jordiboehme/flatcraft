@@ -228,6 +228,8 @@ You need
 - thread, about 40 cm
 - two paper clips
 
+The values for Copy paper are for about 80 g, so cut a small shape first as a test and raise the force if the paper does not come free.
+
 Cut
 1. Put the first sheet on the mat. If one side is nicer, put that side down. It will be the outside of the star.
 2. Cut the sheet. The dashed lines are cut as short dashes, so the paper folds there by itself.
@@ -814,4 +816,20 @@ fn the_star_closes() {
     // The check itself: folded much too far, the leaves must cross.
     let wrong = 85f64.to_radians();
     assert!(pierced(&flat, [wrong, wrong]) > 0, "no crossing is found");
+}
+
+/// The paper of the list is heavier than the paper the values are for, so
+/// the notes ask for a test cut right after the list.
+#[test]
+fn the_notes_ask_for_a_test_cut_first() {
+    let (_dir, s) = open("folded-paper-star");
+    let st = s.lock().unwrap();
+    let notes = &st.doc().document.notes;
+    let at = |text: &str| notes.find(text).unwrap_or_else(|| panic!("no {text:?}"));
+    let hint = at(
+        "The values for Copy paper are for about 80 g, so cut a small shape first as a test and raise the force if the paper does not come free.",
+    );
+    assert!(at("- two paper clips") < hint && hint < at("\nCut\n"));
+    let material = &st.doc().document.job.primary().material_name;
+    assert!(material.starts_with("Copy paper"), "{material}");
 }
