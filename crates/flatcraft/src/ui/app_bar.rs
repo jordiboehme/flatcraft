@@ -208,6 +208,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     };
     let agent = app.agent_status((app.clock)());
     let counts = app.indicator_counts();
+    let waits = app.waits_first();
     // Without a Machines panel the indicator has nothing to open.
     let no_dock = machines_panel::no_dock(w);
     let machines_open = no_dock.is_none() && app.machines_open();
@@ -333,10 +334,13 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     if settings.clicked() {
                         actions.push(Action::ShowSettings);
                     }
-                    let machines = machines_panel::indicator(ui, &t, counts, machines_open, no_dock);
+                    let machines = machines_panel::indicator(ui, &t, counts, machines_open, no_dock, waits.as_ref());
                     hot_right.push(machines.rect);
                     if machines.clicked() {
-                        actions.push(Action::ToggleMachines);
+                        actions.push(match waits {
+                            Some(_) => Action::ShowWaiting,
+                            None => Action::ToggleMachines,
+                        });
                     }
                     if let Some(note) = app.long.note() {
                         let r = egui::Frame::new()

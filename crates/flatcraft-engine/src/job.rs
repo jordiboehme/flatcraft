@@ -9,6 +9,7 @@ use flatcraft_core::document::{
     WeedSettings,
 };
 use flatcraft_core::geometry::CutPath;
+use flatcraft_core::names::plain_letters;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::command::speed_range;
@@ -27,7 +28,6 @@ use flatcraft_path::{
     ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
-use unicode_normalization::UnicodeNormalization as _;
 
 use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
@@ -2659,41 +2659,20 @@ pub fn display_name(name: &str) -> String {
 }
 
 /// `name` reduced to `[A-Za-z0-9._-]`: a letter with a mark becomes plain
-/// (ä ae, ß ss, é e, ł l) and any other character `_`; without leading
+/// ([`plain_letters`]) and any other character `_`; without leading
 /// dots, at most 100 characters; empty gives `flatcraft-job`, and a name
 /// Windows keeps for a device gets a `_`.
 pub fn sanitize_name(name: &str) -> String {
-    let mut mapped = String::with_capacity(name.len());
-    for c in name.nfc() {
-        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-            mapped.push(c);
-            continue;
-        }
-        match c {
-            'ä' => mapped.push_str("ae"),
-            'ö' => mapped.push_str("oe"),
-            'ü' => mapped.push_str("ue"),
-            'Ä' => mapped.push_str("Ae"),
-            'Ö' => mapped.push_str("Oe"),
-            'Ü' => mapped.push_str("Ue"),
-            'ß' | 'ẞ' => mapped.push_str("ss"),
-            'æ' => mapped.push_str("ae"),
-            'Æ' => mapped.push_str("Ae"),
-            'œ' => mapped.push_str("oe"),
-            'Œ' => mapped.push_str("Oe"),
-            'ł' => mapped.push('l'),
-            'Ł' => mapped.push('L'),
-            'ø' => mapped.push('o'),
-            'Ø' => mapped.push('O'),
-            'đ' => mapped.push('d'),
-            'Đ' => mapped.push('D'),
-            'ı' => mapped.push('i'),
-            _ => {
-                let plain = std::iter::once(c).nfd().next();
-                mapped.push(plain.filter(char::is_ascii_alphanumeric).unwrap_or('_'));
+    let mapped: String = plain_letters(name)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+                c
+            } else {
+                '_'
             }
-        }
-    }
+        })
+        .collect();
     let trimmed: String = mapped
         .trim_start_matches('.')
         .chars()

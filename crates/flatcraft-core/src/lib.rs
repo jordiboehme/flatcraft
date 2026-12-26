@@ -11,6 +11,7 @@ pub mod geometry;
 pub mod handwriting;
 pub mod limits;
 pub mod line_style;
+pub mod names;
 pub mod nodes;
 pub mod numexpr;
 pub mod offset;

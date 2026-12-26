@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flatcraft_core::fsio::write_atomic;
+use flatcraft_core::names::plain_letters;
 use serde::{Deserialize, Serialize};
 
 use crate::database::{parse, parse_product, stem};
@@ -359,7 +360,7 @@ pub(crate) fn slug(text: &str, sep: char) -> String {
 /// or product file of that name in `config_dir` (also one that does not
 /// load). An error when the own folder cannot be looked at.
 pub fn new_own_id(config_dir: &Path, name: &str, taken: &[&str]) -> io::Result<String> {
-    let mut slug = slug(name, '-');
+    let mut slug = slug(&plain_letters(name), '-');
     slug.truncate(60);
     let slug = slug.trim_end_matches('-');
     let slug = if slug.is_empty() { "material" } else { slug };
