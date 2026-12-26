@@ -73,7 +73,7 @@ fn bytes(job: &FrozenJob, step: usize) -> &[u8] {
 
 /// How a job ends: back at the origin, or at the side at the largest feed
 /// it wrote. Anything else is a panic.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum End {
     Origin,
     Behind,
@@ -119,6 +119,147 @@ fn preview(s: &Session, step: u64) -> End {
     end_of(s, &build_input(&input).unwrap().job.bytes)
 }
 
+/// Where a whole job on a roll of an HPGL cutter ends: behind the cut, but
+/// back at the origin when the person placed it by hand (Start at the
+/// origin off) and the feed is not mirrored.
+fn whole(s: &Session) -> End {
+    let job = &s.doc().document.job;
+    let plotter = s.profiles.plotter(&job.plotter_id).unwrap();
+    if !job.start_at_origin && !plotter.axis.mirror_y {
+        Home
+    } else {
+        Behind
+    }
+}
+
+fn start_at_origin(s: &mut Session, on: bool) {
+    run(s, "job.set_start_at_origin", json!({ "on": on }));
+}
+
+/// A session on the person's own copy of `preset` with its feed mirrored
+/// or not.
+fn on_edge(d: &Dirs, preset: &str, media: &str, mirrored: bool) -> Session {
+    let mut s = on(d, preset, media);
+    let mut p = s.profiles.plotter(preset).unwrap();
+    p.id = "own-copy".into();
+    p.name = "Own copy".into();
+    p.axis.mirror_y = mirrored;
+    s.profiles.save_user_plotter(&p, preset).unwrap();
+    run(&mut s, "job.set_plotter", json!({ "id": "own-copy" }));
+    s
+}
+
+/// How often the start check of `job` says that the head goes back, step by
+/// step.
+fn says_goes_back(job: &FrozenJob) -> Vec<usize> {
+    use flatcraft_engine::jobs::check::{GOES_BACK, build};
+    use flatcraft_engine::jobs::state::CheckReason;
+    (0..job.steps.len())
+        .map(|i| {
+            let check = build(CheckReason::Start, job, "Own copy", true, i, &job.previous);
+            check.info.iter().filter(|l| *l == GOES_BACK).count()
+        })
+        .collect()
+}
+
+/// The last command `job.preview` lists that moves the head.
+fn listed_end(s: &mut Session) -> String {
+    let r = run(s, "job.preview", json!({ "step": 1 }));
+    let lines = r["listing"].as_array().unwrap();
+    assert_eq!(r["listing_total"], lines.len());
+    let moves = |c: &&str| c.starts_with("PU") || c.starts_with("PA");
+    let mut commands = lines.iter().map(|l| l["command"].as_str().unwrap());
+    commands.rfind(moves).unwrap().to_string()
+}
+
+/// Start at the origin off: the person placed the whole job by hand, so the
+/// next one starts from the same origin, as long as the feed is not
+/// mirrored.
+#[test]
+fn a_job_placed_by_hand_goes_back_where_the_feed_is_not_mirrored() {
+    for (preset, media) in ROLLS {
+        for mirrored in [false, true] {
+            for start in [true, false] {
+                let what = format!("{preset} {mirrored} {start}");
+                let d = dirs();
+                let mut s = on_edge(&d, preset, media, mirrored);
+                start_at_origin(&mut s, start);
+                let a = square_at(&mut s, 30.0, 40.0);
+                let b = square_at(&mut s, 60.0, 80.0);
+                let back = !start && !mirrored;
+                let want = if back { Home } else { Behind };
+                assert_eq!(want, whole(&s), "{what}");
+                let says = usize::from(back);
+
+                let job = frozen(&s, None);
+                assert_eq!(ends(&s, &job), [want], "{what}");
+                assert_eq!(says_goes_back(&job), [says], "{what}");
+                assert_eq!(preview(&s, 1), want, "{what}");
+                let listed = listed_end(&mut s);
+                assert_eq!(
+                    listed.trim_end_matches(';') == "PU0,0",
+                    back,
+                    "{what}: {listed}"
+                );
+                // A part has to fit the others. All of it is no part.
+                let part = frozen(&s, Some(&[a]));
+                assert_eq!(ends(&s, &part), [Home], "{what}");
+                assert_eq!(says_goes_back(&part), [0], "{what}");
+                let all = frozen(&s, Some(&[a, b]));
+                assert_eq!(ends(&s, &all), [want], "{what}");
+                assert_eq!(says_goes_back(&all), [says], "{what}");
+
+                // Several steps, the sheet kept between them and not.
+                let two = step_with(&mut s, b);
+                for kept in [true, false] {
+                    run(
+                        &mut s,
+                        "steps.set",
+                        json!({ "id": 1, "mat_stays_loaded": kept }),
+                    );
+                    let first = if kept || back { Home } else { Behind };
+                    let job = frozen(&s, None);
+                    assert_eq!(ends(&s, &job), [first, want], "{what} {kept}");
+                    assert_eq!((preview(&s, 1), preview(&s, two)), (first, want));
+                    // Said once, before the first step.
+                    assert_eq!(says_goes_back(&job), [says, 0], "{what} {kept}");
+                }
+            }
+        }
+    }
+}
+
+/// The head of a Silhouette goes back on every roll. On a mat it always
+/// does, and nothing is said.
+#[test]
+fn the_line_about_going_back_is_only_for_a_roll_placed_by_hand() {
+    use flatcraft_engine::jobs::check::GOES_BACK;
+    let d = dirs();
+    let mut s = on(&d, CAMEO, "no-mat");
+    square_at(&mut s, 30.0, 40.0);
+    assert_eq!(says_goes_back(&frozen(&s, None)), [0]);
+    start_at_origin(&mut s, false);
+    assert_eq!(says_goes_back(&frozen(&s, None)), [1]);
+    run(&mut s, "job.set_media", json!({ "id": "mat-12x12" }));
+    assert!(!s.doc().document.job.start_at_origin);
+    assert_eq!(says_goes_back(&frozen(&s, None)), [0]);
+    assert!(!GOES_BACK.contains('\u{2014}'));
+}
+
+/// An offset series without a design ends like any other job.
+#[test]
+fn an_offset_series_placed_by_hand_goes_back_too() {
+    for mirrored in [false, true] {
+        for start in [true, false] {
+            let d = dirs();
+            let mut s = on_edge(&d, JINKA, "roll", mirrored);
+            start_at_origin(&mut s, start);
+            let r = flatcraft_engine::calibrate::offset_series(&s, &[0.2, 0.25]).unwrap();
+            assert_eq!(end_of(&s, &r.job.bytes), whole(&s), "{mirrored} {start}");
+        }
+    }
+}
+
 #[test]
 fn one_step_ends_behind_the_last_cut() {
     for (preset, media) in ROLLS {
@@ -133,9 +274,10 @@ fn one_step_ends_behind_the_last_cut() {
             square_at(&mut s, 30.0, 40.0);
             square_at(&mut s, 90.0, 80.0);
             let job = frozen(&s, None);
-            assert_eq!(ends(&s, &job), [Behind], "{preset}");
+            let want = whole(&s);
+            assert_eq!(ends(&s, &job), [want], "{preset}");
             // The preview shows the bytes that are sent.
-            assert_eq!(preview(&s, 1), Behind, "{preset}");
+            assert_eq!(preview(&s, 1), want, "{preset}");
             let input = JobInput::of_step(&s, StepId(1)).unwrap();
             assert_eq!(build_input(&input).unwrap().job.bytes, bytes(&job, 0));
         }
@@ -244,7 +386,11 @@ fn a_part_of_a_job_goes_back_and_the_whole_does_not() {
                 assert_eq!(ends(&s, &frozen(&s, Some(&[part]))), [Home], "{preset}");
             }
             // All of it, picked by hand, is no part.
-            assert_eq!(ends(&s, &frozen(&s, Some(&[a, b]))), [Behind], "{preset}");
+            assert_eq!(
+                ends(&s, &frozen(&s, Some(&[a, b]))),
+                [whole(&s)],
+                "{preset}"
+            );
         }
     }
 }
