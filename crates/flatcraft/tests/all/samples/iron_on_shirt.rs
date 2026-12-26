@@ -2,13 +2,15 @@
 
 use super::*;
 
+pub const DESIGNS: &[Design] = &[Design::new("iron-on-shirt", iron_on_shirt)];
+
 /// The name of the shirt motif.
 const SHIRT_MOTIF: &str = "Shirt motif";
 
 /// A striped 80s sunset over "BORN TO MAKE" on heat transfer vinyl, which
 /// is cut from the back. The design reads right on the canvas; the job's
 /// mirror is Whole layout, so the cut is flipped and nothing asks.
-pub fn iron_on_shirt(s: &Session) {
+fn iron_on_shirt(s: &Session) {
     let (cx, horizon, r) = (150.0, 146.0, 84.0);
     let half = |y: f64| (r * r - (y - horizon).powi(2)).max(0.0).sqrt();
     // Bands of the sun, the gaps between them growing towards the horizon.

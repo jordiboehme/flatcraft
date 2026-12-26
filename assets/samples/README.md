@@ -17,9 +17,12 @@ rest of the code.
 | window-star.flatcraft | Paper cut work: an eight-point star with 25 inner shapes, cut from the inside out. |
 | maker-quotes.flatcraft | Seven vinyl stickers: the six short maker quotes of the About dialog and "Eat. Sleep. Make. Repeat.", in solid capitals inside a 3 mm frame band, each author's name a separate object. |
 
-Every cut stroke and gap in the samples is at least 1 mm wide, so they weed on
-adhesive vinyl and iron-on; the test `every_cut_stroke_and_gap_is_at_least_1_mm`
-checks it. Text drawn as Centre line is one stroke with nothing to weed, so the
+Every stroke and gap a blade cuts is wide enough for its material: 1 mm on vinyl
+and iron-on, 0.8 mm on cardstock and 0.5 mm on paper. The test
+`every_cut_stroke_and_gap_is_wide_enough_for_its_material` checks it. The test
+`every_part_can_be_weeded` finds parts of vinyl and iron-on under 2 mm in both
+directions, which nobody can hold; only dots of letters may be that small. Lines
+drawn with a pen need neither. Text drawn as Centre line is one stroke with nothing to weed, so the
 check leaves it out, and its small bends where strokes meet are the only tight
 curves a sample may have. The small notches IBM Plex cuts into some joins for print (ink traps)
 are closed when the lettering is outlined, since vinyl has no ink to trap.
@@ -30,6 +33,10 @@ test `regenerate_samples` in `crates/flatcraft/tests/all/samples/`, which holds 
 designs, one file per example:
 
     cargo nextest run --workspace --locked -E 'test(/^samples::regenerate_samples$/)' --run-ignored only
+
+With `FLATCRAFT_SAMPLES="make-something"` in front it writes only the files named
+there. `cargo xtask sample-pictures make-something` renders the window with that file
+open to `target/sample-pictures` (it needs a GPU).
 
 The test `the_bundled_samples_are_the_designs_of_this_file` fails when the
 `project.json` of a file and its design no longer agree. A sample always opens as a new untitled copy; the

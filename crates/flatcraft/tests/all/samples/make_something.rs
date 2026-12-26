@@ -4,6 +4,8 @@ use std::f64::consts::{PI, TAU};
 
 use super::*;
 
+pub const DESIGNS: &[Design] = &[Design::new("make-something", make_something)];
+
 /// A ringed planet in three pieces that cut apart cleanly: the ring, the
 /// ball above the ring's front and the sliver of ball below it. The ball
 /// has radius `r` around (cx, cy); the ring is an elliptic band, 4 x and
@@ -147,7 +149,7 @@ const CENTRE_LINE: &str = "ONE SMALL CUT FOR A MAKER";
 /// bridges, two ringed planets wearing linked outlines, a little rocket,
 /// a row of stars made by an Auto-copy group, a line of text drawn as
 /// Centre line, on cardstock.
-pub fn make_something(s: &Session) {
+fn make_something(s: &Session) {
     run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     // Both lines of the headline as wide as each other: each line is
     // set once, then sized to the width.

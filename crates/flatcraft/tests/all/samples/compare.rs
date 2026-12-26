@@ -27,9 +27,9 @@ pub fn differs(a: &serde_json::Value, b: &serde_json::Value, at: &str) -> Option
     }
 }
 
-/// The project.json of a bundled sample.
-pub fn project_json(sample: &flatcraft::ui::home::Sample) -> serde_json::Value {
-    flatcraft_core::project::Archive::from_bytes(sample.bytes)
+/// The project.json of a sample file.
+pub fn project_json(bytes: &[u8]) -> serde_json::Value {
+    flatcraft_core::project::Archive::from_bytes(bytes)
         .unwrap()
         .project
 }

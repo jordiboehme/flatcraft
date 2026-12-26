@@ -4,8 +4,10 @@ use std::f64::consts::PI;
 
 use super::*;
 
+pub const DESIGNS: &[Design] = &[Design::new("window-star", window_star)];
+
 /// An eight-point star with three rings of inner shapes.
-pub fn window_star(s: &Session) {
+fn window_star(s: &Session) {
     let (cx, cy) = (150.0, 150.0);
     let outer: Vec<(f64, f64)> = (0..16)
         .map(|i| {
@@ -27,11 +29,8 @@ pub fn window_star(s: &Session) {
 
 #[test]
 fn the_window_star_cuts_its_inner_shapes_first() {
-    let sample = SAMPLES.iter().find(|x| x.id == "window-star").unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut st = s.lock().unwrap();
-    flatcraft_engine::commands::project::open_bytes(&mut st, sample.bytes, "star").unwrap();
+    let (_dir, s) = open("window-star");
+    let st = s.lock().unwrap();
     let job = flatcraft_engine::job::build(&st).unwrap();
     let paths = &job.plan.toolpaths;
     assert_eq!(paths.len(), 8 * 3 + 2, "25 inner shapes and the star");

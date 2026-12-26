@@ -2,9 +2,11 @@
 
 use super::*;
 
+pub const DESIGNS: &[Design] = &[Design::new("gift-tags", gift_tags)];
+
 /// A tag with clipped top corners and a hole, then 5 linked copies
 /// around the middle of the mat.
-pub fn gift_tags(s: &Session) {
+fn gift_tags(s: &Session) {
     let (x0, x1, top, bottom) = (132.0, 168.0, 30.0, 92.0);
     let tag = poly(&[
         (x0 + 11.0, top),
@@ -25,11 +27,8 @@ pub fn gift_tags(s: &Session) {
 
 #[test]
 fn the_gift_tags_cut_each_hole_before_its_tag() {
-    let sample = SAMPLES.iter().find(|x| x.id == "gift-tags").unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut st = s.lock().unwrap();
-    flatcraft_engine::commands::project::open_bytes(&mut st, sample.bytes, "tags").unwrap();
+    let (_dir, s) = open("gift-tags");
+    let st = s.lock().unwrap();
     let job = flatcraft_engine::job::build(&st).unwrap();
     let boxes: Vec<kurbo::Rect> = job
         .plan

@@ -1,35 +1,62 @@
-//! The samples on Home: original designs made for FlatCraft from simple
-//! geometry and IBM Plex lettering (OFL-1.1, outlined here), bundled as
-//! project files under MPL-2.0.
+//! The examples on the Start page: original designs made for FlatCraft from
+//! simple geometry and IBM Plex lettering (OFL-1.1), bundled as project files
+//! under MPL-2.0.
 //!
-//! `regenerate_samples` (ignored) writes them to `assets/samples`:
-//! `cargo nextest run --workspace --locked -E 'test(/^samples::regenerate_samples$/)' --run-ignored only`.
+//! Each example has a file of its own here, which gives its [`Design`]s: the
+//! name of the sample file and the function that makes it. Every check in
+//! this folder runs over all of them, on the Start page or not yet.
+//!
+//! `regenerate_samples` (ignored) writes the files in `assets/samples`, all
+//! of them or the ones named in `FLATCRAFT_SAMPLES`:
+//!
+//! ```sh
+//! FLATCRAFT_SAMPLES=make-something cargo nextest run --workspace --locked \
+//!     -E 'test(/^samples::regenerate_samples$/)' --run-ignored only
+//! ```
 
 mod checks;
 mod compare;
 mod drawing;
+mod lettering;
+mod made_up_sheets;
+mod rules;
+
+mod cactus;
+mod folded_star;
 mod gift_tags;
 mod iron_on_shirt;
-mod lettering;
+mod isle_of_kerf;
+mod jar_labels;
 mod make_something;
 mod maker_quotes;
+mod name_and_number;
+mod night_sky;
 mod pantry_labels;
+mod plate_3d_printing;
+mod plate_cutting_plotter;
+mod plate_electronics;
+mod plate_screws;
+mod plate_stitches;
+mod plate_wood_screws;
+mod solar_system;
 mod stencil;
+mod warning_signs;
 mod window_star;
 
-use crate::common;
-use common::RunPlan;
+use std::path::PathBuf;
 
-use common::{
-    FakePicker, app, app_mut, harness_sized, harness_with, session, wait_for_source_check,
-    wait_until,
-};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
 use flatcraft::ui::home::SAMPLES;
 use flatcraft_engine::session::Origin;
 use serde_json::json;
+
+use crate::common;
+use common::{
+    FakePicker, RunPlan, app, app_mut, harness_sized, harness_with, session, wait_for_source_check,
+    wait_until,
+};
 
 use checks::*;
 use compare::*;
@@ -40,16 +67,93 @@ use lettering::*;
 
 type Session = flatcraft_mcp::SharedSession;
 
+/// A design and the sample file it is written to.
+struct Design {
+    /// The file name in `assets/samples`, without ".flatcraft".
+    id: &'static str,
+    /// Makes it in a new, empty project.
+    make: fn(&Session),
+    /// See [`Design::with_small_letter_parts`].
+    small_letter_parts: usize,
+}
+
+impl Design {
+    const fn new(id: &'static str, make: fn(&Session)) -> Self {
+        Self {
+            id,
+            make,
+            small_letter_parts: 0,
+        }
+    }
+
+    /// A design whose outlined lettering has `n` parts too small to weed,
+    /// like the dot of an i: a check cannot tell them from a star. A text
+    /// object does not need it, and nothing but a letter may use it.
+    const fn with_small_letter_parts(mut self, n: usize) -> Self {
+        self.small_letter_parts = n;
+        self
+    }
+}
+
+/// The designs of every file of this folder.
+const DESIGNS: [&[Design]; 21] = [
+    make_something::DESIGNS,
+    folded_star::DESIGNS,
+    night_sky::DESIGNS,
+    warning_signs::DESIGNS,
+    isle_of_kerf::DESIGNS,
+    solar_system::DESIGNS,
+    jar_labels::DESIGNS,
+    name_and_number::DESIGNS,
+    cactus::DESIGNS,
+    maker_quotes::DESIGNS,
+    plate_screws::DESIGNS,
+    plate_wood_screws::DESIGNS,
+    plate_3d_printing::DESIGNS,
+    plate_cutting_plotter::DESIGNS,
+    plate_stitches::DESIGNS,
+    plate_electronics::DESIGNS,
+    pantry_labels::DESIGNS,
+    iron_on_shirt::DESIGNS,
+    stencil::DESIGNS,
+    gift_tags::DESIGNS,
+    window_star::DESIGNS,
+];
+
+fn designs() -> impl Iterator<Item = &'static Design> {
+    DESIGNS.into_iter().flatten()
+}
+
+/// Runs `check` for every design, a few at a time. When one fails, the
+/// others are still checked, so one run names all that need work.
+fn each_design(check: impl Fn(&Design) + Sync) {
+    let all: Vec<&Design> = designs().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(design) =
+                    all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let one = std::panic::AssertUnwindSafe(|| check(design));
+                    if std::panic::catch_unwind(one).is_err() {
+                        failed.lock().unwrap().push(design.id);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "see above: {failed:?}");
+}
+
 fn import(s: &Session, name: &str, body: &str) -> u64 {
-    let r = s
-        .lock()
-        .unwrap()
-        .execute(
-            "object.import_svg",
-            json!({ "svg": svg(body), "name": name }),
-            Origin::User,
-        )
-        .unwrap();
+    let r = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg(body), "name": name }),
+    );
     r["id"].as_u64().unwrap()
 }
 
@@ -74,29 +178,56 @@ fn bounds(s: &Session, id: u64) -> (f64, f64, f64, f64) {
     (f("x0"), f("y0"), f("x1"), f("y1"))
 }
 
+/// The design `name`, made in a new project.
 fn build(name: &str) -> (tempfile::TempDir, Session) {
+    let design = designs()
+        .find(|d| d.id == name)
+        .unwrap_or_else(|| panic!("no sample {name}"));
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    match name {
-        "make-something" => make_something::make_something(&s),
-        "pantry-labels" => pantry_labels::pantry_labels(&s),
-        "iron-on-shirt" => iron_on_shirt::iron_on_shirt(&s),
-        "maker-quotes" => maker_quotes::maker_quotes(&s),
-        "stencil" => stencil::stencil(&s),
-        "gift-tags" => gift_tags::gift_tags(&s),
-        "window-star" => window_star::window_star(&s),
-        other => panic!("no sample {other}"),
-    }
+    (design.make)(&s);
     (dir, s)
+}
+
+/// Where the file of the sample `id` is.
+fn file_of(id: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/samples")
+        .join(format!("{id}.flatcraft"))
+}
+
+/// The bytes of the sample `id`.
+fn bytes_of(id: &str) -> Vec<u8> {
+    let file = file_of(id);
+    std::fs::read(&file)
+        .unwrap_or_else(|e| panic!("{}: {e}: run regenerate_samples", file.display()))
+}
+
+/// A project file, opened as the app opens a sample.
+fn open_file(bytes: &[u8], title: &str) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let r = flatcraft_engine::commands::project::open_bytes(&mut s.lock().unwrap(), bytes, title)
+        .unwrap();
+    assert_eq!(r["warnings"], json!([]), "{title}");
+    (dir, s)
+}
+
+/// The file of the sample `id`, opened as the app opens it.
+fn open(id: &str) -> (tempfile::TempDir, Session) {
+    open_file(&bytes_of(id), id)
 }
 
 #[test]
 #[ignore = "writes assets/samples; run it after changing a design"]
 fn regenerate_samples() {
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples");
-    std::fs::create_dir_all(&out).unwrap();
-    for sample in &SAMPLES {
-        let (_dir, s) = build(sample.id);
+    let wanted = std::env::var("FLATCRAFT_SAMPLES").unwrap_or_default();
+    let wanted: Vec<&str> = wanted.split_whitespace().collect();
+    for name in &wanted {
+        assert!(designs().any(|d| d.id == *name), "no sample {name}");
+    }
+    for design in designs().filter(|d| wanted.is_empty() || wanted.contains(&d.id)) {
+        let (_dir, s) = build(design.id);
         let doc = s.lock().unwrap().doc().document.clone();
         let profiles = s.lock().unwrap().profiles.clone();
         let thumbnail = flatcraft_engine::commands::project::thumbnail_png(
@@ -104,23 +235,44 @@ fn regenerate_samples() {
             &doc,
             flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
         );
-        assert!(thumbnail.is_some(), "{} has a picture", sample.id);
+        assert!(thumbnail.is_some(), "{} has a picture", design.id);
         let bytes = flatcraft_core::project::to_archive(&doc, thumbnail.as_deref())
             .unwrap()
             .to_bytes()
             .unwrap();
-        std::fs::write(out.join(format!("{}.flatcraft", sample.id)), bytes).unwrap();
+        std::fs::write(file_of(design.id), bytes).unwrap();
+    }
+}
+
+// ---------------------------------------------------------------- all designs
+
+/// Every file, design and card belong together: no file is left over, no
+/// name is there twice, and a card shows a file that has a design.
+#[test]
+fn every_sample_file_has_one_design() {
+    let mut ids: Vec<String> = designs().map(|d| d.id.to_string()).collect();
+    ids.sort();
+    let mut files: Vec<String> = std::fs::read_dir(file_of("x").parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".flatcraft").map(str::to_string))
+        .collect();
+    files.sort();
+    assert_eq!(files, ids, "files and designs: run regenerate_samples");
+    for sample in &SAMPLES {
+        assert!(ids.iter().any(|id| id == sample.id), "{}", sample.id);
+        assert_eq!(bytes_of(sample.id), sample.bytes, "{}", sample.id);
     }
 }
 
 #[test]
 fn the_bundled_samples_are_the_designs_of_this_file() {
-    for sample in &SAMPLES {
-        let (_dir, s) = build(sample.id);
+    each_design(|design| {
+        let (_dir, s) = build(design.id);
         let doc = s.lock().unwrap().doc().document.clone();
         let ours = flatcraft_core::project::to_archive(&doc, None).unwrap();
-        let bundled = flatcraft_core::project::Archive::from_bytes(sample.bytes).unwrap();
-        if let Some(d) = differs(&ours.project, &bundled.project, sample.id) {
+        let bundled = flatcraft_core::project::Archive::from_bytes(&bytes_of(design.id)).unwrap();
+        if let Some(d) = differs(&ours.project, &bundled.project, design.id) {
             panic!("{d}: run regenerate_samples");
         }
         // A source file is named by the hash of its text, and the last
@@ -130,56 +282,52 @@ fn the_bundled_samples_are_the_designs_of_this_file() {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         svg_files(&ours.project, &mut a);
         svg_files(&bundled.project, &mut b);
-        assert_eq!(a.len(), b.len(), "{}: sources", sample.id);
+        assert_eq!(a.len(), b.len(), "{}: sources", design.id);
         for (x, y) in a.iter().zip(&b) {
             let x = std::str::from_utf8(&ours.sources[x]).unwrap();
             let y = std::str::from_utf8(&bundled.sources[y]).unwrap();
             assert!(
                 same_svg(x, y),
                 "{}: {x} differs from {y}: run regenerate_samples",
-                sample.id
+                design.id
             );
         }
-    }
+    });
 }
 
 #[test]
 fn every_sample_names_a_shipped_material() {
     let shipped = flatcraft_materials::Database::shipped();
-    for sample in &SAMPLES {
-        let (_dir, s) = open(sample.id);
+    each_design(|design| {
+        let (_dir, s) = open(design.id);
         let st = s.lock().unwrap();
         for step in &st.doc().document.job.steps {
             let id = &step.material_id;
             assert!(
                 shipped.types.contains_key(id) || shipped.products.contains_key(id),
                 "{}: {id} is no shipped material",
-                sample.id
+                design.id
             );
             assert!(
                 shipped.types.contains_key(&step.material_type),
                 "{}: {id} has no type ({:?})",
-                sample.id,
+                design.id,
                 step.material_type
             );
-            assert!(!step.material_name.is_empty(), "{}: {id}", sample.id);
+            assert!(!step.material_name.is_empty(), "{}: {id}", design.id);
         }
-    }
+    });
 }
 
 #[test]
 fn every_sample_loads_plans_without_warnings_and_fits_the_default_mat() {
-    for sample in &SAMPLES {
-        let text = project_json(sample).to_string();
-        assert!(!text.contains("/Users"), "{}", sample.id);
-        assert!(!text.contains("\"link\""), "{} has a file link", sample.id);
-        let dir = tempfile::tempdir().unwrap();
-        let s = session(&dir);
+    each_design(|design| {
+        let id = design.id;
+        let text = project_json(&bytes_of(id)).to_string();
+        assert!(!text.contains("/Users"), "{id}");
+        assert!(!text.contains("\"link\""), "{id} has a file link");
+        let (_dir, s) = open(id);
         let mut st = s.lock().unwrap();
-        let r =
-            flatcraft_engine::commands::project::open_bytes(&mut st, sample.bytes, sample.title)
-                .unwrap();
-        assert_eq!(r["warnings"], json!([]), "{}", sample.id);
         assert!(st.doc().path.is_none());
         let state = st
             .execute("document.state", json!({}), Origin::User)
@@ -198,131 +346,109 @@ fn every_sample_loads_plans_without_warnings_and_fits_the_default_mat() {
                     && b["y0"].as_f64().unwrap() >= ay0
                     && b["x1"].as_f64().unwrap() <= ax1
                     && b["y1"].as_f64().unwrap() <= ay1,
-                "{}: {} at {b} is outside {area}",
-                sample.id,
+                "{id}: {} at {b} is outside {area}",
                 o["name"]
             );
         }
-        let job = flatcraft_engine::job::build(&st).unwrap();
-        assert!(!job.plan.toolpaths.is_empty());
-        assert!(job.warnings.is_empty(), "{}: {:?}", sample.id, job.warnings);
-    }
+        // Each step is a job of its own, with its own tool and material.
+        let steps: Vec<_> = st.doc().document.job.steps.iter().map(|x| x.id).collect();
+        for step in steps {
+            let input = flatcraft_engine::job::JobInput::of_step(&st, step).unwrap();
+            let job = flatcraft_engine::job::build_input(&input)
+                .unwrap_or_else(|e| panic!("{id}, step {}: {e}", step.0));
+            assert!(!job.plan.toolpaths.is_empty(), "{id}, step {}", step.0);
+            let warnings = &job.warnings;
+            assert!(warnings.is_empty(), "{id}, step {}: {warnings:?}", step.0);
+        }
+    });
 }
 
+/// Every cut stroke and every gap is as wide as the material needs
+/// ([`limit_mm`]): 1 mm on vinyl and iron-on, less on card and paper.
 #[test]
-fn the_patterns_are_linked_copies() {
-    for (id, n) in [("pantry-labels", 12), ("gift-tags", 6)] {
-        let sample = SAMPLES.iter().find(|x| x.id == id).unwrap();
-        let (doc, _) = flatcraft_core::project::load_report_bytes(sample.bytes).unwrap();
-        assert_eq!(doc.objects.len(), n, "{id}");
-        let group = doc.objects[0].link_group;
-        assert!(group.is_some(), "{id}");
-        assert!(doc.objects.iter().all(|o| o.link_group == group), "{id}");
-    }
+fn every_cut_stroke_and_gap_is_wide_enough_for_its_material() {
+    each_design(|design| {
+        let (_dir, s) = open(design.id);
+        let narrow = narrow_places(&BladeLines::of(&s));
+        assert!(narrow.is_empty(), "{}: {narrow:#?}", design.id);
+    });
 }
 
-/// A bundled sample, opened as the app opens it.
-fn open(id: &str) -> (tempfile::TempDir, Session) {
-    let sample = SAMPLES.iter().find(|x| x.id == id).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    flatcraft_engine::commands::project::open_bytes(&mut s.lock().unwrap(), sample.bytes, id)
-        .unwrap();
-    (dir, s)
-}
-
-/// Every cut stroke and every gap is at least 1 mm wide, so the pieces
-/// weed on adhesive vinyl and iron-on.
+/// No part of vinyl or iron-on, design or waste, is too small to hold.
 #[test]
-fn every_cut_stroke_and_gap_is_at_least_1_mm() {
-    for sample in &SAMPLES {
-        let (_dir, s) = open(sample.id);
-        let narrow = narrow_places(&cut_lines(&s.lock().unwrap().doc().document));
-        assert!(narrow.is_empty(), "{}: {narrow:#?}", sample.id);
-    }
+fn every_part_can_be_weeded() {
+    each_design(|design| {
+        let (_dir, s) = open(design.id);
+        let small = small_parts(&BladeLines::of(&s));
+        let known = design.small_letter_parts;
+        assert_eq!(small.len(), known, "{}: {small:#?}", design.id);
+    });
 }
 
+/// Every line of outlined lettering in the designs: the ink-trap fill leaves
+/// no narrow place and keeps every counter.
 #[test]
-fn the_narrow_place_check_finds_a_thin_stroke_and_a_tight_gap() {
-    // The narrowest place of `body`, or None when all is 1 mm or more.
-    let narrowest = |body: &str| {
+fn the_ink_trap_fill_closes_the_slits_and_keeps_the_counters() {
+    // (narrow places, number of cut lines) of `body` on `material`.
+    let check = |body: &str, material: &str| {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
-        import(&s, "Shapes", body);
-        let doc = s.lock().unwrap().doc().document.clone();
-        narrow_places(&cut_lines(&doc)).get("Shapes").map(|n| n.0)
+        run(&s, "job.set_material", json!({ "id": material }));
+        import(&s, "Letters", body);
+        let blade = BladeLines::of(&s);
+        (narrow_places(&blade), blade.lines.len())
     };
-    let wide_bar = r#"<rect x="80" y="20" width="1.2" height="30"/>"#;
-    let squares = r#"<rect x="40" y="20" width="10" height="10"/><rect x="50.9" y="20" width="10" height="10"/>"#;
-    let thin_bar = r#"<rect x="20" y="20" width="0.8" height="30"/>"#;
-    assert_eq!(narrowest(wide_bar), None);
-    let gap = narrowest(&format!("{wide_bar}{squares}")).unwrap();
-    assert!((gap - 0.9).abs() < 0.05, "{gap}");
-    let stroke = narrowest(&format!("{wide_bar}{thin_bar}")).unwrap();
-    assert!((stroke - 0.8).abs() < 0.05, "{stroke}");
-    // Inside one line: a short 0.8 x 1.5 mm spur on a square, and two
-    // squares joined by a 0.8 x 3 mm neck.
-    let spur = poly(&[
-        (20.0, 30.0),
-        (20.0, 20.0),
-        (24.6, 20.0),
-        (24.6, 18.5),
-        (25.4, 18.5),
-        (25.4, 20.0),
-        (30.0, 20.0),
-        (30.0, 30.0),
-    ]);
-    let spur = narrowest(&spur).unwrap();
-    assert!((spur - 0.8).abs() < 0.05, "{spur}");
-    let neck = poly(&[
-        (40.0, 20.0),
-        (50.0, 20.0),
-        (50.0, 24.6),
-        (53.0, 24.6),
-        (53.0, 20.0),
-        (63.0, 20.0),
-        (63.0, 30.0),
-        (53.0, 30.0),
-        (53.0, 25.4),
-        (50.0, 25.4),
-        (50.0, 30.0),
-        (40.0, 30.0),
-    ]);
-    let neck = narrowest(&neck).unwrap();
-    assert!((neck - 0.8).abs() < 0.05, "{neck}");
-    // A sharp point of 30 degrees and a notch of 30 degrees are fine.
-    let point = poly(&[(80.0, 40.0), (74.64, 20.0), (85.36, 20.0)]);
-    assert_eq!(narrowest(&point), None);
-    let notch = poly(&[
-        (100.0, 20.0),
-        (104.64, 20.0),
-        (110.0, 40.0),
-        (115.36, 20.0),
-        (120.0, 20.0),
-        (120.0, 50.0),
-        (100.0, 50.0),
-    ]);
-    assert_eq!(narrowest(&notch), None);
+    let slits = std::sync::atomic::AtomicUsize::new(0);
+    each_design(|design| {
+        LETTERING.with(|l| l.borrow_mut().clear());
+        let (_dir, s) = build(design.id);
+        // The material of the step that asks for the least: which step a
+        // line of letters is in is for the check of the whole design.
+        let steps = s.lock().unwrap().doc().document.job.steps.clone();
+        let material = steps
+            .iter()
+            .map(|step| &step.material_id)
+            .min_by(|a, b| limit_mm(a).total_cmp(&limit_mm(b)))
+            .unwrap();
+        for text in LETTERING.with(|l| l.borrow().clone()) {
+            let (before, contours) = check(&outlined_with(&text, false), material);
+            let (after, filled) = check(&outlined(&text), material);
+            if !before.is_empty() {
+                slits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            assert!(after.is_empty(), "{}: {text}: {after:?}", design.id);
+            assert_eq!(filled, contours, "every counter stays: {text}");
+        }
+    });
+    assert!(
+        slits.into_inner() > 0,
+        "Plex has slits under 1 mm the fill closes"
+    );
 }
 
 #[test]
 fn a_sample_opens_as_an_untitled_copy() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let before: Vec<Vec<u8>> = SAMPLES.iter().map(|x| x.bytes.to_vec()).collect();
+    let [first, second, ..] = &SAMPLES;
+    let objects = {
+        let (_dir, s) = open(first.id);
+        let st = s.lock().unwrap();
+        st.doc().document.objects.len()
+    };
     let picker = FakePicker::default();
     let requests = picker.requests.clone();
     // Tall enough for the second row of sample cards.
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1400.0], 4, |a| {
         a.with_file_picker(picker)
     });
-    h.get_by_role_and_label(Role::Button, "Gift tags").click();
+    h.get_by_role_and_label(Role::Button, first.title).click();
     wait_for_source_check(&mut h);
     {
         let st = s.lock().unwrap();
         assert_eq!(st.docs.len(), 1, "the empty start document is used");
         assert!(st.doc().path.is_none(), "untitled");
-        assert_eq!(st.doc().document.objects.len(), 6);
+        assert_eq!(st.doc().document.objects.len(), objects);
     }
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
     h.get_by_role_and_label(Role::Button, "Untitled 1");
@@ -334,16 +460,12 @@ fn a_sample_opens_as_an_untitled_copy() {
     // A second sample opens next to it.
     app_mut(&mut h).ui.workspace = Workspace::Home;
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Stencil").click();
+    h.get_by_role_and_label(Role::Button, second.title).click();
     wait_for_source_check(&mut h);
     assert_eq!(s.lock().unwrap().docs.len(), 2);
-    let after: Vec<Vec<u8>> = SAMPLES.iter().map(|x| x.bytes.to_vec()).collect();
-    assert_eq!(before, after);
     // Nothing was written next to the samples or in the project folder.
-    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples");
     for sample in &SAMPLES {
-        let on_disk = std::fs::read(samples.join(format!("{}.flatcraft", sample.id))).unwrap();
-        assert_eq!(on_disk, sample.bytes);
+        assert_eq!(bytes_of(sample.id), sample.bytes, "{}", sample.id);
     }
 }
 
@@ -376,39 +498,4 @@ fn sample_pictures_come_from_the_sample_files() {
     }
     // Nothing is written to the config dir.
     assert!(!dir.path().join("thumbnails").exists());
-}
-
-/// Every line of lettering in the samples: after the ink-trap fill no
-/// place under 1 mm is left and every counter is still there.
-#[test]
-fn the_ink_trap_fill_closes_the_slits_and_keeps_the_counters() {
-    LETTERING.with(|l| l.borrow_mut().clear());
-    for sample in &SAMPLES {
-        drop(build(sample.id));
-    }
-    let lettering = LETTERING.with(|l| l.borrow().clone());
-    // 2 lines of the showcase headline; 2 blocks on the shirt; 6 quotes,
-    // 6 names and the motto.
-    assert_eq!(lettering.len(), 2 + 2 + 13);
-    // (narrow places, number of cut lines) of `body`.
-    let check = |body: &str| {
-        let dir = tempfile::tempdir().unwrap();
-        let s = session(&dir);
-        import(&s, "Letters", body);
-        let doc = s.lock().unwrap().doc().document.clone();
-        let lines = cut_lines(&doc);
-        (
-            narrow_places(&lines).get("Letters").copied(),
-            lines.contours.len(),
-        )
-    };
-    let mut slits = 0;
-    for text in &lettering {
-        let (before, contours) = check(&outlined_with(text, false));
-        let (after, filled) = check(&outlined(text));
-        slits += usize::from(before.is_some());
-        assert_eq!(after, None, "{text}");
-        assert_eq!(filled, contours, "every counter stays: {text}");
-    }
-    assert!(slits > 0, "Plex has slits under 1 mm the fill closes");
 }

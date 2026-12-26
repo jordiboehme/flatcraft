@@ -4,6 +4,10 @@ use std::f64::consts::TAU;
 
 use super::*;
 
+// The dot of "HARD." and the upper hole of the "&", both a hair under 2 mm.
+pub const DESIGNS: &[Design] =
+    &[Design::new("maker-quotes", maker_quotes).with_small_letter_parts(2)];
+
 /// The extra sticker of the maker quote sheet, a motto with no author.
 const MOTTO: &str = "Eat. Sleep. Make. Repeat.";
 
@@ -30,7 +34,7 @@ fn frame(shape: &dyn Fn(f64) -> Vec<(f64, f64)>) -> String {
 /// separate object below it, and the motto in a pill at the bottom.
 /// Capitals, because the joins of Plex lower case letters stay under 1 mm
 /// at any size that fits a sticker.
-pub fn maker_quotes(s: &Session) {
+fn maker_quotes(s: &Session) {
     use flatcraft::ui::about::QUOTES;
     let quote = |author: &str| {
         QUOTES

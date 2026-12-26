@@ -2,6 +2,8 @@
 
 use super::*;
 
+pub const DESIGNS: &[Design] = &[Design::new("stencil", stencil)];
+
 /// Block letters without closed counters, so each falls out as one piece.
 fn letter(c: char, x: f64, y: f64) -> String {
     let p = |pts: &[(f64, f64)]| poly(&pts.iter().map(|(a, b)| (x + a, y + b)).collect::<Vec<_>>());
@@ -44,7 +46,7 @@ fn letter(c: char, x: f64, y: f64) -> String {
 /// the stencil and the letters fall out. No frame: with Stencil the whole
 /// sheet is kept, and a frame ring would turn the stencil itself into a
 /// shape that falls out.
-pub fn stencil(s: &Session) {
+fn stencil(s: &Session) {
     let mut body = String::new();
     for (i, c) in ['C', 'U', 'T'].into_iter().enumerate() {
         body.push_str(&letter(c, 55.0 + i as f64 * 70.0, 120.0));

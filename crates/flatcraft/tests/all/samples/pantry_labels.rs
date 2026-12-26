@@ -4,6 +4,8 @@ use std::f64::consts::PI;
 
 use super::*;
 
+pub const DESIGNS: &[Design] = &[Design::new("pantry-labels", pantry_labels)];
+
 /// A pantry label with scooped corners, `w` x `h` mm, its top left corner
 /// at (x, y), moved `d` mm inwards.
 fn label(x: f64, y: f64, w: f64, h: f64, d: f64) -> Vec<(f64, f64)> {
@@ -25,7 +27,7 @@ fn label(x: f64, y: f64, w: f64, h: f64, d: f64) -> Vec<(f64, f64)> {
 
 /// 12 pantry labels: one, then 11 linked copies in 3 columns. Each has a
 /// rim, a groove and a blank panel to write on.
-pub fn pantry_labels(s: &Session) {
+fn pantry_labels(s: &Session) {
     let (x, y, w, h) = (15.0, 25.0, 84.0, 52.0);
     let body: String = [0.0, 2.5, 4.0]
         .into_iter()

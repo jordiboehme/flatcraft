@@ -1,87 +1,230 @@
-//! What the checks of all samples measure.
+//! What the checks of all designs measure. They read the lines as the blade
+//! cuts them ([`flatcraft_engine::cutgeom::CutGeometry`]) and not the
+//! drawing: placed, turned and scaled, with groups, linked copies, outlines,
+//! line widths and bridges worked out. Hidden and skipped objects are not in
+//! them, and neither is a line that is only the source of another one.
 
-/// The cut lines of the objects that are cut, on the mat, as points about
-/// every 0.1 mm: (contour, distance along it, point). Per contour: its
-/// length and the name of its object. A bridge cuts nothing (its line only
-/// says where the cuts under it stop), and a text drawn as Centre line is
-/// one stroke along its letters, with nothing to weed between its lines:
-/// both are left out.
-pub struct CutLines {
-    pub points: Vec<(usize, f64, kurbo::Point)>,
-    pub contours: Vec<(f64, String)>,
+use std::collections::{BTreeMap, HashMap};
+
+use flatcraft_core::document::{JobSettings, StepId, Tool};
+use flatcraft_core::text::Draw;
+use flatcraft_engine::cutgeom::CLOSE_TOLERANCE_MM;
+use flatcraft_engine::job::JobInput;
+use flatcraft_materials::facts::MaterialGroup;
+use kurbo::Point;
+
+use super::Session;
+use super::lettering::inside;
+
+/// The narrowest stroke and gap of vinyl and iron-on, in mm.
+const VINYL_MM: f64 = 1.0;
+/// A part smaller than this in both directions is lost on the weeding hook.
+const PART_MM: f64 = 2.0;
+/// Room for a drawing that is exactly on a limit: its curves are read as
+/// short straight lines, which lie a little inside of them. In mm.
+const ROUNDING_MM: f64 = 0.02;
+/// How far apart the points are that stand for a line, in mm.
+const STEP_MM: f64 = 0.1;
+
+/// The narrowest stroke and gap a design may have on `material_id`, in mm.
+/// A paper with a backing (sticker paper) is weeded like vinyl, and a
+/// material nobody knows counts as vinyl, the strictest.
+pub fn limit_mm(material_id: &str) -> f64 {
+    let shipped = flatcraft_materials::Database::shipped();
+    let kind = shipped
+        .products
+        .get(material_id)
+        .map_or(material_id, |p| p.type_id.as_str());
+    match shipped.types.get(kind) {
+        Some(t) if t.group == MaterialGroup::PaperAndCard && !t.backing => {
+            if kind.starts_with("cardstock") {
+                0.8
+            } else {
+                0.5
+            }
+        }
+        _ => VINYL_MM,
+    }
 }
 
-pub fn cut_lines(doc: &flatcraft_core::document::Document) -> CutLines {
-    let mut points = Vec::new();
-    let mut contours = Vec::new();
-    let centre_line = |o: &flatcraft_core::document::Object| {
-        o.text
-            .as_ref()
-            .is_some_and(|t| t.draw == flatcraft_core::text::Draw::CentreLine)
-    };
-    for o in doc
-        .objects
-        .iter()
-        .filter(|o| o.cut_enabled && o.bridge.is_none() && !centre_line(o))
-    {
-        let affine = o.transform.affine(o.local_bounds);
-        for cut in o.geometry.iter() {
-            let mut lines: Vec<Vec<kurbo::Point>> = Vec::new();
-            kurbo::flatten(affine * cut.path.clone(), 0.005, |el| match el {
-                kurbo::PathEl::MoveTo(p) => lines.push(vec![p]),
-                kurbo::PathEl::LineTo(p) => lines.last_mut().unwrap().push(p),
-                kurbo::PathEl::ClosePath => {
-                    let line = lines.last_mut().unwrap();
-                    let first = line[0];
-                    line.push(first);
+/// One line the blade cuts, flattened, in mat mm.
+pub struct BladeLine {
+    /// The name of its object.
+    pub name: String,
+    step: StepId,
+    /// [`limit_mm`] of its step.
+    pub limit: f64,
+    /// A closed line repeats its first point at the end.
+    closed: bool,
+    /// One dash of a fold, tear-off or dashed line.
+    dash: bool,
+    /// How many dots the letters of its text have; `None` when it is no text.
+    dots: Option<usize>,
+    /// Its object, for the lines that belong together.
+    object: u64,
+    points: Vec<Point>,
+}
+
+/// The lines the blade cuts in the open design, and its job. The lines of a
+/// pen are not among them, nor is a text drawn as Centre line: it is one
+/// stroke along its letters, with nothing to weed between its lines.
+pub struct BladeLines {
+    pub lines: Vec<BladeLine>,
+    job: JobSettings,
+}
+
+impl BladeLines {
+    pub fn of(s: &Session) -> Self {
+        let st = s.lock().unwrap();
+        let doc = &st.doc().document;
+        let job = doc.job.clone();
+        let blade: BTreeMap<StepId, f64> = job
+            .steps
+            .iter()
+            .filter(|step| step.tool == Tool::Blade)
+            .map(|step| (step.id, limit_mm(&step.material_id)))
+            .collect();
+        let mut lines = Vec::new();
+        // A drawing for pens alone can be large: nothing to work out.
+        if !doc.objects.iter().any(|o| blade.contains_key(&o.step)) {
+            return Self { lines, job };
+        }
+        let input = JobInput::of_the_design(&st).unwrap();
+        let cut = input.cut_geometry();
+        for o in &input.objects {
+            let Some(&limit) = blade.get(&o.step) else {
+                continue;
+            };
+            let text = doc
+                .objects
+                .iter()
+                .find(|x| x.id == o.original)
+                .and_then(|x| x.text.as_ref());
+            if !o.cut_enabled
+                || o.overflow_of.is_some()
+                || text.is_some_and(|t| t.draw == Draw::CentreLine)
+            {
+                continue;
+            }
+            for piece in cut.pieces(o.id) {
+                for (points, closed) in flat(&piece.path) {
+                    lines.push(BladeLine {
+                        name: o.name.clone(),
+                        step: o.step,
+                        limit,
+                        closed,
+                        dash: piece.dash,
+                        dots: text.map(|t| dots(&t.string)),
+                        object: o.id.0,
+                        points,
+                    });
                 }
-                _ => unreachable!("flatten gives lines"),
-            });
-            for line in lines {
-                let contour = contours.len();
-                let mut along = 0.0;
-                let mut next = 0.0;
-                for w in line.windows(2) {
+            }
+        }
+        Self { lines, job }
+    }
+
+    /// Whether two steps cut the same sheet: a line of one does not touch a
+    /// line of the other when each has a sheet of its own.
+    fn same_sheet(&self, a: StepId, b: StepId) -> bool {
+        a == b
+            || !flatcraft_engine::steps::on_different_sheets(&self.job, a, b, |step| {
+                self.lines.iter().any(|l| l.step == step)
+            })
+    }
+}
+
+/// The lines of `path`, flattened, and whether each is closed.
+fn flat(path: &kurbo::BezPath) -> Vec<(Vec<Point>, bool)> {
+    let mut lines: Vec<(Vec<Point>, bool)> = Vec::new();
+    kurbo::flatten(path.iter(), 0.005, |el| match el {
+        kurbo::PathEl::MoveTo(p) => lines.push((vec![p], false)),
+        kurbo::PathEl::LineTo(p) => lines.last_mut().unwrap().0.push(p),
+        kurbo::PathEl::ClosePath => lines.last_mut().unwrap().1 = true,
+        _ => unreachable!("flatten gives lines"),
+    });
+    for (points, closed) in &mut lines {
+        points.dedup();
+        let (first, last) = (points[0], points[points.len() - 1]);
+        *closed |= points.len() > 2 && first.distance(last) <= CLOSE_TOLERANCE_MM;
+        if *closed && first != last {
+            points.push(first);
+        }
+    }
+    lines.retain(|(points, _)| points.len() > 1);
+    lines
+}
+
+/// Points along solid lines, close enough to stand for them, with a grid of
+/// 1 mm cells to find near ones.
+struct Trail {
+    /// (line, distance along it, point)
+    points: Vec<(usize, f64, Point)>,
+    /// Per line, where its points start; one more at the end.
+    starts: Vec<usize>,
+    /// Per line, how long it is.
+    lengths: Vec<f64>,
+    grid: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl Trail {
+    fn of(lines: &[BladeLine]) -> Self {
+        let mut t = Self {
+            points: Vec::new(),
+            starts: vec![0],
+            lengths: Vec::new(),
+            grid: HashMap::new(),
+        };
+        for (i, line) in lines.iter().enumerate() {
+            let (mut along, mut next) = (0.0, 0.0);
+            if !line.dash {
+                for w in line.points.windows(2) {
                     let len = w[0].distance(w[1]);
                     while next <= along + len {
-                        let t = if len > 0.0 { (next - along) / len } else { 0.0 };
-                        points.push((contour, next, w[0].lerp(w[1], t)));
-                        next += 0.1;
+                        let at = w[0].lerp(w[1], (next - along) / len);
+                        t.points.push((i, next, at));
+                        next += STEP_MM;
                     }
                     along += len;
                 }
-                contours.push((along, o.name.clone()));
+                // The very end of an open line counts: it may stop short of
+                // another one.
+                t.points
+                    .push((i, along, line.points[line.points.len() - 1]));
             }
+            t.lengths.push(along);
+            t.starts.push(t.points.len());
         }
+        for (i, (_, _, p)) in t.points.iter().enumerate() {
+            t.grid.entry(cell(*p)).or_default().push(i);
+        }
+        t
     }
-    CutLines { points, contours }
-}
 
-/// The places where cut lines come closer than 1 mm: two different lines,
-/// or one line that comes back to itself after more than 2 mm along it
-/// (a stroke or a gap under 1 mm wide, from about 0.6 mm long). A pointed
-/// tip or notch is fine: there the line between the two places and the
-/// way round enclose about a triangle, half the box of the gap times the
-/// depth, where a stroke or a neck fills all of it or more. Returns, per
-/// object name, the narrowest place in mm and where it is.
-pub fn narrow_places(lines: &CutLines) -> std::collections::BTreeMap<String, (f64, kurbo::Point)> {
-    // Where each contour's points start in `lines.points`.
-    let mut starts = vec![0; lines.contours.len() + 1];
-    for (i, (c, _, _)) in lines.points.iter().enumerate().rev() {
-        starts[*c] = i;
+    /// The points in the cells around `p`: all that are nearer than 1 mm.
+    fn around(&self, p: Point) -> impl Iterator<Item = usize> + '_ {
+        let (x, y) = cell(p);
+        (-1..=1)
+            .flat_map(move |dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            .filter_map(|c| self.grid.get(&c))
+            .flatten()
+            .copied()
     }
-    starts[lines.contours.len()] = lines.points.len();
-    // True when the shorter way round from point i to point j of one
-    // contour is a pointed tip or notch.
-    let tip = |i: usize, j: usize, c: usize| {
+
+    /// True when the way along line `c` from point `i` to point `j` (the
+    /// shorter way round a closed one) is a pointed tip or notch: the line
+    /// between the two places and the way enclose about a triangle, half
+    /// the box of the gap times the depth, where a stroke or a neck fills
+    /// all of it or more.
+    fn tip(&self, i: usize, j: usize, c: usize, closed: bool) -> bool {
         let (lo, hi) = (i.min(j), i.max(j));
-        let (start, end) = (starts[c], starts[c + 1]);
-        let way: Vec<kurbo::Point> = if hi - lo <= (end - start) / 2 {
-            (lo..=hi).map(|k| lines.points[k].2).collect()
+        let (start, end) = (self.starts[c], self.starts[c + 1]);
+        let way: Vec<Point> = if !closed || hi - lo <= (end - start) / 2 {
+            (lo..=hi).map(|k| self.points[k].2).collect()
         } else {
             (hi..end)
                 .chain(start..=lo)
-                .map(|k| lines.points[k].2)
+                .map(|k| self.points[k].2)
                 .collect()
         };
         let (p, q) = (way[0], way[way.len() - 1]);
@@ -101,35 +244,186 @@ pub fn narrow_places(lines: &CutLines) -> std::collections::BTreeMap<String, (f6
             .abs()
             / 2.0;
         area < 0.85 * p.distance(q) * depth
-    };
-    let cell = |p: kurbo::Point| (p.x.floor() as i64, p.y.floor() as i64);
-    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
-    for (i, (_, _, p)) in lines.points.iter().enumerate() {
-        grid.entry(cell(*p)).or_default().push(i);
     }
-    let mut narrow = std::collections::BTreeMap::<String, (f64, kurbo::Point)>::new();
-    for (i, &(c, at, p)) in lines.points.iter().enumerate() {
-        let (gx, gy) = cell(p);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for &j in grid.get(&(gx + dx, gy + dy)).into_iter().flatten() {
-                    let (d, bt, q) = lines.points[j];
-                    let gap = p.distance(q);
-                    if j <= i || gap >= 1.0 {
-                        continue;
-                    }
-                    let length = lines.contours[c].0;
-                    let apart = (at - bt).abs().min(length - (at - bt).abs());
-                    if d != c || (apart > 2.0 && !tip(i, j, c)) {
-                        let name = &lines.contours[c].1;
-                        let e = narrow.entry(name.clone()).or_insert((gap, p));
-                        if gap < e.0 {
-                            *e = (gap, p);
-                        }
-                    }
-                }
+}
+
+fn cell(p: Point) -> (i64, i64) {
+    (p.x.floor() as i64, p.y.floor() as i64)
+}
+
+/// The narrowest place of each object: how wide it is, in mm, and where.
+pub type Narrow = BTreeMap<String, (f64, Point)>;
+
+/// The places where cut lines on one sheet come closer than the material
+/// allows: two different lines, or one line that comes back to itself after
+/// more than twice the limit along it and is no pointed tip or notch. A fold
+/// line may meet a cut and cross it, but not run beside it.
+pub fn narrow_places(blade: &BladeLines) -> Narrow {
+    let lines = &blade.lines;
+    let trail = Trail::of(lines);
+    let mut narrow = Narrow::new();
+    let mut found = |name: &str, gap: f64, at: Point| {
+        let e = narrow.entry(name.to_string()).or_insert((gap, at));
+        if gap < e.0 {
+            *e = (gap, at);
+        }
+    };
+    // Few steps, many pairs: worked out once.
+    let steps: Vec<StepId> = blade.job.steps.iter().map(|s| s.id).collect();
+    let mut sheets = BTreeMap::new();
+    for &a in &steps {
+        for &b in &steps {
+            sheets.insert((a, b), blade.same_sheet(a, b));
+        }
+    }
+    let limit = |a: &BladeLine, b: &BladeLine| a.limit.max(b.limit) - ROUNDING_MM;
+    for (i, &(c, at, p)) in trail.points.iter().enumerate() {
+        for j in trail.around(p).filter(|&j| j > i) {
+            let (d, bt, q) = trail.points[j];
+            let (a, b) = (&lines[c], &lines[d]);
+            let gap = p.distance(q);
+            if gap >= limit(a, b) || !sheets[&(a.step, b.step)] {
+                continue;
+            }
+            let mut apart = (at - bt).abs();
+            if a.closed {
+                apart = apart.min(trail.lengths[c] - apart);
+            }
+            if c != d || (apart > 2.0 * a.limit && !trail.tip(i, j, c, a.closed)) {
+                found(&a.name, gap, p);
+            }
+        }
+    }
+    // A dash beside a cut is about as far from it at both ends as in its
+    // middle. One that meets or crosses the cut is not.
+    for dash in lines.iter().filter(|l| l.dash) {
+        let (p, q) = (dash.points[0], dash.points[dash.points.len() - 1]);
+        let near = |at: Point| {
+            trail
+                .around(at)
+                .map(|j| (&lines[trail.points[j].0], trail.points[j].2.distance(at)))
+                .filter(|(l, gap)| *gap < limit(dash, l) && sheets[&(dash.step, l.step)])
+                .map(|(_, gap)| gap)
+                .min_by(f64::total_cmp)
+        };
+        if let (Some(a), Some(b), Some(c)) = (near(p), near(p.midpoint(q)), near(q)) {
+            let (least, most) = (a.min(b).min(c), a.max(b).max(c));
+            if most - least < 0.2 * p.distance(q) {
+                found(&dash.name, least, p);
             }
         }
     }
     narrow
+}
+
+/// How many separate dots the letters of `text` have.
+fn dots(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            'i' | 'j' | '.' | ',' | '!' | '?' | '\'' | '\u{2019}' | '\u{b7}' => 1,
+            ':' | ';' | '"' | '\u{201c}' | '\u{201d}' | '\u{e4}' | '\u{f6}' | '\u{fc}'
+            | '\u{c4}' | '\u{d6}' | '\u{dc}' => 2,
+            '\u{2026}' => 3,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// True when `points` fit into a square of `side` mm, however it is turned.
+fn fits_square(points: &[Point], side: f64) -> bool {
+    let spread = |f: &dyn Fn(&Point) -> f64| {
+        let (lo, hi) = points
+            .iter()
+            .map(f)
+            .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        hi - lo
+    };
+    // Most lines are far too large for any square of this size.
+    let most = side * std::f64::consts::SQRT_2;
+    if spread(&|p| p.x) > most || spread(&|p| p.y) > most {
+        return false;
+    }
+    (0..90).any(|deg| {
+        let (sin, cos) = f64::from(deg).to_radians().sin_cos();
+        spread(&|p| p.x * cos + p.y * sin) < side && spread(&|p| p.y * cos - p.x * sin) < side
+    })
+}
+
+/// The loops of a line that crosses itself within a short way: too short for
+/// [`narrow_places`], which lets every corner come near itself.
+fn small_loops(line: &BladeLine) -> Vec<Point> {
+    let n = line.points.len() - 1;
+    let seg = |i: usize| (line.points[i % n], line.points[i % n + 1]);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (a, b) = seg(i);
+        let mut along = 0.0;
+        for j in i + 2..i + n {
+            if !line.closed && j >= n {
+                break;
+            }
+            let (c, d) = seg(j - 1);
+            along += c.distance(d);
+            if along > 2.0 * line.limit {
+                break;
+            }
+            let (c, d) = seg(j);
+            let side = |a: Point, b: Point, p: Point| (b - a).cross(p - a);
+            if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The parts of a sheet with a backing, design or waste, that are smaller
+/// than 2 mm in both directions: nobody can pick them up. Every part ends at
+/// a closed line around it, and lines that touch or cross are a narrow place
+/// already, so the closed lines are all there is to look at. The dots of the
+/// letters of a text object are left out, as many as its letters have.
+pub fn small_parts(blade: &BladeLines) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_text: BTreeMap<u64, Vec<&BladeLine>> = BTreeMap::new();
+    let say = |l: &BladeLine, p: Point, what: &str| {
+        format!("'{}' at {:.1}, {:.1}: {what}", l.name, p.x, p.y)
+    };
+    let part = |l: &BladeLine| {
+        let first = kurbo::Rect::from_points(l.points[0], l.points[0]);
+        let r = l.points.iter().fold(first, |r, p| r.union_pt(*p));
+        say(
+            l,
+            r.center(),
+            &format!("{:.2} x {:.2} mm", r.width(), r.height()),
+        )
+    };
+    for l in blade
+        .lines
+        .iter()
+        .filter(|l| l.limit >= VINYL_MM && !l.dash)
+    {
+        out.extend(small_loops(l).into_iter().map(|p| say(l, p, "a loop")));
+        if !l.closed || !fits_square(&l.points, PART_MM - ROUNDING_MM) {
+            continue;
+        }
+        // A dot is solid: no other line of its text goes round it.
+        let around: Vec<Vec<Point>> = blade
+            .lines
+            .iter()
+            .filter(|o| l.dots.is_some() && o.object == l.object && o.closed)
+            .filter(|o| !std::ptr::eq(*o, l))
+            .map(|o| o.points.clone())
+            .collect();
+        if l.dots.is_some() && !inside(&around, l.points[0]) {
+            in_text.entry(l.object).or_default().push(l);
+        } else {
+            out.push(part(l));
+        }
+    }
+    for small in in_text.values() {
+        if small.len() > small[0].dots.unwrap_or(0) {
+            out.extend(small.iter().map(|l| part(l)));
+        }
+    }
+    out
 }
