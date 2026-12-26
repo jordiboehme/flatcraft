@@ -372,6 +372,57 @@ fn a_row_whose_cards_all_fit_has_no_arrows() {
     }
 }
 
+/// The second click comes while the row still moves for the first one: it
+/// goes on from where that one leads, so the row ends with a card at its
+/// left edge, as after two slow clicks.
+#[test]
+fn quick_clicks_on_an_arrow_move_the_row_by_whole_pages() {
+    const WIDTH: f32 = 900.0;
+    let lands = |clicks: &[&str], wait: usize| {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([WIDTH, 400.0])
+            .with_step_dt(1.0 / 60.0)
+            .with_context_setup(flatcraft::ui::fonts::install)
+            .build_ui(move |ui| {
+                let t = flatcraft::ui::theme::Tokens::light();
+                flatcraft::ui::card_row::show(ui, &t, "Many", 12, 200.0, 100.0, |ui, i, size| {
+                    let (_, r) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let name = format!("Card {i}");
+                    r.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &name));
+                    None
+                });
+            });
+        let steps = |h: &mut egui_kittest::Harness<'_>, n: usize| (0..n).for_each(|_| h.step());
+        steps(&mut h, 4);
+        let left = |h: &egui_kittest::Harness<'_>| h.get_by_label("Card 0").rect().left();
+        let start = left(&h);
+        for arrow in clicks {
+            let at = h.get_by_label(&arrow_name(arrow, "Many")).rect().center();
+            h.drag_at(at);
+            h.step();
+            h.drop_at(at);
+            steps(&mut h, wait);
+        }
+        steps(&mut h, 60);
+        start - left(&h)
+    };
+    for clicks in [
+        &[NEXT, NEXT][..],
+        &[NEXT, NEXT, NEXT],
+        &[NEXT, BACK],
+        &[NEXT, NEXT, BACK],
+    ] {
+        let slow = lands(clicks, 60);
+        for wait in [1, 2, 5, 9] {
+            let quick = lands(clicks, wait);
+            assert!(
+                (quick - slow).abs() < 0.5,
+                "{clicks:?}, {wait} frames: {quick} and not {slow}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_row_and_the_page_follow_the_keyboard_focus() {
     let dir = tempfile::tempdir().unwrap();

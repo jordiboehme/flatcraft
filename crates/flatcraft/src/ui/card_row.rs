@@ -66,6 +66,17 @@ fn target(offset: f32, width: f32, pitch: f32, max: f32, on: bool) -> f32 {
     (first * pitch).clamp(0.0, max)
 }
 
+/// Where an arrow sends the row. The row takes a moment to get there, and a
+/// click in that time goes on from there, not from somewhere on the way.
+#[derive(Clone, Copy, Default)]
+struct Going {
+    /// The offset it ends at.
+    to: f32,
+    /// When it is there at the latest, in the time of egui. `None` until the
+    /// row was told, one frame after the click.
+    until: Option<f64>,
+}
+
 /// Shows `n` cards of `height` in one row that fills the width. `card`
 /// draws the card `i` at the size it is given, and gives back its place
 /// when something in it just got the keyboard focus. The arrows sit at the
@@ -84,16 +95,19 @@ pub fn show(
     let pitch = size.x + GAP;
     let max = (n as f32 * pitch - GAP - width).max(0.0);
     let id = ui.make_persistent_id(("flatcraft-card-row", title));
-    // A click on an arrow, from the last frame.
-    let go: Option<f32> = ui.data_mut(|d| d.remove_temp(id));
+    let now = ui.input(|i| i.time);
+    let mut going: Option<Going> = ui.data_mut(|d| d.remove_temp(id));
+    going = going.filter(|g| g.until.is_none_or(|until| now < until));
     let mut focused = None;
     let out = egui::ScrollArea::horizontal()
         .id_salt(id)
         .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| {
-            if let Some(dx) = go {
-                ui.scroll_with_delta(Vec2::new(-dx, 0.0));
+        .show_viewport(ui, |ui, seen| {
+            if let Some(g) = going.as_mut().filter(|g| g.until.is_none()) {
+                ui.scroll_with_delta(Vec2::new(seen.left() - g.to, 0.0));
+                let most = ui.style().scroll_animation.duration.max;
+                g.until = Some(now + f64::from(most));
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
@@ -106,6 +120,7 @@ pub fn show(
             });
         });
     if let Some(rect) = focused {
+        going = None;
         // The row takes the wish for both directions: said again for the page.
         ui.scroll_to_rect(rect, None);
     }
@@ -113,7 +128,7 @@ pub fn show(
         return;
     }
     let row = out.inner_rect;
-    let offset = out.state.clamped_offset().x;
+    let offset = going.map_or(out.state.clamped_offset().x, |g| g.to.min(max));
     let y = row.top() + picture / 2.0;
     for (icon, x, name, text, why, on) in [
         (
@@ -137,10 +152,15 @@ pub fn show(
         let why = (left < 1.0).then_some(why);
         let at = Rect::from_center_size(egui::pos2(x, y), Vec2::splat(metrics::ICON_BUTTON));
         if arrow(ui, t, at, icon, &arrow_name(name, title), text, why) {
-            let dx = target(offset, width, pitch, max, on) - offset;
-            ui.data_mut(|d| d.insert_temp(id, dx));
+            going = Some(Going {
+                to: target(offset, width, pitch, max, on),
+                until: None,
+            });
             ui.ctx().request_repaint();
         }
+    }
+    if let Some(g) = going {
+        ui.data_mut(|d| d.insert_temp(id, g));
     }
 }
 
