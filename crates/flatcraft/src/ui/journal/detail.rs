@@ -22,12 +22,13 @@ use super::{
 use crate::ui::files::show_in_label;
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
+use crate::ui::home;
 use crate::ui::jobs::again::FILE_LOOKING;
 use crate::ui::panel::Shown;
 use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::theme::Tokens;
 use crate::ui::toasts::SHOW_SAVED_CARD;
-use crate::ui::{FlatCraftApp, jobs, lock, metrics, outcome};
+use crate::ui::{FlatCraftApp, display_name, jobs, lock, metrics, outcome};
 
 /// The detail's text fields, for the picked entry they were filled for:
 /// the recipe name starts as the recipe's name (else the document's), the
@@ -49,8 +50,9 @@ fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
     r.clicked()
 }
 
-/// The files of a job that was saved as one: where they went, and the button
-/// that shows the first.
+/// The files of a job that was saved as one, in a section of their own so
+/// they are not taken for the project file above: the folder they went to,
+/// their names and the button that shows the first.
 fn saved_files_ui(
     ui: &mut Ui,
     t: &Tokens,
@@ -59,14 +61,27 @@ fn saved_files_ui(
     out: &mut Vec<Do>,
 ) {
     let Some(first) = files.first() else { return };
-    ui.add_space(metrics::SPACE_8);
-    ui.label(SAVED_TO);
+    section(ui, t, SAVED_TO);
+    // One save writes into one folder, so it is said once.
+    if let Some(folder) = first.parent() {
+        let home = std::env::home_dir();
+        let shown = fit_middle(ui, &home::short_folder(first, home.as_deref()));
+        let r = ui.add(
+            egui::Label::new(RichText::new(shown).color(t.text_dim))
+                .selectable(false)
+                .sense(egui::Sense::hover()),
+        );
+        card(&r, SAVED_TO, &folder.display().to_string(), None, false);
+    }
+    // The names are whole: their numbers say which file is which.
     for file in files {
-        ui.add(
-            egui::Label::new(RichText::new(file.display().to_string()).color(t.text_dim))
+        let name = display_name(file);
+        let r = ui.add(
+            egui::Label::new(RichText::new(&name).color(t.text))
                 .selectable(true)
                 .wrap(),
         );
+        card(&r, &name, &file.display().to_string(), None, false);
     }
     let why = match st.files.there(first) {
         Some(true) => None,
@@ -77,6 +92,32 @@ fn saved_files_ui(
     if button(ui, show_in_label(), SHOW_SAVED_CARD, why) {
         out.push(Do::Reveal(first.clone()));
     }
+}
+
+/// `text` on one line of the panel, shortened in the middle with "..." when
+/// it does not fit. The end keeps more: the nearest folders say the most.
+fn fit_middle(ui: &Ui, text: &str) -> String {
+    let room = ui.available_width();
+    let fits = |t: &str| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let ink = egui::Color32::PLACEHOLDER;
+        let line = ui.painter().layout_no_wrap(t.to_string(), font, ink);
+        line.size().x <= room
+    };
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (2..chars.len()).rev() {
+        let head = keep / 3;
+        let start: String = chars[..head].iter().collect();
+        let end: String = chars[chars.len() - (keep - head)..].iter().collect();
+        let short = format!("{start}...{end}");
+        if fits(&short) {
+            return short;
+        }
+    }
+    "...".to_string()
 }
 
 /// The detail area scrolls: a control that Tab reaches below or above

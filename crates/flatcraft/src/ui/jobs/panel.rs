@@ -35,7 +35,7 @@ use super::{
     RATE_HINT, STOPPED, again, cancelled_card, is_open,
 };
 use crate::ui::frame::FrameCx;
-use crate::ui::groups::card;
+use crate::ui::groups::{self, card};
 use crate::ui::icons::Icon;
 use crate::ui::machines_panel::{self as mp, JobAsk, JobVerb, Marked, Status};
 use crate::ui::metrics;
@@ -43,7 +43,7 @@ use crate::ui::rails::{self, Dot, Side, SidePanel, Summary};
 use crate::ui::save_file;
 use crate::ui::settings::set_name;
 use crate::ui::start_check::{self, StartChecks};
-use crate::ui::theme::Tokens;
+use crate::ui::theme::{self, Tokens};
 use crate::ui::{Action, IconLook, small_icon_button, toasts};
 
 // ---------------------------------------------------------------- texts
@@ -543,10 +543,7 @@ fn tree(
                         if let Some(e) = ended.as_ref().filter(|e| e.step == Some(s.index)) {
                             // In a column with the buttons of the job.
                             indented(ui, metrics::ICON_BUTTON, spacing, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    run_button(ui, row, &step_name(s), e, out);
-                                    save_button(ui, row, &step_name(s), e, out);
-                                });
+                                run_button(ui, row, &step_name(s), e, out);
                             });
                         }
                         if let Some(j) = &row.live {
@@ -1011,7 +1008,6 @@ fn ended_actions(ui: &mut Ui, t: &Tokens, row: &JobRow, e: &Ended, out: &mut Out
             }
             if e.step.is_none() {
                 run_button(ui, row, &row.name, e, out);
-                save_button(ui, row, &row.name, e, out);
             }
             let r = line_button(ui, again::USE, e.use_why.is_none());
             card(&r, again::USE, again::USE_CARD, e.use_why, false);
@@ -1030,29 +1026,72 @@ fn line_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(enabled, button)
 }
 
-/// "Run it again" of the picked job `row` or its picked step; `name` is
-/// what it runs, for its accessible name.
+/// "Run it again" of the picked job `row` or its picked step, as one split
+/// button: "Save as file..." waits in the menu of its chevron, as under
+/// Send. `name` is what it runs, for the accessible names.
 fn run_button(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
-    let r = line_button(ui, again::RUN_AGAIN, e.run_why.is_none());
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let ink = egui::Color32::PLACEHOLDER;
+    let text = ui
+        .painter()
+        .layout_no_wrap(again::RUN_AGAIN.into(), font, ink);
+    let main_w = text.size().x + 2.0 * ui.spacing().button_padding.x;
+    // A new line first, so a line that wraps never parts the two. They go
+    // into the row itself and so stand level with its other buttons.
+    if ui.available_size_before_wrap().x < main_w + metrics::SPLIT_CHEVRON {
+        ui.end_row();
+    }
+    // The room after a button is that of the moment it is placed: none.
+    let gap = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let corners = groups::main_part_corners(ui);
+    let main = egui::Button::new(again::RUN_AGAIN)
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .corner_radius(corners);
+    let r = ui.add_enabled(e.run_why.is_none(), main);
+    ui.spacing_mut().item_spacing.x = gap;
     set_name(ui, &r, &action_name(again::RUN_AGAIN, name));
     let what = again::run_card(Some(row), e.step.is_some());
     card(&r, again::RUN_AGAIN, &what, e.run_why.as_deref(), false);
     if r.clicked() {
         out.asks.extend(e.run.clone());
     }
+    run_menu(ui, row, name, r.rect.height(), e, out);
 }
 
-/// "Save as file..." of the picked job `row` or its picked step, where "Run
-/// it again" is.
-fn save_button(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
-    let r = line_button(ui, save_file::ITEM, e.save_why.is_none());
+/// The chevron of "Run it again" and its menu. It always opens, so a dimmed
+/// item still says why.
+fn run_menu(ui: &mut Ui, row: &JobRow, name: &str, height: f32, e: &Ended, out: &mut Out) {
+    let plain = ui.visuals().widgets.inactive;
+    let frame = groups::ChevronFrame {
+        fill: plain.weak_bg_fill,
+        stroke: plain.bg_stroke,
+        ink: None,
+        faded: e.run_why.is_some() && e.save_why.is_some(),
+    };
+    let label = action_name(again::RUN_MENU, name);
+    let more = groups::joined_chevron(ui, &label, height, frame);
+    // A hairline between the two parts.
+    let line = more.rect.shrink2(egui::vec2(0.0, metrics::SPACE_4));
+    let at = egui::Stroke::new(metrics::HAIRLINE, plain.fg_stroke.color.gamma_multiply(0.3));
+    ui.painter().vline(line.left(), line.y_range(), at);
+    card(&more, again::RUN_MENU, again::RUN_MENU_CARD, None, false);
+    egui::Popup::menu(&more)
+        .style(theme::tight_menu)
+        .show(|ui| save_item(ui, row, name, e, out));
+}
+
+/// "Save as file..." of the picked job `row` or its picked step.
+fn save_item(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
+    let button = egui::Button::new(save_file::ITEM);
+    let r = ui.add_enabled(e.save_why.is_none(), button);
     set_name(ui, &r, &action_name(save_file::ITEM, name));
     let profile = match &row.source {
         Source::Live(job) | Source::Stored(job) => Some(job.made_for()),
         Source::Logged => None,
     };
     let what = save_file::card_of(save_file::OLD_CARD, profile);
-    card(&r, save_file::ITEM, &what, e.save_why.as_deref(), false);
+    card(&r, save_file::ITEM, &what, e.save_why.as_deref(), true);
     if r.clicked() {
         out.asks.extend(e.save.clone());
     }

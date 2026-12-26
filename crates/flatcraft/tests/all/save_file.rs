@@ -495,6 +495,13 @@ fn offered(h: &AppHarness, name: &str) -> bool {
         .is_some_and(|b| !b.accesskit_node().is_disabled())
 }
 
+/// Opens the menu beside "Run it again" of `what`.
+fn open_run_menu(h: &mut AppHarness, what: &str) {
+    let name = panel::action_name(ra::RUN_MENU, what);
+    h.get_by_role_and_label(Role::Button, &name).click();
+    h.run_plan();
+}
+
 /// A Jinka whose design was saved as a file once, with that file.
 fn saved_once(
     dir: &tempfile::TempDir,
@@ -591,6 +598,21 @@ fn an_older_job_is_saved_from_recent() {
             .is_none_or(|r| r.can_run != CanRun::Yes)
     });
     h.run_plan();
+    // "Run it again" stands level with the button beside it.
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    let beside = h
+        .get_by_role_and_label(Role::Button, show_in_label())
+        .rect();
+    let run = panel::action_name(ra::RUN_AGAIN, &row.name);
+    let run = h.get_by_role_and_label(Role::Button, &run).rect();
+    let chevron = panel::action_name(ra::RUN_MENU, &row.name);
+    let chevron = h.get_by_role_and_label(Role::Button, &chevron).rect();
+    assert_eq!((run.top(), run.bottom()), (beside.top(), beside.bottom()));
+    assert_eq!((chevron.top(), chevron.left()), (run.top(), run.right()));
+    // It waits in the menu beside "Run it again", not in the row.
+    assert!(h.query_by_role_and_label(Role::Button, &button).is_none());
+    open_run_menu(&mut h, &row.name);
     h.get_by_role_and_label(Role::Button, &button).hover();
     h.run_plan();
     assert!(h.query_all_by_label_contains(OLD_CARD).count() > 0);
@@ -617,6 +639,7 @@ fn an_older_job_is_saved_from_recent() {
             .is_none_or(|r| r.can_run != CanRun::Yes)
     });
     h.run_plan();
+    open_run_menu(&mut h, &name);
     h.get_by_role_and_label(Role::Button, &under(&name)).click();
     h.step();
     wait_until(&mut h, |a| a.file_save.busy() || log(&dir) < 3);
@@ -642,7 +665,9 @@ fn it_is_dimmed_with_a_reason() {
             .is_none_or(|r| r.can_run == CanRun::Looking)
     });
     h.run_plan();
-    let name = under(&app(&h).ui.jobs.picked_row().unwrap().name.clone());
+    let row = app(&h).ui.jobs.picked_row().unwrap().name.clone();
+    open_run_menu(&mut h, &row);
+    let name = under(&row);
     assert!(!offered(&h, &name));
     h.get_by_role_and_label(Role::Button, &name).hover();
     h.run_plan();
@@ -676,7 +701,9 @@ fn it_is_dimmed_with_a_reason() {
         app_mut(&mut h).ui.jobs.picked = Some(Pick::new(key, None));
         h.run_plan();
         h.run_plan();
-        let name = under(&app(&h).ui.jobs.picked_row().unwrap().name.clone());
+        let row = app(&h).ui.jobs.picked_row().unwrap().name.clone();
+        open_run_menu(&mut h, &row);
+        let name = under(&row);
         assert!(!offered(&h, &name), "{plotter:?}");
         h.get_by_role_and_label(Role::Button, &name).hover();
         h.run_plan();
@@ -685,4 +712,57 @@ fn it_is_dimmed_with_a_reason() {
             "{plotter:?}"
         );
     }
+}
+
+/// A file far down in folders: the Journal shortens the folder in the
+/// middle and keeps the name; the cards have both whole.
+#[test]
+fn a_long_path_of_a_saved_file_is_shortened() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let deep = folder(
+        &dir,
+        "stickers-for-the-spring-market/kitchen-and-pantry/second-try/stick",
+    );
+    let to = deep.join("fox.plt");
+    let (mut h, ..) = window(&dir, &s, vec![to.clone()]);
+    save(&mut h);
+    app_mut(&mut h).ui.toasts.clear();
+    app_mut(&mut h).ui.workspace = Workspace::Journal;
+    h.step();
+    wait_until(&mut h, |a| a.ui.journal.loading());
+    h.run_plan();
+    let rect = app(&h).ui.journal.rect.unwrap();
+    let at = h
+        .query_all_by_label("Unsaved design")
+        .map(|n| n.rect().center())
+        .find(|c| rect.contains(*c))
+        .expect("the job's row");
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_plan();
+    let whole = to.display().to_string();
+    let folder = deep.display().to_string();
+    assert_eq!(h.query_all_by_label(&whole).count(), 0);
+    assert_eq!(h.query_all_by_label(&folder).count(), 0);
+    let short = h.get_by_role_and_label(Role::Label, "fox.plt").rect();
+    h.event(egui::Event::PointerMoved(short.center()));
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(&whole).count() > 0);
+    let shortened = h
+        .query_all_by_label_contains("...")
+        .find(|n| n.accesskit_node().role() == Role::Label)
+        .expect("the shortened folder")
+        .rect();
+    h.event(egui::Event::PointerMoved(shortened.center()));
+    h.run_plan();
+    assert!(h.query_all_by_label_contains(&folder).count() > 0);
 }
