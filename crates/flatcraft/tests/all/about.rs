@@ -789,3 +789,30 @@ fn the_menu_waits_while_a_dialog_is_open() {
     assert!(app(&h).ui.unsaved.is_some());
     assert_eq!(app(&h).menu_gate(menu()), vec![Action::Quit]);
 }
+
+#[test]
+fn everything_to_press_has_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    open_about(&mut h);
+    let link = |i: usize| about::HANDWRITING_LINES[i].1;
+    for (role, name, card) in [
+        (Role::Button, "Ko-fi", about::KOFI_CARD),
+        (Role::Button, "PayPal", about::PAYPAL_CARD),
+        (Role::Button, "GitHub", about::GITHUB_CARD),
+        (Role::Link, link(0), about::DUCTUS_CARD),
+        (Role::Link, link(1), about::IAM_CARD),
+        (Role::Link, about::LICENSES, about::LICENSES_CARD),
+    ] {
+        let at = h.get_by_role_and_label(role, name).rect().center();
+        h.hover_at(at);
+        h.run_plan();
+        assert!(h.query_by_label(card).is_some(), "{name}");
+    }
+    h.get_by_role_and_label(Role::Link, about::LICENSES).click();
+    h.run_plan();
+    let back = h.get_by_role_and_label(Role::Button, "Back").rect();
+    h.hover_at(back.center());
+    h.run_plan();
+    assert!(h.query_by_label(about::BACK_CARD).is_some());
+}
