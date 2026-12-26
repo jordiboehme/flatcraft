@@ -70,8 +70,12 @@ const PLANETS: [(&str, f64); 8] = [
     ("Uranus", 25_559.0),
     ("Neptune", 24_764.0),
 ];
-/// Europa, Io, Callisto and Ganymede, from small to large.
-const MOONS: [f64; 4] = [1560.8, 1821.5, 2410.3, 2631.2];
+const MOONS: [(&str, f64); 4] = [
+    ("Io", 1821.5),
+    ("Europa", 1560.8),
+    ("Ganymede", 2631.2),
+    ("Callisto", 2410.3),
+];
 
 /// Half of the longest way through the points: a planet is widest at its
 /// equator, and all its shading is inside.
@@ -114,19 +118,21 @@ fn the_planets_have_their_true_sizes() {
         let sun = circle(edge[0], edge[edge.len() / 2], edge[edge.len() - 1]);
         check("the Sun", sun, SUN, scale);
 
-        // The moons of Fig. 1, next to the Jupiter there.
+        // The moons of Fig. 1, next to the Jupiter there: the one beside
+        // each name has the size of that moon.
         let jupiter = radius(&drawn.points_of(FIG_1, "Jupiter")) / 71_492.0;
         let i = drawn.objects.iter().position(|o| o.name == "Four moons");
-        let mut moons: Vec<f64> = drawn
-            .lines
-            .iter()
-            .filter(|l| Some(l.object) == i)
-            .map(|l| radius(&l.points))
-            .collect();
-        moons.sort_by(f64::total_cmp);
+        let moons: Vec<_> = drawn.lines.iter().filter(|l| Some(l.object) == i).collect();
         assert_eq!(moons.len(), 4, "{sheet:?}");
-        for (mm, km) in moons.into_iter().zip(MOONS) {
-            check("a moon", mm, km, jupiter);
+        for (name, km) in MOONS {
+            let words = drawn.objects.iter().find(|o| o.name == name);
+            let words = words.unwrap_or_else(|| panic!("{sheet:?}: no {name}"));
+            let y = words.transform.center_mm.y;
+            let off = |l: &PenLine| (l.points[0].y - y).abs();
+            let moon = moons.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+            let moon = moon.unwrap();
+            assert!(off(moon) < 2.0, "{sheet:?}: no moon beside {name}");
+            check(name, radius(&moon.points), km, jupiter);
         }
     }
 }

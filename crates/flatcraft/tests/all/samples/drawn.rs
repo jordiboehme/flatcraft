@@ -769,8 +769,7 @@ impl Drawn {
 
 /// A number or a letter on its own: it needs less room than a name.
 fn is_mark(words: &str) -> bool {
-    words.chars().all(|c| c.is_ascii_digit())
-        || ["A", "B", "N", "I", "II", "III", "IV"].contains(&words)
+    words.chars().all(|c| c.is_ascii_digit()) || ["A", "B", "N"].contains(&words)
 }
 
 fn open_lines(path: &kurbo::BezPath) -> Vec<Vec<Point>> {
