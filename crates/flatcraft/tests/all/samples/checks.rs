@@ -62,7 +62,8 @@ pub struct BladeLine {
     dots: Option<usize>,
     /// Its object, for the lines that belong together.
     object: u64,
-    points: Vec<Point>,
+    /// Where it runs, on the mat.
+    pub points: Vec<Point>,
 }
 
 /// The lines the blade cuts in the open design, and its job. The lines of a
