@@ -17,6 +17,7 @@
 mod checks;
 mod compare;
 mod drawing;
+mod drawn;
 mod lettering;
 mod made_up_sheets;
 mod rules;
@@ -59,6 +60,7 @@ use common::{
 use checks::*;
 use compare::*;
 use drawing::*;
+use drawn::*;
 use lettering::*;
 
 // ---------------------------------------------------------------- designs
@@ -231,12 +233,31 @@ fn regenerate_samples() {
             &doc,
             flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
         );
-        assert!(thumbnail.is_some(), "{} has a picture", design.id);
-        let bytes = flatcraft_core::project::to_archive(&doc, thumbnail.as_deref())
+        let thumbnail = thumbnail.unwrap_or_else(|| panic!("{} has no picture", design.id));
+        let bytes = flatcraft_core::project::to_archive(&doc, Some(&smaller(&thumbnail)))
             .unwrap()
             .to_bytes()
             .unwrap();
         std::fs::write(file_of(design.id), bytes).unwrap();
+    }
+}
+
+/// The picture `png` in 16 steps of each colour and packed as small as it
+/// gets: about half the size, and nobody sees it. Every copy of FlatCraft
+/// carries the samples.
+fn smaller(png: &[u8]) -> Vec<u8> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let mut picture = image::load_from_memory(png).unwrap().to_rgba8();
+    for v in picture.iter_mut() {
+        *v = ((u16::from(*v) + 8) / 17 * 17) as u8;
+    }
+    let mut out = Vec::new();
+    let best = PngEncoder::new_with_quality(&mut out, CompressionType::Best, FilterType::NoFilter);
+    picture.write_with_encoder(best).unwrap();
+    if out.len() < png.len() {
+        out
+    } else {
+        png.into()
     }
 }
 

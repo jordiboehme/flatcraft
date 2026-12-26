@@ -1520,6 +1520,7 @@ dependencies = [
  "flatcraft-mcp",
  "flatcraft-path",
  "flatcraft-sim",
+ "image",
  "jiff",
  "kurbo",
  "muda",
