@@ -139,7 +139,7 @@ fn the_planets_have_their_true_sizes() {
 
 #[test]
 fn names_have_room() {
-    check_names_have_room(ID);
+    check_names_have_room(ID, Room::MAP);
 }
 
 #[test]

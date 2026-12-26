@@ -17,8 +17,10 @@
 //!   into the project as it is, which keeps the file small.
 //! - `words`: pen, group, align, starting point x and y with the turn in
 //!   degrees, height of a capital in mm with the line spacing, and for each
-//!   line which of its writings in `drawn/hand.txt` it takes. `bold` at the
-//!   end: three linked copies side by side. The lines of words follow.
+//!   line which of its writings in `drawn/hand.txt` it takes. At the end can
+//!   stand `bold`: three linked copies side by side, `mirror`: left and right
+//!   swapped, and `name` with a name for the object. The lines of words
+//!   follow.
 //!
 //! An empty group is an object on its own. The objects of a group share one
 //! pen, so what has two colours is two groups.
@@ -220,10 +222,20 @@ fn packed(lines: &[Vec<(i64, i64)>]) -> String {
 }
 
 /// The words of the titles: they are large, so their strokes are kept finer.
-const LARGE_WORDS: [&str; 2] = ["The Isle of Kerf", "The Solar System"];
+const LARGE_WORDS: [&str; 8] = [
+    "The Isle of Kerf",
+    "The Solar System",
+    "Screws, Nuts and Holes",
+    "Wood Screws and Wall Plugs",
+    "3D Printing",
+    "The Cutting Plotter",
+    "Stitches, Needles and Thread",
+    "Electronics for Now and Then",
+];
 
 /// The strokes of `words` in whole thousandths, without the points a pen
-/// does not show: hundredths of a capital, for the titles thousandths. A dot
+/// does not show: fiftieths of a capital, about 0.05 mm, for the titles
+/// thousandths. The first ones were written in hundredths. A dot
 /// becomes a stroke of 0.05, because a plotter leaves out a line shorter
 /// than its smallest step.
 fn rounded(words: &str, strokes: &[Vec<[f64; 2]>]) -> Vec<Vec<(i64, i64)>> {
@@ -245,7 +257,7 @@ fn rounded(words: &str, strokes: &[Vec<[f64; 2]>]) -> Vec<Vec<(i64, i64)>> {
     }
     let (tolerance, grid) = match LARGE_WORDS.contains(&words) {
         true => (0.006, 1),
-        false => (0.010, 10),
+        false => (0.020, 20),
     };
     let whole = |v: f64| (v * 1000.0 / grid as f64).round() as i64 * grid;
     strokes
@@ -275,7 +287,7 @@ fn rounded(words: &str, strokes: &[Vec<[f64; 2]>]) -> Vec<Vec<(i64, i64)>> {
 /// real model, whose file `FLATCRAFT_HANDWRITING_MODEL` names. Without it
 /// this changes nothing. For another try change the seed and put a `-` in
 /// place of the strokes. The room around the words belongs to the strokes:
-/// `names_have_room` in `isle_of_kerf.rs` and `solar_system.rs` looks.
+/// `names_have_room` in the files of the designs looks.
 ///
 /// ```sh
 /// FLATCRAFT_HANDWRITING_MODEL=<file.fchw> cargo nextest run --workspace --locked \
@@ -325,6 +337,8 @@ struct Words {
     spacing: f64,
     writings: Vec<usize>,
     bold: bool,
+    mirror: bool,
+    name: Option<String>,
     lines: Vec<String>,
 }
 
@@ -374,7 +388,12 @@ impl Drawing {
                     cap: size[0],
                     spacing: size[1],
                     writings: numbers(f[5]).iter().map(|n| *n as usize).collect(),
-                    bold: f.get(6) == Some(&"bold"),
+                    bold: f[6..].contains(&"bold"),
+                    mirror: f[6..].contains(&"mirror"),
+                    name: f[6..]
+                        .iter()
+                        .find_map(|x| x.strip_prefix("name "))
+                        .map(Into::into),
                     lines: Vec::new(),
                 });
             } else if let Some(line) = line.strip_prefix("  ") {
@@ -524,6 +543,16 @@ fn write(s: &Session, words: &Words, corner: (f64, f64)) -> Vec<u64> {
     if words.turn != 0.0 {
         turn_about(s, id, (x, y), words.turn);
     }
+    if words.mirror {
+        run(
+            s,
+            "object.mirror",
+            json!({ "ids": [id], "axis": "horizontal" }),
+        );
+    }
+    if let Some(name) = &words.name {
+        run(s, "object.rename", json!({ "id": id, "name": name }));
+    }
     let mut ids = vec![id];
     if words.bold {
         for (dx, dy) in BOLD {
@@ -572,6 +601,8 @@ pub fn handwrite(s: &Session, line: &str, n: usize, at: (f64, f64), cap: f64) ->
         spacing: 1.0,
         writings: vec![n],
         bold: false,
+        mirror: false,
+        name: None,
         lines: vec![line.into()],
     };
     let id = write(s, &words, (0.0, 0.0))[0];
@@ -587,6 +618,32 @@ pub struct PenLine {
     pub object: usize,
     pub points: Vec<Point>,
 }
+
+/// How much room words need, mm from the edge of the pen.
+#[derive(Debug, Clone, Copy)]
+pub struct Room {
+    /// Between a name and a line of the drawing.
+    pub name: f64,
+    /// How much wider a name may become: another try or a corrected word is
+    /// not as wide as the first one.
+    pub wider: f64,
+}
+
+impl Room {
+    /// On a map people write names of their own.
+    pub const MAP: Self = Self {
+        name: 1.5,
+        wider: 1.15,
+    };
+    /// A table has no room for that, its words need as much as a number.
+    pub const PLATE: Self = Self {
+        name: MARK_ROOM,
+        wider: 1.0,
+    };
+}
+
+/// The room of a number or a single letter.
+const MARK_ROOM: f64 = 0.6;
 
 /// What the pens draw.
 pub struct Drawn {
@@ -626,10 +683,19 @@ impl Drawn {
     /// The words of each handwriting, its lines joined, without the linked
     /// copies of bold ones, sorted.
     pub fn words(&self) -> Vec<String> {
+        self.words_outside(&[])
+    }
+
+    /// [`Self::words`] without those in the groups `left_out`.
+    pub fn words_outside(&self, left_out: &[&str]) -> Vec<String> {
         let mut seen = Vec::new();
         let mut out: Vec<String> = Vec::new();
         for o in &self.objects {
             let Some(h) = &o.handwriting else { continue };
+            let group = self.groups.iter().find(|g| Some(g.id) == o.parent);
+            if group.is_some_and(|g| left_out.iter().any(|n| g.name.starts_with(n))) {
+                continue;
+            }
             if o.link_group.is_some_and(|g| seen.contains(&g)) {
                 continue;
             }
@@ -651,22 +717,24 @@ impl Drawn {
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// The points of the lines of the object `name` in the group `group`,
-    /// all pens.
-    pub fn points_of(&self, group: &str, name: &str) -> Vec<Point> {
+    /// The lines of the object `name` in the group `group`, all pens.
+    pub fn lines_of(&self, group: &str, name: &str) -> Vec<&PenLine> {
         let wanted = |o: &Object| {
             let parent = self.groups.iter().find(|g| Some(g.id) == o.parent);
             o.name == name
                 && o.handwriting.is_none()
                 && parent.is_some_and(|g| g.name.starts_with(group))
         };
-        let lines = self
-            .lines
-            .iter()
-            .filter(|l| wanted(&self.objects[l.object]));
-        let points: Vec<Point> = lines.flat_map(|l| l.points.clone()).collect();
-        assert!(!points.is_empty(), "no {name} in {group}");
-        points
+        let lines = self.lines.iter();
+        let lines: Vec<&PenLine> = lines.filter(|l| wanted(&self.objects[l.object])).collect();
+        assert!(!lines.is_empty(), "no {name} in {group}");
+        lines
+    }
+
+    /// The points of [`Self::lines_of`].
+    pub fn points_of(&self, group: &str, name: &str) -> Vec<Point> {
+        let lines = self.lines_of(group, name);
+        lines.iter().flat_map(|l| l.points.clone()).collect()
     }
 
     /// The box of everything drawn.
@@ -677,9 +745,8 @@ impl Drawn {
         points.fold(Rect::from_points(first, first), |b, p| b.union_pt(*p))
     }
 
-    /// The strokes of the words, those of a name written 15 % wider: another
-    /// try or a corrected word is not as wide as the first one.
-    fn wide(&self) -> Vec<PenLine> {
+    /// The strokes of the words, those of a name written wider.
+    fn wide(&self, room: Room) -> Vec<PenLine> {
         self.strokes
             .iter()
             .map(|l| {
@@ -688,7 +755,7 @@ impl Drawn {
                 let start =
                     o.transform.affine(o.local_bounds) * Point::new(h.baseline[0], h.baseline[1]);
                 let turn = o.transform.rotation_deg.to_radians();
-                let k = if is_mark(&h.words()) { 1.0 } else { 1.15 };
+                let k = if is_mark(&h.words()) { 1.0 } else { room.wider };
                 let wider = Affine::translate(start.to_vec2())
                     * Affine::rotate(turn)
                     * Affine::scale_non_uniform(k, 1.0)
@@ -702,12 +769,11 @@ impl Drawn {
             .collect()
     }
 
-    /// Every word with a line of the drawing too near: 1.5 mm for a name,
-    /// 0.6 mm for a number or a single letter, from the edge of the pen.
-    pub fn crowded_words(&self) -> Vec<String> {
+    /// Every word with a line of the drawing too near.
+    pub fn crowded_words(&self, room: Room) -> Vec<String> {
         let lines = Near::new(&self.lines);
         let mut nearest: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
-        for l in self.wide() {
+        for l in self.wide(room) {
             for p in dense(&l.points, 0.2) {
                 if let Some((d, other)) = lines.nearest(p, 3.0, |_| true) {
                     let best = nearest.entry(l.object).or_insert((d, other));
@@ -720,7 +786,11 @@ impl Drawn {
         let mut out = Vec::new();
         for (object, (d, other)) in nearest {
             let words = self.objects[object].handwriting.as_ref().unwrap().words();
-            let room = if is_mark(&words) { 0.6 } else { 1.5 };
+            let room = if is_mark(&words) {
+                MARK_ROOM
+            } else {
+                room.name
+            };
             let gap = d - PEN_MM;
             // A sample every 0.2 mm sees a gap up to 0.01 mm too wide.
             if gap < room - 0.01 {
@@ -731,9 +801,9 @@ impl Drawn {
         out
     }
 
-    /// Words that come nearer than 0.8 mm to other words, both 15 % wider.
-    pub fn touching_words(&self) -> Vec<String> {
-        let wide = self.wide();
+    /// Words that come nearer than 0.8 mm to other words, both wider.
+    pub fn touching_words(&self, room: Room) -> Vec<String> {
+        let wide = self.wide(room);
         let near = Near::new(&wide);
         let mut out: Vec<String> = Vec::new();
         for l in &wide {
@@ -947,13 +1017,13 @@ pub fn plans_on(s: &Session, plotter: &str, media: &str) {
 // ---------------------------------------------------------------- all versions
 
 /// No line of the drawing near a name, no two words near each other.
-pub fn check_names_have_room(id: &str) {
+pub fn check_names_have_room(id: &str, room: Room) {
     for sheet in Sheet::ALL {
         let (_dir, s) = open(&sheet.file(id));
         let drawn = Drawn::of(&s);
-        let crowded = drawn.crowded_words();
+        let crowded = drawn.crowded_words(room);
         assert!(crowded.is_empty(), "{sheet:?}: {crowded:#?}");
-        let touching = drawn.touching_words();
+        let touching = drawn.touching_words(room);
         assert!(touching.is_empty(), "{sheet:?}: {touching:#?}");
     }
 }

@@ -891,7 +891,7 @@ fn handwriting_has_room() {
     for (id, labels) in sheets() {
         let (_dir, s) = open(id);
         let drawn = Drawn::of(&s);
-        let touching = drawn.touching_words();
+        let touching = drawn.touching_words(Room::MAP);
         assert!(touching.is_empty(), "{id}: {touching:#?}");
         for l in &labels {
             for t in &l.label.texts {

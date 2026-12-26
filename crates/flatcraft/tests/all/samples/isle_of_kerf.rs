@@ -60,7 +60,7 @@ fn free(words: &str) -> bool {
 
 #[test]
 fn names_have_room() {
-    check_names_have_room(ID);
+    check_names_have_room(ID, Room::MAP);
 }
 
 #[test]

@@ -21,6 +21,7 @@ mod drawn;
 mod lettering;
 mod made_up_sheets;
 mod old_media;
+mod plates;
 mod rules;
 
 mod disk_labels;
@@ -47,6 +48,7 @@ mod tape_labels;
 mod warning_signs;
 mod window_star;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egui::accesskit::Role;
@@ -67,6 +69,7 @@ use compare::*;
 use drawing::*;
 use drawn::*;
 use lettering::*;
+use plates::*;
 
 // ---------------------------------------------------------------- designs
 
@@ -272,23 +275,57 @@ fn regenerate_samples() {
     }
 }
 
-/// The picture `png` in 16 steps of each colour and packed as small as it
-/// gets: about half the size, and nobody sees it. Every copy of FlatCraft
+/// The picture `png` with 16 colours and packed as small as it gets: about
+/// a third of the size, and hardly anybody sees it. Every copy of FlatCraft
 /// carries the samples.
 fn smaller(png: &[u8]) -> Vec<u8> {
-    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    let mut picture = image::load_from_memory(png).unwrap().to_rgba8();
-    for v in picture.iter_mut() {
-        *v = ((u16::from(*v) + 8) / 17 * 17) as u8;
+    let picture = image::load_from_memory(png).unwrap().to_rgb8();
+    let mut count: BTreeMap<[u8; 3], f64> = BTreeMap::new();
+    for p in picture.pixels() {
+        *count.entry(p.0).or_default() += 1.0;
+    }
+    let far = |a: &[u8; 3], b: &[u8; 3]| -> f64 {
+        let d = a.iter().zip(b).map(|(a, b)| f64::from(a.abs_diff(*b)));
+        d.map(|d| d * d).sum()
+    };
+    // The most common colour, then always the one the picture would miss most.
+    let mut colours: Vec<[u8; 3]> = Vec::new();
+    while colours.len() < count.len().min(16) {
+        let missed = |c: &[u8; 3], n: f64| match colours.iter().map(|k| far(c, k)).reduce(f64::min)
+        {
+            Some(d) => d * n.sqrt(),
+            None => n,
+        };
+        let next = count
+            .iter()
+            .max_by(|a, b| missed(a.0, *a.1).total_cmp(&missed(b.0, *b.1)));
+        colours.push(*next.unwrap().0);
+    }
+    let nearest = |p: &[u8; 3]| -> u8 {
+        let all = 0..colours.len();
+        all.min_by(|&a, &b| far(p, &colours[a]).total_cmp(&far(p, &colours[b])))
+            .unwrap() as u8
+    };
+    let nearest: BTreeMap<[u8; 3], u8> = count.keys().map(|c| (*c, nearest(c))).collect();
+
+    let (wide, high) = picture.dimensions();
+    let mut pixels = Vec::new();
+    for row in picture.rows() {
+        let row: Vec<u8> = row.map(|p| nearest[&p.0]).collect();
+        let two = |p: &[u8]| p[0] << 4 | p.get(1).unwrap_or(&0);
+        pixels.extend(row.chunks(2).map(two));
     }
     let mut out = Vec::new();
-    let best = PngEncoder::new_with_quality(&mut out, CompressionType::Best, FilterType::NoFilter);
-    picture.write_with_encoder(best).unwrap();
-    if out.len() < png.len() {
-        out
-    } else {
-        png.into()
-    }
+    let mut file = png::Encoder::new(&mut out, wide, high);
+    file.set_color(png::ColorType::Indexed);
+    file.set_depth(png::BitDepth::Four);
+    file.set_palette(colours.concat());
+    file.set_compression(png::Compression::High);
+    file.set_filter(png::Filter::NoFilter);
+    let mut file = file.write_header().unwrap();
+    file.write_image_data(&pixels).unwrap();
+    file.finish().unwrap();
+    out
 }
 
 // ---------------------------------------------------------------- all designs
