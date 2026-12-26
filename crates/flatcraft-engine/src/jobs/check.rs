@@ -203,10 +203,15 @@ fn word(c: [u8; 3]) -> String {
 /// "Vinyl in red"; the name alone without a colour, or when it already has
 /// the colour's word in it.
 pub fn in_colour(material: &str, colour: Option<[u8; 3]>) -> String {
-    match colour.map(word) {
-        Some(c) if !says(material, &c) => format!("{material} in {c}"),
-        _ => material.to_string(),
+    match colour_word(material, colour) {
+        Some(c) => format!("{material} in {c}"),
+        None => material.to_string(),
     }
+}
+
+/// "red", unless `text` says that colour already or there is none.
+pub(crate) fn colour_word(text: &str, colour: Option<[u8; 3]>) -> Option<String> {
+    colour.map(word).filter(|c| !says(text, c))
 }
 
 /// Whether `text` has the colour name `name` in it as words of its own:

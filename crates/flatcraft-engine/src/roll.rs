@@ -263,6 +263,23 @@ pub(crate) fn next_must_fit(step: &Step) -> bool {
     step.mat_stays_loaded
 }
 
+/// The runs of `steps` of a job that are cut on the same sheet one after the
+/// other, by the rule that decides where a step ends ([`next_must_fit`]):
+/// their numbers, counted from 1, at least two in each run.
+pub(crate) fn on_one_sheet<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<Vec<usize>> {
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut goes_on = false;
+    for (i, step) in steps.into_iter().enumerate() {
+        match runs.last_mut() {
+            Some(run) if goes_on => run.push(i + 1),
+            _ => runs.push(vec![i + 1]),
+        }
+        goes_on = next_must_fit(step);
+    }
+    runs.retain(|run| run.len() > 1);
+    runs
+}
+
 /// Where the part of a job of `doc` that cuts `step` ends on `plotter`:
 /// back at the origin when the next cut has to fit this one (the next step
 /// with something to cut, or the force ladder of the step), else where the

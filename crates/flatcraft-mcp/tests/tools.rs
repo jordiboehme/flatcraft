@@ -91,6 +91,7 @@ async fn list_commands_includes_job_send() {
         .map(|c| c["id"].as_str().unwrap())
         .collect();
     assert!(ids.contains(&"job.send"), "{ids:?}");
+    assert!(ids.contains(&"job.save_file"), "{ids:?}");
     let filtered = call(&f, "list_commands", json!({ "filter": "job." })).await;
     let list: Value = serde_json::from_str(&text(&filtered)).unwrap();
     assert!(list.as_array().unwrap().len() < ids.len());
@@ -510,6 +511,39 @@ async fn an_agent_troubleshoots_like_the_window() {
     )
     .await;
     assert_eq!(r.is_error, Some(true), "{}", text(&r));
+}
+
+/// It needs nobody at the window, since nothing moves.
+#[tokio::test]
+async fn an_agent_saves_the_job_of_a_plotter_as_a_file() {
+    let f = connect().await;
+    {
+        let mut s = f.session.lock().unwrap();
+        let all = s.profiles.plotters();
+        let info = all.iter().find(|p| p.id == "silhouette-cameo-2").unwrap();
+        s.machines.add(info, false);
+        s.machines.save(f._dir.path()).unwrap();
+    }
+    exec(&f, "job.set_plotter", json!({ "id": "silhouette-cameo-2" })).await;
+    exec(
+        &f,
+        "object.import_svg",
+        json!({ "name": "fox", "svg": SVG }),
+    )
+    .await;
+    let save =
+        |to: std::path::PathBuf| json!({ "command": "job.save_file", "params": { "path": to } });
+    // The output folder of these tests lies in the config folder.
+    let r = call(&f, "execute", save(f._dir.path().join("output/fox.gpgl"))).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("config directory"), "{}", text(&r));
+    let out = tempfile::tempdir().unwrap();
+    let to = out.path().join("fox.gpgl");
+    let r = call(&f, "execute", save(to.clone())).await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let r: Value = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(r["files"][0]["path"], json!(to));
+    assert_eq!(r["bytes"], std::fs::metadata(&to).unwrap().len());
 }
 
 #[tokio::test]

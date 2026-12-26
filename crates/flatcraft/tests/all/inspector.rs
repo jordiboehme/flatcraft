@@ -915,10 +915,10 @@ fn hint_card_fix_runs_existing_command() {
         ids.set((a, b));
     });
     let (a, b) = ids.get();
-    let ignore = "Ignore for this object pair";
+    let ignore = flatcraft::ui::inspector::hide::HIDE_HERE;
     the(&h, ignore);
     the(&h, "Move apart");
-    // Ignore runs document.ignore_issue: one undo step, stored with the
+    // The X runs document.ignore_issue: one undo step, stored with the
     // document, and the hint is gone.
     let undo = undo_len(&s);
     h.get_by_label(ignore).click();
@@ -928,7 +928,9 @@ fn hint_card_fix_runs_existing_command() {
     assert_eq!(ignored.len(), 1);
     assert_eq!(ignored[0].ids, [a.min(b), a.max(b)]);
     assert!(h.query_by_label("Move apart").is_none());
-    assert!(painted_text(&h, object::NO_HINTS));
+    // Kept quiet, not gone: the header does not say "all good".
+    assert!(painted_text(&h, object::NOTHING_SHOWN));
+    h.get_by_label("1 hidden hint");
     // Undo brings it back; Move apart runs the fix's object.move.
     run(&s, "edit.undo", json!({}));
     h.run_plan();
@@ -1698,7 +1700,7 @@ fn hints_say_when_there_is_nothing_to_check_with_and_count_the_rest() {
     let sn = snap(&mut h);
     let st = &app(&h).ui.prepare;
     let view = st.object_hints.view(&sn);
-    let n = object::hint_issues(st, &sn, &view).0.len();
+    let n = object::hint_issues(&[], st, &sn, &view).0.len();
     assert!(n > object::MAX_CARDS, "{n}");
     let more = object::more_hints(n - object::MAX_CARDS);
     let at = egui::pos2(job_line(&h).rect().center().x, 600.0);

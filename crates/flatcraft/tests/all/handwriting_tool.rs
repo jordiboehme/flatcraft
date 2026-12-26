@@ -574,6 +574,7 @@ fn menu_bar_has(d: &Desk, snap: &Snapshot, id: &str) -> bool {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     });
@@ -602,6 +603,7 @@ fn it_is_in_the_menu_and_in_search() {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     });

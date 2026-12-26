@@ -610,7 +610,8 @@ fn a_drop_that_lands_in_another_tab_says_what_failed_and_keeps_its_report() {
     let mut h = import_harness(&dir, &s, 0);
     let png = dir.path().join("square.png");
     let svg = dir.path().join("shape.svg");
-    std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect x="10" y="10" width="20" height="20"/></svg>"#).unwrap();
+    std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect x="10" y="10" width="20" height="20"/><path d="M 35 35 L 45 45" fill="none" stroke="black" stroke-width="0.5"/></svg>"#).unwrap();
+    // The open line above gives the report something to say.
     let broken = dir.path().join("broken.svg");
     std::fs::write(&broken, "not an svg").unwrap();
     let g = gate(&s);
@@ -642,6 +643,14 @@ fn a_drop_that_lands_in_another_tab_says_what_failed_and_keeps_its_report() {
         "{toasts:?}"
     );
     assert!(common::app(&h).ui.prepare.report.is_none(), "no card on b");
+    // The same notice takes back a's arranging.
+    assert!(
+        common::app(&h).ui.toasts.iter().any(|t| matches!(
+            t.action,
+            Some(flatcraft::ui::toasts::ToastAction::OwnPlaces { doc_id, .. }) if doc_id == a
+        )),
+        "{toasts:?}"
+    );
     // Opening a's tab shows its report.
     s.lock()
         .unwrap()

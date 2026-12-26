@@ -50,8 +50,16 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 34] = [
-    ("hidden_tips", &["Show hidden tips again"]),
+const REACHABLE: [(&str, &[&str]); 42] = [
+    ("job.test_cut", &["Start with a test cut"]),
+    ("plan.last_good", &["Different from your last good cut"]),
+    ("tools.blade_angle", &["How a blade angle is counted"]),
+    ("hint.strokes_cut_once", &["Strokes cut once"]),
+    ("hint.objects_overlap", &["Objects overlap"]),
+    ("hint.group_objects_close", &["Close objects in a group"]),
+    ("hint.weld_split", &["Merged outline in pieces"]),
+    ("hint.offset_band_thin", &["Thin band"]),
+    ("show_all_hints", &["Show all hints"]),
     (
         "snap_distance_px",
         &["Snap distance", "Snap distance value"],
@@ -646,11 +654,10 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     to_layout(&mut h);
     // Nothing hidden: the button is dimmed and says why.
     open(&mut h, "General");
-    assert!(disabled(&h, settings_window::SHOW_TIPS));
-    h.get_by_label(settings_window::SHOW_TIPS).hover();
+    assert!(disabled(&h, settings_window::SHOW_ALL));
+    h.get_by_label(settings_window::SHOW_ALL).hover();
     h.run_plan();
-    assert!(h.query_by_label(settings_window::NO_HIDDEN_TIPS).is_some());
-    h.get_by_label("No tips are hidden.");
+    assert!(h.query_by_label(settings_window::ALL_SHOWN).is_some());
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     click(&mut h, "OK");
@@ -700,6 +707,19 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     assert!(h.query_by_label(HIDE_TIP).is_none());
     assert!(stored_prefs(&dir).hidden_tips.contains(TEST_CUT_TIP));
+    // Folding said nothing; hiding does, and its Undo brings the line back.
+    let notes: Vec<_> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert_eq!(notes, [flatcraft::ui::inspector::hide::NOTE_TIP]);
+    // The note's Undo is drawn after the app bar's.
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .last()
+        .unwrap()
+        .click();
+    h.run_plan();
+    assert!(!stored_prefs(&dir).hidden_tips.contains(TEST_CUT_TIP));
+    h.get_by_role_and_label(Role::Button, HIDE_TIP).click();
+    h.run_plan();
+    assert!(stored_prefs(&dir).hidden_tips.contains(TEST_CUT_TIP));
     // Hidden for every material, not only this one.
     s.lock()
         .unwrap()
@@ -724,31 +744,33 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
             p.hidden_tips.insert("gone.tip".into());
         })
         .unwrap();
-    // Settings shows it again: one hidden, the button clears, OK stores.
+    // Settings shows it again: its box is empty, Show all ticks it, OK
+    // stores. The id this version does not know stays.
     open(&mut h, "General");
-    h.get_by_label("1 tip is hidden.");
-    assert!(!disabled(&h, settings_window::SHOW_TIPS));
-    h.get_by_role_and_label(Role::Button, settings_window::SHOW_TIPS)
+    assert!(!disabled(&h, settings_window::SHOW_ALL));
+    h.get_by_role_and_label(Role::Button, settings_window::SHOW_ALL)
         .click();
     h.run_plan();
-    h.get_by_label("No tips are hidden.");
-    assert!(disabled(&h, settings_window::SHOW_TIPS));
+    assert!(disabled(&h, settings_window::SHOW_ALL));
     click(&mut h, "OK");
-    assert!(stored_prefs(&dir).hidden_tips.is_empty());
+    assert_eq!(
+        stored_prefs(&dir).hidden_tips,
+        ["gone.tip".to_string()].into()
+    );
     h.get_by_label(TEST_CUT_TITLE);
     for text in [
         HIDE_TIP_CARD,
-        settings_window::NO_HIDDEN_TIPS,
-        settings_window::SHOW_TIPS,
+        settings_window::ALL_SHOWN,
+        settings_window::SHOW_ALL,
     ] {
         assert!(!text.contains('\u{2014}'), "{text}");
     }
 }
 
 #[test]
-fn restore_defaults_on_general_says_it_shows_hidden_tips_again() {
-    assert!(settings_window::RESTORE_GENERAL.contains("hidden tips"));
-    assert!(!settings_window::RESTORE.contains("tips"));
+fn restore_defaults_on_general_says_it_turns_hints_on_again() {
+    assert!(settings_window::RESTORE_GENERAL.contains("every hint"));
+    assert!(!settings_window::RESTORE.contains("hint"));
     for t in [settings_window::RESTORE, settings_window::RESTORE_GENERAL] {
         assert!(!t.contains('\u{2014}'));
     }

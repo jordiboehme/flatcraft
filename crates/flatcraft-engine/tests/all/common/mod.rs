@@ -294,7 +294,9 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "job.put_back"
         | "arrange.auto"
         | "object.place_beside"
+        | "arrange.side_by_side"
         | "group.auto_arrange" => serde_json::json!({ "ids": [id] }),
+        "job.save_file" => serde_json::json!({ "ids": [id], "path": "/nowhere/fox.plt" }),
         "object.reorder" => serde_json::json!({ "ids": [id], "to": "front" }),
         "object.break_apart" => serde_json::json!({ "ids": [id] }),
         "object.split_by_colour" => serde_json::json!({ "ids": [id] }),

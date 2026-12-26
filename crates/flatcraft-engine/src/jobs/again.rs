@@ -678,6 +678,7 @@ pub fn rebuild(
         document: was.document.clone(),
         path: was.path.clone(),
         machine: today.machine.id.clone(),
+        machine_name: today.machine.name.clone(),
         thumbnail: was.thumbnail.clone(),
         mat_id: was.mat_id.clone(),
         mat: was.mat.clone(),

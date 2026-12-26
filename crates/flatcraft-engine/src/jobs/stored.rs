@@ -1282,13 +1282,14 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
     }
     Ok(StoredJob {
         entry_id: entry_id.into(),
-        machine_name: job.machine_name,
+        machine_name: job.machine_name.clone(),
         unsaved_changes: job.unsaved_changes,
         frozen: Arc::new(FrozenJob {
             name: job.name,
             document: job.document,
             path: job.path,
             machine: MachineId(job.machine),
+            machine_name: job.machine_name,
             thumbnail: Arc::new(thumbnail),
             mat_id: job.mat_id,
             mat: job.mat,

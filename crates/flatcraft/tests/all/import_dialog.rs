@@ -21,7 +21,7 @@ use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
 /// A black ring (outer radius 80 px, hole 40 px) on white, 200 x 200 px.
-fn write_ring(path: &Path) {
+pub(crate) fn write_ring(path: &Path) {
     let mut px = tiny_skia::Pixmap::new(200, 200).unwrap();
     px.fill(tiny_skia::Color::WHITE);
     let mut paint = tiny_skia::Paint::default();
@@ -428,7 +428,7 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-fn drop_files(h: &mut AppHarness, paths: &[PathBuf]) {
+pub(crate) fn drop_files(h: &mut AppHarness, paths: &[PathBuf]) {
     for p in paths {
         h.input_mut()
             .dropped_files
@@ -449,7 +449,7 @@ fn dropped_svg_is_imported() {
     let mut h = harness(&dir, s.clone(), false);
     let undo = undo_len(&s);
     drop_files(&mut h, &[a, b]);
-    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+    assert_eq!(toast_texts(&h), ["2 files imported side by side"]);
     let names: Vec<String> = s
         .lock()
         .unwrap()
@@ -460,7 +460,7 @@ fn dropped_svg_is_imported() {
         .map(|o| o.name.clone())
         .collect();
     assert_eq!(names, ["a", "b"]);
-    assert_eq!(undo_len(&s), undo + 1, "one undo step for the whole drop");
+    assert_eq!(undo_len(&s), undo + 2, "the import, then the arranging");
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
@@ -484,6 +484,168 @@ fn dropped_files_that_fail_are_listed_in_one_toast() {
         toasts[0].text
     );
     assert_eq!(s.lock().unwrap().doc().document.objects.len(), 1);
+}
+
+fn toast_texts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// The names of the objects, in the order they were added.
+fn names(s: &SharedSession) -> Vec<String> {
+    let st = s.lock().unwrap();
+    let objects = &st.doc().document.objects;
+    objects.iter().map(|o| o.name.clone()).collect()
+}
+
+/// A window whose file dialog answers with `picker`, in Layout.
+fn with_picker(dir: &tempfile::TempDir, s: &SharedSession, picker: &FakePicker) -> AppHarness {
+    let picker = picker.clone();
+    let mut h = harness_with(dir, s.clone(), |a| a.with_file_picker(picker));
+    to_layout(&mut h);
+    h
+}
+
+fn squares(dir: &tempfile::TempDir, files: &[&str]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .map(|f| {
+            let path = dir.path().join(f);
+            std::fs::write(&path, common::SQUARE_SVG).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn click_import(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Import").click();
+    h.run_plan();
+    common::wait_for_long(h);
+}
+
+/// Several chosen files come in as a drop of them does: the import and the
+/// arranging are one undo step each, in
+/// the order of their names, numbers counted as numbers.
+#[test]
+fn several_chosen_files_are_imported_in_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = squares(&dir, &["part10.svg", "part2.svg", "Lid.svg"]);
+    let picker = FakePicker::choosing(files);
+    let mut h = with_picker(&dir, &s, &picker);
+    let undo = undo_len(&s);
+    click_import(&mut h);
+    assert_eq!(names(&s), ["Lid", "part2", "part10"]);
+    assert_eq!(undo_len(&s), undo + 2, "the import, then the arranging");
+    assert_eq!(toast_texts(&h), ["3 files imported side by side"]);
+    assert_eq!(*picker.kinds.lock().unwrap(), ["pick_files"]);
+}
+
+#[test]
+fn the_import_shortcut_takes_several_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let picker = FakePicker::choosing(squares(&dir, &["a.svg", "b.svg"]));
+    let mut h = with_picker(&dir, &s, &picker);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
+    h.run_plan();
+    common::wait_for_long(&mut h);
+    assert_eq!(names(&s), ["a", "b"]);
+}
+
+/// One chosen picture is one import, traced, and Trace opens its dialog.
+#[test]
+fn one_chosen_picture_is_imported_and_traced_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let png = dir.path().join("ring.png");
+    write_ring(&png);
+    let picker = FakePicker::choosing([png]);
+    let mut h = with_picker(&dir, &s, &picker);
+    click_import(&mut h);
+    assert_eq!(names(&s), ["ring"]);
+    open_trace(&mut h);
+}
+
+#[test]
+fn a_cancelled_import_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let picker = FakePicker::default();
+    let mut h = with_picker(&dir, &s, &picker);
+    let undo = undo_len(&s);
+    click_import(&mut h);
+    assert_eq!(picker.requests.lock().unwrap().len(), 1);
+    assert!(names(&s).is_empty());
+    assert_eq!(undo_len(&s), undo);
+    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
+}
+
+#[test]
+fn a_bad_file_among_the_chosen_ones_is_named_in_one_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut files = squares(&dir, &["a.svg", "c.svg"]);
+    let bad = dir.path().join("b.svg");
+    std::fs::write(&bad, "<svg").unwrap();
+    files.push(bad);
+    let picker = FakePicker::choosing(files);
+    let mut h = with_picker(&dir, &s, &picker);
+    click_import(&mut h);
+    assert_eq!(names(&s), ["a", "c"]);
+    let toasts = &app(&h).ui.toasts;
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
+    assert!(toasts[0].text.contains("b.svg"), "{}", toasts[0].text);
+}
+
+/// Reconnect finds one file again, so its dialog takes one.
+#[test]
+fn reconnect_still_asks_for_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_ring(&dir, &s);
+    let doc_id = s.lock().unwrap().doc().id();
+    let picker = FakePicker::default();
+    let mut h = with_picker(&dir, &s, &picker);
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Reconnect { doc_id, id }]);
+    assert_eq!(*picker.kinds.lock().unwrap(), ["pick_file"]);
+    assert_eq!(picker.requests.lock().unwrap()[0].title, "Reconnect file");
+}
+
+/// A picker during which an agent brings another tab to the front.
+struct OtherTab(SharedSession, Vec<PathBuf>);
+
+impl flatcraft::ui::files::FilePicker for OtherTab {
+    fn pick_file(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
+        None
+    }
+    fn pick_files(&mut self, _: &flatcraft::ui::files::FileRequest) -> Vec<PathBuf> {
+        let mut s = self.0.lock().unwrap();
+        s.execute("document.new", json!({}), Origin::User).unwrap();
+        self.1.clone()
+    }
+    fn save_file(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
+        None
+    }
+    fn pick_folder(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// The files go to the design whose Import was clicked or nowhere, never
+/// into another tab.
+#[test]
+fn chosen_files_never_land_in_another_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let files = squares(&dir, &["a.svg", "b.svg"]);
+    let picker = OtherTab(s.clone(), files);
+    let mut h = harness_with(&dir, s.clone(), |a| a.with_file_picker(picker));
+    to_layout(&mut h);
+    click_import(&mut h);
+    assert!(names(&s).is_empty(), "{:?}", names(&s));
+    assert_eq!(app(&h).ui.toasts.len(), 1, "{:?}", app(&h).ui.toasts);
 }
 
 #[test]

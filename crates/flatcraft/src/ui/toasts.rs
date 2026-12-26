@@ -14,7 +14,8 @@
 //! a USB job) has a button for it and stays until it is answered or
 //! closed, at the bottom of the stack, below newer toasts. The thanks
 //! note after a one-tap rating keeps its Change... and fades like a
-//! success toast. A notice that must not be missed (shape changes a reload
+//! success toast. The note after the X of a hint keeps its Undo and fades
+//! like a warning. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -87,6 +88,15 @@ pub const UNDO_PLAIN_CARD: &str =
 pub const RESTORE_CARD: &str =
     "Puts the removed jobs back into the journal and into Jobs, with their ratings.";
 
+/// What the notice of several imported files asks, above [`OWN_PLACES`].
+pub const OWN_PLACES_ASK: &str = "Do they belong on top of each other, like one file per colour? Put them back where the files have them.";
+
+/// The button of that notice.
+pub const OWN_PLACES: &str = "Use their own places";
+
+/// The hover card of [`OWN_PLACES`].
+pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Each goes where its own file puts it, so layers of one design lie on each other again. Pictures have no place of their own and may pile up.";
+
 /// The button of a notice about a job: it shows the job in Jobs.
 pub const SHOW_JOB: &str = "Show in Jobs";
 
@@ -98,6 +108,9 @@ pub const SHOW_JOB_CARD: &str = "Switches to Jobs and picks this job, so you see
 pub fn waits_notice(job: &str, machine: &str) -> String {
     format!("{job} waits for you on {machine}.")
 }
+
+/// The card of the button that shows a saved file.
+pub const SHOW_SAVED_CARD: &str = "Opens the folder of the saved file, with the file selected.";
 
 /// The notice of a job that failed, with its reason.
 pub fn failed_notice(job: &str, machine: &str, why: &str) -> String {
@@ -126,6 +139,20 @@ pub enum ToastAction {
         doc_id: u64,
         revision: u64,
         card: &'static str,
+    },
+    /// Takes back the arranging of several imported files (`edit.undo`), as
+    /// [`ToastAction::Undo`] does its step. The question above the button
+    /// goes with it: `after` is what the detail says then.
+    OwnPlaces {
+        doc_id: u64,
+        revision: u64,
+        after: Option<String>,
+        /// The parameters of a colour split that was asked for while the
+        /// button was there and has not landed yet.
+        asked: Option<serde_json::Value>,
+        /// Those of the one colour split that landed since. The button
+        /// takes it back with the arranging and runs it again.
+        split: Option<serde_json::Value>,
     },
     /// Gives machine `machine` its preset `preset` back
     /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
@@ -165,6 +192,19 @@ pub enum ToastAction {
     /// Too deep and More... for its one blade step; `None` draws Rate...
     /// (several blade steps or a force ladder).
     Rate { entry: String, step: Option<u32> },
+    /// The Undo of the note after a tip's X: shows the tip `id` again.
+    /// Like Change..., it keeps a lifetime.
+    ShowTip { id: &'static str },
+    /// The Undo of the note after the X of a hint about the design: shows
+    /// that hint again in document `doc_id`, whatever happened since.
+    /// Keeps a lifetime too.
+    ShowHint {
+        doc_id: u64,
+        hint: super::inspector::hide::HintRef,
+    },
+    /// Shows `file` in the file manager; the toast stays. `card` is the
+    /// button's hover card.
+    ShowFile { file: PathBuf, card: String },
     /// The thanks note's "Change...": opens How did it go? for `entry`
     /// with the answer in it. The one action that keeps the toast's
     /// success lifetime (it fades as before).
@@ -195,11 +235,15 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::ShowJob(_) => SHOW_JOB,
+            Self::ShowFile { .. } => super::files::show_in_label(),
+            Self::OwnPlaces { .. } => OWN_PLACES,
             Self::Undo { .. }
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
             | Self::ToolBack { .. }
-            | Self::RestoreEntries { .. } => UNDO,
+            | Self::RestoreEntries { .. }
+            | Self::ShowTip { .. }
+            | Self::ShowHint { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
@@ -211,10 +255,13 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::OwnPlaces { .. } => OWN_PLACES_CARD,
+            Self::ShowFile { card, .. } => card,
             Self::PresetBack { card, .. }
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
+            Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
@@ -331,6 +378,14 @@ impl Toast {
     /// with a button, which stay until closed (or answered). Change... on
     /// a thanks note is the one button that keeps the lifetime.
     pub fn lifetime(&self) -> Option<Duration> {
+        // The note after an X asks nothing; it stays as long as a warning,
+        // to leave time for its Undo.
+        if matches!(
+            self.action,
+            Some(ToastAction::ShowTip { .. } | ToastAction::ShowHint { .. })
+        ) {
+            return Some(WARNING_LIFETIME);
+        }
         let asks = self
             .action
             .as_ref()

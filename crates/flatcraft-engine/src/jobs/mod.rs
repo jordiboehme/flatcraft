@@ -5,6 +5,7 @@
 pub mod again;
 pub mod check;
 mod drawn;
+pub(crate) mod entry;
 pub mod freeze;
 pub mod log;
 pub mod runner;

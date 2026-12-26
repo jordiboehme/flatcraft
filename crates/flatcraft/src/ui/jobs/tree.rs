@@ -176,6 +176,8 @@ pub struct JobRow {
     pub file: Option<PathBuf>,
     /// It writes files, no plotter moves.
     pub writes_file: bool,
+    /// Whether the job was saved as a file and nothing was cut.
+    pub saved: bool,
     /// The project file its log entry names.
     pub project: Option<PathBuf>,
     /// The rated cut's word and its card ([`outcome::rating_word`],
@@ -254,9 +256,11 @@ pub fn size_text(b: Bounds) -> String {
     )
 }
 
-/// The mark of a row: [`CUT_AGAIN_MARK`] for a job run again.
+/// The mark of a row: [`CUT_AGAIN_MARK`] for a job run again, none for one
+/// that was only saved as a file.
 pub fn mark_text(row: &JobRow) -> Option<&'static str> {
-    row.again_of.as_ref().map(|_| CUT_AGAIN_MARK)
+    let again = row.again_of.as_ref().filter(|_| !row.saved);
+    again.map(|_| CUT_AGAIN_MARK)
 }
 
 /// Whether the job of the log entry `e` can run again: the first reason
@@ -479,7 +483,7 @@ fn entry_row(
         None => End::Failed(NO_END.to_string()),
     };
     let file = match (&end, &e.target) {
-        (End::Done, Target::File { files }) => files.first().cloned(),
+        (End::Done, Target::File { files } | Target::Saved { files }) => files.first().cloned(),
         _ => None,
     };
     let machine = e.machine.clone().unwrap_or_else(|| e.plotter.clone());
@@ -510,6 +514,7 @@ fn entry_row(
         at: seconds(Some(&e.date)),
         file,
         writes_file: matches!(e.target, Target::File { .. }),
+        saved: e.is_saved_file(),
         project: e.path.clone(),
         rating: outcome::rating_word(e).map(|w| (w, outcome::rating_card(e))),
         rate: rate_of(e),
@@ -581,6 +586,7 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &C
         writes_file: job
             .as_ref()
             .is_some_and(|f| machines::saves_files(&f.profile)),
+        saved: false,
         project: None,
         rating: None,
         rate: None,

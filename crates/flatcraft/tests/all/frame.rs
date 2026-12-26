@@ -817,6 +817,7 @@ fn a_text_field_and_a_notice_keep_their_undo_in_jobs() {
         text_focused: true,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     });

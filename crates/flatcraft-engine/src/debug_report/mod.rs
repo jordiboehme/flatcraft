@@ -322,7 +322,8 @@ impl Snapshot {
                     Value::Null
                 }
             };
-            materials.push(json!({ "step": m.step, "tool": m.tool, "material": material }));
+            let step = names.step(&m.step);
+            materials.push(json!({ "step": step, "tool": m.tool, "material": material }));
         }
 
         // The cut log tail: its own presets and materials are needles

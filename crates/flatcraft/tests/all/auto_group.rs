@@ -180,6 +180,7 @@ fn the_action_is_in_the_ribbon_the_menu_and_the_right_click_menu() {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     });
@@ -1709,6 +1710,7 @@ fn the_new_rows_follow_the_auto_arrange_row() {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     });

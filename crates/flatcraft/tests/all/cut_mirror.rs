@@ -30,7 +30,7 @@ fn run(s: &SharedSession, cmd: &str, params: serde_json::Value) -> serde_json::V
 }
 
 /// An L on iron-on vinyl, and the harness, in Prepare.
-fn iron_on_ell(material: &str) -> (tempfile::TempDir, SharedSession, AppHarness, u64) {
+pub(crate) fn iron_on_ell(material: &str) -> (tempfile::TempDir, SharedSession, AppHarness, u64) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = run(
@@ -50,7 +50,7 @@ fn iron_on_ell(material: &str) -> (tempfile::TempDir, SharedSession, AppHarness,
     (dir, s, h, id)
 }
 
-fn to_cut(h: &mut AppHarness) {
+pub(crate) fn to_cut(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Prepare;
     h.run_plan();
 }

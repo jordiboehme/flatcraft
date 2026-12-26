@@ -759,6 +759,10 @@ pub fn search_target(id: &str, doc_id: u64) -> Option<SearchTarget> {
         "project.open" => Action(super::Action::OpenDialog),
         "project.save" => Action(super::Action::Save { doc_id }),
         "document.export" => Action(super::Action::ExportDialog { doc_id }),
+        "job.save_file" => Action(super::Action::SaveFile {
+            doc_id,
+            plotter_id: None,
+        }),
         "document.check_sources" => Action(super::Action::CheckSources),
         "object.import" => Action(super::Action::Import { doc_id }),
         "object.reload" | "object.unlink" | "object.delete" | "object.duplicate"
@@ -849,13 +853,18 @@ fn candidates(doc_id: u64) -> Vec<Hit> {
             .filter(|c| search_target(c.id(), doc_id).is_some() && !covered.contains(&c.id()))
             .map(|c| Hit::Command {
                 id: c.id(),
-                title: c.title(),
+                // Named as the item of the Send menu.
+                title: match c.id() {
+                    "job.save_file" => super::save_file::ITEM,
+                    _ => c.title(),
+                },
             }),
     );
     out
 }
 
-/// Other words search knows for some actions (by pin id): the words
+/// Other words search knows for some actions (by pin id, or the command of
+/// a hit without one): the words
 /// people know from other apps.
 pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
     (
@@ -883,14 +892,18 @@ pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
     ),
     ("shape.star", &["star", "sparkle"]),
     ("shape.heart", &["heart", "love"]),
+    ("job.save_file", &["file", "stick", "usb", "plt"]),
 ];
 
 /// How well `query` matches one of the other words of `hit`
 /// ([`SEARCH_WORDS`]): a little below the same match on a title or id,
 /// so those still come first.
 fn word_score(query: &str, hit: &Hit) -> Option<i32> {
-    let Hit::Tool(t) = hit else { return None };
-    let (_, words) = SEARCH_WORDS.iter().find(|(id, _)| *id == t.id)?;
+    let id = match hit {
+        Hit::Tool(t) => t.id,
+        Hit::Command { id, .. } => id,
+    };
+    let (_, words) = SEARCH_WORDS.iter().find(|(of, _)| *of == id)?;
     words
         .iter()
         .filter_map(|w| fuzzy_score(query, w))

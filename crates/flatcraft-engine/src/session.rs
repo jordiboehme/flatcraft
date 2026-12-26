@@ -831,6 +831,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
         && a.groups == b.groups
         && a.ignored_pairs == b.ignored_pairs
         && a.ignored_groups == b.ignored_groups
+        && a.hidden_issues == b.hidden_issues
         && pairs().all(|(x, y)| {
             x.id == y.id
                 && x.parent == y.parent
@@ -1141,8 +1142,9 @@ impl Session {
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
-        let machines = Machines::load(&config_dir);
-        let machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
+        let (machines, unread) = Machines::load_reporting(&config_dir);
+        let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
+        machines_watch.started_with(&config_dir, unread.as_ref());
         let mut s = Self {
             docs: Vec::new(),
             active: 0,
@@ -1346,7 +1348,7 @@ impl Session {
         // The file and the profiles are read before the watch is taken:
         // the watch is held for work in memory only (lock order: session,
         // watch, runner).
-        let Ok(saved) = crate::machines_watch::read(&self.config_dir) else {
+        let Ok(saved) = Machines::read(&self.config_dir) else {
             // The marks cannot be read: the listing is still taken.
             lock(&self.devices).take_listing(listing);
             return;
@@ -1450,6 +1452,11 @@ impl Session {
         if differs {
             self.materials.revision += 1;
         }
+    }
+
+    /// Why `machines.toml` cannot be read right now, if it cannot.
+    pub fn machines_problem(&self) -> Option<&crate::machines_problem::MachinesProblem> {
+        self.machines_watch.as_ref().and_then(|w| w.problem())
     }
 
     /// The gate every save of this session passes, so two saves never
@@ -1995,9 +2002,11 @@ impl Session {
     /// `CheckReason::NextStep | Resume` (target `Job`), or that ended with
     /// a cut log entry (target that entry). Preparing, Queued, first-start
     /// checks and Cancelled jobs are skipped, and so is an ended job whose
-    /// entry is not in [`Session::cut_log`] (removed). With no such job (a
-    /// fresh start of the app), the entry of `cut_log()` with the latest
-    /// `date`. `None` only when the log has no entry either.
+    /// entry is not in [`Session::cut_log`] (removed). While no job is
+    /// Running, Paused or Waiting so, the entry of `cut_log()` with the
+    /// latest `date`: the job that ended last, or a job saved as a file after
+    /// it, the same before and after a restart. `None` only when the log has
+    /// no entry either.
     pub fn note_target(&self) -> Option<OwnedNoteTarget> {
         // The jobs first, the log after them: the runner writes a job's
         // entry before it marks the job ended, so every job seen ended
@@ -2006,7 +2015,8 @@ impl Session {
         // would go to an older job.
         let jobs = self.jobs.jobs();
         let log = self.cut_log();
-        for v in jobs.into_iter().rev() {
+        let one_runs = jobs.iter().any(|v| started(&v.state));
+        for v in jobs.into_iter().rev().filter(|_| one_runs) {
             if started(&v.state) {
                 return Some(OwnedNoteTarget::Job {
                     job: v.id,
@@ -2459,9 +2469,9 @@ impl Session {
             // A projected group whose original group dissolved just now
             // is a plain group.
             crate::projection::unlink_lost_groups(&mut self.docs[index].document);
-            // An ignored pair whose object is gone is forgotten, in the
+            // A hint hidden for an object that is gone is forgotten, in the
             // same undo step as the delete.
-            self.docs[index].document.prune_ignored_pairs();
+            self.docs[index].document.prune_hidden_issues();
             debug_assert!(self.docs[index].document.groups_valid());
             let state = &mut self.docs[index];
             crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
@@ -2684,6 +2694,7 @@ pub(crate) fn internal_error(id: &str) -> CommandError {
             Some("the file may have been written")
         }
         "job.send" => Some("the job may have been written or sent"),
+        "job.save_file" => Some("the files may have been written"),
         _ => None,
     };
     CommandError::Failed(match written {

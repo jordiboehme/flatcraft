@@ -1104,7 +1104,7 @@ fn journal(theme: Theme, out: Out) {
     rate(&mut coasters, CutResult::Worked, "");
     coasters.recipe = Some("Felt coasters, the good ones".into());
     // One note: with a second one the detail area cannot show it and
-    // "Show the file" at once.
+    // "Show the project file" at once.
     coasters.notes = vec![JournalNote {
         note: "n1".into(),
         at: "2026-12-12T18:45:00Z".into(),
@@ -1259,7 +1259,7 @@ fn journal(theme: Theme, out: Out) {
         .click();
     settle(&mut h);
     // The detail area scrolls just far enough that the note shows whole,
-    // so "Show the file", "Make it again" and the note are in the picture.
+    // so "Show the project file", "Make it again" and the note are in the picture.
     let detail = app(&h).ui.journal.detail.expect("the detail area");
     let in_detail = |h: &AppHarness, text: &str| {
         h.query_all_by_label_contains(text)
@@ -1283,7 +1283,7 @@ fn journal(theme: Theme, out: Out) {
         settle(&mut h);
     }
     for text in [
-        "Show the file",
+        "Show the project file",
         "Make it again",
         "or it creeps",
         "Remove note 1",

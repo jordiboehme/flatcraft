@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
-use flatcraft_device::TransportSpec;
+use flatcraft_device::{PlotterProfile, TransportSpec};
 use flatcraft_engine::CommandError;
 use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
@@ -617,6 +617,8 @@ pub struct CutState {
     /// The window's one save worker is busy (copied every frame before
     /// the workspace draws): an area that would save waits ([`SAVE_BUSY`]).
     pub save_busy: bool,
+    /// A "Save as file..." is being made or written, as this frame has it.
+    pub file_busy: bool,
     /// "Offer to save before sending" (copied every frame before the
     /// workspace draws): the area shows, and holds Send back, only then.
     pub offer_on: bool,
@@ -811,6 +813,7 @@ impl Default for CutState {
             test_send: None,
             saving: None,
             save_busy: false,
+            file_busy: false,
             offer_on: false,
             offers: HashMap::new(),
             offer_drawn: HashMap::new(),
@@ -1322,8 +1325,8 @@ fn compact_send(
                     // A fixed slot, so the button does not jump when the
                     // line wraps differently.
                     send_line(ui, &line, &compact_lines(), w, &t);
-                    let selected = selected_gate(&app.ui.cut, snap);
-                    send_button(ui, snap, gate, selected, w, &t, actions);
+                    let gates = SendGates::of(&app.ui.cut, snap, gate);
+                    send_button(ui, snap, gates, w, &t, actions);
                     if app.ui.cut.sim_view {
                         let b = ui.add(
                             egui::Button::new(BACK_TO_JOB).min_size(Vec2::new(w, metrics::CONTROL)),
@@ -1437,7 +1440,7 @@ pub fn issue_cards(
             &issue.message,
             &[],
             detail,
-            blocks::Tone::of(issue.severity),
+            blocks::Tone::of(issue),
             &buttons,
         );
         match clicked {
@@ -2160,7 +2163,7 @@ fn recall_card(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    if snap.recall.is_empty() {
+    if snap.recall.is_empty() || blocks::tip_hidden(ui.ctx(), super::recall::LAST_GOOD_TIP) {
         return;
     }
     let why = app.recall_use_why(snap.doc_id, &snap.recall);
@@ -2174,7 +2177,7 @@ fn recall_card(
     } else {
         super::recall::USE_CARD
     };
-    if super::recall::show(ui, t, &snap.recall, card, why)
+    if super::recall::show(ui, t, &snap.recall, card, why, true)
         && why.is_none()
         && let Some(params) = flatcraft_engine::recall::use_params(&snap.recall)
     {
@@ -2635,6 +2638,20 @@ pub const SEND_REST: std::time::Duration = std::time::Duration::from_secs(1);
 /// by the start check and the Machines panel, not here.
 pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     save_gate(st, snap)?;
+    let p = job_gate(st, snap)?;
+    if let Some(why) = snap.send_rest {
+        return Err(why);
+    }
+    if p.transport != TransportSpec::Simulator && snap.choice.machine.is_none() {
+        return Err(NO_MACHINE);
+    }
+    Ok(())
+}
+
+/// The part of [`send_gate`] that is about the job: a plotter, a mat and a
+/// material, the mirror answer and a plan of the latest change without a
+/// problem. Returns the plotter.
+fn job_gate<'a>(st: &CutState, snap: &'a Snapshot) -> Result<&'a PlotterProfile, &'static str> {
     let Some(p) = &snap.plotter else {
         return Err(NO_PLOTTER);
     };
@@ -2675,10 +2692,24 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     if !shown {
         return Err(PLANNING_SEND);
     }
-    if let Some(why) = snap.send_rest {
-        return Err(why);
+    Ok(p)
+}
+
+/// Why the job cannot be saved as a file now, or `Ok` when it can: the
+/// reasons of the job that dim Send, and a machine that saves no file of a
+/// plotter. What the plotter does right now (off, a reset, a job in line)
+/// and the save area above Send hold nothing back.
+pub fn file_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    let Some(p) = &snap.plotter else {
+        return Err(NO_PLOTTER);
+    };
+    // The plotter the job is made for: the machine's, as the click has it.
+    flatcraft_engine::save_file::can_save(snap.choice.cut_plotter.as_ref().unwrap_or(p))?;
+    job_gate(st, snap)?;
+    if st.file_busy {
+        return Err(super::save_file::SAVING_FILE);
     }
-    if p.transport != TransportSpec::Simulator && snap.choice.machine.is_none() {
+    if snap.choice.machine.is_none() {
         return Err(NO_MACHINE);
     }
     Ok(())
@@ -2758,9 +2789,9 @@ pub const STEP_PROBLEM: &str =
 pub const READY_FILE: &str = "Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.";
 pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
-pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
+pub const READY_PLOTTER: &str = "Ready. Load the mat. Make it so.";
 /// [`READY_PLOTTER`] on a roll.
-pub const READY_ROLL: &str = "Ready. Load the roll and punch it, Chewie.";
+pub const READY_ROLL: &str = "Ready. Load the roll. Make it so.";
 
 /// The line under Send for a machine with no folder to save into (it
 /// always asks, has none yet, or its folder is gone).
@@ -2861,7 +2892,7 @@ fn send_block(
     let w = ui.available_width();
     send_line(ui, &line, &SEND_LINES, w, t);
     ui.add_space(metrics::SPACE_4);
-    send_button(ui, snap, gate, selected_gate(st, snap), w, t, actions);
+    send_button(ui, snap, SendGates::of(st, snap, gate), w, t, actions);
     if let Some(build) = offer {
         save_area(ui, st, snap, t, w, build);
     }
@@ -3011,21 +3042,42 @@ fn compact_lines() -> Vec<&'static str> {
     SEND_LINES.iter().map(|l| compact_reason(l)).collect()
 }
 
+/// Why the three things the Send button offers cannot run now.
+#[derive(Debug, Clone, Copy)]
+pub struct SendGates {
+    /// [`send_gate`], of the main part.
+    pub send: Result<(), &'static str>,
+    /// [`selected_gate`].
+    pub selected: Result<(), &'static str>,
+    /// [`file_gate`].
+    pub file: Result<(), &'static str>,
+}
+
+impl SendGates {
+    /// The gates now, with the one of Send as the caller has it.
+    fn of(st: &CutState, snap: &Snapshot, send: Result<(), &'static str>) -> Self {
+        Self {
+            send,
+            selected: selected_gate(st, snap),
+            file: file_gate(st, snap),
+        }
+    }
+}
+
 /// The Send button itself, `w` wide: the workspace's one filled button,
 /// in the cut magenta with dark text while it can be pressed, a plain
 /// dimmed button with its reason in the card while it cannot. The Plan
 /// panel and the compact Send of a narrow window both use it.
 ///
-/// It is a split button: the main part sends (`gate`), the chevron part
-/// on its right opens the Send menu ([`send_menu`], `selected` is Send
-/// selected only's gate). The chevron is filled like the main part while
-/// either can be pressed, and it always opens, so a dimmed item still
-/// says why. Returns the main part.
+/// It is a split button: the main part sends, the chevron part on its right
+/// opens the Send menu ([`send_chevron`]) with Send selected only and Save as
+/// file... (`gates` says which of the three can run). The chevron is filled
+/// like the main part while Send or Send selected only can be pressed, and it
+/// always opens, so a dimmed item still says why. Returns the main part.
 pub fn send_button(
     ui: &mut Ui,
     snap: &Snapshot,
-    gate: Result<(), &'static str>,
-    selected: Result<(), &'static str>,
+    gates: SendGates,
     w: f32,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -3044,9 +3096,9 @@ pub fn send_button(
         |ui| {
             // The two parts touch: one button to the eye.
             ui.spacing_mut().item_spacing.x = 0.0;
-            let main = send_main(ui, snap, gate, w - metrics::SPLIT_CHEVRON, t, actions);
+            let main = send_main(ui, snap, gates.send, w - metrics::SPLIT_CHEVRON, t, actions);
             let height = main.rect.height();
-            send_chevron(ui, snap, gate, selected, height, t, actions);
+            send_chevron(ui, snap, gates, height, t, actions);
             main
         },
     )
@@ -3056,8 +3108,9 @@ pub fn send_button(
 /// The name of the Send button's chevron part, which opens the Send menu.
 pub const SEND_MENU: &str = "Send menu";
 /// Its card.
-pub const SEND_MENU_CARD: &str = "More ways to send: send only the selection.";
-/// The Send menu's one item.
+pub const SEND_MENU_CARD: &str =
+    "More ways to send: only the selection, or as a file for a USB stick.";
+/// The Send menu's first item.
 pub const CUT_SELECTED: &str = "Send selected only";
 
 /// Why Send selected only is dimmed while all it would cut waits under the
@@ -3240,6 +3293,27 @@ fn cut_selected_item(
     }
 }
 
+/// "Save as file..." under Send selected only, dimmed with [`file_gate`]'s
+/// reason.
+fn save_file_item(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    file: Result<(), &'static str>,
+    actions: &mut Vec<Action>,
+) {
+    use super::save_file::{CARD, ITEM, card_of};
+    let r = ui.add_enabled(file.is_ok(), egui::Button::new(ITEM));
+    let plotter = snap.choice.cut_plotter.as_ref().or(snap.plotter.as_ref());
+    super::groups::card(&r, ITEM, &card_of(CARD, plotter), file.err(), true);
+    settings::set_name(ui, &r, ITEM);
+    if r.clicked() {
+        actions.push(Action::SaveFile {
+            doc_id: snap.doc_id,
+            plotter_id: Some(snap.job.plotter_id.clone()),
+        });
+    }
+}
+
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
 /// `height` tall (the main part's height), joined to the main part. In
 /// the cut magenta while Send (`gate`) or Send selected only (`selected`)
@@ -3248,12 +3322,16 @@ fn cut_selected_item(
 fn send_chevron(
     ui: &mut Ui,
     snap: &Snapshot,
-    gate: Result<(), &'static str>,
-    selected: Result<(), &'static str>,
+    gates: SendGates,
     height: f32,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
+    let SendGates {
+        send: gate,
+        selected,
+        file,
+    } = gates;
     let filled = gate.is_ok() || selected.is_ok();
     let dimmed = gate.is_err();
     let (fill, ink) = t.cut_button();
@@ -3287,6 +3365,7 @@ fn send_chevron(
         .style(super::theme::tight_menu)
         .show(|ui| {
             cut_selected_item(ui, snap, selected, actions);
+            save_file_item(ui, snap, file, actions);
         });
 }
 

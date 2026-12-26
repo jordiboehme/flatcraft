@@ -622,6 +622,8 @@ pub struct FrozenJob {
     pub document: String,
     pub path: Option<PathBuf>,
     pub machine: MachineId,
+    /// What the machine was called at the click.
+    pub machine_name: String,
     /// PNG.
     pub thumbnail: Arc<Vec<u8>>,
     pub mat_id: String,

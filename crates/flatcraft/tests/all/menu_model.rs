@@ -50,6 +50,7 @@ fn model_of(h: &mut AppHarness, recent: &[PathBuf]) -> MenuModel {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent,
         modal: false,
     })
@@ -66,6 +67,7 @@ fn home_model(h: &AppHarness) -> MenuModel {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     })
@@ -134,7 +136,8 @@ fn the_menus_and_their_items_come_in_order() {
             "Bridge",
             "Auto bridges...",
             "Send to File Output",
-            "Send Selected Only"
+            "Send Selected Only",
+            "Save as File..."
         ]
     );
     assert_eq!(
@@ -457,6 +460,7 @@ fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
         text_focused: false,
         send_ready,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     };
@@ -492,6 +496,7 @@ fn edit_items_work_for_text_fields() {
             text_focused,
             send_ready: false,
             selected_ready: false,
+            file_ready: false,
             recent: &[],
             modal: false,
         })
@@ -541,6 +546,7 @@ fn undo_is_on_while_a_bridge_line_is_drawn() {
             text_focused: false,
             send_ready: false,
             selected_ready: false,
+            file_ready: false,
             recent: &[],
             modal: false,
         });
@@ -600,6 +606,7 @@ fn the_edit_menu_cuts_copies_and_pastes_objects_in_prepare() {
         text_focused,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     };
@@ -947,6 +954,7 @@ fn the_edit_items_reach_a_text_field_in_a_dialog() {
         text_focused: true,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     });
@@ -995,6 +1003,7 @@ fn a_text_field_keeps_the_keys_of_duplicate_import_and_delete() {
             text_focused,
             send_ready: false,
             selected_ready: false,
+            file_ready: false,
             recent: &[],
             modal: false,
         })
@@ -1208,6 +1217,7 @@ fn every_enabled_menu_item_does_something_when_clicked() {
             text_focused: false,
             send_ready: false,
             selected_ready: false,
+            file_ready: false,
             recent: &probe.recent,
             modal: false,
         })
@@ -1394,6 +1404,7 @@ fn file_menu_has_cut_selected_only() {
         text_focused,
         send_ready: true,
         selected_ready,
+        file_ready: false,
         recent: &[],
         modal: false,
     };
@@ -1695,4 +1706,38 @@ fn the_view_menu_has_materials_and_machines_after_the_journal() {
     let window = leaf(&m, &Cmd::Materials);
     assert_eq!(window.title, "Materials");
     assert_eq!(window.accel.map(|a| a.key), Some(egui::Key::M));
+}
+
+/// Save as File... follows Send Selected Only in the File menu, and runs
+/// only in Prepare while its gate lets it.
+#[test]
+fn save_as_file_is_in_the_menu_bar() {
+    let prepare = Default::default();
+    let input = |workspace, file_ready| MenuInput {
+        workspace,
+        snap: None,
+        prepare: &prepare,
+        can_undo: false,
+        can_redo: false,
+        text_focused: false,
+        send_ready: false,
+        selected_ready: false,
+        file_ready,
+        recent: &[],
+        modal: false,
+    };
+    let m = MenuModel::build(&input(Workspace::Prepare, true));
+    let leaves = m.leaves();
+    let at = leaves
+        .iter()
+        .position(|l| l.cmd == Cmd::SendSelected)
+        .unwrap();
+    assert_eq!(leaves[at + 1].cmd, Cmd::SaveFile);
+    assert_eq!(leaves[at + 1].title, "Save as File...");
+    assert!(leaves[at + 1].enabled);
+    assert_eq!(Cmd::parse(&Cmd::SaveFile.id()), Some(Cmd::SaveFile));
+    for (w, ready) in [(Workspace::Layout, true), (Workspace::Prepare, false)] {
+        let m = MenuModel::build(&input(w, ready));
+        assert!(!leaf(&m, &Cmd::SaveFile).enabled, "{w:?} {ready}");
+    }
 }

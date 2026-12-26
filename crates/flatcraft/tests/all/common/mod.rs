@@ -226,6 +226,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
         ("send", app.sends.busy()),
+        ("save file", app.file_save.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
         ("cut geometry", app.ui.prepare.cut_view.busy()),
         ("stencil check", app.ui.prepare.stencil_check.busy()),
@@ -258,6 +259,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.cut.kept.pending()
         || app.long.busy()
         || app.sends.busy()
+        || app.file_save.busy()
         || app.ui.prepare.object_hints.busy()
         || app.ui.prepare.cut_view.busy()
         || app.ui.prepare.stencil_check.busy()
@@ -461,6 +463,9 @@ pub fn square_in_step(s: &mut Session, step: u32) {
 #[derive(Clone, Default)]
 pub struct FakePicker {
     pub answers: Arc<Mutex<Vec<PathBuf>>>,
+    /// Choices of several files, one per dialog. A dialog for one file
+    /// takes only the first, as a person could choose no more there.
+    pub several: Arc<Mutex<Vec<Vec<PathBuf>>>>,
     pub requests: Arc<Mutex<Vec<FileRequest>>>,
     /// Which dialog each request opened: "pick_file", "save_file" or
     /// "pick_folder".
@@ -474,6 +479,17 @@ impl FakePicker {
         p
     }
 
+    pub fn choosing(files: impl IntoIterator<Item = PathBuf>) -> Self {
+        let p = Self::default();
+        p.several.lock().unwrap().push(files.into_iter().collect());
+        p
+    }
+
+    fn choice(&self) -> Option<Vec<PathBuf>> {
+        let mut s = self.several.lock().unwrap();
+        (!s.is_empty()).then(|| s.remove(0))
+    }
+
     fn next(&self, kind: &'static str, req: &FileRequest) -> Option<PathBuf> {
         self.kinds.lock().unwrap().push(kind);
         self.requests.lock().unwrap().push(req.clone());
@@ -484,7 +500,16 @@ impl FakePicker {
 
 impl FilePicker for FakePicker {
     fn pick_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next("pick_file", req)
+        let one = self.next("pick_file", req);
+        one.or_else(|| self.choice()?.into_iter().next())
+    }
+
+    fn pick_files(&mut self, req: &FileRequest) -> Vec<PathBuf> {
+        let one = self.next("pick_files", req);
+        match one {
+            Some(one) => vec![one],
+            None => self.choice().unwrap_or_default(),
+        }
     }
 
     fn save_file(&mut self, req: &FileRequest) -> Option<PathBuf> {

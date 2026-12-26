@@ -64,6 +64,7 @@ fn machine(serial: Option<&str>) -> Machine {
         profile_id: "silhouette-cameo-2".into(),
         save_to: None,
         remembered: Remembered::default(),
+        job_files: None,
         blade: None,
         new_blade_at: None,
         tools: Vec::new(),

@@ -670,6 +670,7 @@ fn add_result_is_refused_for_an_export_machine() {
         profile_id: "cricut-design-space-svg".into(),
         save_to: None,
         remembered: Remembered::default(),
+        job_files: None,
         blade: None,
         new_blade_at: None,
         tools: Vec::new(),
@@ -1660,4 +1661,29 @@ fn an_hpgl_cut_neither_makes_nor_ends_the_gpgl_setting() {
         SettingState::Active(x) => assert_eq!((x.speed, x.force, x.passes), (4, 12, 1)),
         other => panic!("the GPGL setting ended: {other:?}"),
     }
+}
+
+/// Rating a ladder again moves its hidden squares, but never over a
+/// `hidden.toml` that cannot be read.
+#[test]
+fn a_re_rated_ladder_leaves_an_unreadable_hidden_file_alone() {
+    let d = dirs();
+    let mut s = ladder_session(&d);
+    let (e, first) = cut_a_ladder(&mut s, None, false);
+    let mut runs: Vec<(u8, Option<CutResult>)> = e
+        .steps
+        .iter()
+        .filter(|st| st.ladder.is_some())
+        .map(|st| (st.force, Some(CutResult::Worked)))
+        .collect();
+    s.record_ladder(&e.id, first, &runs, "").unwrap();
+    let record_id = records(&s)[0].local.id.clone();
+    s.set_hidden(HiddenPoint::Own { record_id, cut: 2 }, true)
+        .unwrap();
+    let file = d.config.path().join("materials/own/hidden.toml");
+    std::fs::write(&file, "[[own]]\nid = \n").unwrap();
+    runs[0].1 = None;
+    let said = s.record_ladder(&e.id, first, &runs, "").unwrap();
+    assert!(said.is_some_and(|w| w.contains("hidden.toml")));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[[own]]\nid = \n");
 }

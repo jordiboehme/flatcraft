@@ -15,6 +15,7 @@ use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machine_tools::{MachineTool, NewTool, ToolChange};
 use flatcraft_engine::machines::{GoneTool, Machine, MachineId, Machines};
+use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 
@@ -1263,6 +1264,64 @@ fn an_angle_says_how_it_is_counted() {
     assert_eq!(lines(h), 1);
     segment(h, "Kind: Pen");
     assert_eq!(lines(h), 0);
+}
+
+/// The angle line has an X that hides it for good, in every dialog.
+#[test]
+fn the_angle_line_can_be_hidden() {
+    use flatcraft::ui::inspector::blocks::HIDE_TIP;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    segment(h, "Angle: Other");
+    assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 1);
+    // The line has the width of the dialog, and the X is level with its
+    // first line.
+    let text = h.get_by_label(COUNT_ANGLE).rect();
+    let x = h.get_by_role_and_label(Role::Button, HIDE_TIP).rect();
+    let row = h
+        .ctx
+        .fonts_mut(|f| f.row_height(&flatcraft::ui::metrics::secondary()));
+    let off = x.center().y - (text.top() + row / 2.0);
+    assert!(off.abs() <= 0.5, "{off}: {x:?} {text:?}");
+    assert!(text.width() > 220.0, "{text:?}");
+    click_button(h, HIDE_TIP);
+    assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 0);
+    assert!(h.query_by_label(HIDE_TIP).is_none());
+    assert!(dialog_open(h), "the dialog stays");
+    assert!(
+        Preferences::load(dir.path())
+            .hidden_tips
+            .contains("tools.blade_angle")
+    );
+    // Behind the dialog the note waits, dimmed, with its clock standing:
+    // after Cancel its Undo brings the line back.
+    let undo = |h: &AppHarness| {
+        h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+            .last()
+            .expect("a note with Undo")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(undo(h));
+    common::dialog_button(h, DIALOG, "Cancel").click();
+    run(h);
+    assert!(!undo(h));
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .last()
+        .unwrap()
+        .click();
+    run(h);
+    open_dialog(h);
+    segment(h, "Angle: Other");
+    assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 1);
+    assert!(
+        !Preferences::load(dir.path())
+            .hidden_tips
+            .contains("tools.blade_angle")
+    );
 }
 
 /// Another window changed the tools, and a change here reads the file before

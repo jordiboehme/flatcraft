@@ -33,7 +33,7 @@ use serde_json::json;
 
 // ---------------------------------------------------------------- helpers
 
-fn go(h: &mut AppHarness, w: Workspace) {
+pub(crate) fn go(h: &mut AppHarness, w: Workspace) {
     let ctx = h.ctx.clone();
     app_mut(h).apply(&ctx, vec![Action::SetWorkspace(w)]);
     h.run_plan();
@@ -90,7 +90,10 @@ fn cameo() -> Found {
 
 /// A session with File Output and the USB machine "Cameo" of `preset`, on
 /// a bus with one Cameo 2.
-fn usb(dir: &tempfile::TempDir, preset: &str) -> (SharedSession, Arc<FakeFinder>, MachineId) {
+pub(crate) fn usb(
+    dir: &tempfile::TempDir,
+    preset: &str,
+) -> (SharedSession, Arc<FakeFinder>, MachineId) {
     std::fs::create_dir_all(dir.path().join("output")).unwrap();
     let mut machines = Machines::seeded(Some(dir.path().join("output")));
     let info = PresetInfo {
@@ -123,7 +126,7 @@ fn usb(dir: &tempfile::TempDir, preset: &str) -> (SharedSession, Arc<FakeFinder>
 }
 
 /// A window on `s` that polls the fake bus on the frame thread.
-fn usb_window(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
+pub(crate) fn usb_window(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
     let start = std::time::Instant::now();
     let mut h = common::harness_with(dir, s.clone(), move |a| {
         a.with_clock(move || start)

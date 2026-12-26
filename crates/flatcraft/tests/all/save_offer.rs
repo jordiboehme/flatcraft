@@ -2608,6 +2608,9 @@ impl flatcraft::ui::files::FilePicker for SwitchesTabs {
     fn pick_file(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
         None
     }
+    fn pick_files(&mut self, _: &flatcraft::ui::files::FileRequest) -> Vec<PathBuf> {
+        Vec::new()
+    }
     fn save_file(&mut self, _: &flatcraft::ui::files::FileRequest) -> Option<PathBuf> {
         None
     }

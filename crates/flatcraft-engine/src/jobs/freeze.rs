@@ -473,6 +473,7 @@ pub fn freeze(
         tests_alone,
         path: st.path.clone(),
         machine: machine.id.clone(),
+        machine_name: machine.name.clone(),
         thumbnail: Arc::new(thumbnail.unwrap_or_default()),
         mat_id,
         mat,
@@ -587,7 +588,7 @@ fn with_paths(
         None => !(only && o.step == id),
     });
     out.normalize_groups();
-    out.prune_ignored_pairs();
+    out.prune_hidden_issues();
     out
 }
 
@@ -984,6 +985,7 @@ pub fn freeze_built(
         name,
         path: st.path.clone(),
         machine: machine.id.clone(),
+        machine_name: machine.name.clone(),
         thumbnail: Arc::default(),
         mat_id: media.id.clone(),
         mat: media.name.clone(),
