@@ -39,8 +39,9 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   preferences. Most stills show one bench (`maker_session`): a maker with a Cameo 2 on USB and
   settings for six materials, so Prepare does not ask for a first test cut. The Layout shots
   (`layout.png`, `hero`) show the bundled `make-something` sample. `prepare` and `jobs` show "Moon
-  shot", a design in three colours drawn by the test and split by colour. The others use the bundled
-  `gift-tags` sample with a traced rocket (a PNG drawn by the test, imported, then unlinked so no
+  shot", a design in three colours drawn by the test and split by colour. The others use the
+  `gift-tags` sample of FlatCraft 0.4.0 (`crates/flatcraft/tests/fixtures/samples-0.4.0`; it is no
+  longer on the Start page) with a traced rocket (a PNG drawn by the test, imported, then unlinked so no
   file path shows), saved as `Rocket tags` in the temp dir.
   The Materials shots and the `materials` slot load the shipped material data with three cut
   reports and add a few own cuts (`tests/all/common/materials.rs`), so the list has settings and the
@@ -90,12 +91,12 @@ changes nothing in the repository.
 
 | File | What it shows |
 |---|---|
-| `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text and an Auto-copy row of stars; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
+| `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: a stencil headline with Auto bridges, two ringed planets and a rocket in blue and orange card with their white backs, the stand of the rocket, sparkles with linked outlines, Auto-copy stars, a Centre line text and a line in Handwriting; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
 | `prepare.png` | Prepare with a mat on a Cameo 2: "Moon shot", a design in three colours (drawn by the test), split into the steps Yellow, Red and Turquoise and shown in its vinyl; the cut order, the start arrows and the travel of the yellow step, the Plan panel on the right |
 | `prepare-dark.png` | The same in the Dark theme |
 | `prepare-roll.png` | Prepare with a roll 300 mm wide on a Jinka XL Pro 721: the yellow band "Start of the roll" at the lower edge, and a shop sign in light turquoise vinyl (a cup drawn by the test and the words GOOD COFFEE) right at it |
 | `simulation.png` | Prepare with the simulation of the rocket tags open on a Cameo 2: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders. Hints is folded, so all three show whole |
-| `home.png` | Home with the samples |
+| `home.png` | Home with the first of its two rows of samples, "To cut" |
 | `jobs.png` | Jobs: "Moon shot" on a Cameo 2, its yellow step is done and its red step waits at the start check: the large preview of the red step, what to do by hand, the sheet's colour and the buttons at the foot |
 | `machines.png` | The workspace Machines: a Cameo 2 and a Jinka XL Pro 721 on USB, connected, File Output and a Cricut export machine. The tab Presets shows the Cameo 2's plotter preset with the blade offset changed to 0.5 mm, so "Save for Cameo 2" and Revert are there |
 | `materials-list.png` | Materials, its list on copy paper: your settings of six materials and the suggestions in the list, the details on the right |
@@ -121,7 +122,7 @@ README and to this table.
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Prepare with a weed box and weed lines, zoomed in on them. The order numbers and the travel are switched off in Show |
 | `materials` | An 800 x 500 point crop of Materials from the top left corner of its main view, rendered at 2x (1600 x 1000 pixels): the line that names the step and the list sorted by Your setting, so the materials with a setting come first, copy paper picked |
-| `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Layout, each on the material its card on the website names: 800 x 500 points of the canvas, zoomed to the design, rendered at 2x (1600 x 1000 pixels) |
+| `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | Samples of FlatCraft 0.4.0, no longer on the Start page (`crates/flatcraft/tests/fixtures/samples-0.4.0`), in Layout, each on the material its card on the website names: 800 x 500 points of the canvas, zoomed to the design, rendered at 2x (1600 x 1000 pixels) |
 | `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 | `steps` | A sticker sheet in two steps on permanent adhesive vinyl: step 1 "Kiss cut" (blade setting 3) holds the planet (drawn by the test) and the traced rocket, step 2 "Cut through" (blade setting 6, with a note) holds their projections with a 3 mm outline around them. Step 2 is active, so its borders lie on top and step 1 is dimmed. Nothing is selected, so the right panel shows the step's settings |
 | `line-styles` | A crop of 800 x 500 of the right of the window. A small gift box net, read from `box-net.svg` in this folder, as one object: the outline Cut, the folds between the sides and of the flaps Fold, the two edges of a tear strip Tear-off and a glue guide None, drawn dotted. Inside the object the fold lines of two top flaps are picked, so the inspector's Line style row says Fold |
