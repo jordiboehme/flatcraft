@@ -8,7 +8,7 @@ use flatcraft_core::document::{
     CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, Step, StepId, Tool,
     WeedSettings,
 };
-use flatcraft_core::geometry::CutPath;
+use flatcraft_core::geometry::{Cap, CutPath};
 use flatcraft_core::names::plain_letters;
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
@@ -24,8 +24,8 @@ use flatcraft_materials::MaterialProfile;
 use flatcraft_materials::facts::CornerModeSpec;
 use flatcraft_path::{
     Alignment, AppliedCompensation, Compensation, CornerFeel, CornerMode, CornerSpeed, CutPlan,
-    HostSettings, PathRef, PipelineSettings, PlacedPath, PlanError, StrategySettings, Toolpath,
-    ToolpathKind, plan_with_regions,
+    HostSettings, PathRef, PenDots, PipelineSettings, PlacedPath, PlanError, StrategySettings,
+    Toolpath, ToolpathKind, plan_with_regions,
 };
 use serde_json::{Value, json};
 
@@ -2032,11 +2032,41 @@ pub(crate) fn pipeline_settings(
         settings.keep_modes.clear();
         settings.weed = WeedSettings::default();
         settings.reverse_alternate_passes = false;
+        // What is too short for a step is still a dot on paper: the dot of
+        // an i, a full stop.
+        settings.dots = Some(PenDots {
+            step_mm: 1.0 / (plotter.units_per_mm * plotter.scale_x.min(plotter.scale_y)),
+            length_mm: PEN_DOT_MM,
+            no_length: Default::default(),
+        });
     }
     // One short cut in the waste turns the blade before the first path.
     // The caller says what else is on the sheet (`crate::sheet`).
     settings.align = matches!(settings.compensation, Compensation::Host(_));
     Ok(settings)
+}
+
+/// How long a pen moves for a dot, mm: three steps of a Silhouette and six of
+/// an HPGL plotter. In any direction and at any place at least two of them are
+/// left after rounding, so the pen surely moves. And it is half the width of a
+/// thin pen (0.3 mm), so it still looks like a dot and not like a dash.
+pub const PEN_DOT_MM: f64 = 0.15;
+
+/// The pieces, by object and piece index, whose lines without length are dots:
+/// SVG draws them when the ends of the stroke are round or square, and
+/// nothing when they are flat.
+fn dots_of_svg(objects: &[JobObject], cut: &CutGeometry) -> BTreeSet<(ObjectId, usize)> {
+    let mut out = BTreeSet::new();
+    for o in objects {
+        for (i, piece) in cut.pieces(o.id).iter().enumerate() {
+            let path = piece.source.and_then(|s| o.geometry.get(s));
+            let stroke = path.and_then(|p| p.paint.stroke);
+            if !piece.dash && stroke.is_some_and(|s| s.cap != Cap::Butt) {
+                out.insert((o.id, i));
+            }
+        }
+    }
+    out
 }
 
 /// One step of the GPGL speed, mm/s. Measured on the Cameo 2 (gpgl.md
@@ -2382,6 +2412,9 @@ pub(crate) fn build_planned_with(
     let mut pipeline = pipeline_settings(input, media, area)?;
     if !input.pen() {
         pipeline.piece_overcuts = input.piece_overcuts();
+    }
+    if let Some(dots) = &mut pipeline.dots {
+        dots.no_length = dots_of_svg(objects, &cut);
     }
     if let Some(start) = &input.start {
         hold_inside(&mut placed, room_of_cuts(input, start));

@@ -9,7 +9,7 @@ pub struct Polyline {
 }
 
 /// Segments shorter than this are zero-length.
-const ZERO_LEN: f64 = 1e-9;
+pub(crate) const ZERO_LEN: f64 = 1e-9;
 
 /// Split a flattened path into polylines. Zero-length segments are removed,
 /// open subpaths whose ends meet within `join_tol` are joined (greedily, in
