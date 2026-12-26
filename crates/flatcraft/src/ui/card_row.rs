@@ -161,7 +161,9 @@ fn arrow(
     if why.is_some() {
         super::groups::card(&under, name, text, why, false);
     }
-    ui.painter().rect_filled(at, t.ribbon_radius, t.panel);
+    // As round as the button, so no corner of it shows on the picture.
+    let round = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(at, round, t.panel);
     // A child of its own: the page goes on after the row, not after the arrow.
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
     super::small_icon_button(&mut ui, icon, super::IconLook::Boxed, name, text, why).clicked()

@@ -225,12 +225,18 @@ pub fn card_grid(
 }
 
 /// The frame of a card: the panel colour, a thin border, 2 pt corners. A
-/// hovered or focused card gets the surface colour and an accent border.
+/// hovered or focused card gets the surface colour and a teal border.
 pub fn card_frame(ui: &Ui, t: &Tokens, rect: Rect, resp: &egui::Response) {
     let hot = resp.hovered() || resp.has_focus();
     let r = t.ribbon_radius;
     let fill = if hot { t.surface } else { t.panel };
-    let stroke = if hot { t.accent_layout } else { t.border };
+    // The accent is too pale around a card on the light page for who finds
+    // the way with the keyboard, so the focus takes the darker teal there.
+    let stroke = match (resp.has_focus(), hot) {
+        (true, _) => t.layout_ink,
+        (false, true) => t.accent_layout,
+        (false, false) => t.border,
+    };
     ui.painter().rect(
         rect,
         r,

@@ -12,6 +12,7 @@ use flatcraft::ui::card_row::{
 use flatcraft::ui::home::Thumb;
 use flatcraft::ui::samples::{self, ROWS, Row};
 use flatcraft::ui::{Workspace, metrics};
+use flatcraft_engine::prefs::Theme;
 use flatcraft_mcp::SharedSession;
 
 const CUT: usize = 0;
@@ -432,6 +433,32 @@ fn the_wheel_scrolls_the_page_and_sideways_the_row() {
     let shift = place(&h);
     assert_eq!(shift.y, down.y);
     assert!((side.x - shift.x - 50.0).abs() < 2.0, "{side:?} {shift:?}");
+}
+
+/// The border of the card with the keyboard focus stands out from the page
+/// around it in both themes (WCAG 1.4.11: 3 to 1).
+#[test]
+fn the_border_of_the_focused_card_is_easy_to_see() {
+    for theme in [Theme::Light, Theme::Dark] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        s.lock().unwrap().prefs.theme = theme;
+        let mut h = home(&dir, &s, 1400.0);
+        h.get_by_role_and_label(Role::Button, "Space stickers")
+            .focus();
+        h.run_plan();
+        let card = button(&h, "Space stickers");
+        let border = painted(&h).into_iter().find_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect == card => Some(r.stroke.color),
+            _ => None,
+        });
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+        let seen = flatcraft_core::colour::contrast_ratio(
+            rgb(border.expect("the frame of the card")),
+            rgb(app(&h).tokens.bg),
+        );
+        assert!(seen >= 3.0, "{theme:?}: {seen:.2}");
+    }
 }
 
 // ---------------------------------------------------------------- opening
