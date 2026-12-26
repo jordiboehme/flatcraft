@@ -34,6 +34,7 @@ writes material notes or makes own materials, in the window. \
 job.send sends the active document to a machine (machines.list names them). Without a machine_id it goes where the Send button in Prepare says: \
 the machine the person picked for it in the window, which you cannot change; with no pick or no window, the machine of its plotter used last. \
 File Output and export machines write their files at once and the call returns them. \
+job.save_file saves what a plotter would get as files instead, for example for a USB stick: nothing is cut, so you need no permission. \
 A machine saves into its own folder: machines.list shows each machine's save_mode (remember or ask) and its folder (or \"no folder yet\"). \
 To set a machine's folder, ask the person for one and run machines.set_folder; add create_folder: true only when the person agreed to create a folder that does not exist. \
 A machine set to ask on every send keeps that: it is the person's choice, and machines.set_folder refuses it. \

@@ -2687,6 +2687,7 @@ pub(crate) fn internal_error(id: &str) -> CommandError {
             Some("the file may have been written")
         }
         "job.send" => Some("the job may have been written or sent"),
+        "job.save_file" => Some("the files may have been written"),
         _ => None,
     };
     CommandError::Failed(match written {

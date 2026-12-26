@@ -254,6 +254,57 @@ command!(
     description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list). Without machine_id the job goes where the Send button in Prepare says: to the machine the person picked for this document in the window. An agent cannot change that pick, and a send with a machine_id does not change it. When nobody picked one, and always without a window, it goes to the machine of the document's plotter preset that was used last, else to the one used last on another preset of the same plotter model. The machine cuts with its own preset. Read the project notes (document.notes or document.state) before a cut. While a step's material is cut from the back (iron-on) and the job has no mirror answer, it is refused with \"Choose how to mirror first.\": answer with job.set_mirror. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done, plotter_id}. Every reply of a send to a machine (not the simulator) names machine_id and machine (its name), and plotter_id, the plotter preset the job was planned with: a File Output machine writes the format set on it (its preset), so a document on a built-in File Output preset sent there can plan with another preset than the document's. job.preview names the same one, unless you give another machine_id here. File Output and export machines save into the machine's folder (see machines.list); job.send names only the machine, and FlatCraft never makes that folder at a send. A machine with no usable folder (set to ask on every send, no folder yet, or its folder is gone) still takes the job: it is queued and returns {job_id, state: waiting, check, message: \"Waiting for you: pick a folder\"} until the person picks a folder at the window. jobs.start does not answer that wait; jobs.cancel removes the job. Without a window nobody can pick, so such a send is refused. To avoid the wait, set a folder the person gave you with machines.set_folder before the send (not possible for a machine set to ask on every send: that is the person's choice). Agents may not write into the FlatCraft config directory (checked again when the job writes), and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the plotter starts only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start jobs'. Without a window an agent's send to such a machine is refused unless that preference is on. A USB plotter is opened only once the start check is confirmed. Without 'Allow agents to start jobs' the person has to confirm it at the window, and an agent cannot do that for them. A job fails when the plotter is not connected (machines.list: connected). While its machine needs a reset (a write to the plotter broke off; machines.list: needs_reset) FlatCraft sends nothing more to it, until the person has switched the plotter off and on and said so in the window; an agent cannot clear that mark. Pause is not offered on a USB plotter yet: jobs.stop is. A model that machines.list shows as not tested may work, but suggest a test cut first. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}. A project of several steps sent to a simulator plotter is played step by step instead: it returns {job_id, state (waiting at the check before the next step, or done), check} like a plotter, every step is planned with its own settings, the check between the steps waits for jobs.start (an agent may play on without 'Allow agents to start jobs', since nothing is cut), and job.simulate with step reports each step. With ids it is a one-off send of just those objects (or the members of those groups; an empty list means the current selection, refused when nothing is selected) and the outlines and originals linked to them, planned as if they were alone on the mat, named <project>-selection; Skip stays as it is on every object, each kept object still follows its own Hidden and Skip, an object outside the cutting area that is not in ids does not stop it, on a roll with Start at the origin on the part moves like the whole job, so later parts fit beside it, and the head goes back to 0,0 after it (when the whole job is too large for the roll the part starts at the origin on its own, and other parts will not line up with it; a part that is too large itself is refused), and the simulator refuses it. A test pattern in such a send that ends done is left out of every later full send (the document then has changes to save, but no undo step) (job.preview warns, and nothing else to cut gives the issue cut_alone) until job.put_back puts it back.",
 );
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveFileParams {
+    /// The full path of the file, like /Users/me/Cuts/fox.plt, in a folder that exists. With several steps it is the start of the names, one file per step.
+    pub path: std::path::PathBuf,
+    /// The machine the file is for (an id from machines.list). Default: the machine job.send would use.
+    pub machine_id: Option<String>,
+    /// Object or group ids: save only these, with the outlines and originals linked to them, as job.send does. An empty list means the current selection. Default: the whole job. A test pattern saved this way stays in the job.
+    pub ids: Option<Vec<u64>>,
+    /// What the job is called when the person runs it again from the journal. It does not change the names of the files. Default: the project file name.
+    pub name: Option<String>,
+}
+
+/// The click of `job.save_file` for the document at `index`, and the path.
+pub(crate) fn save_click(
+    s: &Session,
+    index: usize,
+    p: SaveFileParams,
+    origin: Origin,
+) -> Result<(crate::jobs::send::Click, std::path::PathBuf), CommandError> {
+    crate::save_file::full_path(&p.path)?;
+    let only = only_in(s, index, p.ids)?;
+    let doc_id = s.docs[index].id();
+    let machine = p.machine_id.as_deref();
+    let click = crate::jobs::send::click_for_file(s, doc_id, machine, p.name, only, origin)?;
+    Ok((click, p.path))
+}
+
+fn run_save_file(
+    s: &mut Session,
+    p: SaveFileParams,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    use crate::save_file::{Taken, reply, save_in};
+    let (click, path) = save_click(s, s.active, p, origin)?;
+    let job = click.freeze(None)?.into_job();
+    let saved = save_in(s, &job, &path, Taken::Refuse, origin)?;
+    Ok(reply(&job, &saved))
+}
+
+command!(
+    JobSaveFile,
+    id: "job.save_file",
+    title: "Save job as a file",
+    mutates: false,
+    session: true,
+    params: SaveFileParams,
+    run: run_save_file,
+    description: "Saves the job of the active document as files with exactly the bytes job.send would send to the plotter, for example for a USB stick that the person puts into a cutter that reads files. Its blade offset, its preset and the mirror are already in them. Nothing is cut, sent or queued: the plotter need not be connected or switched on, and it needs no 'Allow agents to start jobs'. The machine is the one job.send would use, or machine_id (see machines.list). The files are .plt for HPGL and .gpgl for GPGL. path is the full path of the file in a folder that exists; ask the person for the folder. FlatCraft never makes a folder, never writes into its config directory for you, and never replaces a file: when a name is there already, nothing is saved and the refusal names it. A missing ending is added. A job of one step gives one file with the name of path. A job of several steps gives one file per step, because the person changes the sheet or the tool between them: path is then the start of their names, <name>_<number>_<step>_<colour>-<material>_<tool>_<machine>, and all of them are saved or none. What stops job.send because of the job stops this too, in the same words (a job too large, no answer to the mirror question, a mat the plotter does not have). File Output, export machines and the test machine are refused with \"This machine already writes files. Press Send.\": use job.send for them. A simulator is refused with \"The simulator only plays the job.\" The journal gets an entry of the job as a saved file, which is no cut until the person rates it. Afterwards tell the person where the files are, what to load for each one and every text in notes, and tell them to try a small one first: not every plotter reads such a file from a stick. Returns {files: [{path, step_id, step (its name), material, material_colour (\"#RRGGBB\": the colour of the sheet, or of the pen for a pen step, or null), tool (blade or pen), tool_name (the blade or pen, or null)}] in cut order, machine_id, machine (its name), plotter_id, bytes (of all files), same_sheet: [[number]] (the files that go on the same sheet one after the other, counted from 1), notes: [text] (what to tell the person about these files), warnings: [text] (as in job.preview), entry_id (the id of the journal entry, for journal.note) or null with log_error (why the journal has none; the files are saved all the same), not_stored (null, or why the job cannot be run again from the journal)}.",
+);
+
 /// How the cut is mirrored, as agents name it.
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]

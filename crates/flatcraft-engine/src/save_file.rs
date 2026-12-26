@@ -14,9 +14,12 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use flatcraft_core::colour::to_hex;
 use flatcraft_core::document::Tool;
 use flatcraft_device::fsio::Dir;
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
+
+use serde_json::{Value, json};
 
 use crate::cutlog::{self, JobEnd, Target};
 use crate::job::{is_reserved, sanitize_name};
@@ -90,6 +93,96 @@ pub struct Saved {
     pub log_error: Option<String>,
     /// Why the job cannot run again from the Journal. The files are fine.
     pub not_stored: Option<String>,
+}
+
+// -------------------------------------------------------- what is said of it
+
+/// What the person has to know about the files that go on the same sheet
+/// (`same_sheet` of [`Saved`]), one line for each run of them.
+pub fn sheet_notes(job: &FrozenJob, same_sheet: &[Vec<usize>]) -> Vec<String> {
+    let line = |run: &Vec<usize>| {
+        let which = match run.as_slice() {
+            all if all.len() == job.steps.len() => "All files".to_string(),
+            [first @ .., last] => {
+                let first: Vec<String> = first.iter().map(usize::to_string).collect();
+                format!("Files {} and {last}", first.join(", "))
+            }
+            [] => return None,
+        };
+        let steps: Vec<&FrozenStep> = run.iter().filter_map(|n| job.steps.get(n - 1)).collect();
+        let on_a_roll = steps.first()?.media().is_some_and(|m| m.is_roll());
+        Some(match on_a_roll {
+            true => format!(
+                "{which} go on the same {}. Cut them one after the other and keep the start point.",
+                sheet_word(&steps)
+            ),
+            false => {
+                format!("{which} go on the same sheet. Leave it on the mat between them.")
+            }
+        })
+    };
+    same_sheet.iter().filter_map(line).collect()
+}
+
+/// What lies on the roll for `steps`: "vinyl" or "paper" when the names of
+/// all their materials say it, else "material".
+fn sheet_word(steps: &[&FrozenStep]) -> &'static str {
+    let says = |word: &str| {
+        let mut all = steps.iter();
+        all.all(|s| words(&s.material).any(|w| w == word))
+    };
+    ["vinyl", "paper"]
+        .into_iter()
+        .find(|w| says(w))
+        .unwrap_or("material")
+}
+
+/// The reply of `job.save_file`.
+pub(crate) fn reply(job: &FrozenJob, saved: &Saved) -> Value {
+    let file = |(path, s): (&PathBuf, &FrozenStep)| {
+        json!({
+            "path": path,
+            "step_id": s.step.id.0,
+            "step": s.step.name,
+            "material": s.material,
+            "material_colour": s.step.material_colour.map(to_hex),
+            "tool": s.tool.tool(),
+            "tool_name": s.tool.name(),
+        })
+    };
+    let numbers = crate::jobs::send::numbers(job);
+    json!({
+        "files": saved.files.iter().zip(&job.steps).map(file).collect::<Vec<_>>(),
+        "machine_id": job.machine.0,
+        "machine": job.machine_name,
+        "plotter_id": job.profile.id,
+        "bytes": numbers["bytes_sent"],
+        "same_sheet": saved.same_sheet,
+        "notes": sheet_notes(job, &saved.same_sheet),
+        "warnings": numbers["warnings"],
+        "entry_id": saved.entry_id,
+        "log_error": saved.log_error,
+        "not_stored": saved.not_stored,
+    })
+}
+
+/// Refuses a `path` that is not the full path of a file: an agent has no
+/// folder it is in, and a folder given as the file would put it beside it.
+pub(crate) fn full_path(path: &Path) -> Result<(), CommandError> {
+    let shown = path.display();
+    let wrong = |why: String| Err(CommandError::InvalidParams(why));
+    if !path.is_absolute() {
+        return wrong(format!(
+            "'{shown}' is not a full path. Give one with its folder, like /Users/me/Cuts/fox.plt or C:\\Cuts\\fox.plt."
+        ));
+    }
+    let ends = path.to_string_lossy().ends_with(std::path::is_separator);
+    if ends || path.file_name().is_none() || path.is_dir() {
+        return wrong(format!(
+            "'{shown}' is a folder. Add the name of the file, like fox.plt."
+        ));
+    }
+    Ok(())
 }
 
 // -------------------------------------------------------------- the names
@@ -566,16 +659,26 @@ pub fn save(
 ) -> Result<Saved, CommandError> {
     let config_dir = lock(session).config_dir.clone();
     let saved = write_and_log(&config_dir, job, to, taken, origin)?;
-    if origin == Origin::User
-        && let Some(folder) = to.parent()
-    {
-        remember(session, job, folder);
-    }
+    remember(&mut lock(session), job, to, origin);
+    Ok(saved)
+}
+
+/// [`save`] for a caller that holds the session.
+pub(crate) fn save_in(
+    s: &mut Session,
+    job: &FrozenJob,
+    to: &Path,
+    taken: Taken,
+    origin: Origin,
+) -> Result<Saved, CommandError> {
+    let config_dir = s.config_dir.clone();
+    let saved = write_and_log(&config_dir, job, to, taken, origin)?;
+    remember(s, job, to, origin);
     Ok(saved)
 }
 
 /// [`save`] without the folder of the machine, which needs no session.
-pub(crate) fn write_and_log(
+fn write_and_log(
     config_dir: &Path,
     job: &FrozenJob,
     to: &Path,
@@ -646,9 +749,12 @@ fn log(
     (logged, not_stored)
 }
 
-/// Notes `folder` at the machine of `job`, for the next file.
-fn remember(session: &Mutex<Session>, job: &FrozenJob, folder: &Path) {
-    let mut s = lock(session);
+/// Notes the folder of `to` at the machine of `job`, for the next file of the
+/// person. An agent's changes nothing.
+fn remember(s: &mut Session, job: &FrozenJob, to: &Path, origin: Origin) {
+    let (Origin::User, Some(folder)) = (origin, to.parent()) else {
+        return;
+    };
     let known = |m: &Machine| m.job_files.as_deref() == Some(folder);
     if s.machines.get(&job.machine).is_none_or(known) {
         return;

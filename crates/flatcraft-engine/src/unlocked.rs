@@ -94,7 +94,8 @@ pub fn runs_unlocked(id: &str) -> bool {
 }
 
 /// True if [`execute`] may run `id` off the session lock: the commands of
-/// [`runs_unlocked`], `job.send` (planned and queued off the lock) and the
+/// [`runs_unlocked`], `job.send` (planned and queued off the lock),
+/// `job.save_file` (planned and written off the lock) and the
 /// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
 /// `jobs.cancel`, which call the job runner, whose listeners may take the
 /// session lock, and the debug reports (`debug.report` and
@@ -106,6 +107,7 @@ pub fn runs_unlocked(id: &str) -> bool {
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
         || id == "job.send"
+        || id == "job.save_file"
         || crate::commands::jobs::controls(id)
         || crate::commands::debug::is_report(id)
         || crate::commands::journal::reads_off_the_lock(id)
@@ -279,6 +281,9 @@ fn execute_on(
 ) -> Result<Value, CommandError> {
     if id == "job.send" {
         return send(session, doc, params, origin, None);
+    }
+    if id == "job.save_file" {
+        return save_file(session, doc, params, origin);
     }
     if crate::commands::jobs::controls(id) {
         let (runner, config_dir, adopted) = {
@@ -631,6 +636,31 @@ fn queue_send(
     drop(s);
     let sent = compute("job.send", hook, || click.freeze(None)?.send())?;
     Ok(sent.land(&mut lock(session)))
+}
+
+/// `job.save_file`: the click under the lock (the machine, the refusals, a
+/// snapshot), then the job planned and its files written and logged off it.
+fn save_file(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    params: Value,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let id = "job.save_file";
+    let (click, path, hook) = {
+        let mut s = lock(session);
+        let index = target(&s, doc, id)?;
+        begin(&mut s, origin);
+        let p = crate::commands::parse(params)?;
+        let (click, path) = crate::commands::job::save_click(&s, index, p, origin)?;
+        (click, path, s.unlocked_hook.clone())
+    };
+    compute(id, hook, || {
+        use crate::save_file::{Taken, reply, save};
+        let job = click.freeze(None)?.into_job();
+        let saved = save(session, &job, &path, Taken::Refuse, origin)?;
+        Ok(reply(&job, &saved))
+    })
 }
 
 /// The simulator played `run` in the document at `index` (the reply

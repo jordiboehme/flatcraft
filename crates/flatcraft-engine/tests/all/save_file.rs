@@ -18,6 +18,7 @@ use flatcraft_device::{
     PlotterProfile, PresetInfo, Protocol, RunControl, SendReport, Transport, TransportError,
     TransportSpec,
 };
+use flatcraft_engine::commands::job::NOTHING_SELECTED;
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::send::{Click, FALLBACK_MAT, click_for_file};
@@ -30,6 +31,7 @@ use flatcraft_engine::mirror::CHOOSE_FIRST;
 use flatcraft_engine::registry;
 use flatcraft_engine::save_file::{self, Saved, Taken, can_save, file_names};
 use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_engine::unlocked;
 use flatcraft_materials::record::CutResult;
 use serde_json::{Value, json};
 
@@ -1424,4 +1426,362 @@ fn a_log_that_cannot_be_written_keeps_the_file() {
     let text = saved.log_error.unwrap();
     let start = "The file was saved, but the cut log could not be written: ";
     assert!(text.starts_with(start), "{text}");
+}
+
+// ------------------------------------------------- job.save_file for agents
+
+impl Shop {
+    /// `job.save_file` as an agent runs it, off the session lock.
+    fn agent(self, params: Value) -> (Self, Result<Value, CommandError>) {
+        let Shop { d, s, m, fake } = self;
+        let s = Mutex::new(s);
+        let r = unlocked::execute(&s, "job.save_file", params, Origin::Agent);
+        let s = s.into_inner().unwrap();
+        (Shop { d, s, m, fake }, r)
+    }
+
+    fn out(&self, name: &str) -> PathBuf {
+        self.d.out.path().join(name)
+    }
+}
+
+/// The refusal of a call that leaves nothing behind in `out`.
+fn refused(r: Result<Value, CommandError>) -> String {
+    match r.unwrap_err() {
+        CommandError::Refused(t) | CommandError::InvalidParams(t) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_agent_saves_without_being_allowed_to_cut() {
+    let mut b = shop(JINKA);
+    run(&mut b.s, "job.set_media", json!({ "id": "roll" }));
+    let red = json!({ "id": 1, "material_colour": "#D02020" });
+    run(&mut b.s, "steps.set", red);
+    let pen = b.step("pen", 80.0);
+    let name = json!({ "id": pen, "name": "Eyes" });
+    run(&mut b.s, "steps.set", name);
+    let what = json!({});
+    let send = b.s.execute("job.send", what, Origin::Agent).unwrap_err();
+    assert!(send.to_string().contains("Allow agents"), "{send}");
+
+    let to = b.out("fox.plt");
+    let (b, r) = b.agent(json!({ "path": to }));
+    let r = r.unwrap();
+    let files = [0, 1].map(|i| PathBuf::from(r["files"][i]["path"].as_str().unwrap()));
+    let all = read_all(&files);
+    assert_eq!(names_in(b.d.out.path()).len(), 2);
+    let material = b.log().entries[0].steps[0].material.clone();
+    assert_eq!(
+        r["files"],
+        json!([
+            { "path": files[0], "step_id": 1, "step": "Step 1", "material": material,
+              "material_colour": "#D02020", "tool": "blade", "tool_name": null },
+            { "path": files[1], "step_id": pen, "step": "Eyes", "material": material,
+              "material_colour": null, "tool": "pen", "tool_name": null },
+        ])
+    );
+    assert!(files[0].to_str().unwrap().contains("fox_1_red-"));
+    assert_eq!(r["same_sheet"], json!([[1, 2]]));
+    let note =
+        "All files go on the same paper. Cut them one after the other and keep the start point.";
+    assert_eq!(r["notes"], json!([note]));
+    assert_eq!(r["bytes"], all[0].len() + all[1].len());
+    assert_eq!(
+        (&r["machine_id"], &r["machine"]),
+        (&json!(b.m.0), &json!(b.machine().name))
+    );
+    assert_eq!(r["plotter_id"], JINKA);
+    assert_eq!(r["entry_id"], b.log().entries[0].id);
+    assert_eq!(
+        (&r["log_error"], &r["not_stored"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert!(r["warnings"].is_array());
+    // Nothing is queued, opened or remembered.
+    assert!(b.s.jobs.jobs().is_empty());
+    assert_eq!(b.fake.got().0, 0);
+    assert_eq!(b.machine().job_files, None);
+    // Under the lock it is the same command.
+    let mut b = b;
+    let what = json!({ "path": b.out("two.plt"), "name": "Rot / Gold" });
+    let two = b.s.execute("job.save_file", what, Origin::Agent).unwrap();
+    assert_eq!(two["bytes"], r["bytes"]);
+    let id = two["entry_id"].as_str().unwrap();
+    let stored = flatcraft_engine::jobs::stored::read(b.d.config.path(), id).unwrap();
+    assert_eq!(stored.frozen.name, "Rot / Gold");
+}
+
+#[test]
+fn an_agent_never_replaces_a_file() {
+    let b = shop(JINKA);
+    let to = b.out("fox.plt");
+    std::fs::write(&to, "old").unwrap();
+    let is_there = |p: &Path| {
+        format!(
+            "{} is there already, so nothing was saved. Pick another name.",
+            p.display()
+        )
+    };
+    let (mut b, r) = b.agent(json!({ "path": to }));
+    assert_eq!(refused(r), is_there(&to));
+    // One of three is enough.
+    b.step("pen", 80.0);
+    b.step("pen", 110.0);
+    let second = b.out(&file_names(&b.job(), "owl")[1]);
+    std::fs::write(&second, "old").unwrap();
+    let before = names_in(b.d.out.path());
+    let (b, r) = b.agent(json!({ "path": second.with_file_name("owl.plt") }));
+    assert_eq!(refused(r), is_there(&second));
+    assert_eq!(names_in(b.d.out.path()), before);
+    assert_eq!(read_all(&[to, second]), [b"old", b"old"]);
+    assert!(b.log().entries.is_empty());
+}
+
+#[test]
+fn the_command_stays_out_of_the_config_folder() {
+    let mut b = shop(CAMEO);
+    let config = b.d.config.path().to_path_buf();
+    for way in ways_into(&config, b.d.out.path()) {
+        let before = names_in(&config);
+        let (after, r) = b.agent(json!({ "path": way.join("fox.gpgl") }));
+        b = after;
+        let e = r.unwrap_err().to_string();
+        let text = "agents may not write into the FlatCraft config directory";
+        assert!(!way.is_dir() || e.contains(text), "{way:?}: {e}");
+        assert_eq!(names_in(&config), before, "{way:?}");
+    }
+}
+
+#[test]
+fn the_path_must_be_a_full_path_in_a_folder_that_exists() {
+    let mut b = shop(CAMEO);
+    let out = b.d.out.path().to_path_buf();
+    let not_full = |p: &str| {
+        format!(
+            "'{p}' is not a full path. Give one with its folder, like /Users/me/Cuts/fox.plt or C:\\Cuts\\fox.plt."
+        )
+    };
+    let folder = |p: &Path| {
+        format!(
+            "'{}' is a folder. Add the name of the file, like fox.plt.",
+            p.display()
+        )
+    };
+    std::fs::create_dir(out.join("Cuts")).unwrap();
+    let (cuts, slash) = (out.join("Cuts"), out.join("Cuts/"));
+    let new = PathBuf::from(format!("{}/", out.join("New").display()));
+    for (path, text) in [
+        (PathBuf::from("fox.gpgl"), not_full("fox.gpgl")),
+        (PathBuf::from("../fox.gpgl"), not_full("../fox.gpgl")),
+        (PathBuf::new(), not_full("")),
+        (cuts.clone(), folder(&cuts)),
+        (slash.clone(), folder(&slash)),
+        (new.clone(), folder(&new)),
+        (out.join(".."), folder(&out.join(".."))),
+    ] {
+        let (after, r) = b.agent(json!({ "path": path }));
+        b = after;
+        assert_eq!(refused(r), text, "{path:?}");
+    }
+    let gone = out.join("STICK");
+    let (b, r) = b.agent(json!({ "path": gone.join("fox.gpgl") }));
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains(gone.to_str().unwrap()), "{e}");
+    assert!(
+        e.contains("not there") || e.contains("cannot be resolved"),
+        "{e}"
+    );
+    assert_eq!(names_in(&out), ["Cuts"]);
+    assert!(names_in(&cuts).is_empty());
+    let (_b, r) = b.agent(json!({}));
+    assert!(refused(r).contains("path"));
+}
+
+#[test]
+fn only_some_objects() {
+    let mut b = shop(CAMEO);
+    let peel = json!({ "preset": "peel_test", "place": "free_spot" });
+    let id = run(&mut b.s, "tools.test_patterns", peel)["id"]
+        .as_u64()
+        .unwrap();
+    let before = format!("{:?}", b.s.doc().document);
+    let to = b.out("whole.gpgl");
+    let (b, r) = b.agent(json!({ "path": to }));
+    let whole = r.unwrap();
+    let to = b.out("test.gpgl");
+    let (b, r) = b.agent(json!({ "path": to, "ids": [id] }));
+    let part = r.unwrap();
+    assert!(part["bytes"].as_u64() < whole["bytes"].as_u64());
+    // The test is still in the job: nobody cut it yet.
+    assert_eq!(format!("{:?}", b.s.doc().document), before);
+    let file = PathBuf::from(part["files"][0]["path"].as_str().unwrap());
+    let mut b = b;
+    assert_eq!(b.send_with(json!({ "ids": [id] })), read_all(&[file]));
+
+    // An empty list is the selection.
+    b.s.doc_mut().selection.clear();
+    let to = b.out("a.gpgl");
+    let (mut b, r) = b.agent(json!({ "path": to, "ids": [] }));
+    assert_eq!(refused(r), NOTHING_SELECTED);
+    b.s.doc_mut().selection = BTreeSet::from([ObjectId(id)]);
+    let to = b.out("b.gpgl");
+    let (b, r) = b.agent(json!({ "path": to, "ids": [] }));
+    assert_eq!(r.unwrap()["bytes"], part["bytes"]);
+    let to = b.out("c.gpgl");
+    let (mut b, r) = b.agent(json!({ "path": to, "ids": [9999] }));
+    assert_eq!(refused(r), flatcraft_engine::job::NOT_IN_DOCUMENT);
+
+    // A group stands for its members.
+    let more = [square(&mut b.s, 90.0, 20.0), square(&mut b.s, 130.0, 20.0)];
+    let group = run(&mut b.s, "object.group", json!({ "ids": more }))["group_id"].clone();
+    let to = b.out("members.gpgl");
+    let (b, r) = b.agent(json!({ "path": to, "ids": more }));
+    let members = r.unwrap()["bytes"].clone();
+    let to = b.out("group.gpgl");
+    let (_b, r) = b.agent(json!({ "path": to, "ids": [group] }));
+    assert_eq!(r.unwrap()["bytes"], members);
+    assert_ne!(members, part["bytes"]);
+}
+
+#[test]
+fn file_machines_and_the_simulator_are_refused() {
+    let mut b = shop(CAMEO);
+    let writes = "This machine already writes files. Press Send.";
+    let file = b.s.machines.file_output(&b.s.profiles).unwrap().id.clone();
+    let path = b.out("fox.gpgl");
+    let to_file = json!({ "path": path, "machine_id": file });
+    let (after, r) = b.agent(to_file);
+    b = after;
+    assert_eq!(refused(r), writes);
+    let all = b.s.profiles.plotters();
+    let simulator = all.into_iter().find(|p| p.simulator).unwrap().id;
+    for (preset, text) in [
+        ("cricut-design-space-svg", writes),
+        (simulator.as_str(), "The simulator only plays the job."),
+    ] {
+        run(&mut b.s, "job.set_plotter", json!({ "id": preset }));
+        let (after, r) = b.agent(json!({ "path": path }));
+        b = after;
+        assert_eq!(refused(r), text, "{preset}");
+        // It is the first thing said, also for a part.
+        let (after, r) = b.agent(json!({ "path": path, "ids": [1] }));
+        b = after;
+        assert_eq!(refused(r), text, "{preset}");
+    }
+    assert!(names_in(b.d.out.path()).is_empty());
+}
+
+/// The person hears which files belong on one sheet, in the words of what
+/// they load.
+#[test]
+fn the_notes_name_the_files_of_one_sheet() {
+    let mut roll = shop(JINKA);
+    run(&mut roll.s, "job.set_media", json!({ "id": "roll" }));
+    let (roll, mat) = (roll.job(), shop(CAMEO).job());
+    let keep = "Cut them one after the other and keep the start point.";
+    let leave = "Leave it on the mat between them.";
+    // The job, the material of each step, the runs of files, the notes.
+    type Row<'a> = (
+        &'a FrozenJob,
+        &'a [&'a str],
+        &'a [&'a [usize]],
+        &'a [String],
+    );
+    let rows: [Row; 8] = [
+        (&roll, &["Vinyl"; 3], &[], &[]),
+        (
+            &roll,
+            &["Vinyl"; 3],
+            &[&[2, 3]],
+            &[format!("Files 2 and 3 go on the same vinyl. {keep}")],
+        ),
+        (
+            &roll,
+            &["Glitter Vinyl", "Copy paper", "Paper", "Paper"],
+            &[&[2, 3, 4]],
+            &[format!("Files 2, 3 and 4 go on the same paper. {keep}")],
+        ),
+        (
+            &roll,
+            &["Felt", "Felt"],
+            &[&[1, 2]],
+            &[format!("All files go on the same material. {keep}")],
+        ),
+        // Two names for what lies there once.
+        (
+            &roll,
+            &["Vinyl", "Paper", "Felt"],
+            &[&[1, 2]],
+            &[format!("Files 1 and 2 go on the same material. {keep}")],
+        ),
+        (
+            &mat,
+            &["Vinyl"; 3],
+            &[&[1, 2]],
+            &[format!("Files 1 and 2 go on the same sheet. {leave}")],
+        ),
+        (
+            &mat,
+            &["Vinyl"; 3],
+            &[&[1, 2, 3]],
+            &[format!("All files go on the same sheet. {leave}")],
+        ),
+        (
+            &roll,
+            &["Vinyl"; 5],
+            &[&[1, 2], &[4, 5]],
+            &[
+                format!("Files 1 and 2 go on the same vinyl. {keep}"),
+                format!("Files 4 and 5 go on the same vinyl. {keep}"),
+            ],
+        ),
+    ];
+    for (job, materials, runs, notes) in rows {
+        let mut job = with_steps(job, materials.len());
+        for (s, m) in job.steps.iter_mut().zip(materials) {
+            s.material = (*m).into();
+        }
+        let runs: Vec<Vec<usize>> = runs.iter().map(|r| r.to_vec()).collect();
+        assert_eq!(save_file::sheet_notes(&job, &runs), notes, "{materials:?}");
+    }
+}
+
+/// The window never waits for it.
+#[test]
+fn it_is_planned_and_written_off_the_lock() {
+    use flatcraft_engine::session::UnlockedHook;
+    let b = shop(CAMEO);
+    let path = json!({ "path": b.out("fox.gpgl") });
+    let s = Arc::new(Mutex::new(b.s));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (weak, log) = (Arc::downgrade(&s), seen.clone());
+    s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |id: &str| {
+        let s = weak.upgrade().unwrap();
+        assert!(s.try_lock().is_ok(), "the lock is free");
+        log.lock().unwrap().push(id.to_string());
+    })));
+    assert!(unlocked::may_run_unlocked("job.save_file"));
+    unlocked::execute(&s, "job.save_file", path, Origin::Agent).unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["job.save_file"]);
+}
+
+/// What agents are told before they use it.
+#[test]
+fn the_command_says_what_it_is_for() {
+    let all = registry::all();
+    let c = all.iter().find(|c| c.id() == "job.save_file").unwrap();
+    let text = c.description();
+    for part in [
+        "USB stick",
+        "Nothing is cut",
+        "need not be connected",
+        "one file per step",
+        "where the files are",
+        "try a small one first",
+    ] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert!(!c.mutates_document());
 }

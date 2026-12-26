@@ -742,7 +742,7 @@ impl Sent {
 
 /// What a job sends, summed over its steps: `bytes_sent`, `toolpaths`,
 /// `cut_mm`, `travel_mm` and `warnings`.
-fn numbers(job: &FrozenJob) -> Value {
+pub(crate) fn numbers(job: &FrozenJob) -> Value {
     let mut bytes = 0;
     let (mut toolpaths, mut cut_mm, mut travel_mm) = (0, 0.0, 0.0);
     let mut warnings = Vec::new();
