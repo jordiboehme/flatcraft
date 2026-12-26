@@ -751,31 +751,22 @@ fn sample_title(id: &str) -> &'static str {
     }
 }
 
-/// The website cards of samples: the file, the material the card names, or
-/// none for the sample's own, and the slot. The first three are samples of
-/// FlatCraft 0.4.0. The drawings are the landscape sheets, which fill a card.
-const SAMPLE_CARDS: [(&str, Option<&str>, &str); 7] = [
-    ("gift-tags", Some("cardstock-light"), "sample-gift-tags"),
-    (
-        "iron-on-shirt",
-        Some("heat-transfer-vinyl"),
-        "sample-iron-on-shirt",
-    ),
-    ("stencil", Some("stencil-film"), "sample-stencil"),
-    ("space-stickers", None, "sample-space-stickers"),
-    ("folded-paper-star", None, "sample-folded-paper-star"),
-    ("isle-of-kerf-a4-landscape", None, "sample-isle-of-kerf"),
+/// The website cards of samples: the file and the slot. The drawings are
+/// the landscape sheets, which fill a card.
+const SAMPLE_CARDS: [(&str, &str); 4] = [
+    ("space-stickers", "sample-space-stickers"),
+    ("folded-paper-star", "sample-folded-paper-star"),
+    ("isle-of-kerf-a4-landscape", "sample-isle-of-kerf"),
     (
         "screws-nuts-and-holes-a4-landscape",
-        None,
         "sample-screws-nuts-and-holes",
     ),
 ];
 
 /// A website card of a sample: 800 x 500 points of the canvas in
-/// Layout at 2x, zoomed to the design, on a Cameo 2 and in the `material`
-/// the card names.
-fn sample_card(theme: Theme, id: &str, material: Option<&str>, slot: &str) {
+/// Layout at 2x, zoomed to the design, on a Cameo 2 and in the sample's own
+/// material.
+fn sample_card(theme: Theme, id: &str, slot: &str) {
     let dir = tempfile::tempdir().unwrap();
     let (s, _) = maker_session(&dir, theme);
     open_sample(&s, id);
@@ -789,18 +780,14 @@ fn sample_card(theme: Theme, id: &str, material: Option<&str>, slot: &str) {
         .unwrap();
     run(&s, "object.select", json!({ "ids": [] }));
     run(&s, "job.set_plotter", json!({ "id": CAMEO.0.0 }));
-    if let Some(material) = material {
-        sheet(&s, material);
-    }
     save_as(&dir, &s, sample_title(id));
     let mut h = harness(&dir, s);
     on_the_bus(&mut h);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     twice_as_sharp(&mut h);
     let canvas = app(&h).ui.prepare.canvas_rect;
-    // The big sheets of 0.5.0 have a small edge around them, so their
-    // details read; the small designs of 0.4.0 keep the wider one.
-    let room = if material.is_some() { 1.15 } else { 1.06 };
+    // A small edge around the sheets, so their details read.
+    let room = 1.06;
     let px =
         (CARD[0] / (design.width() as f32 * room)).min(CARD[1] / (design.height() as f32 * room));
     view_on(&mut h, design.center(), canvas.center(), px);
@@ -2347,8 +2334,6 @@ fn auto_copy(theme: Theme) {
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
     app_mut(&mut h).ui.workspace = Workspace::Layout;
     settle(&mut h);
-    // The frame tool's prompt at the canvas's top left is longer than
-    // the part of the canvas the crop shows.
     let crop = canvas_at_crop(&mut h);
     let mut film = Film::new("auto-copy", theme, crop);
     let canvas = film_canvas(&h, &film);
@@ -2365,7 +2350,10 @@ fn auto_copy(theme: Theme) {
     };
     let (wide, narrow, square) = (frame_of(5.0), frame_of(2.0), frame_of(3.0));
     // No copy ever waits under the frame here, so the view holds just
-    // the widest frame.
+    // the widest frame. The prompt of the frame tool takes two lines at
+    // the top and must not lie on the tag, so the frame stands under it.
+    let mut canvas = canvas;
+    canvas.min.y += 44.0;
     let view_box = wide.inflate(12.0, 12.0);
     let pad = 24.0;
     let px = ((canvas.width() - 2.0 * pad) / view_box.width() as f32)
@@ -3541,8 +3529,8 @@ fn site_shots() {
         trace(theme, Out::Site("trace"));
         weeding(theme, Out::Site("weeding"));
         materials_card(theme);
-        for (id, material, slot) in SAMPLE_CARDS {
-            sample_card(theme, id, material, slot);
+        for (id, slot) in SAMPLE_CARDS {
+            sample_card(theme, id, slot);
         }
         text_card(theme, Out::Site("text"));
         steps_card(theme, Out::Site("steps"));
