@@ -103,13 +103,20 @@ fn shot_session_on(
     s
 }
 
+/// Opens the bundled sample `id`, or the one of FlatCraft 0.4.0 with this
+/// name: some shots show designs that are no longer on the Start page.
 fn open_sample(s: &SharedSession, id: &str) {
-    let sample = flatcraft::ui::home::SAMPLES
-        .iter()
-        .find(|x| x.id == id)
-        .unwrap();
+    let bytes = match flatcraft::ui::samples::file(id) {
+        Some((_, file)) => file.bytes.to_vec(),
+        None => {
+            let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/samples-0.4.0")
+                .join(format!("{id}.flatcraft"));
+            std::fs::read(&old).unwrap_or_else(|e| panic!("{}: {e}", old.display()))
+        }
+    };
     let mut st = s.lock().unwrap();
-    flatcraft_engine::commands::project::open_bytes(&mut st, sample.bytes, sample.title).unwrap();
+    flatcraft_engine::commands::project::open_bytes(&mut st, &bytes, id).unwrap();
 }
 
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
@@ -332,12 +339,23 @@ fn home(theme: Theme, name: &str) {
     };
     let (_dir, mut h) = window(1.0);
     let (w, ht, mut raw) = steady(&mut h);
-    let cards: Vec<egui::Rect> = flatcraft::ui::home::SAMPLES
-        .iter()
+    let cards: Vec<egui::Rect> = flatcraft::ui::samples::all()
         .filter_map(|x| h.query_by_role_and_label(Role::Button, x.title))
         .map(|n| n.rect())
         .collect();
-    assert!(cards.len() >= 6, "the samples show: {cards:?}");
+    // The rows of samples are as wide as the cards under "New", and cut
+    // their cards off there.
+    let edge = |name| h.get_by_role_and_label(Role::Button, name).rect();
+    let row = egui::Rect::from_x_y_ranges(
+        edge("New project").left()..=edge("Test patterns").right(),
+        0.0..=ht as f32,
+    );
+    let cards: Vec<egui::Rect> = cards
+        .into_iter()
+        .map(|c| c.intersect(row))
+        .filter(|c| c.width() > 8.0 && c.height() > 8.0)
+        .collect();
+    assert!(cards.len() >= 3, "the samples show: {cards:?}");
     let (_fine_dir, mut fine) = window(FINE as f32);
     let (fw, _, fine) = steady(&mut fine);
     assert_eq!(fw, w * FINE);
@@ -711,13 +729,14 @@ fn saved_sample(dir: &tempfile::TempDir, s: &SharedSession, id: &str) {
     save_as(dir, s, sample_title(id));
 }
 
-/// The title of a bundled sample.
+/// The title of a sample [`open_sample`] opens.
 fn sample_title(id: &str) -> &'static str {
-    flatcraft::ui::home::SAMPLES
-        .iter()
-        .find(|x| x.id == id)
-        .unwrap()
-        .title
+    match id {
+        "gift-tags" => "Gift tags",
+        "iron-on-shirt" => "Iron-on shirt motif",
+        "stencil" => "Stencil",
+        _ => flatcraft::ui::samples::file(id).unwrap().0.title,
+    }
 }
 
 /// A website card of a bundled sample: 800 x 500 points of the canvas in

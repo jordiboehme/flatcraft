@@ -1,4 +1,4 @@
-//! Home's Start page: the New cards, the recent projects and the samples.
+//! Home's Start page: the New cards, the recent projects.
 
 use crate::common;
 use common::RunPlan;
@@ -693,39 +693,6 @@ fn home_uses_its_band() {
     // Beside the tile, in the band.
     assert!(title.left() > tile.right() && title.top() < tile.bottom());
     assert!(!HOME_BAND_LINE.contains('\u{2014}'));
-}
-
-/// A sample's card lies over that sample, never over its neighbours.
-#[test]
-fn sample_cards_do_not_cover_their_neighbours() {
-    use egui_kittest::kittest::Queryable as _;
-    use flatcraft::ui::home::SAMPLES;
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = common::harness_sized(&dir, common::session(&dir), [1400.0, 1400.0], 8, |a| a);
-    let rects: Vec<egui::Rect> = SAMPLES
-        .iter()
-        .map(|s| {
-            h.get_by_role_and_label(egui::accesskit::Role::Button, s.title)
-                .rect()
-        })
-        .collect();
-    for (i, s) in SAMPLES.iter().enumerate() {
-        h.get_by_role_and_label(egui::accesskit::Role::Button, s.title)
-            .hover();
-        h.run_plan();
-        h.run_plan();
-        let card = h.get_by_label(s.hint).rect();
-        for (j, r) in rects.iter().enumerate() {
-            if j != i {
-                assert!(
-                    !card.intersects(*r),
-                    "{}'s card covers {}",
-                    s.title,
-                    SAMPLES[j].title
-                );
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------- recovered

@@ -21,19 +21,17 @@ mod drawn;
 mod lettering;
 mod made_up_sheets;
 mod old_media;
+mod old_samples;
 mod plates;
 mod rules;
 
 mod disk_labels;
 mod eat_sleep_make_repeat;
 mod folded_star;
-mod gift_tags;
-mod iron_on_shirt;
 mod isle_of_kerf;
 mod jar_labels;
 mod make_something;
 mod maker_quotes;
-mod pantry_labels;
 mod parts_labels;
 mod plate_3d_printing;
 mod plate_cutting_plotter;
@@ -43,10 +41,8 @@ mod plate_stitches;
 mod plate_wood_screws;
 mod solar_system;
 mod space_stickers;
-mod stencil;
 mod tape_labels;
 mod warning_signs;
-mod window_star;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -54,7 +50,7 @@ use std::path::PathBuf;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
-use flatcraft::ui::home::SAMPLES;
+use flatcraft::ui::samples as cards;
 use flatcraft_engine::session::Origin;
 use serde_json::json;
 
@@ -125,7 +121,7 @@ impl Design {
 }
 
 /// The designs of every file of this folder.
-const DESIGNS: [&[Design]; 23] = [
+const DESIGNS: [&[Design]; 18] = [
     make_something::DESIGNS,
     folded_star::DESIGNS,
     warning_signs::DESIGNS,
@@ -144,11 +140,6 @@ const DESIGNS: [&[Design]; 23] = [
     plate_cutting_plotter::DESIGNS,
     plate_stitches::DESIGNS,
     plate_electronics::DESIGNS,
-    pantry_labels::DESIGNS,
-    iron_on_shirt::DESIGNS,
-    stencil::DESIGNS,
-    gift_tags::DESIGNS,
-    window_star::DESIGNS,
 ];
 
 fn designs() -> impl Iterator<Item = &'static Design> {
@@ -261,13 +252,23 @@ fn regenerate_samples() {
         let (_dir, s) = build(design.id);
         let doc = s.lock().unwrap().doc().document.clone();
         let profiles = s.lock().unwrap().profiles.clone();
-        let thumbnail = flatcraft_engine::commands::project::thumbnail_png(
-            &profiles,
-            &doc,
-            flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
-        );
-        let thumbnail = thumbnail.unwrap_or_else(|| panic!("{} has no picture", design.id));
-        let bytes = flatcraft_core::project::to_archive(&doc, Some(&smaller(&thumbnail)))
+        // Only the file a card shows needs a picture. A copy that somebody
+        // saves gets one of its own.
+        let shown = cards::all().any(|x| x.files[0].id == design.id);
+        let pen = cards::ROWS[1].samples.iter();
+        let pen = pen.flat_map(|x| x.files).any(|f| f.id == design.id);
+        let thumbnail = shown.then(|| {
+            if pen {
+                return smaller(&sheet_of(&profiles, &doc));
+            }
+            let png = flatcraft_engine::commands::project::thumbnail_png(
+                &profiles,
+                &doc,
+                flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
+            );
+            smaller(&png.unwrap_or_else(|| panic!("{} has no picture", design.id)))
+        });
+        let bytes = flatcraft_core::project::to_archive(&doc, thumbnail.as_deref())
             .unwrap()
             .to_bytes()
             .unwrap();
@@ -275,11 +276,41 @@ fn regenerate_samples() {
     }
 }
 
-/// The picture `png` with 16 colours and packed as small as it gets: about
-/// a third of the size, and hardly anybody sees it. Every copy of FlatCraft
-/// carries the samples.
+/// A sheet of A4 paper: width and height in mm.
+const A4_MM: (f64, f64) = (210.0, 297.0);
+
+/// The sheet of A4 paper of a pen drawing, which lies at the 0,0 of the
+/// mat: on the whole mat the drawings would be small and look alike.
+fn sheet_of(
+    profiles: &flatcraft_device::ProfileStore,
+    doc: &flatcraft_core::document::Document,
+) -> Vec<u8> {
+    let plotter = &profiles.plotter(&doc.job.plotter_id).unwrap();
+    let png = flatcraft_engine::preview::render_document_png(
+        plotter,
+        doc,
+        2 * cards::PICTURE_PX as u32,
+        flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
+    );
+    let mat = image::load_from_memory(&png.unwrap()).unwrap();
+    let (media, _) = flatcraft_engine::commands::effective_media(plotter, &doc.job).unwrap();
+    let scale = f64::from(mat.height()) / media.height_mm;
+    let px = |mm: f64| (mm * scale).round() as u32;
+    let (x, y) = (px(media.grid.origin_x_mm), px(media.grid.origin_y_mm));
+    let sheet = mat.crop_imm(x, y, px(A4_MM.0), px(A4_MM.1));
+    let mut png = std::io::Cursor::new(Vec::new());
+    sheet.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+/// The picture `png` as large as a card shows it, with 16 colours and packed
+/// as small as it gets. Every copy of FlatCraft carries the samples.
 fn smaller(png: &[u8]) -> Vec<u8> {
-    let picture = image::load_from_memory(png).unwrap().to_rgb8();
+    let side = cards::PICTURE_PX as u32;
+    let picture = image::load_from_memory(png)
+        .unwrap()
+        .resize(side, side, image::imageops::FilterType::Triangle)
+        .to_rgb8();
     let mut count: BTreeMap<[u8; 3], f64> = BTreeMap::new();
     for p in picture.pixels() {
         *count.entry(p.0).or_default() += 1.0;
@@ -330,8 +361,15 @@ fn smaller(png: &[u8]) -> Vec<u8> {
 
 // ---------------------------------------------------------------- all designs
 
+/// What is built into the app is what lies in `assets/samples`.
+fn the_bundled_files_are_untouched() {
+    for file in cards::all().flat_map(|x| x.files) {
+        assert_eq!(bytes_of(file.id), file.bytes, "{}", file.id);
+    }
+}
+
 /// Every file, design and card belong together: no file is left over, no
-/// name is there twice, and a card shows a file that has a design.
+/// name is there twice, and each file is on exactly one card.
 #[test]
 fn every_sample_file_has_one_design() {
     let mut ids: Vec<String> = designs().map(|d| d.id.to_string()).collect();
@@ -343,10 +381,10 @@ fn every_sample_file_has_one_design() {
         .collect();
     files.sort();
     assert_eq!(files, ids, "files and designs: run regenerate_samples");
-    for sample in &SAMPLES {
-        assert!(ids.iter().any(|id| id == sample.id), "{}", sample.id);
-        assert_eq!(bytes_of(sample.id), sample.bytes, "{}", sample.id);
-    }
+    let mut shown: Vec<&str> = cards::all().flat_map(|x| x.files).map(|f| f.id).collect();
+    shown.sort();
+    assert_eq!(shown, ids, "each file is on exactly one card");
+    the_bundled_files_are_untouched();
 }
 
 #[test]
@@ -514,15 +552,17 @@ fn the_ink_trap_fill_closes_the_slits_and_keeps_the_counters() {
 fn a_sample_opens_as_an_untitled_copy() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let [first, second, ..] = &SAMPLES;
+    let [first, second, ..] = cards::ROWS[0].samples else {
+        panic!("two cards at least");
+    };
     let objects = {
-        let (_dir, s) = open(first.id);
+        let (_dir, s) = open(first.files[0].id);
         let st = s.lock().unwrap();
         st.doc().document.objects.len()
     };
     let picker = FakePicker::default();
     let requests = picker.requests.clone();
-    // Tall enough for the second row of sample cards.
+    // Tall enough for the samples.
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1400.0], 4, |a| {
         a.with_file_picker(picker)
     });
@@ -548,9 +588,7 @@ fn a_sample_opens_as_an_untitled_copy() {
     wait_for_source_check(&mut h);
     assert_eq!(s.lock().unwrap().docs.len(), 2);
     // Nothing was written next to the samples or in the project folder.
-    for sample in &SAMPLES {
-        assert_eq!(bytes_of(sample.id), sample.bytes, "{}", sample.id);
-    }
+    the_bundled_files_are_untouched();
 }
 
 #[test]
@@ -559,26 +597,37 @@ fn sample_pictures_come_from_the_sample_files() {
     let s = session(&dir);
     let mut h = harness_with(&dir, s.clone(), |a| a.with_inline_pictures(false));
     wait_until(&mut h, |a| a.ui.home.busy());
-    for sample in &SAMPLES {
-        let id = flatcraft::ui::home::sample_id(sample);
-        let (version, thumb) = app(&h).ui.home.thumbs.get(&id).unwrap();
-        assert_eq!(
-            *version,
-            flatcraft_engine::thumbnails::bytes_version(sample.bytes)
-        );
+    for sample in cards::all() {
+        let file = &sample.files[0];
+        let (_, thumb) = &app(&h).ui.home.thumbs[&cards::picture_id(sample)];
         let flatcraft::ui::home::Thumb::Ready(tex) = thumb else {
-            panic!("{} has no picture: {thumb:?}", sample.id);
+            panic!("{} has no picture: {thumb:?}", file.id);
         };
-        // The picture in the sample file: the mat's larger side is 512 px.
-        let [w, h] = tex.resolution();
-        assert_eq!(w.max(h), flatcraft_core::project::THUMBNAIL_PX as usize);
-        assert!(
-            flatcraft_core::project::thumbnail_from_bytes(sample.bytes)
-                .unwrap()
-                .is_some(),
+        let png = flatcraft_core::project::thumbnail_from_bytes(file.bytes)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{} has no picture in its file", file.id));
+        let there = image::load_from_memory(&png).unwrap();
+        assert_eq!(
+            tex.resolution(),
+            [there.width() as usize, there.height() as usize],
             "{}",
-            sample.id
+            file.id
         );
+        // A pen drawing shows its sheet of paper, not a mat half empty.
+        if cards::ROWS[1]
+            .samples
+            .iter()
+            .any(|x| x.title == sample.title)
+        {
+            let shape = f64::from(there.width()) / f64::from(there.height());
+            let a4 = A4_MM.0 / A4_MM.1;
+            assert!((shape - a4).abs() < 0.01, "{}: {shape}", file.id);
+        }
+        // No card shows the other files of a choice, so they carry none.
+        for other in &sample.files[1..] {
+            let png = flatcraft_core::project::thumbnail_from_bytes(other.bytes).unwrap();
+            assert!(png.is_none(), "{} has a picture nobody sees", other.id);
+        }
     }
     // Nothing is written to the config dir.
     assert!(!dir.path().join("thumbnails").exists());

@@ -12,6 +12,7 @@ pub mod bridge_tool;
 pub mod calc;
 pub mod canvas;
 pub mod canvas_snap;
+pub mod card_row;
 pub mod clipboard;
 pub mod collapse;
 pub mod context_menu;
@@ -69,6 +70,7 @@ pub mod recipes;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
+pub mod samples;
 pub mod save_file;
 pub mod save_offer;
 pub mod sends;
@@ -669,9 +671,9 @@ pub enum Action {
     /// Home: ask where a recent project that moved went, open it there and
     /// put it in the old one's place.
     LocateRecent(PathBuf),
-    /// Home: open the sample with this index in [`home::SAMPLES`] as a new
+    /// Home: open the bundled file with this id ([`samples::File`]) as a new
     /// untitled document.
-    OpenSample(usize),
+    OpenSample(&'static str),
     /// Home: switch to the open document with this id, in this workspace.
     ShowOpen(u64, Workspace),
     /// Home: open the recovered copy with this index in
@@ -4147,14 +4149,14 @@ impl FlatCraftApp {
                     home::refresh_recovered(self);
                 }
             }
-            Action::OpenSample(i) => {
-                let Some(sample) = home::SAMPLES.get(i) else {
+            Action::OpenSample(id) => {
+                let Some((sample, file)) = samples::file(id) else {
                     return;
                 };
                 self.run_long(long::LongJob {
                     work: long::Work::Sample {
-                        bytes: std::sync::Arc::from(sample.bytes),
-                        title: sample.title.to_string(),
+                        bytes: std::sync::Arc::from(file.bytes),
+                        title: sample.choice_title(file),
                     },
                     then: long::Then::Sample,
                 });

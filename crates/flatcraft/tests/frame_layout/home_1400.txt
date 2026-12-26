@@ -15,13 +15,54 @@ Button	New project	146 275 407 351
 Button	Import design...	419 275 680 351
 Button	Open...	692 275 953 351
 Button	Test patterns	965 275 1226 351
-Button	Make something	146 484 498 746
-Button	Pantry labels	510 484 862 746
-Button	Iron-on shirt motif	874 484 1226 746
-Button	Stencil	146 764 498 1026
-Button	Gift tags	510 764 862 1026
-Button	Window star	874 764 1226 1026
-Button	Maker quotes	146 1044 498 1306
+Button	Make something	146 484 428 778
+Button	Space stickers	440 484 722 778
+Button	Eat, sleep, make, repeat	734 484 1016 778
+Button	Tape labels	1028 484 1310 778
+Button	Tape labels, Vinyl	1040 742 1082 766
+Button	Tape labels, Paper and pen	1086 742 1180 766
+Button	Disk labels	1322 484 1604 778
+Button	Workshop warning signs	1616 484 1898 778
+Button	Kitchen jar labels	1910 484 2192 778
+Button	Labels for parts boxes	2204 484 2486 778
+Button	Folded paper star	2498 484 2780 778
+Button	Maker quotes	2792 484 3074 778
+Button	Previous samples: To cut	135 558 157 580
+Button	Next samples: To cut	1215 558 1237 580
+Button	The Isle of Kerf	146 836 428 1130
+Button	The Isle of Kerf, A4	158 1094 189 1118
+Button	The Isle of Kerf, A4 landscape	193 1094 282 1118
+Button	The Isle of Kerf, Large	286 1094 331 1118
+Button	The Solar System	440 836 722 1130
+Button	The Solar System, A4	452 1094 483 1118
+Button	The Solar System, A4 landscape	487 1094 576 1118
+Button	The Solar System, Large	580 1094 625 1118
+Button	Screws, Nuts and Holes	734 836 1016 1130
+Button	Screws, Nuts and Holes, A4	746 1094 777 1118
+Button	Screws, Nuts and Holes, A4 landscape	781 1094 870 1118
+Button	Screws, Nuts and Holes, Large	874 1094 919 1118
+Button	Wood Screws and Wall Plugs	1028 836 1310 1130
+Button	Wood Screws and Wall Plugs, A4	1040 1094 1071 1118
+Button	Wood Screws and Wall Plugs, A4 landscape	1075 1094 1164 1118
+Button	Wood Screws and Wall Plugs, Large	1168 1094 1213 1118
+Button	3D Printing	1322 836 1604 1130
+Button	3D Printing, A4	1334 1094 1365 1118
+Button	3D Printing, A4 landscape	1369 1094 1458 1118
+Button	3D Printing, Large	1462 1094 1507 1118
+Button	The Cutting Plotter	1616 836 1898 1130
+Button	The Cutting Plotter, A4	1628 1094 1659 1118
+Button	The Cutting Plotter, A4 landscape	1663 1094 1752 1118
+Button	The Cutting Plotter, Large	1756 1094 1801 1118
+Button	Stitches, Needles and Thread	1910 836 2192 1130
+Button	Stitches, Needles and Thread, A4	1922 1094 1953 1118
+Button	Stitches, Needles and Thread, A4 landscape	1957 1094 2046 1118
+Button	Stitches, Needles and Thread, Large	2050 1094 2095 1118
+Button	Electronics for Now and Then	2204 836 2486 1130
+Button	Electronics for Now and Then, A4	2216 1094 2247 1118
+Button	Electronics for Now and Then, A4 landscape	2251 1094 2340 1118
+Button	Electronics for Now and Then, Large	2344 1094 2389 1118
+Button	Previous samples: To draw with a pen	135 910 157 932
+Button	Next samples: To draw with a pen	1215 910 1237 932
 canvas.prepare	inf inf -inf -inf
 canvas.cut	inf inf -inf -inf
 canvas.jobs	none

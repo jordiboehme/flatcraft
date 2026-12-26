@@ -596,7 +596,7 @@ Click a thing on the mat or in the Objects list, then look here:
 - Handwriting: the words under it. On the right are its words, its size and how neat it is.";
 
 /// The file FlatCraft 0.4.0 came with.
-const OLD: &[u8] = include_bytes!("old/make-something-0.4.0.flatcraft");
+const OLD: &str = "make-something";
 
 // ---------------------------------------------------------------- checks
 
@@ -1064,7 +1064,8 @@ fn a_new_headline_gets_its_bridges() {
 fn the_card_and_the_notes_say_what_is_there() {
     let (_dir, s) = open(ID);
     let doc = document(&s);
-    let card = SAMPLES.iter().find(|x| x.id == ID).unwrap();
+    let (card, _) = cards::file(ID).unwrap();
+    let hint = card.hint();
     assert_eq!(card.title, "Make something");
     assert_eq!(
         card.sentence,
@@ -1118,7 +1119,7 @@ fn the_card_and_the_notes_say_what_is_there() {
         ("four steps", steps == 4),
     ];
     for (what, text) in [
-        ("hint", card.hint),
+        ("hint", hint.as_str()),
         ("sentence", card.sentence),
         ("notes", notes),
     ] {
@@ -1144,7 +1145,7 @@ fn the_card_and_the_notes_say_what_is_there() {
         "auto-copy",
         "stand",
     ] {
-        assert!(card.hint.to_lowercase().contains(word), "hint: no {word}");
+        assert!(hint.to_lowercase().contains(word), "hint: no {word}");
         assert!(notes.to_lowercase().contains(word), "notes: no {word}");
     }
     for step in &doc.job.steps {
@@ -1166,7 +1167,8 @@ fn it_opens_without_a_handwriting_model() {
 /// and can be saved.
 #[test]
 fn a_project_from_the_old_example_still_opens() {
-    let (_dir, s) = open_file(OLD, "My rocket");
+    let old = old_samples::old_file(OLD);
+    let (_dir, s) = open_file(&old, "My rocket");
     let doc = document(&s);
     assert_eq!(doc.job.steps.len(), 1);
     let names: Vec<_> = doc.objects.iter().map(|o| o.name.as_str()).collect();
@@ -1179,7 +1181,7 @@ fn a_project_from_the_old_example_still_opens() {
         assert!(names.contains(&name), "{names:?}");
     }
     assert_eq!(names.iter().filter(|n| **n == "Star").count(), 13);
-    let old = flatcraft_core::project::Archive::from_bytes(OLD).unwrap();
+    let old = flatcraft_core::project::Archive::from_bytes(&old).unwrap();
     assert_eq!(
         old.project["objects"].as_array().unwrap().len(),
         names.len()

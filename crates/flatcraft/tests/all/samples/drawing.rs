@@ -27,19 +27,6 @@ pub fn polar(cx: f64, cy: f64, r: f64, a: f64) -> (f64, f64) {
     (cx + r * a.sin(), cy - r * a.cos())
 }
 
-/// A diamond along the direction `a`, from radius `r0` to `r1`, `w` wide.
-pub fn diamond(cx: f64, cy: f64, a: f64, r0: f64, r1: f64, w: f64) -> String {
-    let mid = (r0 + r1) / 2.0;
-    let (mx, my) = polar(cx, cy, mid, a);
-    let (sx, sy) = (a.cos() * w / 2.0, a.sin() * w / 2.0);
-    poly(&[
-        polar(cx, cy, r0, a),
-        (mx + sx, my + sy),
-        polar(cx, cy, r1, a),
-        (mx - sx, my - sy),
-    ])
-}
-
 /// The points of an arc around (cx, cy) from angle `a0` to `a1` (radians,
 /// screen angles: 0 is +x, y down), ends included.
 pub fn arc(cx: f64, cy: f64, r: f64, a0: f64, a1: f64) -> Vec<(f64, f64)> {
