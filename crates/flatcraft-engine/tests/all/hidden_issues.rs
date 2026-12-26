@@ -504,3 +504,29 @@ fn good_to_know_is_the_list_of_the_design() {
         ]
     );
 }
+
+/// Showing a hint about several objects again leaves one hidden earlier
+/// about some of them as it was.
+#[test]
+fn showing_a_hint_again_keeps_an_earlier_one_hidden() {
+    let mut t = t();
+    let s = &mut t.s;
+    let (a, b) = (hairline(s, 10.0), hairline(s, 40.0));
+    let kept = |s: &Session| -> Vec<Vec<u64>> {
+        s.doc()
+            .document
+            .hidden_issues
+            .iter()
+            .map(|h| h.ids.iter().map(|i| i.0).collect())
+            .collect()
+    };
+    hide(s, "hairline", &[a]);
+    hide(s, "hairline", &[a, b]);
+    show(s, "hairline", &[a, b]);
+    assert_eq!(kept(s), [vec![a]]);
+    // Without such an entry it is the objects that are shown again.
+    hide(s, "hairline", &[a, b]);
+    show(s, "hairline", &[b, a]);
+    show(s, "hairline", &[a]);
+    assert!(kept(s).is_empty(), "{:?}", kept(s));
+}

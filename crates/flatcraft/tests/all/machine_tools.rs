@@ -1286,6 +1286,32 @@ fn the_angle_line_can_be_hidden() {
             .hidden_tips
             .contains("tools.blade_angle")
     );
+    // Behind the dialog the note waits, dimmed, with its clock standing:
+    // after Cancel its Undo brings the line back.
+    let undo = |h: &AppHarness| {
+        h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+            .last()
+            .expect("a note with Undo")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(undo(h));
+    common::dialog_button(h, DIALOG, "Cancel").click();
+    run(h);
+    assert!(!undo(h));
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .last()
+        .unwrap()
+        .click();
+    run(h);
+    open_dialog(h);
+    segment(h, "Angle: Other");
+    assert_eq!(h.query_all_by_label(COUNT_ANGLE).count(), 1);
+    assert!(
+        !Preferences::load(dir.path())
+            .hidden_tips
+            .contains("tools.blade_angle")
+    );
 }
 
 /// Another window changed the tools, and a change here reads the file before

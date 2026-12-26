@@ -483,3 +483,70 @@ fn texts_have_no_em_dash_and_no_we() {
     }
     let _ = (hide::hidden_line(1), Modifiers::NONE);
 }
+
+/// Three squares in one group: two nearly touch, the third is far away.
+fn grouped(h: &mut AppHarness, s: &SharedSession, ids: &[u64]) {
+    run(s, "object.group", json!({ "ids": ids }));
+    settle_hints(h);
+}
+
+#[test]
+fn a_card_with_an_x_has_no_ignore_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, ids) = window(&dir, &CLOSE);
+    assert_eq!(xs(&h), 2);
+    assert!(h.query_by_label("Ignore for this object pair").is_none());
+    assert_eq!(h.query_all_by_label("Move apart").count(), 2);
+    grouped(&mut h, &s, &ids[..2]);
+    assert!(says(&h, Code::GroupObjectsClose.title()));
+    assert!(h.query_by_label("Ignore for this group").is_none());
+}
+
+/// The X of a group's card hides what its button hid: the group's hint,
+/// whatever its members do later.
+#[test]
+fn the_x_of_a_group_card_hides_the_hint_for_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, ids) = window(&dir, &[(20.0, 20.0), (70.3, 20.0), (200.0, 200.0)]);
+    grouped(&mut h, &s, &ids);
+    assert_eq!(xs(&h), 1);
+    let before = undo_len(&s);
+    first_x(&mut h);
+    assert_eq!(undo_len(&s), before + 1);
+    // The third one comes close: the same group, so still hidden.
+    moved(&s, ids[2], 120.6, 20.0);
+    settle_hints(&mut h);
+    assert_eq!(xs(&h), 0, "{:?}", painted_texts(&h));
+    h.get_by_label("1 hidden hint");
+    note_undo(&mut h);
+    assert_eq!(xs(&h), 1);
+    assert!(h.query_by_label("1 hidden hint").is_none());
+}
+
+#[test]
+fn the_x_is_dimmed_while_the_objects_are_checked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, ids) = window(&dir, &OVERLAP);
+    let dimmed = |h: &AppHarness| {
+        h.get_by_role_and_label(Role::Button, HIDE_HERE)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!dimmed(&h));
+    // A check that runs until it is told to stop.
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .object_hints
+        .set_checker(std::sync::Arc::new(|_, _, stop| {
+            while !stop() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            None
+        }));
+    moved(&s, ids[1], 41.0, 40.0);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(dimmed(&h));
+}

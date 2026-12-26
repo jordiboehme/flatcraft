@@ -915,10 +915,10 @@ fn hint_card_fix_runs_existing_command() {
         ids.set((a, b));
     });
     let (a, b) = ids.get();
-    let ignore = "Ignore for this object pair";
+    let ignore = flatcraft::ui::inspector::hide::HIDE_HERE;
     the(&h, ignore);
     the(&h, "Move apart");
-    // Ignore runs document.ignore_issue: one undo step, stored with the
+    // The X runs document.ignore_issue: one undo step, stored with the
     // document, and the hint is gone.
     let undo = undo_len(&s);
     h.get_by_label(ignore).click();

@@ -174,8 +174,7 @@ pub enum ToastAction {
     /// Keeps a lifetime too.
     ShowHint {
         doc_id: u64,
-        code: flatcraft_engine::report::Code,
-        ids: Vec<u64>,
+        hint: super::inspector::hide::HintRef,
     },
     /// The thanks note's "Change...": opens How did it go? for `entry`
     /// with the answer in it. The one action that keeps the toast's

@@ -5,7 +5,7 @@
 //! a cut, is left out of it or is asked at the machine has no X.
 
 use flatcraft_core::document::ObjectId;
-use flatcraft_engine::report::{Code, Issue, Severity};
+use flatcraft_engine::report::{Code, Fix, Issue, Severity};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
 
@@ -57,6 +57,15 @@ pub struct ProjectX {
     pub note: &'static str,
 }
 
+/// One hint about the design, as hidden with its X.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HintRef {
+    pub code: Code,
+    pub ids: Vec<u64>,
+    /// Set for the hint about a whole group ([`group_of`]).
+    pub group: Option<u64>,
+}
+
 /// The X `issue` gets; `None`: it gets none.
 pub fn project_x(issue: &Issue) -> Option<ProjectX> {
     if issue.hidden || !issue.can_hide() {
@@ -69,6 +78,26 @@ pub fn project_x(issue: &Issue) -> Option<ProjectX> {
     };
     Some(ProjectX { card, note })
 }
+
+/// Whether the fix `f` only hides its hint.
+pub fn hides(f: &Fix) -> bool {
+    matches!(
+        f.command.as_str(),
+        "document.ignore_issue" | GROUP_HINT_COMMAND
+    )
+}
+
+/// The group a hint about a whole group is hidden for: its X then holds
+/// whatever the group's objects do later.
+pub fn group_of(issue: &Issue) -> Option<u64> {
+    let fix = issue
+        .fixes
+        .iter()
+        .find(|f| f.command == GROUP_HINT_COMMAND)?;
+    fix.args.get("group_id")?.as_u64()
+}
+
+const GROUP_HINT_COMMAND: &str = "document.ignore_group_hint";
 
 /// The kinds of hint switched off everywhere.
 pub fn off_kinds(ctx: &egui::Context) -> Vec<Code> {
@@ -129,45 +158,52 @@ impl FlatCraftApp {
 
     /// The X of a hint about the design: hidden in the project, gone from
     /// the panel at once, with a note that can take it back.
-    pub(crate) fn hide_hint(&mut self, doc_id: u64, code: Code, ids: Vec<u64>, note: &str) {
-        if !self.set_hint(doc_id, code, &ids, true) {
+    pub(crate) fn hide_hint(&mut self, doc_id: u64, hint: HintRef, note: &str) {
+        if !self.set_hint(doc_id, &hint, true) {
             return;
         }
-        self.note(note, ToastAction::ShowHint { doc_id, code, ids });
+        self.note(note, ToastAction::ShowHint { doc_id, hint });
     }
 
     /// The Undo of that note: this hint only, in its project, whatever
     /// happened since. Objects deleted meanwhile took their part of it
-    /// with them.
-    pub(crate) fn show_hint(&mut self, doc_id: u64, code: Code, ids: &[u64]) {
-        let there: Vec<u64> = {
+    /// with them, and a group that is gone took all of its hint.
+    pub(crate) fn show_hint(&mut self, doc_id: u64, mut hint: HintRef) {
+        {
             let s = lock(&self.session);
             let Ok(i) = s.doc_index(doc_id) else {
                 return;
             };
             let doc = &s.docs[i].document;
-            ids.iter()
-                .copied()
-                .filter(|id| doc.get(ObjectId(*id)).is_some())
-                .collect()
-        };
-        if there.is_empty() || (code.about_a_pair() && there.len() < 2) {
+            if let Some(group) = hint.group
+                && !doc.groups.iter().any(|g| g.id.0 == group)
+            {
+                return;
+            }
+            hint.ids.retain(|id| doc.get(ObjectId(*id)).is_some());
+        }
+        if hint.ids.is_empty() || (hint.code.about_a_pair() && hint.ids.len() < 2) {
             return;
         }
-        self.set_hint(doc_id, code, &there, false);
+        self.set_hint(doc_id, &hint, false);
     }
 
-    fn set_hint(&mut self, doc_id: u64, code: Code, ids: &[u64], hide: bool) -> bool {
-        let done = lock(&self.session).execute_in(
-            doc_id,
-            "document.ignore_issue",
-            json!({ "code": code.as_str(), "object_ids": ids, "ignore": hide }),
-            Origin::User,
-        );
+    fn set_hint(&mut self, doc_id: u64, hint: &HintRef, hide: bool) -> bool {
+        let (command, params) = match hint.group {
+            Some(group) => (
+                GROUP_HINT_COMMAND,
+                json!({ "group_id": group, "ignore": hide }),
+            ),
+            None => (
+                "document.ignore_issue",
+                json!({ "code": hint.code.as_str(), "object_ids": hint.ids, "ignore": hide }),
+            ),
+        };
+        let done = lock(&self.session).execute_in(doc_id, command, params, Origin::User);
         match done {
             Ok(_) => {
                 let hints = &mut self.ui.prepare.object_hints;
-                hints.mark(doc_id, Some((code, ids)), hide);
+                hints.mark(doc_id, Some((hint.code, &hint.ids)), hide);
                 true
             }
             Err(e) => {

@@ -575,8 +575,7 @@ pub enum Action {
     /// The X of a hint about the design: hide it in document `doc_id`.
     HideHint {
         doc_id: u64,
-        code: flatcraft_engine::report::Code,
-        ids: Vec<u64>,
+        hint: inspector::hide::HintRef,
         note: &'static str,
     },
     /// "Show again": every hint hidden in document `doc_id`.
@@ -4312,12 +4311,7 @@ impl FlatCraftApp {
                 }
             }
             Action::HideTips(ids) => self.hide_tips(ids),
-            Action::HideHint {
-                doc_id,
-                code,
-                ids,
-                note,
-            } => self.hide_hint(doc_id, code, ids, note),
+            Action::HideHint { doc_id, hint, note } => self.hide_hint(doc_id, hint, note),
             Action::ShowHiddenHints { doc_id } => self.show_hidden_hints(doc_id),
             Action::RememberCards(values) => {
                 let result = lock(&self.session).update_prefs(|p| {
@@ -6407,9 +6401,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.show_tip(&ctx, tip);
                 ctx.request_repaint();
             }
-            toasts::Event::Action(id, toasts::ToastAction::ShowHint { doc_id, code, ids }) => {
+            toasts::Event::Action(id, toasts::ToastAction::ShowHint { doc_id, hint }) => {
                 app.ui.toasts.retain(|t| t.id != id);
-                app.show_hint(doc_id, code, &ids);
+                app.show_hint(doc_id, hint);
                 ctx.request_repaint();
             }
             toasts::Event::Action(

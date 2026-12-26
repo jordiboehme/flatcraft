@@ -2934,6 +2934,20 @@ fn the_last_good_cut_card_can_be_hidden() {
             .hidden_tips
             .contains("plan.last_good")
     );
+    // The note's Undo brings the card back.
+    // The last "Undo" is the note's; the app bar has one too.
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .last()
+        .expect("a note with Undo")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(recall::HEADING);
+    assert!(
+        !flatcraft_engine::prefs::Preferences::load(dir.path())
+            .hidden_tips
+            .contains("plan.last_good")
+    );
 }
 
 #[test]

@@ -477,7 +477,11 @@ pub(crate) fn hide_issue(list: &mut Vec<HiddenIssue>, code: Code, hint: HiddenIs
     let all_of =
         |h: &HiddenIssue| h.code == hint.code && hint.ids.iter().all(|i| h.ids.contains(i));
     if !hide {
-        if code.between_objects() {
+        // An entry for exactly these objects is the hint: it alone goes,
+        // and what was hidden earlier about some of them stays hidden.
+        if let Some(i) = list.iter().position(|h| *h == hint) {
+            list.remove(i);
+        } else if code.between_objects() {
             list.retain(|h| !all_of(h));
         } else {
             for h in list.iter_mut().filter(|h| h.code == hint.code) {

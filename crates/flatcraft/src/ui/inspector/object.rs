@@ -1990,10 +1990,20 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                 if n > 0 {
                     ui.add_space(metrics::SPACE_4);
                 }
-                let fixes: Vec<_> = issue
+                let offered: Vec<_> = issue
                     .fixes
                     .iter()
                     .filter_map(|f| Some((f, report::fix_action(snap.doc_id, f)?)))
+                    .collect();
+                // Without a fix the hint says what to do.
+                let detail = offered.is_empty().then_some(issue.hint.as_str());
+                let x = hide::project_x(issue);
+                // The X does what a button that hides the hint does, so
+                // one of the two is enough.
+                let group = hide::group_of(issue);
+                let fixes: Vec<_> = offered
+                    .into_iter()
+                    .filter(|(f, _)| x.is_none() || !hide::hides(f))
                     .collect();
                 let why = view.stale.then_some(STALE_FIX);
                 let buttons: Vec<HintButton> = fixes
@@ -2004,9 +2014,6 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                         why,
                     })
                     .collect();
-                // Without a fix the hint says what to do.
-                let detail = buttons.is_empty().then_some(issue.hint.as_str());
-                let x = hide::project_x(issue);
                 let mut x_clicked = false;
                 let dismiss = x.map(|x| blocks::Dismiss::Here {
                     card: x.card,
@@ -2030,8 +2037,11 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                 if let Some(x) = x.filter(|_| x_clicked) {
                     actions.push(Action::HideHint {
                         doc_id: snap.doc_id,
-                        code: issue.code,
-                        ids: issue.object_ids.clone(),
+                        hint: hide::HintRef {
+                            code: issue.code,
+                            ids: issue.object_ids.clone(),
+                            group,
+                        },
                         note: x.note,
                     });
                 }
