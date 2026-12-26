@@ -285,6 +285,9 @@ pub struct Number<'a> {
     /// drawn in the dim colour until something is typed. A typed number
     /// counts as a change, also the one that is shown.
     pub dim: bool,
+    /// A typed number counts as a change, also the one that is shown, and
+    /// the field looks as always.
+    pub again: bool,
     /// The selected things have different values: the field is empty
     /// (with "Mixed" in it, dimmed), and any typed value is a change.
     pub mixed: bool,
@@ -301,6 +304,7 @@ impl<'a> Number<'a> {
             clamp: false,
             empty: None,
             dim: false,
+            again: false,
             mixed: false,
         }
     }
@@ -340,6 +344,12 @@ impl<'a> Number<'a> {
     /// See [`Number::dim`].
     pub const fn dim(mut self, dim: bool) -> Self {
         self.dim = dim;
+        self
+    }
+
+    /// See [`Number::again`].
+    pub const fn again(mut self, again: bool) -> Self {
+        self.again = again;
         self
     }
 
@@ -547,7 +557,7 @@ pub fn number_seen<T: Numeric>(
         edit = None;
         let (enter, escape) = keys(&ctx);
         // A dim value is not the field's own: typed, the same number is.
-        let own = spec.dim && e.typed;
+        let own = (spec.dim || spec.again) && e.typed;
         if escape || (e.text.trim() == e.shown.trim() && !own) {
             set_message(&ctx, id, None);
         } else {

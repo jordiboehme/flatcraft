@@ -1107,14 +1107,7 @@ fn the_blade_setting_goes_only_where_the_step_has_one() {
     assert_eq!(plan.params["steps"][0]["blade_setting"], 3);
     assert!(plan.params["steps"][1].get("blade_setting").is_none());
 
-    // A blade that is gone is left out and named.
-    e.steps[0].blade = Some("gone-blade".into());
-    let plan = journal::use_plan(&s, &e).unwrap();
-    assert_eq!(plan.left_out, ["blade gone-blade (not there any more)"]);
-    assert!(plan.params["steps"][0].get("blade_setting").is_none());
-
     // A pen step takes no blade setting.
-    e.steps[0].blade = Some(blade.into());
     run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
     run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 5 }));
     assert_eq!(step_row(&mut s, 1)["blade_setting"], 5);
@@ -1180,6 +1173,144 @@ fn use_plan_leaves_speed_and_force_of_the_other_tool_out() {
         [
             "speed and force on step Cut (the job cut it with a blade, this design draws it with a pen)"
         ]
+    );
+}
+
+/// Force, speed, passes and cap setting of one blade do not carry over to
+/// A setting left on a step from a blade with a cap is not turned for one
+/// without, or the whole of the settings would be refused.
+#[test]
+fn use_plan_turns_no_cap_the_blade_does_not_have() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let d = dirs();
+    let mut s = ready(&d);
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 5 }));
+    let to = s.destination(s.doc().id()).unwrap();
+    let machine = to.machine_id().unwrap().clone();
+    let new = NewTool::Blade {
+        numbered_cap: false,
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "Flock".into(),
+    };
+    let flock = s.add_tool(&machine, new, None).unwrap();
+    s.doc_mut().document.job.steps[0].tool_id = Some(flock.clone());
+    let mut e = entry_of_steps(1);
+    e.machine_id = Some(machine);
+    e.steps[0].blade = Some(flock);
+    e.steps[0].blade_depth = Some(3);
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.params["steps"][0].get("blade_setting").is_none());
+    run(&mut s, "steps.apply", plan.params);
+}
+
+/// another.
+#[test]
+fn use_plan_leaves_the_values_of_another_blade_out() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let d = dirs();
+    let mut s = ready(&d);
+    run(&mut s, "steps.set", json!({ "id": 1, "blade_setting": 5 }));
+    let to = s.destination(s.doc().id()).unwrap();
+    let machine = to.machine_id().unwrap().clone();
+    let new = NewTool::Blade {
+        numbered_cap: false,
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: "Flock".into(),
+    };
+    let flock = s.add_tool(&machine, new, None).unwrap();
+    let ratchet = s.blade_name(Some(&machine), "silhouette-ratchet");
+    let mut e = entry_of_steps(1);
+    e.machine_id = Some(machine.clone());
+    e.steps[0].blade = Some("silhouette-ratchet".into());
+    e.steps[0].blade_depth = Some(3);
+    e.steps[0].passes = 2;
+    let pick = |s: &mut Session, id: &str| {
+        s.doc_mut().document.job.steps[0].tool_id = Some(id.into());
+    };
+    let left = |was: &str, now: &str, what: &str| {
+        [format!(
+            "{what} on step Cut (the job cut with {was}, this step cuts with {now})"
+        )]
+    };
+    let all = "speed, force, passes and blade setting";
+    let nothing = |plan: &journal::UsePlan| {
+        let item = &plan.params["steps"][0];
+        for value in ["speed", "force", "passes", "blade_setting"] {
+            assert!(item.get(value).is_none(), "{value}: {item}");
+        }
+        assert_eq!(item["material_id"], VINYL);
+    };
+
+    // The same blade: all of it goes back.
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    assert_eq!(plan.params["steps"][0]["blade_setting"], 3);
+    assert_eq!(plan.params["steps"][0]["force"], 12);
+    assert_eq!(plan.params["steps"][0]["passes"], 2);
+
+    // Flock has no cap, so no blade setting is left out for it.
+    let rest = "speed, force and passes";
+    pick(&mut s, &flock);
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
+    assert_eq!(plan.left_out, left(&ratchet, "Flock", rest));
+
+    // The other way round, with a step that has a cap setting.
+    e.steps[0].blade = Some(flock.clone());
+    let plan = journal::use_plan(&s, &e).unwrap();
+    assert!(plan.left_out.is_empty(), "{:?}", plan.left_out);
+    pick(&mut s, "silhouette-ratchet");
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
+    assert_eq!(plan.left_out, left("Flock", &ratchet, all));
+
+    // An HPGL job never puts speed and force back: only the rest is named.
+    e.language = cutlog::CutLanguage::Hpgl;
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
+    assert_eq!(plan.left_out.len(), 2);
+    assert_eq!(
+        plan.left_out[1..],
+        left("Flock", &ratchet, "passes and blade setting")
+    );
+    e.language = cutlog::CutLanguage::Gpgl;
+
+    // And with a step that has none.
+    s.doc_mut().document.job.steps[0].blade_setting = None;
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
+    assert_eq!(plan.left_out, left("Flock", &ratchet, rest));
+
+    // A blade that was removed has a name for people, not its id.
+    s.remove_tool(&machine, &flock).unwrap();
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
+    assert_eq!(plan.left_out, left("a blade you removed", &ratchet, rest));
+
+    // Two blades of one name on two machines: the name alone tells nothing.
+    let info = s.profiles.plotters().into_iter();
+    let info = info.clone().find(|p| p.id == "file-output-gpgl-cameo2");
+    let other = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    let [theirs, ours] = [&other, &machine].map(|m| {
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "Flock".into(),
+        };
+        s.add_tool(m, new, None).unwrap()
+    });
+    e.machine_id = Some(other);
+    e.steps[0].blade = Some(theirs);
+    pick(&mut s, &ours);
+    let plan = journal::use_plan(&s, &e).unwrap();
+    nothing(&plan);
+    assert_eq!(
+        plan.left_out,
+        left("a blade of another machine", "Flock", rest)
     );
 }
 

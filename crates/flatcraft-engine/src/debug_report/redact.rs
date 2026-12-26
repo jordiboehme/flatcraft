@@ -20,7 +20,16 @@ pub struct Redactor {
     home: Vec<HomeNeedle>,
     /// Token needles and their replacements, longest needle first.
     tokens: Vec<(String, String)>,
+    /// The names of tools a report may hold, each with what it becomes.
+    tools: Vec<(String, String)>,
 }
+
+/// The key of the name of a step's tool, in a design.
+const TOOL_NAME: &str = "tool_name";
+
+/// What the name of a tool becomes that no machine has any more: a person
+/// may have typed it.
+const UNKNOWN_TOOL: &str = "own tool";
 
 /// A character that can be part of a path: a home match must not have one
 /// right before it.
@@ -229,7 +238,26 @@ impl Redactor {
         Self {
             home: needles,
             tokens: Vec::new(),
+            tools: Vec::new(),
         }
+    }
+
+    /// The tool name `name` stays: FlatCraft gave it.
+    pub fn given_tool(&mut self, name: &str) {
+        self.typed_tool(name, name);
+    }
+
+    /// The tool name `name` becomes `label` in a field that holds the name of
+    /// a tool. The first label given counts.
+    pub fn typed_tool(&mut self, name: &str, label: &str) {
+        if !self.tools.iter().any(|(n, _)| n == name) {
+            self.tools.push((name.to_string(), label.to_string()));
+        }
+    }
+
+    fn tool_name(&self, name: &str) -> String {
+        let known = self.tools.iter().find(|(n, _)| n == name);
+        known.map_or(UNKNOWN_TOOL, |(_, label)| label).to_string()
     }
 
     /// Replaces the token `find` with `with` from now on. An empty needle
@@ -265,7 +293,12 @@ impl Redactor {
             Value::Object(map) => {
                 let old = std::mem::take(map);
                 for (k, mut item) in old {
-                    self.value(&mut item);
+                    match &mut item {
+                        Value::String(name) if k == TOOL_NAME && !name.is_empty() => {
+                            *name = self.tool_name(name);
+                        }
+                        other => self.value(other),
+                    }
                     map.insert(self.string(&k), item);
                 }
             }

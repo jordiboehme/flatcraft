@@ -131,6 +131,8 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         remembered: Default::default(),
         blade: None,
         new_blade_at: None,
+        tools: Vec::new(),
+        pen_in: None,
         serial: None,
         needs_reset: false,
         eject: None,
@@ -288,7 +290,7 @@ pub fn click(
             let seed = s.docs[index].cached_cut_geometry();
             let mut doc = s.docs[index].document.clone();
             job::restrict(&mut doc, ids, knife, seed)?;
-            refuse_too_large_part(s, index, &doc, &profile, knife)?;
+            refuse_too_large_part(s, index, &doc, &profile, Some(&machine.id), knife)?;
             Some(doc)
         }
         _ => None,
@@ -319,13 +321,15 @@ fn refuse_too_large_part(
     index: usize,
     part: &flatcraft_core::document::Document,
     profile: &PlotterProfile,
+    machine: Option<&MachineId>,
     knife: crate::cutgeom::Knife,
 ) -> Result<(), CommandError> {
     let whole = &s.docs[index].document;
     let gap = s.prefs.roll_start_gap();
     let facts = crate::mirror::MirrorFacts::from_session(whole, s);
-    let place = crate::start::cut_place(whole, &facts, profile, knife, gap);
-    let (place, _) = crate::start::part_place(place, whole, part, profile, knife, gap);
+    let placing = |doc| s.plotter_of_job(doc, profile, machine);
+    let place = crate::start::cut_place(whole, &facts, &placing(whole), knife, gap);
+    let (place, _) = crate::start::part_place(place, whole, part, &placing(part), knife, gap);
     match place.too_large {
         Some(t) => Err(CommandError::Refused(t.size.text())),
         None => Ok(()),

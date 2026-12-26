@@ -66,6 +66,8 @@ fn machine(serial: Option<&str>) -> Machine {
         remembered: Remembered::default(),
         blade: None,
         new_blade_at: None,
+        tools: Vec::new(),
+        pen_in: None,
         serial: serial.map(Into::into),
         needs_reset: false,
         eject: None,

@@ -72,7 +72,7 @@ pub const RATE_TAP: &str = "Rate...";
 pub const RATE_TAP_CARD: &str = "Opens How did it go? for this cut. It has several blade steps or a force ladder, so each one gets its own answer.";
 /// The thanks note's button.
 pub const CHANGE_TAP: &str = "Change...";
-pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to the best of us.";
+pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone.";
 /// The end note's text once a one-tap rating is kept.
 pub const THANKS: &str = "Thanks! FlatCraft will remember.";
 /// [`THANKS`] when the cut worked and is the setting now.
@@ -134,7 +134,7 @@ const MORE_HINT: &str = "Shows the blade depth you used, \"I just put in a new b
 const DEPTH_HINT: &str = "The number you turned the blade cap to for this cut, when it was not the one the job said. FlatCraft keeps it with the cut.";
 /// The depth field's card while the depth of the cut is not known.
 pub const DEPTH_UNKNOWN: &str = "FlatCraft does not know the blade depth of this cut. If you know the number you turned the blade cap to, enter it; else leave the field empty.";
-const DEPTH_AUTO_WHY: &str = "This blade sets its depth itself (or FlatCraft does not know it), so there is no number to give.";
+const DEPTH_AUTO_WHY: &str = "This blade has no numbered cap (or FlatCraft does not know it), so there is no number to give.";
 const NEW_BLADE_HINT: &str = "Tick it when a fresh blade went in for this cut. FlatCraft counts the blade's age from now on, like a trip meter: a worn blade cuts shallower.";
 const NEW_BLADE_WHY: &str =
     "This cut names no machine of yours, so there is no blade to note. Pick the blade in Machines.";
@@ -344,11 +344,8 @@ impl RatingDialog {
                 data.material_ref(&step.material_id)
                     .map(|m| m.facts.cut_intent)
             });
-            let depth_range = step
-                .blade
-                .as_deref()
-                .and_then(|b| data.blade(b))
-                .and_then(|b| b.depth_range);
+            let depth_range =
+                (step.blade.as_deref()).and_then(|b| s.cap_range(entry.machine_id.as_ref(), b));
             let values = if file.is_some() {
                 format!(
                     "{machine_word}: speed {}, force {}, {}",

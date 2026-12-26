@@ -11,7 +11,8 @@ use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
 use flatcraft_device::PlotterProfile;
-use flatcraft_engine::materials::{CutValues, set_by_hand, step_depth};
+use flatcraft_engine::materials::{CutValues, NO_NUMBERED_CAP, set_by_hand, step_depth};
+use flatcraft_engine::step_tools::UnsettledValues;
 use flatcraft_materials::setting::{Setting as YourSetting, SettingState};
 use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
 use flatcraft_materials::{MaterialProfile, ValueSource};
@@ -320,6 +321,13 @@ pub fn panel(
 ) {
     if several(snap) {
         step_section(ui, snap, t, actions);
+    } else {
+        // One step has no section of its own, only the choice of its tool.
+        ui.scope(|ui| {
+            blocks::panel_spacing(ui);
+            blocks::labels(ui, &[TOOL]);
+            tool_row(ui, snap, actions);
+        });
     }
     machine(ui, snap, t, actions);
     values(ui, st, snap, t, actions);
@@ -506,8 +514,12 @@ fn values(
             };
             let speed = held(CutValue::Speed);
             let force = held(CutValue::Force);
-            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != m.speed))
-                || (force.is_none() && step.force.is_some_and(|v| v != m.force))
+            // A picked pen's values are compared with the pen's.
+            let pen = snap.tool.pen_values.as_ref();
+            let speed_of = pen.and_then(|p| p.1).unwrap_or(m.speed);
+            let force_of = pen.and_then(|p| p.2).unwrap_or(m.force);
+            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != speed_of))
+                || (force.is_none() && step.force.is_some_and(|v| v != force_of))
                 || (step.tool != Tool::Pen && step.passes.is_some_and(|v| v != base.passes));
             let mut s = format!(
                 "Speed {} · Force {} · {}",
@@ -604,10 +616,22 @@ fn values(
                     (None, Override::Passes) => material.passes,
                     (None, _) => base,
                 };
-                let changed = set.is_some_and(|v| v != base);
+                // A picked pen's speed and force are compared with the
+                // pen's.
+                let pen = snap.tool.pen_values.as_ref().and_then(|p| {
+                    let v = match which {
+                        Override::Speed => p.1,
+                        Override::Force => p.2,
+                        Override::Passes => None,
+                    };
+                    Some((p.0.clone(), u32::from(v?)))
+                });
+                let (label_of, against) =
+                    pen.unwrap_or_else(|| (format!("the material {}", material.name), base));
+                let changed = set.is_some_and(|v| v != against);
                 let source = SourceValue {
-                    label: format!("the material {}", material.name),
-                    value: base.to_string(),
+                    label: label_of,
+                    value: against.to_string(),
                     changed,
                     // null removes this override only.
                     reset: Action::run(
@@ -631,6 +655,8 @@ fn values(
                 let eleven = which == Override::Speed && eleven_shown(st, snap);
                 let mut v = f64::from(value);
                 let mut typed = false;
+                // Typed again, the same number says whose it is.
+                let again = snap.unsettled.is_some() && set.is_some();
                 // A typed speed (a number or a calculation) above the
                 // maximum is clamped, and the reader notes the attempt.
                 // Force and passes refuse a value outside their range.
@@ -644,7 +670,7 @@ fn values(
                     Some(source),
                     |ui| {
                         let field = Field::plain().integer().range(f64::from(range[0]), max);
-                        let spec = Number::new(field).width(ui.available_width());
+                        let spec = Number::new(field).width(ui.available_width()).again(again);
                         let spec = if which == Override::Speed {
                             spec.clamp()
                         } else {
@@ -676,7 +702,7 @@ fn values(
                 }
                 if typed {
                     let n = v.round() as u32;
-                    if n != value {
+                    if n != value || again {
                         run(
                             actions,
                             snap,
@@ -1415,6 +1441,42 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     job_buttons(ui, snap, actions);
 }
 
+/// The note for values that name no blade, and the button that says they
+/// are for the one the step cuts with.
+fn unknown_blade(ui: &mut Ui, snap: &Snapshot, blade: &str, actions: &mut Vec<Action>) {
+    let t = Tokens::of(ui.visuals());
+    blocks::note(ui, VALUES_OF_NO_BLADE, t.warn_text);
+    let label = these_are_for(blade);
+    let r = ui.add(egui::Button::new(&label).small());
+    groups::card(&r, &label, THESE_ARE_CARD, None, false);
+    if r.clicked() {
+        // Giving the values again says whose they are.
+        let step = snap.step();
+        let mut values = json!({});
+        if let Some(v) = step.speed {
+            values["speed"] = json!(v);
+        }
+        if let Some(v) = step.force {
+            values["force"] = json!(v);
+        }
+        if let Some(v) = step.passes {
+            values["passes"] = json!(v);
+        }
+        run(actions, snap, "job.set_overrides", with_step(snap, values));
+    }
+}
+
+/// The note above [`these_are_for`].
+pub const VALUES_OF_NO_BLADE: &str = "FlatCraft does not know which blade these values are for.";
+
+/// The button that says which blade typed values are for.
+pub fn these_are_for(blade: &str) -> String {
+    format!("These are for the {blade}")
+}
+
+/// Its card.
+pub const THESE_ARE_CARD: &str = "FlatCraft then knows which blade this speed and force are for and can keep them as your setting.";
+
 /// Lower / Standard / Higher (the suggestion's range, force only; speed
 /// and passes are the suggestion's) and "Save as my setting" (the values
 /// this step cuts with now, for the machine of the plotter). Each is
@@ -1462,13 +1524,18 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 );
             }
         }
+        if let Some(UnsettledValues::Unknown { now }) = &snap.unsettled {
+            unknown_blade(ui, snap, now, actions);
+        }
+        let unsettled = snap.unsettled.as_ref().map(UnsettledValues::save_why);
         let save_why = pen
             .or(snap
                 .machine
                 .is_none()
                 .then_some(flatcraft_engine::materials::ADD_NEEDS_MACHINE))
             .or(flatcraft_engine::materials::invented_values(step, m)
-                .then_some(flatcraft_engine::materials::NOTHING_TO_SAVE));
+                .then_some(flatcraft_engine::materials::NOTHING_TO_SAVE))
+            .or(unsettled.as_deref());
         let r = ui.add_enabled(save_why.is_none(), egui::Button::new(text::SAVE_SETTING));
         groups::card(
             &r,
@@ -1484,6 +1551,7 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 material: m.id.clone(),
                 name: m.name.clone(),
                 machine: machine.clone(),
+                blade: snap.blade.clone(),
                 values: now_values(snap, m),
                 force_typed: step.force.is_some(),
             });
@@ -1633,7 +1701,7 @@ pub const ENDED_TITLE: &str = "Setting ended";
 pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts. Rate your next cut: if it works, it becomes your setting.";
 /// The card of a quiet note under the lines.
 pub const QUIET_NOTE_TITLE: &str = "Note";
-pub const QUIET_NOTE_HINT: &str = "Why the values are what they are: a material that is not on this computer, or a blade setting or number of passes nobody has cut with yet.";
+pub const QUIET_NOTE_HINT: &str = "Why the values are what they are: a material that is not on this computer, a blade setting or number of passes nobody has cut with yet, or a blade without cuts of its own, which starts from the values of another blade.";
 /// Why Lower / Standard / Higher are dimmed without a suggestion.
 pub const NO_SUGGESTION_WHY: &str = "FlatCraft has no suggestion for this material on this machine: the machine cuts from its own app, or nothing is known yet. Set the values by hand in the cut values instead.";
 /// Why the job's value buttons are dimmed on a pen step.
@@ -1662,12 +1730,20 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
 ///   (always there; dimmed without a suggestion, or without a setting:
 ///   the job cuts with the suggestion then)
 ///   and the clip warning mark;
-/// - the material's note (another pool, a missing material), quiet.
+/// - the material's note (another pool, another blade, a missing
+///   material), quiet.
 pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     use super::super::materials_window::text;
     let (Some(m), Some(base)) = (&snap.material, &snap.material_default) else {
         return;
     };
+    // The tool first: it says why the values are what they are. Without a
+    // line about it, the card stands as it did.
+    let tool_lines = snap.tool.has_lines() || snap.tool.pen_line.is_some();
+    if tool_lines || m.source != ValueSource::NoMachine {
+        ui.add_space(metrics::SPACE_4);
+    }
+    super::super::step_tool::lines(ui, snap, t, actions);
     if m.source == ValueSource::NoMachine {
         return;
     }
@@ -1678,9 +1754,17 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
         _ => None,
     };
     let by_hand = set_by_hand(step, m, base);
-    ui.add_space(metrics::SPACE_4);
-    if by_hand {
-        let line = this_job_text(&now_values(snap, m), base);
+    // Values of another blade, and those of a named pen, have their own
+    // line above.
+    let other_blade = snap.tool.other_values.is_some();
+    if other_blade || snap.tool.pen_line.is_some() {
+    } else if by_hand {
+        let mut now = now_values(snap, m);
+        if pen.is_some() {
+            // A pen has no blade setting to name or to miss.
+            now.blade_depth = base.blade_depth;
+        }
+        let line = this_job_text(&now, base);
         card_line(ui, &line, t.text, THIS_JOB_TITLE, THIS_JOB_HINT);
     } else if let Some(s) = setting {
         card_line(
@@ -1735,7 +1819,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
         // by hand) "In use" says so; else Use this, dimmed with its
         // reason when it does not apply.
         let why = pen.or(sug.is_none().then_some(NO_SUGGESTION_WHY));
-        if why.is_none() && setting.is_none() && !by_hand {
+        if why.is_none() && setting.is_none() && !by_hand && !other_blade {
             blocks::chip(ui, text::IN_USE, text::IN_USE_HINT);
             return;
         }
@@ -1755,7 +1839,7 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
                 ),
             );
         }
-        if by_hand {
+        if by_hand || other_blade {
             let (label, card) = match setting {
                 Some(s) => (BACK_TO_SETTING, back_to_setting_card(s)),
                 None => (BACK_TO_SUGGESTION, BACK_TO_SUGGESTION_HINT.to_string()),
@@ -1835,6 +1919,8 @@ pub const STEP_CARD: &str = "The settings of the step you work on: its name and 
 pub const NAME_CARD: &str = "The step's name, as the Objects list, the job and the pause card show it. Name it after what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
 /// The card of the Tool row.
 pub const TOOL_CARD: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is. When the tool changes from the step before, the job pauses so you can swap it.";
+/// The same in a project of one step: no step before it, no pause.
+pub const TOOL_CARD_ONE: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is.";
 /// The cards of the tools, in the order Blade, Pen.
 pub const TOOL_CARDS: [&str; 2] = [
     "Cuts the lines, with the material's overcut, the cut order and weeding.",
@@ -1883,6 +1969,44 @@ pub fn tool_name(t: Tool) -> &'static str {
     match t {
         Tool::Blade => "Blade",
         Tool::Pen => "Pen",
+    }
+}
+
+/// The Tool row of the active step: Blade or Pen. A pick is one `steps.set`,
+/// so one undo step.
+fn tool_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let step = snap.step();
+    let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
+    let mut picked = None;
+    let card = if several(snap) {
+        TOOL_CARD
+    } else {
+        TOOL_CARD_ONE
+    };
+    blocks::row(ui, TOOL, card, None, |ui| {
+        let (r, p) = combo(
+            ui,
+            TOOL,
+            tool_name(step.tool),
+            &tools,
+            &TOOL_CARDS,
+            Some(&step.tool),
+            Some(&step.tool),
+            true,
+        );
+        picked = p;
+        r
+    });
+    if let Some(k) = picked {
+        let key = match k {
+            Tool::Blade => "blade",
+            Tool::Pen => "pen",
+        };
+        actions.push(Action::run(
+            snap.doc_id,
+            "steps.set",
+            json!({ "id": step.id.0, "tool": key }),
+        ));
     }
 }
 
@@ -1959,29 +2083,7 @@ fn step_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Acti
                 }
             });
             material_colour_row(ui, snap, t, actions);
-            let tools = [Tool::Blade, Tool::Pen].map(|k| (k, tool_name(k).to_string()));
-            let mut picked = None;
-            blocks::row(ui, TOOL, TOOL_CARD, None, |ui| {
-                let (r, p) = combo(
-                    ui,
-                    TOOL,
-                    tool_name(step.tool),
-                    &tools,
-                    &TOOL_CARDS,
-                    Some(&step.tool),
-                    Some(&step.tool),
-                    true,
-                );
-                picked = p;
-                r
-            });
-            if let Some(k) = picked {
-                let key = match k {
-                    Tool::Blade => "blade",
-                    Tool::Pen => "pen",
-                };
-                actions.push(set(json!({ "tool": key })));
-            }
+            tool_row(ui, snap, actions);
             ui.add_space(metrics::SPACE_4);
             // Painted, so only the field reads as "Note".
             let galley =
@@ -2092,6 +2194,7 @@ fn blade_setting_row(
     let hint = material.blade_depth.map(|d| d.to_string());
     let from_material = match &hint {
         Some(h) => format!("From the material ({h})"),
+        None if snap.tool.several() => "From the material (no number yet)".to_string(),
         None => "From the material (none)".to_string(),
     };
     let mut choices: Vec<(Option<u8>, String)> = vec![(None, from_material.clone())];
@@ -2099,8 +2202,11 @@ fn blade_setting_row(
     let mut cards = vec![from_material_card(hint.as_deref())];
     cards.extend((1..=10u8).map(blade_setting_choice_card));
     let cards: Vec<&str> = cards.iter().map(String::as_str).collect();
-    // A pen has no blade: the row stays, dimmed, and says why.
-    let why = (step.tool == Tool::Pen).then_some(PEN_NO_BLADE);
+    // A pen has no blade, and not every blade has a cap: the row stays,
+    // dimmed, and says why.
+    let why = (step.tool == Tool::Pen)
+        .then_some(PEN_NO_BLADE)
+        .or(material.no_cap.then_some(NO_NUMBERED_CAP));
     let shown = match step.blade_setting {
         Some(n) => blade_setting_choice(n),
         None => from_material,

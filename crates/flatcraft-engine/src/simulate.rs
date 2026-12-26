@@ -249,7 +249,8 @@ pub fn snapshot_step(
     // Planned for where a send of the design goes.
     let to = s.destination(st.id())?;
     let material = s.resolve_material(own, &to.plotter, to.machine_id())?;
-    let plotter = to.plotter;
+    let plotter = s.plotter_of_step(own, &to.plotter, to.machine_id());
+    let placing = s.plotter_of_job(doc, &to.plotter, to.machine_id());
     let sheet = st.sheet();
     // As `JobInput::of_step`: a pen draws its lines as they are.
     let mut input = if doc.job.steps.len() == 1 && own.tool == Tool::Blade {
@@ -263,10 +264,12 @@ pub fn snapshot_step(
     // For "Compare with FlatCraft's correction" on a plotter that corrects
     // the knife itself.
     .with_sheet(&sheet)
+    .with_offsets_of(&s.offsets_of_steps(doc, &to.plotter, to.machine_id()))
     // The Simulator plays the cut: flipped and moved as a send does it.
     .for_cut(
         doc,
         &crate::mirror::MirrorFacts::from_session(doc, s),
+        &placing,
         s.prefs.roll_start_gap(),
     );
     let strategy = strategy.unwrap_or(input.job.primary().strategy);
@@ -526,10 +529,12 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
     // Only a run of the plotter as it is: never a what-if run with another
     // knife compensation ([`with_host_compensation`]), whose grade would be
     // shown, read by an agent or reused for a send as the job's own.
-    let built_for_now = s
-        .profiles
-        .plotter(&run.key.goes.preset)
-        .is_ok_and(|p| p == run.job.built_for);
+    let goes = &run.key.goes;
+    let step = s.docs[i].document.job.step(run.key.step);
+    let built_for_now =
+        (s.profiles.plotter(&goes.preset).ok().zip(step)).is_some_and(|(p, step)| {
+            s.plotter_of_step(step, &p, goes.machine.as_ref()) == run.job.built_for
+        });
     if !built_for_now {
         return false;
     }

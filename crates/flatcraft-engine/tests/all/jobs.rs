@@ -552,7 +552,10 @@ fn the_check_names_the_pen_to_blade_change() {
     b.add_step("Cut", Tool::Blade);
     let id = b.submit("Bench", "card");
     let check = b.wait_waiting(id);
-    assert_eq!(check.tool, flatcraft_engine::jobs::ToolLine::Pen);
+    assert_eq!(
+        check.tool,
+        flatcraft_engine::jobs::ToolLine::Pen { name: None }
+    );
     b.s.jobs.start(id, Origin::User, false).unwrap();
     let check = b.wait_check(id, 1);
     let setting = check
@@ -966,7 +969,10 @@ fn a_blade_setting_change_is_named() {
             "Leave the mat in the machine.".to_string(),
         ]
     );
-    assert_eq!(check.tool, flatcraft_engine::jobs::ToolLine::Pen);
+    assert_eq!(
+        check.tool,
+        flatcraft_engine::jobs::ToolLine::Pen { name: None }
+    );
 }
 
 #[test]

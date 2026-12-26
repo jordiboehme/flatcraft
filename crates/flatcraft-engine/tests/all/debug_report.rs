@@ -1417,3 +1417,157 @@ fn the_report_commands_change_nothing() {
     );
     assert_eq!(after, before);
 }
+
+#[test]
+fn the_report_lists_the_tools_without_the_names_a_person_typed() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let mut r = usb_rig(SERIAL);
+    let m = r.machine.clone();
+    let blade = |angle_deg, name: &str| NewTool::Blade {
+        numbered_cap: false,
+        angle_deg,
+        offset_mm: 0.4,
+        name: name.into(),
+    };
+    let sixty = r.s.add_tool(&m, blade(60.0, "60° blade"), None).unwrap();
+    r.s.add_tool(&m, blade(45.0, "Annas best knife"), None)
+        .unwrap();
+    let pen = NewTool::Pen {
+        name: "Bo".into(),
+        speed: 3,
+        force: 7,
+    };
+    let pen = r.s.add_tool(&m, pen, None).unwrap();
+    r.s.put_tool_in(&m, &sixty).unwrap();
+    r.s.put_tool_in(&m, &pen).unwrap();
+    // A tool of a newer FlatCraft: its own fields only by their names.
+    let path = r.h.config.join(flatcraft_engine::machines::FILE_NAME);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let roller = "\n[[machine.tools]]\nid = \"r-1\"\nkind = \"roller\"\nname = \"Annas roller\"\nnote = \"from Annas mother\"\n";
+    std::fs::write(&path, format!("{text}{roller}")).unwrap();
+    r.s.machines = Machines::read(&r.h.config).unwrap();
+    assert_eq!(r.s.machines.list.last().unwrap().id, m);
+
+    let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
+    assert_nowhere(&zip, "Annas");
+    let j = report_json(&zip);
+    let mine = j["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == json!(m.0))
+        .unwrap();
+    assert_eq!(mine["blade"], json!(sixty));
+    assert_eq!(mine["tool_in"], json!(pen));
+    let tools = mine["tools"].as_array().unwrap();
+    let names: Vec<&Value> = tools.iter().map(|t| &t["name"]).collect();
+    assert_eq!(
+        json!(names),
+        json!([
+            "Ratchet blade",
+            "60° blade",
+            "own tool 1",
+            "own tool 2",
+            "own tool 3"
+        ])
+    );
+    let own: Vec<&Value> = tools.iter().map(|t| &t["default_name"]).collect();
+    assert_eq!(json!(own), json!([true, true, false, false, false]));
+    assert_eq!(tools[1]["kind"], json!("blade"));
+    assert_eq!(tools[1]["angle_deg"], json!(60.0));
+    assert_eq!(tools[1]["offset_mm"], json!(0.4));
+    assert!(
+        tools[1]["new_blade_at"].is_string(),
+        "an added blade is new"
+    );
+    assert_eq!(tools[3]["id"], json!(pen));
+    assert_eq!(
+        (&tools[3]["speed"], &tools[3]["force"]),
+        (&json!(3), &json!(7))
+    );
+    assert_eq!(tools[4]["kind"], json!("roller"));
+    assert_eq!(tools[4]["not_read"], json!(["note"]));
+}
+
+/// A tool may be called like a key or a word of the report itself.
+#[test]
+fn a_tool_called_like_a_word_of_the_report_garbles_nothing() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let build = |names: [&str; 4]| {
+        let mut r = usb_rig(SERIAL);
+        let m = r.machine.clone();
+        for name in names {
+            let pen = NewTool::Pen {
+                name: name.into(),
+                speed: 3,
+                force: 7,
+            };
+            r.s.add_tool(&m, pen, None).unwrap();
+        }
+        let zip = report(&r.s, ReportOptions::default()).to_zip().unwrap();
+        report_json(&zip)["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == json!(m.0))
+            .unwrap()
+            .clone()
+    };
+    /// Keys and strings of `v`, without ids, which differ in every rig.
+    fn words(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|v| words(v, out)),
+            Value::Object(o) => o.iter().filter(|(k, _)| *k != "id").for_each(|(k, v)| {
+                out.push(k.clone());
+                words(v, out);
+            }),
+            _ => {}
+        }
+    }
+    let of = |names| {
+        let mut out = Vec::new();
+        words(&build(names), &mut out);
+        out
+    };
+    let plain = of(["Annas one", "Annas two", "Annas three", "Annas four"]);
+    let odd = of(["speed", "pen", "usb", "name"]);
+    assert!(plain.contains(&"own tool 4".to_string()));
+    assert_eq!(
+        odd, plain,
+        "only the typed names are swapped, by their number"
+    );
+}
+
+/// The design names the tool of a step, also one that is no longer there.
+#[test]
+fn the_design_hides_the_name_of_a_tool_a_person_typed() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let mut r = usb_rig(SERIAL);
+    let m = r.machine.clone();
+    let blade = |name: &str| NewTool::Blade {
+        numbered_cap: false,
+        angle_deg: 60.0,
+        offset_mm: 0.4,
+        name: name.into(),
+    };
+    r.s.add_tool(&m, blade("Annas"), None).unwrap();
+    r.s.add_tool(&m, blade("60° blade"), None).unwrap();
+    let named = |r: &mut Rig, name: &str| {
+        r.s.doc_mut().document.job.steps[0].tool_name = name.into();
+        let options = ReportOptions {
+            include_design: true,
+            ..ReportOptions::default()
+        };
+        let zip = report(&r.s, options).to_zip().unwrap();
+        assert_nowhere(&zip, "Annas");
+        assert_nowhere(&zip, "Berta");
+        let texts = all_texts(&zip);
+        let design = texts.iter().find(|(n, _)| n.ends_with("project.json"));
+        let design: Value = serde_json::from_str(&design.expect("a design").1).unwrap();
+        design["job"]["steps"][0]["tool_name"].clone()
+    };
+    assert_eq!(named(&mut r, "Annas"), json!("own tool 1"));
+    assert_eq!(named(&mut r, "Berta"), json!("own tool"));
+    assert_eq!(named(&mut r, "60° blade"), json!("60° blade"));
+}

@@ -819,6 +819,23 @@ impl PlotterProfile {
         self.detail_offset_mm.unwrap_or(self.blade_offset_mm)
     }
 
+    /// This preset with the blade offset `mm`, in `blade_offset_mm` and in
+    /// Host compensation. The size limits stay: `detail_offset_mm` is pinned
+    /// to what [`Self::limit_offset_mm`] was. `None` or the same offset gives
+    /// an unchanged copy.
+    pub fn with_blade_offset(&self, mm: Option<f64>) -> Self {
+        let mut p = self.clone();
+        let Some(mm) = mm else { return p };
+        p.blade_offset_mm = mm;
+        if let KnifeCompensation::Host { offset_mm, .. } = &mut p.knife_compensation {
+            *offset_mm = mm;
+        }
+        if p != *self {
+            p.detail_offset_mm = Some(self.limit_offset_mm());
+        }
+        p
+    }
+
     /// True for a cutter FlatCraft only sends to and never reads from: an
     /// HPGL machine over USB (`driving-hpgl.md`).
     pub fn is_send_only(&self) -> bool {

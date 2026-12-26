@@ -120,6 +120,12 @@ impl Session {
             if passes {
                 step.passes = was.passes;
             }
+            // They are those of the blade of the force, or without one of
+            // the blade of all that is left.
+            if force && (was.force.is_some() || speed && passes) {
+                step.values_for.clone_from(&was.values_for);
+            }
+            step.settle_values_for();
         }
         if *job != document.job {
             // With the plotter in one step, when that changed.
@@ -195,13 +201,9 @@ impl Session {
                 Ok(()) => all.put_profile(machine, preset_id),
             }
         });
-        let preset_of = |all: &Machines| all.get(machine).map(|m| m.profile_id.clone());
-        if preset_of(&fresh) != preset_of(&self.machines) {
-            // The material machine and the blade may differ for the new
-            // preset, also when another window picked it meanwhile.
-            self.materials.revision += 1;
-        }
-        self.machines = fresh;
+        // The material machine and the blade may differ for the new preset,
+        // also when another window picked it meanwhile.
+        self.take_machines(fresh);
         if let Some(why) = refused {
             return Err(why.to_string());
         }

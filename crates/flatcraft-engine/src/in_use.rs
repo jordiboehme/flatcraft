@@ -12,8 +12,10 @@
 use flatcraft_core::document::{Document, JobSettings, Step, Tool};
 use flatcraft_device::PlotterProfile;
 
+use crate::destination::Goes;
 use crate::machines::{self, MachineId};
 use crate::session::{DocState, Session};
+use crate::step_tools::has_several_blades;
 
 /// The blade in a machine at one moment: its id, and when a new one went in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -149,9 +151,35 @@ impl Session {
         let m = self.machines.get(id)?;
         Some(BladeIn {
             // The one it comes with, while nobody picked one.
-            id: m.blade.clone().or_else(|| self.machine_blade(id)),
-            new_at: m.new_blade_at.clone(),
+            id: (m.blade_tool().map(|t| t.id.clone())).or_else(|| self.machine_blade(id)),
+            new_at: m.new_blade_mark().map(str::to_string),
         })
+    }
+
+    /// The blade each step of `job` cuts with where the design goes
+    /// ([`Session::tool_of`]). With one blade it is the one in the machine.
+    fn blades_in_use(&self, job: &JobSettings, goes: &Goes) -> Vec<Option<BladeIn>> {
+        let own = (goes.values.as_ref()).and_then(|id| self.machines.get(id));
+        let cuts = |s: &Step| s.tool == Tool::Blade;
+        let plotter = (own.is_some_and(has_several_blades) && job.steps.iter().any(cuts))
+            .then(|| self.profiles.plotter_unchecked(&goes.preset).ok())
+            .flatten();
+        let blade = |step: &Step| {
+            let (m, plotter) = own.zip(plotter.as_ref())?;
+            let id = self.tool_of(step, plotter, Some(&m.id)).id?;
+            let new_at = m.tool(&id)?.new_blade_at.clone();
+            Some(BladeIn {
+                id: Some(id),
+                new_at,
+            })
+        };
+        // Which blade is in has nothing to do with a pen.
+        let of = |step: &Step| {
+            cuts(step)
+                .then(|| blade(step).or_else(|| goes.blade.clone()))
+                .flatten()
+        };
+        job.steps.iter().map(of).collect()
     }
 
     /// The open design `doc_id` got a pick and takes the preset of it in the
@@ -184,8 +212,9 @@ impl Session {
             let goes = self.goes_to(doc.id());
             let on = goes.values.as_ref().and_then(|id| self.machines.get(id));
             let on = on.map(|m| m.name.clone());
+            let blades = self.blades_in_use(&doc.document.job, &goes);
             let doc = &mut self.docs[i];
-            for step in &doc.document.job.steps {
+            for (step, blade) in doc.document.job.steps.iter().zip(&blades) {
                 for (name, value) in values_of(step) {
                     let v = Value {
                         name,
@@ -194,7 +223,7 @@ impl Session {
                         tool: step.tool,
                         blade_setting: step.blade_setting,
                         machine: goes.values.clone(),
-                        blade: goes.blade.clone(),
+                        blade: blade.clone(),
                         allowed: goes.limits.is_none_or(|l| l.allow(name, value)),
                         plotter: doc.document.job.plotter_id.clone(),
                         on: on.clone(),
@@ -274,6 +303,7 @@ impl Session {
         let goes = self.goes_to(doc_id);
         let on = goes.values.as_ref().and_then(|id| self.machines.get(id));
         let on = on.map(|m| m.name.clone());
+        let blades = self.blades_in_use(&self.docs[i].document.job, &goes);
         let state = &mut self.docs[i];
         let plotter_id = state.document.job.plotter_id.clone();
         let mut from = None;
@@ -281,7 +311,7 @@ impl Session {
         let mut gone: Vec<&'static str> = Vec::new();
         let known = &state.in_use.values;
         let whole = state.document.job.steps.clone();
-        for step in &mut state.document.job.steps {
+        for (step, blade) in state.document.job.steps.iter_mut().zip(&blades) {
             let cut = step.clone();
             for (name, value) in values_of(&cut) {
                 let same = |v: &&Value| {
@@ -292,7 +322,7 @@ impl Session {
                         && v.blade_setting == cut.blade_setting
                 };
                 let here = |v: &Value| {
-                    v.machine == goes.values && BladeIn::same(v.blade.as_ref(), goes.blade.as_ref())
+                    v.machine == goes.values && BladeIn::same(v.blade.as_ref(), blade.as_ref())
                 };
                 // Without a machine a value was for no other one, unless it
                 // was in use on another one too.
@@ -323,7 +353,22 @@ impl Session {
                     gone.push(name);
                 }
             }
+            step.settle_values_for();
         }
+        // A picked pen takes its own value again: what stands there as
+        // before was not left out.
+        gone.retain(|name| {
+            state
+                .document
+                .job
+                .steps
+                .iter()
+                .zip(&whole)
+                .any(|(now, was)| {
+                    let of = |s| values_of(s).find(|v| v.0 == *name).map(|v| v.1);
+                    of(now) != of(was)
+                })
+        });
         let order = ["speed", "force", "passes"];
         gone.sort_by_key(|n| order.iter().position(|o| o == n));
         state.in_use.left_out = (!gone.is_empty()).then(|| LeftOut {

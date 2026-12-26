@@ -170,6 +170,9 @@ impl Snapshot {
                     } else {
                         Vec::new()
                     },
+                    given_tool_names: (m.tools.iter())
+                        .map(|t| t.has_given_name(&s.materials.data))
+                        .collect(),
                 }
             })
             .collect();

@@ -302,6 +302,8 @@ pub(crate) struct View {
     /// The Settings default mat colours of the light and the dark theme:
     /// what a mat without a colour of its own is painted in.
     mat_default: ([u8; 3], [u8; 3]),
+    /// No blade cuts with the offset of the preset that shows any more.
+    offset_unused: bool,
 }
 
 impl View {
@@ -793,6 +795,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
         plotters,
         diagnostics: s.profiles.diagnostics().to_vec(),
         mat_default: (s.prefs.mat_color_light, s.prefs.mat_color_dark),
+        offset_unused: (st.plotter.as_ref()).is_some_and(|d| s.preset_offset_unused(&d.id)),
     }
 }
 
@@ -1688,7 +1691,10 @@ fn plotter_form(
             ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(TEXT_W))
         });
     }
-    group(ui, Group::Blade, "", &wrong, |ui| blade_rows(ui, &f, p));
+    let unused = view.offset_unused.then_some(OFFSET_UNUSED);
+    group(ui, Group::Blade, "", &wrong, |ui| {
+        blade_rows(ui, &f, p, unused);
+    });
     group(ui, Group::Speed, "", &wrong, |ui| speed_rows(ui, &f, p));
     group(ui, Group::Size, "", &wrong, |ui| {
         f.row(ui, "Scale x", Value::ScaleX, Setting::ScaleX, p, |ui, p| {
@@ -1721,6 +1727,9 @@ fn plotter_form(
     });
 }
 
+/// Why the offsets of a preset are dimmed.
+pub const OFFSET_UNUSED: &str = "Your blades have their own offset. Change it on the Machine tab.";
+
 /// The width of a text field of a page (a fixed size, see
 /// docs/design/ui-rules.md).
 const TEXT_W: f32 = 176.0;
@@ -1735,12 +1744,12 @@ fn root_name(d: &Draft<PlotterProfile>, view: &View) -> Option<String> {
 
 type PlotterForm<'a> = Form<'a, PlotterProfile, Value>;
 
-fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
-    knife(ui, f, p);
+fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Option<&str>) {
+    knife(ui, f, p, unused);
     // An offset of 0 is a pen, and then the limits are its own.
     let separate = p.detail_offset_mm.is_some() && p.blade_offset_mm != 0.0;
     let extra = CardExtra {
-        reason: None,
+        reason: unused,
         note: Some(if separate {
             BLADE_ALONE
         } else {
@@ -1754,7 +1763,10 @@ fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
         Setting::BladeOffset,
         extra,
         p,
-        |ui, p| num(ui, true, &mut p.blade_offset_mm, 3, NumKind::Length),
+        |ui, p| {
+            let on = unused.is_none();
+            num(ui, on, &mut p.blade_offset_mm, 3, NumKind::Length)
+        },
     );
     corners(ui, f, p);
 }
@@ -2083,7 +2095,7 @@ fn sent_speed(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
 /// The speed Send speed (VS) starts with.
 const HPGL_SPEED_DEFAULT: u16 = 20;
 
-fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
+fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Option<&str>) {
     #[derive(Clone, Copy, PartialEq)]
     enum K {
         Firmware,
@@ -2151,13 +2163,17 @@ fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
                 } => Some(pivot_threshold_deg),
                 _ => None,
             };
-            f.row(
+            f.row_dimmed(
                 ui,
                 "Host offset (mm)",
                 Value::HostOffset,
                 Setting::HostOffset,
+                unused,
                 p,
-                |ui, p| num(ui, true, offset(p).unwrap_or(&mut 0.0), 3, NumKind::Length),
+                |ui, p| {
+                    let on = unused.is_none();
+                    num(ui, on, offset(p).unwrap_or(&mut 0.0), 3, NumKind::Length)
+                },
             );
             f.row(
                 ui,

@@ -35,7 +35,7 @@ fn pick(h: &mut AppHarness, symptom: Symptom) {
 fn engine_list(s: &flatcraft_mcp::SharedSession, symptom: Symptom) -> Checklist {
     let s = s.lock().unwrap();
     let input = JobInput::of(&s).unwrap();
-    let good = s.last_good_cut(s.doc().id());
+    let good = s.last_good(s.doc().id());
     checklist(&input, symptom, good.as_ref())
 }
 
@@ -801,7 +801,13 @@ fn a_pen_step_gets_the_pens_words() {
         .unwrap();
     }
     let mut h = harness(&dir, s.clone(), false);
-    open_from_send(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, troubleshoot::LABEL_PEN)
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(troubleshoot::TITLE_PEN);
     let of_a_blade = Symptom::NotThrough.label();
     assert!(
         h.query_by_role_and_label(Role::Button, of_a_blade)
@@ -815,4 +821,65 @@ fn a_pen_step_gets_the_pens_words() {
     h.get_by_role_and_label(Role::Button, "Force +2");
     let open = flatcraft::ui::materials_window::text::TROUBLESHOOT_OPEN;
     assert!(h.query_by_role_and_label(Role::Button, open).is_none());
+}
+
+/// The values of another blade are no fix here either, and the list follows
+/// the blade of the step while it is open.
+#[test]
+fn the_last_good_cut_of_another_blade_cannot_be_used() {
+    use flatcraft_engine::machine_tools::NewTool;
+    use flatcraft_engine::materials::{Backing, StepAnswer, Through};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let (sixty, first) = {
+        let mut g = s.lock().unwrap();
+        let run = |g: &mut flatcraft_engine::Session, id: &str, p| {
+            g.execute(id, p, Origin::User).unwrap();
+        };
+        run(&mut g, "job.set_overrides", json!({ "force": 25 }));
+        run(&mut g, "job.send", json!({}));
+        let entry = g.cut_log().entries[0].clone();
+        let worked = StepAnswer {
+            step: 0,
+            through: Through::Yes,
+            backing: Some(Backing::No),
+            something_else: false,
+            blade_depth: None,
+        };
+        g.record_rating(&entry.id, &[worked], "", false).unwrap();
+        run(&mut g, "job.set_overrides", json!({ "force": 9 }));
+        let machine = entry.machine_id.unwrap();
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: "Flock".into(),
+        };
+        let sixty = g.add_tool(&machine, new, None).unwrap();
+        (sixty, entry.blade.unwrap())
+    };
+    let step_blade = |id: &str| {
+        let mut g = s.lock().unwrap();
+        g.doc_mut().document.job.steps[0].tool_id = Some(id.into());
+    };
+    step_blade(&first);
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    let label = "Use these settings";
+    let dimmed = |h: &AppHarness| {
+        let b = h.get_by_role_and_label(Role::Button, label);
+        b.accesskit_node().is_disabled()
+    };
+    assert!(!dimmed(&h), "its own blade");
+    step_blade(&sixty);
+    h.run_plan();
+    assert!(dimmed(&h));
+    h.get_by_label_contains("That was with Ratchet blade.");
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, label).hover();
+    h.run_plan();
+    h.get_by_label_contains("this step cuts with Flock.");
 }

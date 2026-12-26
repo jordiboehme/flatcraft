@@ -236,10 +236,18 @@ pub struct LastGood {
     /// "hpgl" when that cutter was sent no force and no speed of these.
     #[serde(default, skip_serializing_if = "CutLanguage::is_gpgl")]
     pub language: CutLanguage,
+    /// The name of the blade it was cut with, when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
+    /// The name of the blade of the step, when that is another one.
+    #[serde(skip)]
+    pub step_blade: Option<String>,
 }
 
 impl LastGood {
-    pub fn of(e: &CutEntry) -> Self {
+    /// Without its blade: [`Session::last_good_of`](crate::Session::last_good_of)
+    /// knows that.
+    pub(crate) fn of(e: &CutEntry) -> Self {
         Self {
             entry: e.id.clone(),
             date: e.date.clone(),
@@ -254,6 +262,8 @@ impl LastGood {
                 .map(|r| r.note.clone())
                 .unwrap_or_default(),
             language: e.language,
+            blade: None,
+            step_blade: None,
         }
     }
 }
@@ -494,13 +504,12 @@ fn blocked(label: &str, reason: String) -> Blocked {
 /// The checklist for `symptom` on the first step of `input` (a design of
 /// several steps: [`JobInput::about`] its active one). `last_good` is the newest cut
 /// with this material rated good on the job's machine
-/// ([`Session::last_good_cut`](crate::Session::last_good_cut)).
-pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry>) -> Checklist {
+/// ([`Session::last_good`](crate::Session::last_good)).
+pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&LastGood>) -> Checklist {
     let set = settings(input);
-    let last_good = last_good.map(LastGood::of);
     let mut items: Vec<Item> = order(symptom, set.tool)
         .iter()
-        .filter_map(|c| make(*c, symptom, input, &set, last_good.as_ref()))
+        .filter_map(|c| make(*c, symptom, input, &set, last_good))
         .collect();
     // A cut from the back that is not mirrored, or mirrored twice, is the
     // most likely cause of a design that comes out backwards: it goes
@@ -541,7 +550,7 @@ pub fn checklist(input: &JobInput, symptom: Symptom, last_good: Option<&CutEntry
         }
         .to_string(),
         settings: set,
-        last_good,
+        last_good: last_good.cloned(),
         items,
     }
 }
@@ -643,6 +652,11 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
         )
     };
     let mut message = format!("Last good cut with this material: {values}.");
+    // The names of both blades, when the step has another one.
+    let blades = g.blade.as_ref().zip(g.step_blade.as_ref());
+    if let Some((was, _)) = blades {
+        message.push_str(&format!(" That was with {was}."));
+    }
     if !g.note.trim().is_empty() {
         message.push_str(&format!(" You noted: {}", g.note.trim()));
     }
@@ -650,7 +664,12 @@ fn last_good_item(set: &Settings, g: &LastGood) -> Item {
     let label = "Use these settings";
     let (s, f, p) = (u32::from(g.speed), u32::from(g.force), g.passes);
     let within = |v: u32, r: [u32; 2]| v >= r[0] && v <= r[1];
-    if p == set.passes && (hpgl || (s == set.speed && f == set.force)) {
+    if let Some((was, now)) = blades {
+        it.blocked.push(blocked(
+            label,
+            format!("The job cut with {was}, this step cuts with {now}. The values of one blade do not fit another."),
+        ));
+    } else if p == set.passes && (hpgl || (s == set.speed && f == set.force)) {
         it.blocked.push(blocked(
             label,
             "This job already cuts with these settings.".into(),

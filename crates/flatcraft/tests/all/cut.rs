@@ -2949,6 +2949,42 @@ fn the_cut_panel_names_what_differs_for_the_picked_machine() {
     assert!(reached, "Tab never reaches Use those");
 }
 
+/// The blade of the step counts, by the name the person gave it, and an id
+/// is never shown.
+#[test]
+fn the_plan_panel_names_an_added_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = "silhouette-cameo-2";
+    let kitchen = common::held::add_machine(&s, cameo, "Kitchen", None);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": cameo }));
+    card_at(&s, 14);
+    let [flock, old] = ["Flock", "Old"].map(|name| {
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.4,
+            name: name.into(),
+        };
+        let mut s = s.lock().unwrap();
+        s.add_tool(&kitchen, new, None).unwrap()
+    });
+    s.lock().unwrap().remove_tool(&kitchen, &old).unwrap();
+    s.lock().unwrap().doc_mut().document.job.steps[0].tool_id = Some(flock);
+    let mut h = harness(&dir, s.clone(), false);
+    let good = |id: &str, blade: &str| {
+        let extra = json!({ "machine_id": kitchen.0, "blade": blade });
+        good_cut(dir.path(), id, cameo, 14, 1, extra);
+    };
+    good("a", "silhouette-ratchet");
+    to_cut(&mut h);
+    h.get_by_label("Blade Flock (last good: Ratchet blade)");
+    good("b", &old);
+    h.run_plan();
+    h.get_by_label("Blade Flock (last good: a blade you removed)");
+}
+
 /// Two Cameo 2: the last good cut of one says nothing about the other.
 #[test]
 fn the_plan_panel_compares_with_a_cut_of_this_machine() {
@@ -3920,4 +3956,56 @@ fn the_cut_panel_scrolls_its_last_row_clear_of_send() {
         block - last.bottom() >= 2.0 * flatcraft::ui::metrics::SPACE_8 - 0.5,
         "the last row {last:?} and the Send block at {block}"
     );
+}
+
+/// Prepare shows the job that a send makes: the weed box of a step is that
+/// of its own blade, also for the alignment cut of the step before it.
+#[test]
+fn prepare_plans_each_step_with_the_blades_of_all() {
+    use flatcraft_engine::machine_tools::NewTool;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    steer(&dir, &s);
+    let m = common::held::add_machine(&s, "steered", "Steered", None);
+    let ring = |x: f64, y: f64, w: f64, h: f64| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="{x}" y="{y}" width="{w}" height="{h}" fill="none" stroke="black"/></svg>"#
+        )
+    };
+    let import = |svg: String| {
+        let new = json!({ "svg": svg, "name": "ring" });
+        run(&s, "object.import_svg", new)["id"].clone()
+    };
+    let wide = import(ring(7.0, 7.0, 84.0, 24.0));
+    let two = run(&s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+    run(&s, "object.set_step", json!({ "ids": [wide], "step": two }));
+    let weed = json!({ "step": two, "box": true, "margin_mm": 5.0 });
+    run(&s, "job.set_weeding", weed);
+    {
+        let mut s = s.lock().unwrap();
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 1.8,
+            name: "Wide".into(),
+        };
+        let id = s.add_tool(&m, new, Some(45.0)).unwrap();
+        s.doc_mut().document.job.steps[0].tool_id = Some(id);
+    }
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    for y in 36..46 {
+        let small = import(ring(40.0, f64::from(y), 6.0, 6.0));
+        run(&s, "object.set_step", json!({ "ids": [small], "step": 1 }));
+        run(&s, "steps.show", json!({ "id": 1, "active": true }));
+        h.run_plan();
+        let shown = app(&h).ui.cut.job().unwrap();
+        let g = s.lock().unwrap();
+        let m = g.machines.get(&m).unwrap().clone();
+        let job = flatcraft_engine::jobs::freeze(&g, g.doc().id(), &m, None, None).unwrap();
+        let sent = job.steps[0].result.as_ref().unwrap();
+        assert_eq!(shown.job.bytes, sent.job.bytes, "{y}");
+        drop(g);
+        run(&s, "object.delete", json!({ "ids": [small] }));
+    }
 }

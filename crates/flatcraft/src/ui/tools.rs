@@ -1924,9 +1924,9 @@ pub const OFFSET_PATTERN: &str = "A test pattern cannot get an outline: it is al
 /// they are more than one object, and one group copies them all.
 pub const COPIES_GROUP_FIRST: &str = "An original with several outlines is more than one object to copy. Group them first, then make copies of the group.";
 
-/// Why Show kept and waste has nothing to show: no object, or none that
-/// is cut. `None` when a job may be planned (a plan that still fails says
-/// why on the canvas).
+/// Why Show kept and waste has nothing to show: no object, none that is cut,
+/// or a step that draws with a pen. `None` when a job may be planned (a plan
+/// that still fails says why on the canvas).
 pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
     if snap.objects.is_empty() {
         Some(
@@ -1943,7 +1943,7 @@ pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
             )
         }
     } else {
-        None
+        super::cut::kept_why(snap)
     }
 }
 

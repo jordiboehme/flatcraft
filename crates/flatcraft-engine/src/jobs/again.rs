@@ -37,10 +37,12 @@ use super::stored::{self, StoredJob, Unusable};
 use super::{drawn, freeze, send};
 use crate::cutlog::CutEntry;
 use crate::job::{display_name, slowest_corner, slows_at_corners};
+use crate::machine_tools::FIRST_BLADE;
 use crate::machines::{self, Machine, SaveTo};
 use crate::roll::mirrors_on_roll;
 use crate::session::{CommandError, Origin, Session};
 use crate::sheet::{OnSheet, on_the_sheet_of};
+use crate::step_tools::{tool_note_today, values_note_today};
 
 /// The refusal of a job made for another plotter than the machine is now.
 pub const OTHER_PLOTTER: &str = "This machine is another plotter now, so this job does not fit it any more. Pick the job in Jobs and press Use these settings to make it again for the plotter you have.";
@@ -557,6 +559,8 @@ pub(crate) fn is_of(stored: &StoredJob, entry: &CutEntry) -> bool {
                     == (s.tool.tool(), s.speed, s.force, s.passes)
                 && is(&l.material_id, &s.step.material_id)
                 && (l.blade_depth.is_none() || l.blade_depth == s.blade_depth)
+                && l.cut_mm
+                    .is_none_or(|mm| (mm - s.summary.cut_mm).abs() <= 0.001)
                 && (l.bounds.is_none() || same_box(l.bounds, s.bounds))
         })
 }
@@ -568,6 +572,8 @@ pub struct Today {
     pub profile: PlotterProfile,
     pub previous: Setup,
     pub blade_cut_m: Option<f64>,
+    /// The metres of the blade of each step of the stored job.
+    pub steps_cut_m: Vec<Option<f64>>,
 }
 
 /// The machine of `stored` with its preset as they are now. Refused when
@@ -587,9 +593,12 @@ pub fn today(s: &Session, stored: &StoredJob, origin: Origin) -> Result<Today, C
     // not have speaks of the open project.
     fits(stored, &profile)?;
     let machine = send::refusals(s, Some(machine.clone()), &profile, &job.mat_id, origin)?;
+    let log = s.cut_log();
+    let age = |step| freeze::age_of_blade(&log, &machine, step);
     Ok(Today {
         previous: freeze::previous_setup(s, &machine, &profile),
-        blade_cut_m: machines::blade_cut_m(&s.cut_log(), &machine),
+        blade_cut_m: freeze::age_for_the_job(&log, &machine, &job.steps),
+        steps_cut_m: job.steps.iter().map(age).collect(),
         machine,
         profile,
     })
@@ -640,14 +649,25 @@ pub fn rebuild(
             )));
         }
     };
-    let steps = &was.steps[run.clone()];
-    for s in steps {
+    let steps: Vec<FrozenStep> = was.steps[run.clone()]
+        .iter()
+        .zip(run.clone())
+        .map(|(s, i)| FrozenStep {
+            blade_cut_m: today.steps_cut_m.get(i).copied().flatten(),
+            ..with_its_blade(s.clone(), &today.machine)
+        })
+        .collect();
+    for s in &steps {
         if let Payload::Commands(c) = &s.payload {
             runs_on(c, &was.profile, &today.profile, &was.mat_id)
                 .map_err(|m| refused(&m.text(When::First)))?;
         }
     }
     let alone = only.is_some() && several;
+    let blade_cut_m = match &steps[0] {
+        first if first.tool.tool() == Tool::Blade => first.blade_cut_m,
+        _ => today.blade_cut_m,
+    };
     let name = if alone {
         format!("{} - {}", was.name, steps[0].step.name)
     } else {
@@ -661,7 +681,7 @@ pub fn rebuild(
         thumbnail: was.thumbnail.clone(),
         mat_id: was.mat_id.clone(),
         mat: was.mat.clone(),
-        steps: steps.to_vec(),
+        steps,
         origin: Origin::User,
         folder: match today.machine.saving() {
             SaveTo::Remember(folder) => folder,
@@ -678,7 +698,7 @@ pub fn rebuild(
             was.left_out.clone()
         },
         mirrored_twice: if alone { 0 } else { was.mirrored_twice },
-        blade_cut_m: today.blade_cut_m,
+        blade_cut_m,
         at_click: None,
         roll_width_mm: was.roll_width_mm,
         again: Some(Again {
@@ -695,6 +715,110 @@ pub fn rebuild(
         without_a_test: false,
         goes_back: false,
     })
+}
+
+/// `step` with the blade of `machine` it was cut with, for a job from before
+/// the machine had a list of tools: the start check then asks for it when
+/// another one is in. A blade that is not in the list any more has its old id
+/// and no name. A step that names its tool keeps it.
+pub(super) fn with_its_blade(mut step: FrozenStep, machine: &Machine) -> FrozenStep {
+    if !lacks_its_blade(&step, machine) {
+        return step;
+    }
+    match machines::blade_of_cuts(machine, step.blade.as_deref()) {
+        Some(blade) => {
+            step.tool_id = Some(blade.id.clone());
+            step.tool = step.tool.named(Some(blade.name.clone()));
+        }
+        None => {
+            let id = step.blade.clone();
+            step.tool_id = Some(id.unwrap_or_else(|| FIRST_BLADE.into()));
+        }
+    }
+    step
+}
+
+/// What the start check calls the tool of `step` today: the name `machine`
+/// has for it now. A tool that is gone keeps its name, and says that it is
+/// gone when another tool has that name, so nobody takes that one. `None`
+/// when the frozen name still counts.
+pub(super) fn name_today(step: &FrozenStep, machine: &Machine) -> Option<String> {
+    let id = step.tool_id.as_deref()?;
+    let was = step.tool.name()?;
+    let now = match machine.tool(id) {
+        Some(tool) => tool.name.clone(),
+        None => (machine.tools.iter())
+            .any(|t| crate::step_tools::plain(&t.name) == crate::step_tools::plain(was))
+            .then(|| format!("{was} that is no longer in the list of this machine"))?,
+    };
+    (now != was).then_some(now)
+}
+
+/// The notes of `step` with the names its tools have on `machine` now. `then`
+/// is the name its tool was frozen with; `step` has the one of today.
+pub(super) fn notes_today(step: &mut FrozenStep, then: Option<&str>, machine: &Machine) {
+    let (Some(then), Some(now)) = (then, step.tool.name().map(str::to_string)) else {
+        return;
+    };
+    let mut typed = step.step.clone();
+    if step.ladder.is_some() {
+        // The ladder sets the force, so the note says nothing of it.
+        typed.force = None;
+    }
+    let was = typed.values_for.as_deref().and_then(|id| machine.tool(id));
+    let was = was.map(|t| t.name.as_str());
+    let today = |note: &String| values_note_today(note, &typed, was, &now);
+    if let Some(note) = step.values_note.as_ref().and_then(today) {
+        step.values_note = Some(note);
+    }
+    let today = |note: &String| tool_note_today(note, &typed.tool_name, then, &now);
+    if let Some(note) = step.tool_note.as_ref().and_then(today) {
+        step.tool_note = Some(note);
+    }
+}
+
+/// Whether the person took the numbered cap from the blade of `step` since it
+/// was frozen with a number for it.
+pub(super) fn lost_its_cap(step: &FrozenStep, machine: &Machine) -> bool {
+    let tool = step.tool_id.as_deref().and_then(|id| machine.tool(id));
+    step.tool.setting().is_some() && tool.is_some_and(|t| t.has_no_cap())
+}
+
+/// Whether [`with_its_blade`] has something to say of `step`.
+pub(super) fn lacks_its_blade(step: &FrozenStep, machine: &Machine) -> bool {
+    step.tool_id.is_none() && step.tool.tool() == Tool::Blade && machine.blade_tool().is_some()
+}
+
+/// The line of a step whose blade is not in the list of `machine` any more.
+pub(super) fn blade_gone(step: &FrozenStep, machine: &Machine) -> Option<String> {
+    let id = step.tool_id.as_deref()?;
+    let gone = step.tool.tool() == Tool::Blade
+        && machine.blade_tool().is_some()
+        && machine.tool(id).is_none();
+    let name = step.tool.name().unwrap_or("blade");
+    gone.then(|| format!("The {name} of this job is not in the list of tools any more. Put it in to run the job as it was, or press Use these settings instead."))
+}
+
+/// The offset a blade had `then`, and the line that it has another one `now`
+/// (`None` when that is the same number). `None` when FlatCraft does not
+/// correct the blade itself then or now.
+pub(super) fn blade_offset(
+    then: &PlotterProfile,
+    now: &PlotterProfile,
+) -> Option<(f64, Option<String>)> {
+    let mm = |p: &PlotterProfile| match p.knife_compensation {
+        KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+        _ => None,
+    };
+    let (was, is) = (mm(then)?, mm(now)?);
+    let mut words = (format!("{was:.2}"), format!("{is:.2}"));
+    if words.0 == words.1 {
+        words = (was.to_string(), is.to_string());
+    }
+    let (a, b) = words;
+    let line = (was != is)
+        .then(|| format!("The blade offset was {a} mm and is {b} mm now. This job keeps {a} mm."));
+    Some((was, line))
 }
 
 fn medium_of<'a>(profile: &'a PlotterProfile, id: &str) -> Option<&'a Media> {

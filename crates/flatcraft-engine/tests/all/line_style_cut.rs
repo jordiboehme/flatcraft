@@ -799,7 +799,7 @@ fn a_pen_step_draws_dashes_and_leaves_none_out() {
     let step = job
         .steps
         .iter()
-        .find(|st| st.tool == flatcraft_engine::jobs::ToolLine::Pen)
+        .find(|st| st.tool == flatcraft_engine::jobs::ToolLine::Pen { name: None })
         .expect("a pen step");
     let result = step.result.as_ref().unwrap();
     let cuts = cuts_of(&result.plan, id);

@@ -1135,6 +1135,12 @@ fn mat_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
     picked
 }
 
+/// The step's own cap setting, while its blade has a cap.
+fn step_cap(snap: &Snapshot) -> Option<u8> {
+    let capless = snap.material.as_ref().is_some_and(|m| m.no_cap);
+    snap.step().blade_setting.filter(|_| !capless)
+}
+
 /// The blade depth the Material group shows: the step's own setting, else
 /// the depth the material resolved to, only for a plotter whose blade depth is set by
 /// hand (no automatic blade). A pen step shows it dimmed
@@ -1144,8 +1150,7 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
     if p.capabilities.auto_blade {
         return None;
     }
-    let step = snap.step();
-    if let Some(n) = step.blade_setting {
+    if let Some(n) = step_cap(snap) {
         return Some(n.to_string());
     }
     let m = snap.material.as_ref()?;
@@ -1172,7 +1177,7 @@ pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plo
 
 /// The card of the Blade line: whose number it shows.
 pub fn blade_card(snap: &Snapshot) -> &'static str {
-    if snap.step().blade_setting.is_some() {
+    if step_cap(snap).is_some() {
         BLADE_STEP_CARD
     } else {
         BLADE_CARD
@@ -1198,6 +1203,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     // An export machine: the other program's software sets these.
     let export = export_reason(snap);
     let export = export.as_deref();
+    let mut tool_pick = None;
     grid(ui, mode, "flatcraft-cut-bar-material", |ui| {
         // The material leads its group: the decision the rest follows.
         lead_label(ui, "Material", &materials::picker_card(snap), export);
@@ -1218,8 +1224,18 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         );
         picked = r.1.filter(|_| export.is_none());
         ui.end_row();
-        if let Some(blade) = blade_text(snap) {
-            let card = blade_card(snap);
+        if snap.tool.has_list() {
+            let name = snap.tool.row();
+            let card = snap.tool.list_card();
+            label(ui, name, &card, None);
+            tool_pick = sized(ui, w, |ui| super::step_tool::list(ui, snap, w));
+            ui.end_row();
+        } else if let Some(blade) = blade_text(snap) {
+            let card = match &snap.tool.only {
+                Some(only) => format!("{} {only}", blade_card(snap)),
+                None => blade_card(snap).to_string(),
+            };
+            let card = card.as_str();
             let why = blade_why(snap);
             label(ui, "Blade", card, why);
             // A read-only value named "Blade", as in the panels.
@@ -1246,6 +1262,12 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ui.end_row();
         }
     });
+    if let Some(id) = tool_pick {
+        cx.run(
+            "steps.set",
+            json!({ "id": snap.step().id.0, "tool_id": id }),
+        );
+    }
     match picked {
         Some(materials::Pick::Material(id)) => cx.run(
             "job.set_material",
@@ -1337,8 +1359,21 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                     (Some(rows), None) => {
                         let (name, key, setting, value, preset, range) = rows[i];
                         let note = (setting == Setting::Speed).then_some(eleven).flatten();
-                        let n =
-                            bar_number(ui, name, setting, (value, unset(i)), preset, range, note);
+                        // Typed again, the same number says whose it is.
+                        let again = snap.unsettled.is_some() && value.is_some();
+                        let value = (value, unset(i), again);
+                        // A picked pen's speed and force are compared
+                        // with the pen's, not the material's.
+                        let pen = snap.tool.pen_values.as_ref().and_then(|p| {
+                            let v = match setting {
+                                Setting::Speed => p.1,
+                                Setting::Force => p.2,
+                                _ => None,
+                            };
+                            Some((p.0.as_str(), f64::from(v?)))
+                        });
+                        let against = pen.unwrap_or(("the material", preset));
+                        let n = bar_number(ui, name, setting, value, against, range, note);
                         if let Some(v) = n.set {
                             set.push((key, v));
                         }
@@ -1419,9 +1454,10 @@ pub struct BarNumber {
 }
 
 /// A number field of the bar: its label, the field, and the change dot
-/// while `value` differs from the material's `preset`. Unset, the field
+/// while `value` differs from `preset`, the number of `from` (the material,
+/// or the step's picked pen). Unset, the field
 /// shows `unset` when given (what the step cuts with), else `preset`.
-/// `note` is a line
+/// With `again`, the number typed again counts as typed. `note` is a line
 /// the card adds in the warning colour (the clamped speed). The field's card
 /// says what it does and its range; while it is changed, the card also
 /// has a button that puts the preset back.
@@ -1429,8 +1465,8 @@ pub fn bar_number(
     ui: &mut Ui,
     label_text: &str,
     setting: Setting,
-    (value, unset): (Option<f64>, Option<f64>),
-    preset: f64,
+    (value, unset, again): (Option<f64>, Option<f64>, bool),
+    (from, preset): (&str, f64),
     (lo, hi): (f64, f64),
     note: Option<&str>,
 ) -> BarNumber {
@@ -1450,7 +1486,7 @@ pub fn bar_number(
         let field = Field::plain().integer().range(lo, hi);
         let width = super::ribbon::field_width(ui, &format!("{}", shown.round()))
             .max(super::ribbon::field_width(ui, WIDEST_NUMBER));
-        let spec = Number::new(field).width(width);
+        let spec = Number::new(field).width(width).again(again);
         let spec = if setting == Setting::Speed {
             spec.clamp()
         } else {
@@ -1474,12 +1510,12 @@ pub fn bar_number(
             label_text.to_string()
         };
         set_name(ui, &r, &name);
-        if typed && v.round() != shown.round() {
+        if typed && (v.round() != shown.round() || again) {
             out = Some(Some(v.round()));
         }
         change_dot(ui, changed);
         let reset = changed.then(|| Reset {
-            says: format!("the material says {preset}"),
+            says: format!("{from} says {preset}"),
             value: preset.to_string(),
         });
         if card_with_reset(&r, label_text, &card, note, reset) {
@@ -2009,6 +2045,7 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             _ if !planned && cx.cut.export_only(cx.snap) => Some(super::cut::EXPORT_NO_PLAN),
             _ if !planned => Some(NO_PLAN),
             3 => weed_why,
+            4 => super::cut::kept_why(cx.snap),
             _ => None,
         };
         let on = *switch_value(cx, i);

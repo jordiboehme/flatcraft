@@ -64,6 +64,9 @@ pub const VINYL_NEEDS_OFFSET: &str =
 /// The way to a pen, before [`VINYL_NEEDS_OFFSET`] in the check.
 pub const NEEDS_A_PEN_STEP: &str =
     "To write them with a pen, move them into a step whose tool is a pen.";
+/// [`NEEDS_A_PEN_STEP`] while the project has one step: its Tool row in the
+/// Job card makes it a pen step, and that draws all that is in it.
+pub const NEEDS_A_PEN_ONE_STEP: &str = "To write them with a pen, set Tool to Pen in the Job card in Layout (click on the empty mat), or move them into a new step with a pen.";
 /// What handwriting does not take, and why.
 pub const CUT_FIXED: &str = "Handwriting is drawn once along its strokes, so its line mode and strokes stay as they are. Convert it to paths to change them.";
 pub const NO_SHAPES: &str = "Handwriting has no shapes to edit. Convert it to paths first.";

@@ -1354,9 +1354,14 @@ impl Bench {
     }
 
     fn as_then(&self, id: JobId, c: &Check) -> Result<(), CommandError> {
-        self.s
-            .jobs
-            .start_as_then(id, c.step_index, &c.reason, &c.changed_since, Origin::User)
+        self.s.jobs.start_as_then(
+            id,
+            c.number,
+            c.step_index,
+            &c.reason,
+            &c.changed_since,
+            Origin::User,
+        )
     }
 
     /// Over a short while the job stays in `state` and nothing is sent
@@ -1510,7 +1515,10 @@ fn start_and_start_if_refuse_a_changed_job() {
         for allow in [false, true] {
             for (how, got) in [
                 ("start", r.start(id, origin, allow)),
-                ("start_if", r.start_if(id, 0, &c.reason, origin, allow)),
+                (
+                    "start_if",
+                    r.start_if(id, c.number, 0, &c.reason, origin, allow),
+                ),
             ] {
                 if got != refused(CHANGED_START) {
                     bad.push((how, origin, allow, got));
@@ -1524,7 +1532,7 @@ fn start_and_start_if_refuse_a_changed_job() {
     // The person's own way needs the card as it is.
     let other = ["Something else.".to_string()];
     let go = |step, reason: &CheckReason, l: &[String]| {
-        r.start_as_then(id, step, reason, l, Origin::User)
+        r.start_as_then(id, c.number, step, reason, l, Origin::User)
     };
     let lines = &c.changed_since;
     let shown = [
@@ -1566,11 +1574,11 @@ fn an_agent_never_starts_a_changed_job() {
             ("start", r.start(id, Origin::Agent, true)),
             (
                 "start_if",
-                r.start_if(id, step, reason, Origin::Agent, true),
+                r.start_if(id, c.number, step, reason, Origin::Agent, true),
             ),
             (
                 "start_as_then",
-                r.start_as_then(id, step, reason, lines, Origin::Agent),
+                r.start_as_then(id, c.number, step, reason, lines, Origin::Agent),
             ),
             ("jobs.start", command.map(|_| ())),
         ];
@@ -2894,6 +2902,12 @@ enum Try {
     Refused(String),
 }
 
+/// Writes the machines of `s`: a job writes the file too, and the session
+/// follows it then.
+fn store(s: &Session) {
+    s.machines.save(&s.config_dir).unwrap();
+}
+
 impl Recent {
     fn new(b: Bench) -> Self {
         // Many runs of one job: its file must not leave with the oldest.
@@ -2925,6 +2939,7 @@ impl Recent {
         s.profiles.plotter("mine").unwrap();
         let m = s.machines.list.iter_mut().find(|m| m.name == machine);
         m.unwrap().profile_id = "mine".into();
+        store(&s);
     }
 
     fn s(&self) -> std::sync::MutexGuard<'_, Session> {
@@ -2999,7 +3014,14 @@ impl Recent {
                 let _ = if c.changed_since.is_empty() {
                     jobs.start(id, Origin::User, false)
                 } else {
-                    jobs.start_as_then(id, c.step_index, &c.reason, &c.changed_since, Origin::User)
+                    jobs.start_as_then(
+                        id,
+                        c.number,
+                        c.step_index,
+                        &c.reason,
+                        &c.changed_since,
+                        Origin::User,
+                    )
                 };
             }
             !s.is_active()
@@ -3066,6 +3088,7 @@ impl Recent {
             for (l, s) in line["steps"].as_array_mut().unwrap().iter_mut().zip(steps) {
                 l["bounds"] = s["bounds"].clone();
                 l["passes"] = s["passes"].clone();
+                l["cut_mm"] = json!(cut(s));
             }
         });
         let readable = stored::read(self.config(), entry).is_ok();
@@ -3457,7 +3480,7 @@ fn a_pen_job_runs_again_with_its_pen() {
     let r = Recent::new(b);
     let entry = r.ran("Bench");
     let id = r.run(&entry, None).unwrap();
-    assert_eq!(r.check(id).tool, ToolLine::Pen);
+    assert_eq!(r.check(id).tool, ToolLine::Pen { name: None });
     r.finish(id);
     let sent = r.shop.sent();
     assert_eq!(sent[0], sent[1]);
@@ -3520,6 +3543,7 @@ fn the_gone_machine_says_so_and_queues_nothing() {
     let r = Recent::new(bench());
     let entry = r.ran("Bench");
     r.s().machines.list.retain(|m| m.name != "Bench");
+    store(&r.s());
     assert_eq!(r.attempt(&entry, None), Try::Refused(MACHINE_GONE.into()));
 
     // Its preset is gone.
@@ -3559,6 +3583,7 @@ fn a_send_that_is_refused_is_refused_again() {
     for m in &mut r.s().machines.list {
         m.save_to = Some(SaveTo::Ask);
     }
+    store(&r.s());
     assert_eq!(
         r.attempt(&entry, None),
         Try::Refused(headless_asks("File Output"))
@@ -4985,7 +5010,7 @@ fn a_file_that_differs_from_its_log_entry_is_refused() {
     let entry = r.ran("Bench");
     let depth = r.s().cut_log().get(&entry).unwrap().steps[0].blade_depth;
     assert!(depth.is_some(), "the case below needs one");
-    let other: [(&str, Change); 7] = [
+    let other: [(&str, Change); 8] = [
         ("mat", |v| v["mat_id"] = json!("mat-12x24")),
         ("material", |v| {
             v["steps"][1]["material_id"] = json!("cardstock-heavy");
@@ -4993,14 +5018,22 @@ fn a_file_that_differs_from_its_log_entry_is_refused() {
         ("blade depth", |v| v["steps"][0]["blade_depth"] = json!(9)),
         ("box", |v| v["steps"][1]["bounds"]["x1"] = json!(99.0)),
         ("cut length", |v| v["size"]["cut_mm"] = json!(1.0)),
+        ("cut length of a step", |v| {
+            v["steps"][0]["cut_mm"] = json!(1.0);
+        }),
         ("a little less", |v| {
             let mm = v["size"]["cut_mm"].as_f64().unwrap();
             v["size"]["cut_mm"] = json!(mm - 0.1);
         }),
         ("force", |v| v["steps"][0]["force"] = json!(33)),
     ];
-    let less: [(&str, Change); 4] = [
+    let less: [(&str, Change); 5] = [
         ("nothing", |_| {}),
+        ("no cut length of the steps", |v| {
+            for s in v["steps"].as_array_mut().unwrap() {
+                s.as_object_mut().unwrap().remove("cut_mm");
+            }
+        }),
         ("no box", |v| {
             for s in v["steps"].as_array_mut().unwrap() {
                 s.as_object_mut().unwrap().remove("bounds");
@@ -5345,6 +5378,7 @@ fn a_job_in_another_language_than_the_plotter_is_refused() {
         profile: shipped(HPGL),
         previous: Setup::default(),
         blade_cut_m: None,
+        steps_cut_m: Vec::new(),
     };
     let got = repeat::rebuild(&kept, today, None);
     assert_eq!(got.map(|_| ()), refused(OTHER_PLOTTER));
@@ -5507,6 +5541,7 @@ fn the_repeat_counts_for_the_blade_and_not_for_the_last_good_cut() {
     for m in &mut r.s().machines.list {
         m.new_blade_at = Some("2026-01-01T00:00:00Z".into());
     }
+    store(&r.s());
     let first = r.ran("Cameo");
     let material = r.s().cut_log().get(&first).unwrap().material_id.clone();
     let good = || {
@@ -5526,7 +5561,7 @@ fn the_repeat_counts_for_the_blade_and_not_for_the_last_good_cut() {
     assert_eq!(b.blade_cut_m, Some(one));
     let s = r.s();
     let m = s.machines.list.iter().find(|m| m.name == "Cameo").unwrap();
-    let after = flatcraft_engine::machines::blade_cut_m(&log, m).unwrap();
+    let after = flatcraft_engine::machines::blade_cut_m(&log, m, None).unwrap();
     assert!((after - 2.0 * one).abs() < 1e-9, "{after}");
     drop(s);
 

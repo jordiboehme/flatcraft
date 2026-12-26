@@ -167,6 +167,7 @@ fn begin(s: &mut Session, origin: Origin) {
         s.mark_agent_activity();
     }
     s.refresh_prefs(std::time::Instant::now());
+    s.follow_machines();
 }
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is
@@ -686,7 +687,8 @@ pub fn queue_window_send(
         // As the cut lies, like the plan the window shows.
         let doc = &s.doc().document;
         let facts = crate::mirror::MirrorFacts::from_session(doc, &s);
-        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, s.prefs.roll_start_gap());
+        let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
+        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, &placing, gap);
         let planned = planned.filter(|(input, _)| *input == now);
         (click, planned)
     };

@@ -24,8 +24,20 @@ pub struct JobId(pub u64);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToolLine {
-    Blade { setting: Option<String> },
-    Pen,
+    Blade {
+        setting: Option<String>,
+        /// The blade's name in the list of tools of its machine; `None`
+        /// (and then not written) for the one blade of a machine without a
+        /// list.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    Pen {
+        /// The pen's name; `None` (and then not written) while the person
+        /// picked no pen of the list for the step.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 impl ToolLine {
@@ -34,9 +46,10 @@ impl ToolLine {
     /// material resolved to (`material_depth`).
     pub fn of(tool: Tool, step_setting: Option<u8>, material_depth: Option<u8>) -> Self {
         match tool {
-            Tool::Pen => Self::Pen,
+            Tool::Pen => Self::Pen { name: None },
             Tool::Blade => Self::Blade {
                 setting: step_setting.or(material_depth).map(|n| n.to_string()),
+                name: None,
             },
         }
     }
@@ -44,16 +57,39 @@ impl ToolLine {
     pub fn tool(&self) -> Tool {
         match self {
             Self::Blade { .. } => Tool::Blade,
-            Self::Pen => Tool::Pen,
+            Self::Pen { .. } => Tool::Pen,
         }
     }
 
     /// The blade setting, `None` for a pen or a blade without one.
     pub fn setting(&self) -> Option<&str> {
         match self {
-            Self::Blade { setting } => setting.as_deref(),
-            Self::Pen => None,
+            Self::Blade { setting, .. } => setting.as_deref(),
+            Self::Pen { .. } => None,
         }
+    }
+
+    /// The tool's name in the list of its machine.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Blade { name, .. } | Self::Pen { name } => name.as_deref(),
+        }
+    }
+
+    /// The line without a blade setting.
+    pub fn without_cap(mut self) -> Self {
+        if let Self::Blade { setting, .. } = &mut self {
+            *setting = None;
+        }
+        self
+    }
+
+    /// The line with the name `tool`.
+    pub fn named(mut self, tool: Option<String>) -> Self {
+        match &mut self {
+            Self::Blade { name, .. } | Self::Pen { name } => *name = tool,
+        }
+        self
     }
 }
 
@@ -84,6 +120,10 @@ pub const WAITING_FOR_FOLDER: &str = "Waiting for you: pick a folder";
 /// same content.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Check {
+    /// Which check this is, counted in this session: a job that asks again
+    /// because its machine changed waits at a check with another number. A
+    /// go for one never starts the other.
+    pub number: u64,
     pub reason: CheckReason,
     pub job: String,
     pub machine: String,
@@ -140,6 +180,11 @@ pub struct Check {
     /// cut, a step left out because it has nothing to cut, objects
     /// mirrored by hand in a cut that mirrors them again.
     pub info: Vec<String>,
+    /// How many lines of `info`, from the first on, are about the tool of a
+    /// step: values set for another blade, another tool than the project's.
+    /// The window makes them easy to notice.
+    #[serde(skip)]
+    pub tool_notes: usize,
     /// How the step is cut mirrored: layout or each_group; `None` (null)
     /// for the right way round. The material line says it
     /// ([`crate::mirror::line`]).
@@ -369,6 +414,24 @@ pub struct FrozenStep {
     /// for a pen.
     pub cut_intent: Option<flatcraft_materials::facts::CutIntent>,
     pub tool: ToolLine,
+    /// The id of the step's tool in the list of the machine; `None` for the
+    /// one blade of a machine without a list and for a pen without a name.
+    pub tool_id: Option<String>,
+    /// The offset of the step's blade, when it is another one than the
+    /// preset's: what the bytes were made with.
+    pub offset_mm: Option<f64>,
+    /// What the start check says of values typed for another blade than
+    /// the step cuts with ([`crate::session::Session::values_note`]).
+    pub values_note: Option<String>,
+    /// What it says of a picked tool that is not the one that cuts or
+    /// draws ([`crate::session::Session::tool_note`]).
+    pub tool_note: Option<String>,
+    /// The speed and force of the step are those of its picked pen: the
+    /// check does not call them set by hand.
+    pub pen_values: bool,
+    /// Metres the step's blade had cut since it was new, at the click;
+    /// `None` for a pen and for a blade without a new-blade mark.
+    pub blade_cut_m: Option<f64>,
     pub payload: Payload,
     pub summary: JobSummary,
     pub estimate_s: f64,
@@ -497,12 +560,16 @@ impl PartialEq for SimPlay {
     }
 }
 
-/// What was in a machine before a job: tool, blade setting, material and
+/// What was in a machine before a job: tool, blade cap setting, material and
 /// mat, with names, and the settings it ran with, for the lists of the
 /// first step's check. `None` is not known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Setup {
     pub tool: Option<Tool>,
+    /// The id and the name of that tool in the list of the machine. A tool
+    /// that got another name is still the same one.
+    pub tool_id: Option<String>,
+    pub tool_name: Option<String>,
     pub blade: Option<String>,
     pub material_id: Option<String>,
     pub material: Option<String>,

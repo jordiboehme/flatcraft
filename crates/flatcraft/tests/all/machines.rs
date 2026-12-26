@@ -783,7 +783,7 @@ fn an_idle_frame_walks_no_cut_log() {
     let s = session(&dir);
     import_square(&s);
     let id = s.lock().unwrap().machines.list[0].id.clone();
-    s.lock().unwrap().mark_new_blade(&id).unwrap();
+    s.lock().unwrap().mark_new_blade(&id, None).unwrap();
     let mut h = harness(&dir, s.clone(), false);
     go(&mut h, Workspace::Machines);
     let walks = app(&h).ui.manage.walks();
@@ -804,7 +804,7 @@ fn an_idle_frame_walks_no_cut_log() {
     let walks = app(&h).ui.manage.walks();
     let mark = s.lock().unwrap().machines.get(&id).unwrap().clone();
     step_until(&mut h, "another moment", |_| {
-        s.lock().unwrap().mark_new_blade(&id).unwrap();
+        s.lock().unwrap().mark_new_blade(&id, None).unwrap();
         s.lock().unwrap().machines.get(&id).unwrap().new_blade_at != mark.new_blade_at
     });
     h.run_plan();
