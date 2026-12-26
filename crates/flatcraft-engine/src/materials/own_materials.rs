@@ -330,6 +330,13 @@ impl Session {
         let brand = brand_of(&f);
         check_person_facts(&f.facts)?;
         let facts = plain_facts(&f.facts);
+        // The file is written from memory: not over one that does not read
+        // any more, and before anything else changes.
+        let folder = match m.kind {
+            Kind::Product => "products",
+            Kind::Type => "types",
+        };
+        self.own_on_disk(&format!("{folder}/{own_id}.toml"), "material")?;
         match m.kind {
             Kind::Product => {
                 let t = self.closest_type(&f.type_id)?;

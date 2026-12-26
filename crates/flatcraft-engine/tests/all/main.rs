@@ -76,6 +76,7 @@ mod offset_follow;
 mod offset_geometry;
 mod offset_project;
 mod one_pen_step;
+mod own_material_safe;
 mod own_materials;
 mod panel_prefs;
 mod paste;
