@@ -542,7 +542,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let end = if design_follows {
         JobEnd::Origin
     } else {
-        crate::roll::behind_the_cut(plotter, media)
+        crate::roll::end_of_job(plotter, media, &job_input.job)
     };
     let emitted = job::emit_plan(
         &merged, &objects, &cut, &emit_for, &media.id, &settings, end,
