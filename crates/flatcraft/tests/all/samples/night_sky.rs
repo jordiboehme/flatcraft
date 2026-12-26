@@ -299,9 +299,9 @@ fn pieces(blade: &BladeLines) -> Vec<kurbo::Point> {
                 }
             }
             cuts.sort_by(f64::total_cmp);
-            for span in cuts.chunks_exact(2) {
+            for &[from, to] in cuts.as_chunks::<2>().0 {
                 let col = |x: f64| (((x - LEFT) / CELL - 0.5).ceil().max(0.0) as usize).min(wide);
-                for c in col(span[0])..col(span[1]) {
+                for c in col(from)..col(to) {
                     vinyl[row * wide + c] = name == PANEL;
                 }
             }
@@ -332,7 +332,7 @@ fn pieces(blade: &BladeLines) -> Vec<kurbo::Point> {
         }
         found.push((size, start));
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     found
         .into_iter()
         .map(|(_, i)| {
