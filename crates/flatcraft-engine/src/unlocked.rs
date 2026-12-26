@@ -713,19 +713,41 @@ pub fn queue_window_send(
 ) -> Result<crate::jobs::JobId, CommandError> {
     let (click, planned) = {
         let mut s = lock(session);
-        let click = window_click(&mut s, doc_id, plotter_id, machine_id, None)?;
-        // As the cut lies, like the plan the window shows.
-        let doc = &s.doc().document;
-        let facts = crate::mirror::MirrorFacts::from_session(doc, &s);
-        let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
-        let now = crate::job::JobInput::unbuilt(&s)?.for_cut(doc, &facts, &placing, gap);
-        let planned = planned.filter(|(input, _)| *input == now);
+        let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, false)?;
+        let planned = still_planned(&s, planned)?;
         (click, planned)
     };
     match planned {
         Some(planned) => Ok(click.freeze(Some(planned))?.submit()),
         None => Ok(click.queue_preparing()),
     }
+}
+
+/// "Save as file..." of the window: the click of the document `doc_id` for a
+/// file ([`crate::jobs::send::click_for_file`]), with the checks of
+/// [`queue_window_send`] on the document and the plotter. Nothing is queued.
+/// Also returns the plan the window shows (`planned`) while it is still the
+/// document's, for the freeze.
+pub fn window_file_click(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+    planned: Option<Planned>,
+) -> Result<(crate::jobs::send::Click, Option<Planned>), CommandError> {
+    let mut s = lock(session);
+    let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, true)?;
+    let planned = still_planned(&s, planned)?;
+    Ok((click, planned))
+}
+
+/// `planned`, while it is the plan of the active document as the cut lies.
+fn still_planned(s: &Session, planned: Option<Planned>) -> Result<Option<Planned>, CommandError> {
+    let doc = &s.doc().document;
+    let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+    let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
+    let now = crate::job::JobInput::unbuilt(s)?.for_cut(doc, &facts, &placing, gap);
+    Ok(planned.filter(|(input, _)| *input == now))
 }
 
 /// The window's Send selected only: a one-off send of the objects `ids` of
@@ -751,6 +773,7 @@ pub fn queue_window_send_only(
         plotter_id,
         machine_id,
         Some(ids),
+        false,
     )?;
     Ok(click.queue_preparing())
 }
@@ -784,6 +807,7 @@ pub fn queue_window_send_saving(
             plotter_id,
             machine_id,
             only.take().expect("runs once"),
+            false,
         )?;
         let index = s.doc_index(doc_id).map_err(|_| closed("job.send"))?;
         let (path, reserved) = match target {
@@ -827,6 +851,7 @@ fn window_click(
     plotter_id: &str,
     machine_id: Option<&str>,
     only: Option<BTreeSet<ObjectId>>,
+    for_file: bool,
 ) -> Result<crate::jobs::send::Click, CommandError> {
     let id = "job.send";
     let origin = Origin::User;
@@ -845,7 +870,10 @@ fn window_click(
                 crate::machines::plans_with_machine(&s.profiles, &m.profile_id, plotter_id)
             })
     });
-    let click = crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?;
+    let click = match for_file {
+        true => crate::jobs::send::click_for_file(s, doc_id, machine_id, None, only, origin)?,
+        false => crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?,
+    };
     if click.simulates() {
         return Err(internal_error(id));
     }

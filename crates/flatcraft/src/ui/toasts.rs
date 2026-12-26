@@ -99,6 +99,9 @@ pub fn waits_notice(job: &str, machine: &str) -> String {
     format!("{job} waits for you on {machine}.")
 }
 
+/// The card of the button that shows a saved file.
+pub const SHOW_SAVED_CARD: &str = "Opens the folder of the saved file, with the file selected.";
+
 /// The notice of a job that failed, with its reason.
 pub fn failed_notice(job: &str, machine: &str, why: &str) -> String {
     format!("{job} failed on {machine}: {why}")
@@ -115,6 +118,8 @@ pub fn up_next_notice(machine: &str) -> String {
 pub enum ToastAction {
     /// Opens the folder picker for this job, which waits for a folder.
     PickFolder(flatcraft_engine::jobs::JobId),
+    /// Shows this saved file in the file manager.
+    ShowFile(PathBuf),
     /// Switches to Jobs and picks this job (its waiting step, if any), its
     /// start check card unfolded.
     ShowJob(flatcraft_engine::jobs::JobId),
@@ -194,6 +199,7 @@ impl ToastAction {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
+            Self::ShowFile(_) => super::files::show_in_label(),
             Self::ShowJob(_) => SHOW_JOB,
             Self::Undo { .. }
             | Self::PresetBack { .. }
@@ -209,6 +215,7 @@ impl ToastAction {
     pub fn card(&self) -> &str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
+            Self::ShowFile(_) => SHOW_SAVED_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
             Self::PresetBack { card, .. }

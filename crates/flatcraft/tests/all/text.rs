@@ -2304,6 +2304,7 @@ fn menu_bar(h: &mut AppHarness) -> MenuModel {
         text_focused: false,
         send_ready: false,
         selected_ready: false,
+        file_ready: false,
         recent: &[],
         modal: false,
     })

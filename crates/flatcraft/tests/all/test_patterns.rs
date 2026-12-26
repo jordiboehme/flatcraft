@@ -117,6 +117,7 @@ fn only_create_adds_a_pattern_from_the_ribbon_and_the_file_menu() {
             text_focused: false,
             send_ready: false,
             selected_ready: false,
+            file_ready: false,
             recent: &[],
             modal: false,
         });
@@ -975,6 +976,7 @@ fn every_way_to_turn_or_scale_a_pattern_is_dimmed() {
             text_focused: false,
             send_ready: false,
             selected_ready: false,
+            file_ready: false,
             recent: &[],
             modal: false,
         });

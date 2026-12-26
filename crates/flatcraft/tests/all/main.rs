@@ -85,6 +85,7 @@ mod roll;
 mod roll_from;
 mod rotate;
 mod samples;
+mod save_file;
 mod save_offer;
 mod send_selected;
 mod settings_handwriting;

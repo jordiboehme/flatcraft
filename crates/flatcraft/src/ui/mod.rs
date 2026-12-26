@@ -68,6 +68,7 @@ pub mod recipes;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
+pub mod save_file;
 pub mod save_offer;
 pub mod sends;
 pub mod settings;
@@ -715,6 +716,12 @@ pub enum Action {
         plotter_id: String,
         ids: Vec<u64>,
     },
+    /// "Save as file..." of this document's job for the plotter `plotter_id`
+    /// (`None`: the one it has, as the command search asks).
+    SaveFile {
+        doc_id: u64,
+        plotter_id: Option<String>,
+    },
     /// "Use those": puts the values of the last good cut (`params`, a
     /// `steps.apply`) back on the document `doc_id` as one undo step, and
     /// with `job` (a job waiting at its start check) sends the document
@@ -961,6 +968,8 @@ pub struct FlatCraftApp {
     /// The save of a design before its job starts or its send is queued
     /// (the save offer), on a worker of its own, one at a time.
     pub saver: save_offer::Saver,
+    /// "Save as file...": the job being made and written.
+    pub file_save: save_file::FileSave,
     /// The sends the job runner still prepares, waiting for their reply.
     pub sends: sends::Sends,
     /// The count of the newest send to the simulator the window has seen
@@ -1100,6 +1109,7 @@ impl FlatCraftApp {
             source_check_job: None,
             long: long::LongJobs::new(ctx),
             saver: save_offer::Saver::default(),
+            file_save: save_file::FileSave::default(),
             sends: sends::Sends::default(),
             simulator_sends_seen: seen,
             agent_sims: Vec::new(),
@@ -1381,6 +1391,7 @@ impl FlatCraftApp {
             // The Send button's own gate: no item that the button dims.
             send_ready: snap.is_some_and(|sn| cut::send_gate(&self.ui.cut, sn).is_ok()),
             selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
+            file_ready: snap.is_some_and(|sn| cut::file_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
         })
@@ -1432,6 +1443,20 @@ impl FlatCraftApp {
             }
             // Like the Send menu's item: only in Prepare, and only while its
             // gate lets it run (a late click does nothing).
+            // Like the Send menu's item (a late click does nothing).
+            Cmd::SaveFile => {
+                if self.ui.workspace != Workspace::Prepare || text {
+                    return;
+                }
+                let snap = prepare::snapshot(self, ctx);
+                if cut::file_gate(&self.ui.cut, &snap).is_ok() {
+                    let a = Action::SaveFile {
+                        doc_id: snap.doc_id,
+                        plotter_id: Some(snap.job.plotter_id.clone()),
+                    };
+                    self.apply_one(ctx, a);
+                }
+            }
             Cmd::SendSelected => {
                 if self.ui.workspace != Workspace::Prepare || text {
                     return;
@@ -4111,6 +4136,9 @@ impl FlatCraftApp {
                 self.send_selected(ctx, doc_id, &plotter_id, &ids);
                 self.fold_sent(ctx);
             }
+            Action::SaveFile { doc_id, plotter_id } => {
+                self.save_as_file(ctx, doc_id, plotter_id);
+            }
             Action::UseLastGood {
                 job,
                 doc_id,
@@ -5796,6 +5824,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.cut.offer_on = lock(&app.session).prefs.offer_save;
     app.pump_clipboard();
     app.pump_run_again(&ctx);
+    app.pump_save_file(&ctx);
+    app.ui.cut.file_busy = app.file_save.busy();
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();
@@ -6335,6 +6365,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             toasts::Event::Action(_, toasts::ToastAction::PickFolder(job)) => {
                 app.sends.ask_first(job);
                 ctx.request_repaint();
+            }
+            toasts::Event::Action(_, toasts::ToastAction::ShowFile(file)) => {
+                app.apply(&ctx, vec![Action::Reveal(file)]);
             }
             toasts::Event::Action(_, toasts::ToastAction::ShowJob(job)) => {
                 app.show_job(job);
