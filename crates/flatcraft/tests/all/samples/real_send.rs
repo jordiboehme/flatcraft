@@ -14,7 +14,7 @@ use flatcraft_core::document::{JobSettings, Mirror, StepId, Tool};
 use flatcraft_device::KnifeCompensation;
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::jobs::freeze;
-use kurbo::{Point, Vec2};
+use kurbo::{ParamCurveNearest as _, Point, Vec2};
 
 use super::*;
 
@@ -36,10 +36,11 @@ const HPGL_MEDIA_MM: (f64, f64) = (1200.0, 5000.0);
 /// app's lead-in).
 const LEAD_MM: f64 = 1.2;
 /// The warnings the app gives for a steered blade.
-const HPGL_WARNINGS: [&str; 2] = [
-    "could not be kept fully out of a piece you keep",
-    "No free spot for a warm-up cut",
-];
+const HPGL_WARNINGS: [&str; 1] = ["No free spot for a warm-up cut"];
+/// On the cards for the tape cases the steered blade turns 0.06 mm beside the
+/// dash at a few starts, a hair more than the app lets pass: this many moves
+/// at most, and in no other sample.
+const HPGL_STARTS: (&str, usize) = ("tape-labels-paper", 12);
 /// What the alignment cut of an HPGL job may be long at most, mm.
 const ALIGNMENT_MM: f64 = 10.0;
 
@@ -103,14 +104,17 @@ fn frozen(id: &'static str, preset: &'static str) -> Case {
                 .result
                 .as_ref()
                 .unwrap_or_else(|| panic!("{id}: step {} not built", frozen.step.name));
-            // A steered blade cannot always keep its starts and turns
-            // out of what stays, above all at the dashes of a fold line.
-            // The app says so itself; a Cameo 2 steers its own and must
-            // not warn at all.
+            // A steered blade has more to warn about; a Cameo 2 steers its
+            // own and must not warn at all.
             let strange: Vec<&String> = result
                 .warnings
                 .iter()
                 .filter(|w| preset != HPGL || !HPGL_WARNINGS.iter().any(|k| w.contains(k)))
+                .filter(|w| {
+                    let n = w.split_once(" blade moves at a start or a corner could not");
+                    let n = n.and_then(|(n, _)| n.parse::<usize>().ok());
+                    (preset, id) != (HPGL, HPGL_STARTS.0) || n.is_none_or(|n| n > HPGL_STARTS.1)
+                })
                 .collect();
             assert!(strange.is_empty(), "{id} on {preset}: {strange:?}");
             if frozen.mirror.is_some_and(|m| m.flips()) {
@@ -702,6 +706,51 @@ fn a_cameo_2_gets_every_sample_as_designed() {
 #[test]
 fn an_hpgl_cutter_gets_every_sample_as_designed() {
     check_all(HPGL);
+}
+
+/// How far the tip may leave a dash, mm: it is rounded to plotter steps
+/// where it drops and again where it turns.
+const DASH_MM: f64 = 0.07;
+
+/// The paper between the dashes of a fold line holds both sides together.
+/// A steered blade turns at the start of each dash with its tip on that
+/// spot, so it cuts the dash and leaves the gap.
+#[test]
+fn a_steered_blade_leaves_the_paper_between_the_dashes() {
+    for (id, count) in [
+        ("folded-paper-star", 684),
+        ("tape-labels-paper", 204),
+        ("make-something", 10),
+    ] {
+        let case = frozen(id, HPGL);
+        let mut heading = Vec2::new(0.0, -1.0);
+        let (mut dashes, mut cut) = (0, 0);
+        for (sent, wanted) in case.sent.iter().zip(&case.wanted) {
+            // Only the dashes of these designs are open lines for the blade.
+            let lines: Vec<kurbo::Line> = wanted
+                .lines
+                .iter()
+                .filter(|l| !wanted.pen && l.first() != l.last())
+                .map(|l| kurbo::Line::new(l[0], l[l.len() - 1]))
+                .collect();
+            dashes += lines.len();
+            let offset = if wanted.pen { 0.0 } else { sent.offset_mm };
+            for run in read_hpgl(&sent.bytes).runs {
+                let way = tip(&run, offset, &mut heading);
+                // No point of the way is off the dash, the turn before it
+                // counted.
+                let off = |l: &kurbo::Line| {
+                    let far = way
+                        .iter()
+                        .map(|p| l.nearest(*p - sent.moved, 0.0).distance_sq);
+                    far.fold(0.0, f64::max).sqrt()
+                };
+                cut += usize::from(lines.iter().any(|l| off(l) <= DASH_MM));
+            }
+        }
+        assert_eq!(dashes, count, "{id}");
+        assert_eq!(cut, count, "{id}: dashes cut without touching the gaps");
+    }
 }
 
 /// Replaces the first `from` in the bytes of step `i`.
