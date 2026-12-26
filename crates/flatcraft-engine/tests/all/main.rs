@@ -82,6 +82,7 @@ mod panel_prefs;
 mod paste;
 mod patterns;
 mod patterns_and_steps;
+mod pen_dots;
 mod projections;
 mod quality_golden;
 mod recall;
