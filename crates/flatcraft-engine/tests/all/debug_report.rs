@@ -16,6 +16,7 @@ use flatcraft_engine::debug_report::{
 };
 use flatcraft_engine::jobs::log::{JobMarker, LogRow, MarkerEdge};
 use flatcraft_engine::jobs::{JobId, JobPhase, JobState};
+use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
 use flatcraft_engine::materials::NewMaterial;
 use flatcraft_engine::prefs::Preferences;
@@ -1570,4 +1571,82 @@ fn the_design_hides_the_name_of_a_tool_a_person_typed() {
     assert_eq!(named(&mut r, "Annas"), json!("own tool 1"));
     assert_eq!(named(&mut r, "Berta"), json!("own tool"));
     assert_eq!(named(&mut r, "60° blade"), json!("60° blade"));
+}
+
+/// The names of the files "Save as file..." writes hold the machine, the
+/// material, the tool and the step: none of them, and no folder of a stick,
+/// gets into a report.
+#[test]
+fn a_saved_file_brings_no_own_name_into_the_report() {
+    let mut r = usb_rig(SERIAL);
+    r.s.machines.rename(&r.machine, "Quokka Cutter").unwrap();
+    r.s.machines.save(&r.h.config).unwrap();
+    let new = NewTool::Blade {
+        name: "Narwhal Edge".into(),
+        offset_mm: 0.5,
+        numbered_cap: true,
+        angle_deg: 45.0,
+    };
+    let tool = r.s.add_tool(&r.machine, new, Some(45.0)).unwrap();
+    let material =
+        r.s.new_material(NewMaterial {
+            name: "Wombat Sparkle".into(),
+            brand: None,
+            type_id: "adhesive-vinyl-permanent".into(),
+            facts: FactsOverride::default(),
+            new_kind: false,
+            cleared: Default::default(),
+        })
+        .unwrap();
+    r.s.pick_machine(r.s.doc().id(), Some(r.machine.clone()));
+    run(
+        &mut r.s,
+        "steps.set",
+        json!({ "id": 1, "name": "Axolotl Layer", "material_id": material, "tool_id": tool }),
+    );
+    // A second step, so the names have every part.
+    let step = run(&mut r.s, "steps.add", json!({ "name": "Ocelot Layer" }))["id"].clone();
+    run(
+        &mut r.s,
+        "object.add_basic_shape",
+        json!({ "kind": "rectangle", "step": step, "center_mm": [120, 50],
+                "settings": { "width_mm": 20, "height_mm": 20 } }),
+    );
+    let step_one = json!({ "id": step, "material_id": material, "tool_id": tool });
+    run(&mut r.s, "steps.set", step_one);
+    // Outside the home folder, like a stick.
+    let stick = tempfile::tempdir().unwrap();
+    let folder = stick.path().join("Pangolin Stick");
+    std::fs::create_dir(&folder).unwrap();
+    let reply = run(
+        &mut r.s,
+        "job.save_file",
+        json!({ "path": folder.join("fox.gpgl"), "machine_id": r.machine.0 }),
+    );
+    assert!(reply["log_error"].is_null(), "{reply}");
+    let written = reply["files"][1]["path"].as_str().unwrap().to_lowercase();
+    let own = ["quokka", "wombat", "narwhal", "ocelot"];
+    for part in own.iter().chain(&["pangolin"]) {
+        assert!(written.contains(part), "{part}: {written}");
+    }
+    let all = ReportOptions {
+        include_design: false,
+        ..with_serials()
+    };
+    for opts in [ReportOptions::default(), all] {
+        let (report, log) = Snapshot::take(&r.s, None, opts).unwrap().build_inline(50);
+        let zip = report.to_zip().unwrap();
+        let mut texts = all_texts(&zip);
+        texts.push(("inline".into(), log.text));
+        for (name, text) in &texts {
+            let text = text.to_lowercase();
+            for word in own.iter().chain(&["axolotl", "pangolin"]) {
+                let around = context(&text, word);
+                assert!(!text.contains(word), "{name} holds {word}: {around}");
+            }
+        }
+        // The files are still told apart, by number and ending.
+        let journal = entry(&zip, "cutlog-tail.jsonl").unwrap();
+        assert!(journal.contains("saved file 2.gpgl"), "{journal}");
+    }
 }

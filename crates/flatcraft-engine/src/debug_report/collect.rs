@@ -9,7 +9,7 @@ use flatcraft_device::PlotterProfile;
 use serde_json::{Value, json};
 
 use super::{Redactor, SERIAL_MARK};
-use crate::cutlog::CutEntry;
+use crate::cutlog::{CutEntry, Target};
 use crate::jobs::JobView;
 use crate::jobs::log::LogRow;
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
@@ -69,6 +69,8 @@ pub(crate) struct Names {
     materials: Vec<String>,
     /// Tool names a person typed, in the order they were first seen.
     tools: Vec<String>,
+    /// Step names a person typed, in the order they were first seen.
+    steps: Vec<String>,
     /// Every system preset id: any other preset id is the person's own.
     system_presets: BTreeSet<String>,
     pub redactor: Redactor,
@@ -104,6 +106,7 @@ impl Names {
             preset_markers: Vec::new(),
             materials: Vec::new(),
             tools: Vec::new(),
+            steps: Vec::new(),
             system_presets,
             redactor,
         };
@@ -212,6 +215,31 @@ impl Names {
         };
         let label = format!("own tool {n}");
         self.redactor.typed_tool(name, &label);
+        if name.trim().contains(char::is_whitespace) {
+            self.redactor.replace(name, &label);
+        }
+        label
+    }
+
+    /// The name of a step as the report writes it: "Step n" and the force
+    /// ladder's are FlatCraft's and stay, any other is "own step <n>". As
+    /// with a tool, only a name of more than one word is a needle for other
+    /// texts.
+    pub fn step(&mut self, name: &str) -> String {
+        let numbered = name
+            .strip_prefix("Step ")
+            .is_some_and(|n| n.parse::<u32>().is_ok());
+        if name.is_empty() || numbered || name == crate::materials::LADDER_STEP {
+            return name.to_string();
+        }
+        let n = match self.steps.iter().position(|s| s == name) {
+            Some(i) => i + 1,
+            None => {
+                self.steps.push(name.to_string());
+                self.steps.len()
+            }
+        };
+        let label = format!("own step {n}");
         if name.trim().contains(char::is_whitespace) {
             self.redactor.replace(name, &label);
         }
@@ -387,6 +415,11 @@ pub(crate) fn jobs(names: &mut Names, jobs: &[JobView]) -> Vec<Value> {
         .map(|j| {
             let mut v = serde_json::to_value(j).unwrap_or(Value::Null);
             v["machine_name"] = json!(names.machine_of(&j.machine, &j.machine_name));
+            if let Some(steps) = v.get_mut("steps").and_then(Value::as_array_mut) {
+                for (sv, (name, _)) in steps.iter_mut().zip(&j.steps) {
+                    sv[0] = json!(names.step(name));
+                }
+            }
             if j.machine.0.starts_with("simulator:") {
                 v["machine"] = json!(names.preset_id(&j.machine.0));
             }
@@ -486,8 +519,21 @@ pub(crate) fn cut_entry(names: &mut Names, e: &CutEntry) -> Value {
         v["material_id"] = json!(format!("own-material-{n}"));
         v["material"] = json!(format!("own material {n}"));
     }
+    // The names of saved files hold the machine, the material, the tool
+    // and the step: each becomes its number with its ending.
+    if let Target::Saved { files } = &e.target {
+        let neutral = |(i, file): (usize, &std::path::PathBuf)| {
+            let ending = file
+                .extension()
+                .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+            format!("saved file {}{ending}", i + 1)
+        };
+        let files: Vec<String> = files.iter().enumerate().map(neutral).collect();
+        v["target"]["files"] = json!(files);
+    }
     if let Some(steps) = v.get_mut("steps").and_then(Value::as_array_mut) {
         for (sv, s) in steps.iter_mut().zip(&e.steps) {
+            sv["name"] = json!(names.step(&s.name));
             if own(&s.material_id) {
                 let n = names.own_material(&s.material_id, &s.material);
                 sv["material_id"] = json!(format!("own-material-{n}"));
