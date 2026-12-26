@@ -577,6 +577,8 @@ section { padding: 88px 0; }
 .hand-again p { margin: 0; color: var(--text-dim); font-size: 0.95rem; }
 .hand-cols { display: grid; grid-template-columns: 1.1fr 1fr; gap: 64px; align-items: start; }
 .hand-cols p { margin: 0 0 16px; max-width: 36em; }
+/* The film of the app, no wider than its pixels. */
+.hand-film { max-width: 962px; }
 .hand-list { display: grid; gap: 24px; list-style: none; margin: 4px 0 0; padding: 0; }
 /* "waiting" and "writing" are set by site.js, and only when motion is welcome. */
 .waiting path { visibility: hidden; }
