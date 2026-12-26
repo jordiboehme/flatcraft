@@ -333,7 +333,8 @@ fn remove_dead(dir: &Path, lock: Option<File>) {
 
 /// The copies in every folder whose lock can be taken (a process that is
 /// gone), never in `own` and never in a live folder, newest
-/// `saved_unix_s` first. A dead folder with no copy left is removed, and
+/// `saved_unix_s` first. A dead folder with no copy left (also none that
+/// cannot be read) is removed, and
 /// so is a lock file without its folder that is not locked and not new.
 /// A sidecar that cannot be read, or whose archive is missing, is
 /// skipped.
@@ -360,7 +361,7 @@ pub fn found(config_dir: &Path, own: Option<&Path>) -> Vec<Recovered> {
             continue;
         };
         let copies = copies_in(&path);
-        if copies.is_empty() {
+        if copies.is_empty() && !holds_a_copy(&path) {
             remove_dead(&path, lock);
         }
         out.extend(copies);
@@ -422,13 +423,27 @@ fn copies_in(folder: &Path) -> Vec<Recovered> {
         .collect()
 }
 
+/// Whether `folder` has an archive with its sidecar, also one that does not
+/// read, or cannot be listed. Such a folder is never removed: the copy may
+/// be the only one of that work.
+fn holds_a_copy(folder: &Path) -> bool {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() != io::ErrorKind::NotFound,
+    };
+    entries.filter_map(Result::ok).any(|e| {
+        copy_file(&e.path())
+            .is_some_and(|(id, sidecar)| sidecar && archive_in(folder, id).is_file())
+    })
+}
+
 /// Removes the dead `folder` when no copy is left in it. Best effort: a
 /// folder left here is removed by the next [`found`].
 fn remove_if_empty(folder: &Path) {
     let Owner::Dead(lock) = owner(folder) else {
         return;
     };
-    if copies_in(folder).is_empty() {
+    if !holds_a_copy(folder) {
         remove_dead(folder, lock);
     }
 }
