@@ -1130,3 +1130,90 @@ fn start_at_origin_is_on_in_old_projects() {
         }
     }
 }
+
+/// Hidden hints are in the file only when there are some, and a file from
+/// before (0.1.0 on) loads without any.
+#[test]
+fn hidden_issues_are_written_only_when_there_are_some() {
+    use flatcraft_core::document::{HiddenIssue, ObjectId};
+    let mut doc = Document::new(job());
+    let a = doc.add(
+        "one".into(),
+        Source::Svg {
+            name: "one.svg".into(),
+            bytes: b"<svg/>".to_vec().into(),
+        },
+        vec![square(10.0)],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.flatcraft");
+    project::save(&doc, &path).unwrap();
+    assert!(!project_text(&path).contains("hidden_issues"));
+    assert!(project::load(&path).unwrap().hidden_issues.is_empty());
+
+    // A code of a newer version stays; an object that is not there goes.
+    let kept = [
+        HiddenIssue::new("hairline", [a]),
+        HiddenIssue::new("of_a_newer_version", [a]),
+    ];
+    doc.hidden_issues = kept.to_vec();
+    doc.hidden_issues
+        .push(HiddenIssue::new("open_paths", [ObjectId(99)]));
+    project::save(&doc, &path).unwrap();
+    assert_eq!(project::load(&path).unwrap().hidden_issues, kept);
+
+    write_project(
+        &path,
+        r#"{"format_version":1,"objects":[],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null}]},"next_id":1}"#,
+    );
+    assert!(project::load(&path).unwrap().hidden_issues.is_empty());
+}
+
+/// 0.4.0 opens a project with hidden hints and drops them. The pairs and
+/// groups it knows itself stay.
+#[test]
+fn the_reader_of_0_4_0_opens_a_project_with_hidden_issues() {
+    use flatcraft_core::document::{HiddenIssue, IgnoredPair, Object, ObjectId, StepView};
+    use flatcraft_core::nodes::GroupNode;
+    /// `Document` as the tag v0.4.0 reads it.
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code, reason = "the fields are only read, as 0.4.0 does")]
+    struct Document040 {
+        format_version: u32,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        notes: String,
+        objects: Vec<Object>,
+        #[serde(default)]
+        groups: Vec<GroupNode>,
+        job: JobSettings,
+        next_id: u64,
+        #[serde(default)]
+        ignored_pairs: Vec<IgnoredPair>,
+        #[serde(default)]
+        ignored_groups: Vec<ObjectId>,
+        #[serde(default)]
+        step_view: Option<StepView>,
+    }
+    let mut doc = Document::new(job());
+    let ids = ["one", "two"].map(|n| {
+        doc.add(
+            n.into(),
+            Source::Svg {
+                name: "one.svg".into(),
+                bytes: b"<svg/>".to_vec().into(),
+            },
+            vec![square(10.0)],
+        )
+    });
+    doc.hidden_issues = vec![HiddenIssue::new("hairline", ids)];
+    doc.ignored_pairs = vec![IgnoredPair::new("objects_close", ids[0].0, ids[1].0)];
+    let value = project::to_value(&doc).unwrap();
+    assert!(value.get("hidden_issues").is_some());
+    let old: Document040 = serde_json::from_value(value).unwrap();
+    assert_eq!(old.format_version, 1);
+    assert_eq!(old.objects.len(), 2);
+    assert_eq!(old.job, doc.job);
+    assert_eq!(old.ignored_pairs, doc.ignored_pairs);
+}

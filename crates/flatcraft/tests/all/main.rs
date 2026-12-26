@@ -39,6 +39,7 @@ mod handwriting_section;
 mod handwriting_tool;
 mod handwriting_worker;
 mod help;
+mod hide_hints;
 mod home;
 mod import_dialog;
 mod import_report;

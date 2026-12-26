@@ -3852,6 +3852,9 @@ pub fn canvas_view(
             }
             let p = &mut app.ui.prepare;
             p.report_rect = None;
+            if let Some(card) = &mut p.report {
+                card.off = super::inspector::hide::off_kinds(ui.ctx());
+            }
             if let Some(card) = p
                 .report
                 .as_ref()

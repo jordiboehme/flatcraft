@@ -191,6 +191,8 @@ fn park<T>(list: &mut Vec<T>, parked: &mut Vec<T>, alive: impl Fn(&T) -> bool) {
 #[derive(Debug, Clone)]
 pub struct ImportCard {
     pub doc_id: u64,
+    /// The kinds of hint switched off in the settings: kept, not shown.
+    pub off: Vec<flatcraft_engine::report::Code>,
     /// The card's heading: "Import report", "Reload report" or "Parts
     /// that fall out", what the card is about.
     pub header: String,
@@ -287,9 +289,11 @@ impl ImportCard {
         let (found, issues) = report
             .issues
             .into_iter()
+            .filter(|i: &Issue| !i.hidden)
             .partition(|i: &Issue| i.code.import_only());
         let card = Self {
             doc_id,
+            off: Vec::new(),
             header: "Import report".into(),
             title,
             ids,
@@ -357,7 +361,12 @@ impl ImportCard {
     /// file's own issues first), so what blocks the cut is never below the
     /// fold.
     pub fn all(&self) -> Vec<&Issue> {
-        by_severity(self.found.iter().chain(&self.issues))
+        by_severity(
+            self.found
+                .iter()
+                .chain(&self.issues)
+                .filter(|i| !super::inspector::hide::is_off(&self.off, i)),
+        )
     }
 
     /// Takes the report of a reload or relink: what the old files had is
@@ -392,7 +401,7 @@ impl ImportCard {
     /// Whether the card has anything to show now: an issue, [`BESIDE`] or
     /// the offer of a step per colour.
     pub fn shows(&self) -> bool {
-        !self.found.is_empty() || !self.issues.is_empty() || self.beside || self.offer().is_some()
+        !self.all().is_empty() || self.beside || self.offer().is_some()
     }
 
     /// Whether the checks have to run: not for a card that only waits for
@@ -516,6 +525,8 @@ impl ImportCard {
             // whole cut: the fix the card had stays until a check on a
             // worker gives it again.
             let mut report = report::check_light(input, Some(&ids));
+            // A hint the person hid in the project shows nowhere.
+            report.issues.retain(|i| !i.hidden);
             let floating = report::Code::FloatingIslands;
             for i in report.issues.iter_mut().filter(|i| i.code == floating) {
                 if let Some(was) = self

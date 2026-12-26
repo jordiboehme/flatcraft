@@ -23,7 +23,7 @@ fn act(h: &mut AppHarness, action: Action) {
 
 /// `n` documents with a square each, all with unsaved changes; the last
 /// one is active.
-fn dirty_docs(n: usize) -> (tempfile::TempDir, SharedSession) {
+pub(crate) fn dirty_docs(n: usize) -> (tempfile::TempDir, SharedSession) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -50,7 +50,7 @@ fn closing(h: &AppHarness) -> bool {
 }
 
 /// Opens the Close question for the first document.
-fn ask_close(h: &mut AppHarness, s: &SharedSession) -> u64 {
+pub(crate) fn ask_close(h: &mut AppHarness, s: &SharedSession) -> u64 {
     let id = doc_id(s, 0);
     act(h, Action::Close(id));
     h.get_by_label("Save changes to Untitled 1?");

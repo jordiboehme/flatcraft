@@ -1223,7 +1223,7 @@ pub(crate) fn body(
         } else {
             super::recall::USE_CHECK_CARD
         };
-        use_clicked = super::recall::show(ui, t, recalls, card, use_why);
+        use_clicked = super::recall::show(ui, t, recalls, card, use_why, false);
     }
     if !c.machine_changes.is_empty() {
         space(ui);

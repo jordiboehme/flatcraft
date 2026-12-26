@@ -1437,7 +1437,7 @@ pub fn issue_cards(
             &issue.message,
             &[],
             detail,
-            blocks::Tone::of(issue.severity),
+            blocks::Tone::of(issue),
             &buttons,
         );
         match clicked {
@@ -2160,7 +2160,7 @@ fn recall_card(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    if snap.recall.is_empty() {
+    if snap.recall.is_empty() || blocks::tip_hidden(ui.ctx(), super::recall::LAST_GOOD_TIP) {
         return;
     }
     let why = app.recall_use_why(snap.doc_id, &snap.recall);
@@ -2174,7 +2174,7 @@ fn recall_card(
     } else {
         super::recall::USE_CARD
     };
-    if super::recall::show(ui, t, &snap.recall, card, why)
+    if super::recall::show(ui, t, &snap.recall, card, why, true)
         && why.is_none()
         && let Some(params) = flatcraft_engine::recall::use_params(&snap.recall)
     {

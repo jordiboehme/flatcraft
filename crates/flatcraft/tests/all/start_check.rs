@@ -1706,7 +1706,7 @@ fn step_force(s: &SharedSession) -> u8 {
 /// A square on the test machine at speed 3, force 18, one pass, after a
 /// good cut at force 14; the person's Send queued it and its check is
 /// open, past its quiet moment.
-fn recall_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
+pub(crate) fn recall_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);

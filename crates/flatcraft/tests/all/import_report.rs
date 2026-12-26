@@ -467,8 +467,10 @@ fn a_near_touching_pair_is_a_hint_that_can_be_ignored() {
     );
     assert!(h.query_by_label(text).is_none());
     assert!(app(&h).ui.prepare.report.is_none());
+    // An agent still gets it, marked.
     let c = run(&s, "document.check", json!({}));
-    assert_eq!(c["issues"], json!([]), "{c}");
+    assert_eq!(c["issues"].as_array().unwrap().len(), 1, "{c}");
+    assert_eq!(c["issues"][0]["hidden"], true, "{c}");
 }
 
 // ---------------------------------------------------------------- Place beside

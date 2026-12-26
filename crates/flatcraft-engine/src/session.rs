@@ -831,6 +831,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
         && a.groups == b.groups
         && a.ignored_pairs == b.ignored_pairs
         && a.ignored_groups == b.ignored_groups
+        && a.hidden_issues == b.hidden_issues
         && pairs().all(|(x, y)| {
             x.id == y.id
                 && x.parent == y.parent
@@ -2459,9 +2460,9 @@ impl Session {
             // A projected group whose original group dissolved just now
             // is a plain group.
             crate::projection::unlink_lost_groups(&mut self.docs[index].document);
-            // An ignored pair whose object is gone is forgotten, in the
+            // A hint hidden for an object that is gone is forgotten, in the
             // same undo step as the delete.
-            self.docs[index].document.prune_ignored_pairs();
+            self.docs[index].document.prune_hidden_issues();
             debug_assert!(self.docs[index].document.groups_valid());
             let state = &mut self.docs[index];
             crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);

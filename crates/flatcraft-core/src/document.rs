@@ -1069,6 +1069,11 @@ pub struct Document {
     /// person turned off. Not written when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_groups: Vec<ObjectId>,
+    /// Every other hint about the design the person hid in this project.
+    /// New in 0.5.0, not written when there are none (older versions read
+    /// the file and drop them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_issues: Vec<HiddenIssue>,
     /// The step being edited and the hidden steps. Not an edit: undo keeps
     /// the current one. Not written while it is the default.
     #[serde(default = "unset_step_view")]
@@ -1094,6 +1099,27 @@ impl IgnoredPair {
     }
 }
 
+/// One hint that is hidden in this project: the hint's code (as the
+/// engine's report names it, like `hairline`) and the objects it was about
+/// when it was hidden, the lowest id first. A code this version does not
+/// know stays in the file and hides nothing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HiddenIssue {
+    pub code: String,
+    pub ids: Vec<ObjectId>,
+}
+
+impl HiddenIssue {
+    /// The hint `code` about `ids`, in any order.
+    pub fn new(code: &str, ids: impl IntoIterator<Item = ObjectId>) -> Self {
+        let ids: std::collections::BTreeSet<ObjectId> = ids.into_iter().collect();
+        Self {
+            code: code.to_string(),
+            ids: ids.into_iter().collect(),
+        }
+    }
+}
+
 impl Document {
     pub fn new(job: JobSettings) -> Self {
         let step_view = StepView {
@@ -1110,6 +1136,7 @@ impl Document {
             next_id: 1,
             ignored_pairs: Vec::new(),
             ignored_groups: Vec::new(),
+            hidden_issues: Vec::new(),
             step_view,
         }
     }
@@ -1142,20 +1169,25 @@ impl Document {
         }
     }
 
-    /// Forgets the ignored pairs with an object that is gone, and the
-    /// ignored groups that are gone.
-    pub fn prune_ignored_pairs(&mut self) {
+    /// Forgets which hints are hidden for objects and groups that are gone:
+    /// a pair with one of its two, a group, and of every other hint only
+    /// the object, as the others may still have the problem.
+    pub fn prune_hidden_issues(&mut self) {
         if !self.ignored_groups.is_empty() {
             let groups: std::collections::BTreeSet<ObjectId> =
                 self.groups.iter().map(|g| g.id).collect();
             self.ignored_groups.retain(|g| groups.contains(g));
         }
-        if self.ignored_pairs.is_empty() {
+        if self.ignored_pairs.is_empty() && self.hidden_issues.is_empty() {
             return;
         }
         let ids: std::collections::BTreeSet<u64> = self.objects.iter().map(|o| o.id.0).collect();
         self.ignored_pairs
             .retain(|p| p.ids.iter().all(|id| ids.contains(id)));
+        self.hidden_issues.retain_mut(|h| {
+            h.ids.retain(|id| ids.contains(&id.0));
+            !h.ids.is_empty()
+        });
     }
 
     /// True if the hint `code` about objects `a` and `b` is turned off.

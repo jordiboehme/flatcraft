@@ -14,7 +14,8 @@
 //! a USB job) has a button for it and stays until it is answered or
 //! closed, at the bottom of the stack, below newer toasts. The thanks
 //! note after a one-tap rating keeps its Change... and fades like a
-//! success toast. A notice that must not be missed (shape changes a reload
+//! success toast. The note after the X of a hint keeps its Undo and fades
+//! like a warning. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -165,6 +166,16 @@ pub enum ToastAction {
     /// Too deep and More... for its one blade step; `None` draws Rate...
     /// (several blade steps or a force ladder).
     Rate { entry: String, step: Option<u32> },
+    /// The Undo of the note after a tip's X: shows the tip `id` again.
+    /// Like Change..., it keeps a lifetime.
+    ShowTip { id: &'static str },
+    /// The Undo of the note after the X of a hint about the design: shows
+    /// that hint again in document `doc_id`, whatever happened since.
+    /// Keeps a lifetime too.
+    ShowHint {
+        doc_id: u64,
+        hint: super::inspector::hide::HintRef,
+    },
     /// The thanks note's "Change...": opens How did it go? for `entry`
     /// with the answer in it. The one action that keeps the toast's
     /// success lifetime (it fades as before).
@@ -199,7 +210,9 @@ impl ToastAction {
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
             | Self::ToolBack { .. }
-            | Self::RestoreEntries { .. } => UNDO,
+            | Self::RestoreEntries { .. }
+            | Self::ShowTip { .. }
+            | Self::ShowHint { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
@@ -215,6 +228,7 @@ impl ToastAction {
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
+            Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
@@ -331,6 +345,14 @@ impl Toast {
     /// with a button, which stay until closed (or answered). Change... on
     /// a thanks note is the one button that keeps the lifetime.
     pub fn lifetime(&self) -> Option<Duration> {
+        // The note after an X asks nothing; it stays as long as a warning,
+        // to leave time for its Undo.
+        if matches!(
+            self.action,
+            Some(ToastAction::ShowTip { .. } | ToastAction::ShowHint { .. })
+        ) {
+            return Some(WARNING_LIFETIME);
+        }
         let asks = self
             .action
             .as_ref()
