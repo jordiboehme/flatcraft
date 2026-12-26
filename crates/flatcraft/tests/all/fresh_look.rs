@@ -892,14 +892,14 @@ fn a_plotter_with_a_roll_asks_for_the_roll() {
             true,
         ))
     };
-    assert_eq!(line(&mut h), "Ready. Load the mat and punch it, Chewie.");
+    assert_eq!(line(&mut h), "Ready. Load the mat. Make it so.");
     let roll = {
         let g = s.lock().unwrap();
         let p = g.profiles.plotter("silhouette-cameo-2").unwrap();
         p.media.iter().find(|m| m.is_roll()).unwrap().id.clone()
     };
     run(&s, "job.set_media", json!({ "id": roll }));
-    assert_eq!(line(&mut h), "Ready. Load the roll and punch it, Chewie.");
+    assert_eq!(line(&mut h), "Ready. Load the roll. Make it so.");
 }
 
 // ----------------------------------------------------- 36: the dates
