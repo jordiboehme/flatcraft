@@ -5812,7 +5812,7 @@ fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>)
         title = format!("{title}. {}", f.text);
         after = f.detail;
         if let Some(why) = &after {
-            detail = format!("{why}\n{detail}");
+            detail = format!("{why}\n\n{detail}");
         }
         toast = Toast::error("");
     }

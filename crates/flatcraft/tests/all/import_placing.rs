@@ -391,7 +391,9 @@ fn a_failed_file_is_named_in_the_same_notice() {
         ["2 files imported side by side. FlatCraft cannot read bad.svg."]
     );
     let detail = app(&h).ui.toasts[0].detail.clone().unwrap();
-    assert!(detail.contains("Do they belong on top"), "{detail}");
+    // The question is about the files that came in, not the bad one: it
+    // stands apart from the reason.
+    assert!(detail.contains("\n\nDo they belong on top"), "{detail}");
     click_button(&mut h);
     let left = app(&h).ui.toasts[0].detail.clone().expect("why it failed");
     assert!(!left.contains("Do they belong"), "{left}");
