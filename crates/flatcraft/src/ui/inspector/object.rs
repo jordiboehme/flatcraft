@@ -28,7 +28,7 @@
 //! Every change runs the registry command the ribbon, the context menu or
 //! the import report runs, so it is one step to undo.
 
-use egui::{Response, Ui, vec2};
+use egui::{Response, RichText, Ui, vec2};
 use flatcraft_core::document::{CutMode, KeepMode, StrokeMode};
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::report::Issue;
@@ -49,6 +49,7 @@ use super::auto_group;
 use super::basic_shape;
 use super::blocks::{self, HintButton, SourceValue};
 use super::handwriting;
+use super::hide;
 use super::job;
 use super::offset;
 use super::pattern;
@@ -1639,6 +1640,33 @@ impl Hints {
         self.stopping.len()
     }
 
+    /// Marks the hints of the last check of `doc_id` as hidden or shown,
+    /// so the panel follows a click before the next check lands. `of`:
+    /// the code and objects of one hint; `None`: every one.
+    pub fn mark(
+        &mut self,
+        doc_id: u64,
+        of: Option<(flatcraft_engine::report::Code, &[u64])>,
+        hidden: bool,
+    ) {
+        let Some((key, Outcome::Issues(issues))) = &mut self.done else {
+            return;
+        };
+        if key.0 != doc_id {
+            return;
+        }
+        for i in issues {
+            let meant = of.is_none_or(|(code, ids)| {
+                i.code == code
+                    && i.object_ids.len() == ids.len()
+                    && i.object_ids.iter().all(|id| ids.contains(id))
+            });
+            if meant {
+                i.hidden = hidden;
+            }
+        }
+    }
+
     /// A check runs or waits.
     pub fn busy(&self) -> bool {
         self.running.is_some() || self.queued.is_some()
@@ -1792,6 +1820,7 @@ impl Hints {
 /// them the import report on the canvas shows now (those are left out
 /// here, so no hint shows twice).
 pub fn hint_issues<'a>(
+    off: &[flatcraft_engine::report::Code],
     st: &PrepareState,
     snap: &Snapshot,
     view: &HintsView<'a>,
@@ -1807,7 +1836,10 @@ pub fn hint_issues<'a>(
         card.iter()
             .any(|c| c.code == i.code && c.object_ids == i.object_ids)
     };
-    let (shown, there): (Vec<&Issue>, Vec<&Issue>) = checked.iter().partition(|i| !on_card(i));
+    let (shown, there): (Vec<&Issue>, Vec<&Issue>) = checked
+        .iter()
+        .filter(|i| !i.hidden && !hide::is_off(off, i))
+        .partition(|i| !on_card(i));
     (report::by_severity(shown.into_iter()), there.len())
 }
 
@@ -1832,6 +1864,8 @@ pub fn on_the_card(n: usize) -> String {
 /// What the Hints section's header says when there is nothing to tell. It
 /// sits in the header's one line, so an empty Hints section is one row.
 pub const NO_HINTS: &str = "all good";
+/// What the header says when there are hints and none of them shows.
+pub const NOTHING_SHOWN: &str = "nothing to show";
 /// While the objects are checked.
 pub const CHECKING: &str = "checking...";
 /// When there is nothing to check with.
@@ -1871,15 +1905,44 @@ pub fn reset_lines(st: &PrepareState, snap: &Snapshot) -> Vec<String> {
     lines
 }
 
+/// "2 hidden hints" with "Show again", under the hints.
+fn hidden_row(ui: &mut Ui, n: usize, doc_id: u64, t: &Tokens, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        let text = hide::hidden_line(n);
+        let r = ui.label(
+            RichText::new(&text)
+                .size(metrics::TEXT_SECONDARY)
+                .color(t.text_dim),
+        );
+        groups::card(&r, &text, hide::HIDDEN_LINE_CARD, None, false);
+        let b = ui.button(hide::SHOW_AGAIN);
+        groups::card(&b, hide::SHOW_AGAIN, hide::SHOW_AGAIN_CARD, None, false);
+        if b.clicked() {
+            actions.push(Action::ShowHiddenHints { doc_id });
+        }
+    });
+}
+
 fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let view = st.object_hints.view(snap);
-    let (issues, on_card) = hint_issues(st, snap, &view);
+    let off = hide::off_kinds(ui.ctx());
+    let (issues, on_card) = hint_issues(&off, st, snap, &view);
+    // A kind switched off is not counted: the line is about this project.
+    let checked = view.issues.unwrap_or_default();
+    let hidden = checked
+        .iter()
+        .filter(|i| i.hidden && !hide::is_off(&off, i))
+        .count();
+    let kept_quiet = hidden > 0 || checked.iter().any(|i| hide::is_off(&off, i));
     let resets = reset_lines(st, snap);
     // A running check says so in the header's one line, so the cards
     // below (the last check, faded) never move while it runs. Open, the
     // header says nothing else: the body shows the hints.
+    let nothing_shows = kept_quiet && issues.is_empty() && on_card == 0 && resets.is_empty();
     let summary = if view.checking {
         CHECKING.to_string()
+    } else if nothing_shows {
+        NOTHING_SHOWN.to_string()
     } else {
         hints_summary(issues.len() + on_card + resets.len())
     };
@@ -1889,11 +1952,14 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
         && !view.failed
         && on_card == 0
         && view.issues.is_some_and(|_| issues.is_empty())
-        && resets.is_empty();
+        && resets.is_empty()
+        && !kept_quiet;
     let live = if view.checking {
         CHECKING
     } else if all_good {
         NO_HINTS
+    } else if nothing_shows {
+        NOTHING_SHOWN
     } else {
         ""
     };
@@ -1924,10 +1990,20 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                 if n > 0 {
                     ui.add_space(metrics::SPACE_4);
                 }
-                let fixes: Vec<_> = issue
+                let offered: Vec<_> = issue
                     .fixes
                     .iter()
                     .filter_map(|f| Some((f, report::fix_action(snap.doc_id, f)?)))
+                    .collect();
+                // Without a fix the hint says what to do.
+                let detail = offered.is_empty().then_some(issue.hint.as_str());
+                let x = hide::project_x(issue);
+                // The X does what a button that hides the hint does, so
+                // one of the two is enough.
+                let group = hide::group_of(issue);
+                let fixes: Vec<_> = offered
+                    .into_iter()
+                    .filter(|(f, _)| x.is_none() || !hide::hides(f))
                     .collect();
                 let why = view.stale.then_some(STALE_FIX);
                 let buttons: Vec<HintButton> = fixes
@@ -1938,24 +2014,44 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                         why,
                     })
                     .collect();
-                // Without a fix the hint says what to do.
-                let detail = buttons.is_empty().then_some(issue.hint.as_str());
-                if let Some(i) = blocks::hint_card_with(
+                let mut x_clicked = false;
+                let dismiss = x.map(|x| blocks::Dismiss::Here {
+                    card: x.card,
+                    why,
+                    clicked: &mut x_clicked,
+                });
+                let clicked = blocks::tone_card(
                     ui,
                     t,
-                    None,
+                    dismiss,
                     Some((issue.code.title(), &issue.hint)),
                     &issue.message,
+                    &[],
                     detail,
-                    // An error stops the cut: red, like the import card.
-                    issue.severity == flatcraft_engine::report::Severity::Error,
+                    // Red, amber or quiet, like the Plan panel's cards.
+                    blocks::Tone::of(issue),
                     &buttons,
-                ) {
+                );
+                if let Some(i) = clicked {
                     actions.push(fixes[i].1.clone());
+                }
+                if let Some(x) = x.filter(|_| x_clicked) {
+                    actions.push(Action::HideHint {
+                        doc_id: snap.doc_id,
+                        hint: hide::HintRef {
+                            code: issue.code,
+                            ids: issue.object_ids.clone(),
+                            group,
+                        },
+                        note: x.note,
+                    });
                 }
             }
             if issues.len() > MAX_CARDS {
                 blocks::note(ui, &more_hints(issues.len() - MAX_CARDS), t.text_dim);
+            }
+            if hidden > 0 {
+                hidden_row(ui, hidden, snap.doc_id, t, actions);
             }
         });
     });

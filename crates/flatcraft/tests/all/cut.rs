@@ -2915,6 +2915,41 @@ fn step_force(s: &SharedSession) -> Option<u8> {
     s.lock().unwrap().doc().document.job.steps[0].force
 }
 
+/// The X on the card in the Plan panel hides it for good.
+#[test]
+fn the_last_good_cut_card_can_be_hidden() {
+    use flatcraft::ui::inspector::blocks::HIDE_TIP;
+    let (dir, _s, mut h) = recall_on_cut();
+    h.get_by_label(recall::HEADING);
+    // The X nearest to the heading is this card's.
+    let heading = h.get_by_label(recall::HEADING).rect().center().y;
+    h.query_all_by_role_and_label(Role::Button, HIDE_TIP)
+        .min_by_key(|n| (n.rect().center().y - heading).abs() as i64)
+        .unwrap()
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label(recall::HEADING).is_none());
+    assert!(
+        flatcraft_engine::prefs::Preferences::load(dir.path())
+            .hidden_tips
+            .contains("plan.last_good")
+    );
+    // The note's Undo brings the card back.
+    // The last "Undo" is the note's; the app bar has one too.
+    h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .last()
+        .expect("a note with Undo")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(recall::HEADING);
+    assert!(
+        !flatcraft_engine::prefs::Preferences::load(dir.path())
+            .hidden_tips
+            .contains("plan.last_good")
+    );
+}
+
 #[test]
 fn the_cut_panel_names_what_differs_for_the_picked_machine() {
     let (_dir, _s, mut h) = recall_on_cut();

@@ -588,7 +588,7 @@ fn with_paths(
         None => !(only && o.step == id),
     });
     out.normalize_groups();
-    out.prune_ignored_pairs();
+    out.prune_hidden_issues();
     out
 }
 

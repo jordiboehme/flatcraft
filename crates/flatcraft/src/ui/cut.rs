@@ -1440,7 +1440,7 @@ pub fn issue_cards(
             &issue.message,
             &[],
             detail,
-            blocks::Tone::of(issue.severity),
+            blocks::Tone::of(issue),
             &buttons,
         );
         match clicked {
@@ -2163,7 +2163,7 @@ fn recall_card(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    if snap.recall.is_empty() {
+    if snap.recall.is_empty() || blocks::tip_hidden(ui.ctx(), super::recall::LAST_GOOD_TIP) {
         return;
     }
     let why = app.recall_use_why(snap.doc_id, &snap.recall);
@@ -2177,7 +2177,7 @@ fn recall_card(
     } else {
         super::recall::USE_CARD
     };
-    if super::recall::show(ui, t, &snap.recall, card, why)
+    if super::recall::show(ui, t, &snap.recall, card, why, true)
         && why.is_none()
         && let Some(params) = flatcraft_engine::recall::use_params(&snap.recall)
     {
@@ -2789,9 +2789,9 @@ pub const STEP_PROBLEM: &str =
 pub const READY_FILE: &str = "Ready. Send writes the plotter's commands to a file. Nothing is cut. To cut today, pick your cutter's app under Machine.";
 pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
-pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
+pub const READY_PLOTTER: &str = "Ready. Load the mat. Make it so.";
 /// [`READY_PLOTTER`] on a roll.
-pub const READY_ROLL: &str = "Ready. Load the roll and punch it, Chewie.";
+pub const READY_ROLL: &str = "Ready. Load the roll. Make it so.";
 
 /// The line under Send for a machine with no folder to save into (it
 /// always asks, has none yet, or its folder is gone).

@@ -817,6 +817,9 @@ pub struct JobInput {
     /// The top-level groups whose close-members hint is turned off
     /// (`Document::ignored_groups`).
     pub ignored_groups: Vec<ObjectId>,
+    /// The other hints the person hid (`Document::hidden_issues`). Only the
+    /// report reads these three: nothing that is cut depends on them.
+    pub hidden_issues: Vec<flatcraft_core::document::HiddenIssue>,
     /// The name of every group, for the hints that name one.
     pub group_names: std::collections::BTreeMap<ObjectId, String>,
     /// The layout of every Auto-arrange group, for the hint about objects
@@ -1552,7 +1555,7 @@ impl JobInput {
             one.objects
                 .retain(|o| o.step == step && !(pen && o.bridge.is_some()));
             one.normalize_groups();
-            one.prune_ignored_pairs();
+            one.prune_hidden_issues();
         }
         if pen {
             // Every path of every object is drawn as it is (All lines):
@@ -1657,6 +1660,7 @@ impl JobInput {
             material: self.material.clone(),
             ignored_pairs: Vec::new(),
             ignored_groups: Vec::new(),
+            hidden_issues: Vec::new(),
             group_names: Default::default(),
             auto_layouts: Default::default(),
             auto_waiting: Default::default(),
@@ -1719,6 +1723,7 @@ impl JobInput {
             material,
             ignored_pairs: doc.ignored_pairs.clone(),
             ignored_groups: doc.ignored_groups.clone(),
+            hidden_issues: doc.hidden_issues.clone(),
             group_names: doc.groups.iter().map(|g| (g.id, g.name.clone())).collect(),
             auto_layouts,
             auto_waiting,
@@ -2849,7 +2854,7 @@ pub fn restrict(
         o.cut_alone = false;
     }
     doc.normalize_groups();
-    doc.prune_ignored_pairs();
+    doc.prune_hidden_issues();
     let left = crate::offset::links::left_out(doc);
     let cut: Vec<&flatcraft_core::document::Object> = doc
         .objects

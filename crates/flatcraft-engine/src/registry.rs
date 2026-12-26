@@ -48,6 +48,7 @@ static ALL: &[&dyn Command] = &[
     &check::DocumentCheck,
     &check::DocumentIgnoreIssue,
     &check::DocumentIgnoreGroupHint,
+    &check::DocumentShowHiddenIssues,
     &object::ObjectImport,
     &object::ObjectImportSvg,
     &object::ObjectRetrace,

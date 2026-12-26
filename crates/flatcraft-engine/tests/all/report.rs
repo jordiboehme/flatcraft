@@ -1016,9 +1016,12 @@ fn two_squares(s: &mut Session, gap: f64) -> (u64, u64) {
     (a, b)
 }
 
+/// The pair hints that are not hidden.
 fn pair_codes(v: &Value) -> Vec<String> {
-    codes(v)
-        .into_iter()
+    issues(v)
+        .iter()
+        .filter(|i| i["hidden"] != true)
+        .map(|i| i["code"].as_str().unwrap().to_string())
         .filter(|c| c.starts_with("objects_"))
         .collect()
 }
@@ -1045,7 +1048,7 @@ fn objects_closer_than_the_minimum_feature_are_a_hint() {
     assert_eq!(labels, ["Move apart", "Ignore for this object pair"]);
     assert_eq!(
         i["hint"],
-        "Close shaves can be part of the design. If they are not, move the objects at least 1.5 mm apart, the narrowest strip this blade cuts cleanly. If they are, ignore this hint for the pair."
+        "Close shaves can be part of the design. If they are not, move the objects at least 1.5 mm apart, the narrowest strip this blade cuts cleanly. If they are, hide this hint for the pair."
     );
     // The import report of the second object names the pair too.
     let mut t = self::t();
@@ -1298,9 +1301,9 @@ fn ignoring_a_pair_is_kept_in_the_project() {
         json!({ "code": "objects_overlap", "object_ids": [b, a], "ignore": false }),
     );
     assert_eq!(pair_codes(&check(&mut t.s)), ["objects_overlap"]);
-    // Only pair hints, only objects.
+    // Nothing that is left out of the cut, only objects.
     for bad in [
-        json!({ "code": "hairline", "object_ids": [a, b] }),
+        json!({ "code": "thin_slivers", "object_ids": [a, b] }),
         json!({ "code": "objects_close", "object_ids": [a, a] }),
         json!({ "code": "objects_close", "object_ids": [a, 999] }),
     ] {
@@ -1522,7 +1525,7 @@ fn close_objects_in_one_group_are_one_hint() {
     assert_eq!(t.s.doc().undo.undo_len(), undo + 1);
     let c = check(&mut t.s);
     assert_eq!(pair_codes(&c), ["objects_close"], "{c}");
-    assert!(!codes(&c).contains(&"group_objects_close".to_string()));
+    assert_eq!(issue(&c, "group_objects_close")["hidden"], true, "{c}");
     run(&mut t.s, "edit.undo", json!({}));
     let c = check(&mut t.s);
     assert!(
