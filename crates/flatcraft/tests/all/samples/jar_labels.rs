@@ -373,7 +373,10 @@ It needs a 12 x 12 inch mat.
 
 Change a name
 1. On the mat, double-click the name. The label is a group, so this picks the name.
-2. Double-click it again and type yours in capital letters.
+2. Double-click it again. Now you can type.
+3. Press Cmd+A, or Ctrl+A on Windows and Linux, to select all of it.
+4. Type your name in capital letters.
+5. Press Esc.
 
 Ten letters fit. For a wide name with two Ws or Ms, set its Size on the right down to 7 mm.
 B and G have a very fine slit in this font at this size. Weed them gently.
