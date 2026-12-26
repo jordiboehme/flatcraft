@@ -927,9 +927,10 @@ pub struct Session {
     /// The job runner: queues and workers per machine, outside the
     /// session lock. Scratch sessions share it.
     pub jobs: Arc<crate::jobs::JobRunner>,
-    /// [`crate::jobs::JobRunner::tools_put_in`] as this session followed it
-    /// last ([`Session::follow_tools`]).
-    tools_followed: u64,
+    /// When to read `machines.toml` again ([`Session::follow_tools`]).
+    /// `None` in a scratch session, which keeps the machines of its
+    /// snapshot.
+    machines_watch: Option<crate::machines_watch::MachinesWatch>,
     /// The plotters connected over USB, shared with the job runner, which
     /// lists and opens through it on its own threads. Never hold it while
     /// holding the runner's state, and never during a listing or an open
@@ -1140,13 +1141,15 @@ impl Session {
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
+        let machines = Machines::load(&config_dir);
+        let machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
         let mut s = Self {
             docs: Vec::new(),
             active: 0,
             profiles,
             prefs,
-            machines: Machines::load(&config_dir),
-            tools_followed: 0,
+            machines,
+            machines_watch: Some(machines_watch),
             jobs: crate::jobs::JobRunner::with_config_dir(
                 Box::new(crate::jobs::usb::PlotterTransports::new(
                     Arc::clone(&devices),
@@ -1208,7 +1211,7 @@ impl Session {
             machine_keeps: self.machine_keeps.clone(),
             goes: Default::default(),
             jobs: Arc::clone(&self.jobs),
-            tools_followed: self.tools_followed,
+            machines_watch: None,
             devices: Arc::clone(&self.devices),
             usb_sleep: UsbSleep(Arc::clone(&self.usb_sleep.0)),
             has_ui: self.has_ui,
@@ -1292,7 +1295,9 @@ impl Session {
     /// machines in this session's config dir.
     pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
         self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
-        self.tools_followed = 0;
+        if let Some(watch) = &mut self.machines_watch {
+            watch.new_runner();
+        }
     }
 
     /// Lists the connected plotters now and follows the reset marks
@@ -1327,8 +1332,8 @@ impl Session {
     /// ([`crate::devices::DeviceWatch::seen_away_and_back`]). That never
     /// clears a mark (Jordi, 2026-12-14): a re-plug of the cable looks the
     /// same as a switch off and on, but does not reset a plotter on its own
-    /// power. The marks in [`Session::machines`] follow the file. A failed
-    /// listing changes nothing.
+    /// power. The marks and the tools in [`Session::machines`] follow the
+    /// file. A failed listing changes nothing.
     ///
     /// Every call reads `machines.toml`: the runner, and another FlatCraft,
     /// save the marks in the file only, so this session's copy cannot say
@@ -1341,7 +1346,7 @@ impl Session {
         // The file and the profiles are read before the watch is taken:
         // the watch is held for work in memory only (lock order: session,
         // watch, runner).
-        let Ok(saved) = Machines::read(&self.config_dir) else {
+        let Ok(saved) = crate::machines_watch::read(&self.config_dir) else {
             // The marks cannot be read: the listing is still taken.
             lock(&self.devices).take_listing(listing);
             return;
@@ -1370,45 +1375,78 @@ impl Session {
             }
         }
         // The window and machines.list read the marks from here: take the
-        // ones the runner saved, the Eject marks too.
-        let differs = saved.list.iter().any(|m| {
+        // ones the runner saved, the Eject marks too, and the tools another
+        // FlatCraft changed.
+        let marks_differ = saved.list.iter().any(|m| {
             self.machines
                 .get(&m.id)
                 .is_some_and(|mine| mine.needs_reset != m.needs_reset || mine.eject != m.eject)
         });
-        if differs {
+        if marks_differ || self.tools_differ(&saved) {
             self.take_machines(saved);
         }
     }
 
-    /// Takes the tools that jobs put into the machines since the last call:
-    /// the runner notes them in `machines.toml` only. A step without a tool
-    /// of its own uses the blade that was last in, so the plans may change.
-    /// Every command calls it first, and the window in every frame. Reads
-    /// the file only when a job changed something.
+    /// Takes the machines as `machines.toml` has them, when the file changed
+    /// since the last look: a job notes the tool it put in there only, and
+    /// another FlatCraft its tools and offsets. A step without a tool of
+    /// its own uses the blade that was last in, so the plans may change.
+    /// The window calls it in every frame. It looks at the time and the size
+    /// of the file, and reads it only when they changed (and once more a
+    /// moment later: a second change may have the time and size of the
+    /// first).
     pub fn follow_tools(&mut self) {
+        self.look_at_machines(crate::machines_watch::Look::Frame);
+    }
+
+    /// [`Session::follow_tools`] before a command, which never works with
+    /// old tools: a file that just changed is read every time.
+    pub(crate) fn follow_machines(&mut self) {
+        self.look_at_machines(crate::machines_watch::Look::Command);
+    }
+
+    fn look_at_machines(&mut self, look: crate::machines_watch::Look) {
         let now = self.jobs.tools_put_in();
-        if now == self.tools_followed {
+        let Some(watch) = &mut self.machines_watch else {
             return;
-        }
-        if let Ok(saved) = Machines::read(&self.config_dir) {
-            self.tools_followed = now;
+        };
+        if let Some(saved) = watch.look(&self.config_dir, look, now) {
             self.take_machines(saved);
         }
     }
 
-    /// Takes the machines as the file has them.
-    pub(crate) fn take_machines(&mut self, saved: Machines) {
-        let differs = saved.list.iter().any(|m| {
-            self.machines.get(&m.id).is_some_and(|mine| {
-                (&mine.blade, &mine.pen_in, &mine.tools) != (&m.blade, &m.pen_in, &m.tools)
-            })
-        });
+    /// Whether the jobs may cut in another way with the machines `new`:
+    /// other tools, or another preset.
+    fn tools_differ(&self, new: &Machines) -> bool {
+        use crate::machines::Machine;
+        fn with_tools(all: &Machines) -> impl Iterator<Item = &Machine> + Clone {
+            (all.list.iter())
+                .filter(|m| m.blade.is_some() || m.pen_in.is_some() || !m.tools.is_empty())
+        }
+        let same_tools = |a: &Machine, b: &Machine| {
+            (&a.id, &a.blade, &a.pen_in, &a.tools) == (&b.id, &b.blade, &b.pen_in, &b.tools)
+        };
+        let other_preset = |m: &Machine| {
+            (self.machines.get(&m.id)).is_some_and(|mine| mine.profile_id != m.profile_id)
+        };
+        let (mine, theirs) = (with_tools(&self.machines), with_tools(new));
+        mine.clone().count() != theirs.clone().count()
+            || mine.zip(theirs).any(|(a, b)| !same_tools(a, b))
+            || new.list.iter().any(other_preset)
+    }
+
+    /// Takes over `new`, the machines as the file has them now. The one way
+    /// to do so: with other tools the plans are old, and the values of the
+    /// open designs were in use with the tools of before.
+    pub fn take_machines(&mut self, new: Machines) {
+        let differs = self.tools_differ(&new);
         if differs {
-            // The values were in use with the tools of before.
             self.note_in_use();
         }
-        self.machines = saved;
+        if let Some(watch) = &mut self.machines_watch {
+            watch.session_has(&self.config_dir, &new);
+        }
+        self.machines = new;
         if differs {
             self.materials.revision += 1;
         }
@@ -2184,7 +2222,7 @@ impl Session {
         {
             return Err(CommandError::InvalidParams(why));
         }
-        self.follow_tools();
+        self.follow_machines();
         if command.mutates_document() || command.changes_session() {
             self.note_in_use();
         }

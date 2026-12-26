@@ -1281,3 +1281,35 @@ fn a_force_ladder_of_another_material_leaves_the_pick_alone() {
     test_project::open(&mut s, &test).unwrap();
     assert_eq!(first(&s).tool_id.as_deref(), Some(RATCHET));
 }
+
+/// Without a force, whose the values are goes over to the blade of now only
+/// when none typed for another blade stays.
+#[test]
+fn a_speed_of_one_blade_is_not_said_for_another() {
+    for (old, new, both) in [
+        ("speed", "passes", json!({ "speed": 4, "passes": 2 })),
+        ("passes", "speed", json!({ "passes": 2, "speed": 4 })),
+    ] {
+        let d = dirs();
+        let (mut s, m) = ready(&d);
+        let sixty = add_blade(&mut s, &m, 60.0, "60");
+        let whose = |s: &Session| first(s).values_for.clone();
+        set(&mut s, json!({ old: 3 }));
+        assert_eq!(whose(&s).as_deref(), Some(RATCHET));
+        pick(&mut s, 0, &sixty);
+        set(&mut s, json!({ new: 2 }));
+        assert_eq!(whose(&s).as_deref(), Some(RATCHET), "{old} stays");
+        set(&mut s, json!({ new: 2, "force": null }));
+        assert_eq!(whose(&s).as_deref(), Some(RATCHET), "{old} stays");
+        // Nothing of before stays.
+        set(&mut s, json!({ new: 2, old: null }));
+        assert_eq!(whose(&s).as_deref(), Some(&*sixty), "{old} is gone");
+        pick(&mut s, 0, RATCHET);
+        set(&mut s, both);
+        assert_eq!(whose(&s).as_deref(), Some(RATCHET), "both are new");
+        // The force decides.
+        pick(&mut s, 0, &sixty);
+        set(&mut s, json!({ "force": 14 }));
+        assert_eq!(whose(&s).as_deref(), Some(&*sixty));
+    }
+}

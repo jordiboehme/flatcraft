@@ -49,7 +49,7 @@ A plotter has a blade. These rules are not up for change in a pull request:
 
 ## Report a plotter
 
-Have a plotter FlatCraft doesn't support yet? Read [Help us support your plotter](docs/plotter-support.md). It tells you how to find the USB ID on macOS, Linux and Windows and which other facts help. Then open an issue with what you have.
+Have a plotter FlatCraft doesn't support yet? Read [Help me support your plotter](docs/plotter-support.md). It tells you how to find the USB ID on macOS, Linux and Windows and which other facts help. Then open an issue with what you have.
 
 ## How a new plotter gets added
 

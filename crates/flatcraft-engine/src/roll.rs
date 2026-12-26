@@ -5,12 +5,12 @@
 //! "where is free room?". The used area (the same width, as long as the
 //! design plus [`ROLL_FEED_OUT_MM`]) is what is planned, shown and cut.
 
-use flatcraft_core::document::{Document, Step};
+use flatcraft_core::document::{Document, JobSettings, Step};
 use flatcraft_device::{JobEnd, Media, PlotterProfile, Protocol};
 use kurbo::Rect;
 
 use crate::session::Session;
-use crate::start::Edge;
+use crate::start::{Edge, edge};
 
 /// Roll left below the lowest object, so the end of the design clears the
 /// rollers and the material can be cut off.
@@ -233,6 +233,29 @@ fn free_end(plotter: &PlotterProfile, media: &Media, feed_block: bool) -> JobEnd
     }
 }
 
+/// Where a job with the settings `job` ends that no later cut has to fit.
+/// With Start at the origin off the person placed it on the roll by hand,
+/// and the next job lies where Layout has it, seen from the same origin: the
+/// head goes back there. Where the feed is mirrored the job ends behind its
+/// cut all the same ([`behind_the_cut`]).
+pub fn end_of_job(plotter: &PlotterProfile, media: &Media, job: &JobSettings) -> JobEnd {
+    if !job.start_at_origin && edge(plotter) == Edge::Top {
+        JobEnd::Origin
+    } else {
+        behind_the_cut(plotter, media)
+    }
+}
+
+/// Whether the same job sent again cuts over itself although nothing moved
+/// it to the origin: it lies on a roll where Layout has it, and the head
+/// goes back after it ([`end_of_job`]).
+pub(crate) fn same_place_again(plotter: &PlotterProfile, media: &Media, job: &JobSettings) -> bool {
+    !matches!(plotter.protocol, Protocol::Export { .. })
+        && media.is_roll()
+        && !job.start_at_origin
+        && end_of_job(plotter, media, job) == JobEnd::Origin
+}
+
 /// Whether the cut after `step` in the same job has to fit the cut of
 /// `step`: its sheet stays in. The person is told to leave it in the
 /// machine, so another material or colour of the next step changes nothing.
@@ -259,13 +282,13 @@ pub(crate) fn on_one_sheet<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec
 
 /// Where the part of a job of `doc` that cuts `step` ends on `plotter`:
 /// back at the origin when the next cut has to fit this one (the next step
-/// with something to cut, or the force ladder of the step), else behind
-/// the last cut ([`behind_the_cut`]).
+/// with something to cut, or the force ladder of the step), else where the
+/// job ends ([`end_of_job`]).
 pub fn end_of_step(doc: &Document, step: &Step, plotter: &PlotterProfile) -> JobEnd {
     let Ok((media, _)) = crate::commands::effective_media(plotter, &doc.job) else {
         return JobEnd::Origin;
     };
-    let end = behind_the_cut(plotter, media);
+    let end = end_of_job(plotter, media, &doc.job);
     if end == JobEnd::Origin {
         return end;
     }

@@ -1310,6 +1310,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             on_its_own: false,
             part_of_a_job: false,
             without_a_test: false,
+            goes_back: false,
         }),
         media,
     })

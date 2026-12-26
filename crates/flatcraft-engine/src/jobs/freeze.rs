@@ -104,7 +104,8 @@ pub fn freeze(
     let (media, _) = effective_media(&profile, &doc.job)?;
     let (mat_id, mat) = (media.id.clone(), media.name.clone());
     // Where a run ends that nothing after it has to fit.
-    let free_end = crate::roll::behind_the_cut(&profile, media);
+    let free_end = crate::roll::end_of_job(&profile, media, &doc.job);
+    let same_place_again = crate::roll::same_place_again(&profile, media, &doc.job);
     let mut page_mm = (0.0, 0.0);
     // Mirror for iron-on, then the move to the origin of a roll: one for
     // the whole job, worked out on the whole document the right way round,
@@ -499,6 +500,7 @@ pub fn freeze(
         on_its_own,
         part_of_a_job: part && place.start.is_some(),
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
+        goes_back: same_place_again && !part,
     })
 }
 
@@ -907,6 +909,8 @@ pub fn freeze_built(
     let at_origin = result.calibration.is_none() && moved(result.start.as_ref());
     let without_a_test =
         result.calibration.is_none() && result.start.is_some_and(|s| s.without_a_test);
+    let goes_back =
+        result.calibration.is_none() && crate::roll::same_place_again(&profile, media, &doc.job);
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     let payload = if profile.transport == TransportSpec::Simulator {
@@ -1005,6 +1009,7 @@ pub fn freeze_built(
         on_its_own: false,
         part_of_a_job: false,
         without_a_test,
+        goes_back,
     })
 }
 

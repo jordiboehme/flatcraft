@@ -167,6 +167,7 @@ fn begin(s: &mut Session, origin: Origin) {
         s.mark_agent_activity();
     }
     s.refresh_prefs(std::time::Instant::now());
+    s.follow_machines();
 }
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is

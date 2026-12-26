@@ -27,10 +27,10 @@ use flatcraft_engine::machines::MachineId;
 /// The mark of a plotter model nobody has cut with in FlatCraft yet.
 pub const UNTESTED: &str = "Untested";
 /// The card of [`UNTESTED`].
-pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models we know, so it should work. Try a test cut first, and tell us how it went.";
+pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models that are tested, so it should work. Try a test cut first, and tell me how it went.";
 /// The card of [`UNTESTED`] for an HPGL cutter on USB, which never
 /// answers back.
-pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell us on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
+pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell me on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
 
 /// The card of [`UNTESTED`] beside a USB id that tested models share with
 /// untested ones.
@@ -85,7 +85,7 @@ pub fn unknown_model(vid: u16, pid: u16) -> String {
 /// The line under a Silhouette plotter of a model FlatCraft does not know:
 /// its id, to report it.
 pub fn unknown_report(vid: u16, pid: u16) -> String {
-    format!("Tell us about it with its id {vid:04x}:{pid:04x}, so a later FlatCraft can learn it.")
+    format!("Tell me about it with its id {vid:04x}:{pid:04x}, so a later FlatCraft can learn it.")
 }
 
 /// The link under [`unknown_report`] that opens the plotter form of the
@@ -568,7 +568,7 @@ impl super::FlatCraftApp {
                 });
             match written {
                 Ok(()) => {
-                    s.machines = fresh;
+                    s.take_machines(fresh);
                     if busy.is_none() && reset {
                         flatcraft_engine::devices::lock(&s.devices).unwatch(id);
                     }
@@ -577,7 +577,7 @@ impl super::FlatCraftApp {
                 Err(e) => {
                     // As saved: a clear that was not written is not done.
                     if let Ok(now) = flatcraft_engine::machines::Machines::read(&dir) {
-                        s.machines = now;
+                        s.take_machines(now);
                     }
                     (busy, Some(e.to_string()), runner)
                 }

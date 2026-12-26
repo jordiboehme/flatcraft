@@ -449,6 +449,7 @@ The feed block, in this order, in place of `H`:
 | `<end>` is the largest feed number of all points of the job, after the mirrors, the scale and the rounding (section 2). So it is never further than the job already was. The carriage is 0. | FlatCraft rule |
 | The commands after `SO0` stay: the plotter holds back the last command until the next one comes (section 7), so `SO0` alone at the end could wait there. What waits now is a `TB50,0`, and it moves nothing. | FlatCraft rule, based on the look-ahead [M] |
 | A job on a roll still ends with `H` when the next cut has to fit this one: another step of the same job follows and its sheet stays in, or only a part of a job is cut. The caller of the emitter decides that. | FlatCraft rule |
+| It also ends with `H` when the person placed the job on the roll by hand ("Start at the origin" off) and the feed is not mirrored. | FlatCraft rule |
 | On a mat every job ends with `H`, whatever the caller asks for. | FlatCraft rule |
 | A job has exactly one of the two ends: never both, never none. | FlatCraft rule |
 

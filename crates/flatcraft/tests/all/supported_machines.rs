@@ -298,5 +298,5 @@ fn site_file_output_line() {
         last.contains(FORM),
         "the closing line links the form: {last}"
     );
-    assert!(last.contains("tell us how it went"), "{last}");
+    assert!(last.contains("tell me how it went"), "{last}");
 }

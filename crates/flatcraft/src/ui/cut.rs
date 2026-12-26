@@ -143,7 +143,7 @@ pub const PLANNING_SEND: &str =
     "Wait a moment: FlatCraft is still planning the cut for your latest change.";
 
 /// The error card of a plan whose build crashed.
-pub const PLAN_CRASHED: &str = "FlatCraft hit an internal error while it planned this cut, so there is nothing to send. Change something to plan it again; if it keeps happening, restart FlatCraft and tell us on GitHub.";
+pub const PLAN_CRASHED: &str = "FlatCraft hit an internal error while it planned this cut, so there is nothing to send. Change something to plan it again; if it keeps happening, restart FlatCraft and tell me on GitHub.";
 
 /// Builds a plan; tests replace it with a slow one.
 pub type PlanBuilder = Arc<dyn Fn(&JobInput) -> Result<JobResult, BuildFailure> + Send + Sync>;

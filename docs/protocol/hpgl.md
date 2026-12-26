@@ -221,6 +221,7 @@ What FlatCraft makes of it:
 | On a roll the end is the carriage number 0 and the largest feed number of all points of the job. The feed number is the one that is written, after the mirrors, the scale and the rounding (section 2). Without `swap_xy` that is `PU0,<end>;`, with it `PU<end>,0;`. A path that is left out (`collapsed`) does not count. | FlatCraft rule |
 | So the end is never further than the job already was, and always inside the limits of section 2. | FlatCraft rule |
 | A job on a roll still ends `PU0,0;` when the next cut has to fit this one: another step of the same job follows and its sheet stays in, or only a part of a job is cut. The caller of the emitter decides that. | FlatCraft rule |
+| It also ends `PU0,0;` when the person placed the job on the roll by hand ("Start at the origin" off) and the feed is not mirrored. The next job lies where Layout has it, seen from the same origin. With a mirrored feed it ends behind the cut. | FlatCraft rule |
 | On a mat the end is always `PU0,0;`, whatever the caller asks for. | FlatCraft rule |
 | Everything around the end stays the same: the last `VS` before it, `SP0;` and the padding or `PG;` after it. | FlatCraft rule |
 | FlatCraft does not remember the end and never moves the next job by it. On a cutter that takes the end as its new start the move would come twice. It never promises that the next job starts on fresh vinyl. | FlatCraft rule |

@@ -595,6 +595,11 @@ pub const PART_WITH_A_TEST: &str = "This part starts at the origin on its own, s
 /// The same for a job that fits only without a test that was cut already.
 pub const STARTS_ON_A_TEST: &str = "A test was cut on this roll already, and this job starts at the origin too. Move the roll to a clean spot first.";
 
+/// The start check's line of a whole job that lies on a roll where Layout
+/// has it, when the head goes back to the origin after it
+/// ([`FrozenJob::goes_back`]).
+pub const GOES_BACK: &str = "The head goes back to the start after this job. Sending the same design again cuts over it, so move the design or the roll first.";
+
 /// What the start check says of where `job` starts on a roll.
 fn start_line(job: &FrozenJob) -> Option<&'static str> {
     match (job.on_its_own, job.part_of_a_job, job.without_a_test) {
@@ -603,6 +608,7 @@ fn start_line(job: &FrozenJob) -> Option<&'static str> {
         (false, true, true) => Some(PART_AFTER_A_TEST),
         (false, true, false) => Some(PART_OF_A_JOB),
         (false, false, true) => Some(STARTS_ON_A_TEST),
+        (false, false, false) if job.goes_back => Some(GOES_BACK),
         (false, false, false) => job.moved.then_some(STARTS_AT_ORIGIN),
     }
 }

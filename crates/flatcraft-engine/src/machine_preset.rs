@@ -201,13 +201,9 @@ impl Session {
                 Ok(()) => all.put_profile(machine, preset_id),
             }
         });
-        let preset_of = |all: &Machines| all.get(machine).map(|m| m.profile_id.clone());
-        if preset_of(&fresh) != preset_of(&self.machines) {
-            // The material machine and the blade may differ for the new
-            // preset, also when another window picked it meanwhile.
-            self.materials.revision += 1;
-        }
-        self.machines = fresh;
+        // The material machine and the blade may differ for the new preset,
+        // also when another window picked it meanwhile.
+        self.take_machines(fresh);
         if let Some(why) = refused {
             return Err(why.to_string());
         }

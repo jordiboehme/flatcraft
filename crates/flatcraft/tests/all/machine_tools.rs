@@ -33,7 +33,7 @@ const FIRST_ROW: &str = "The blade in the machine now";
 const XL_PRO: &str = "From the manual of the Jinka XL Pro.";
 const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
-const COUNT_ANGLE: &str = "Count from the material, not from the shaft. If the maker counts from the shaft, a 30° blade there is a 60° blade here.";
+const COUNT_ANGLE: &str = "How steep the tip stands, counted from the material: 60° is the steep one, for thick material. Some makers count from the shaft and call that blade 30°.";
 const RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
 const LAST_STAYS: &str = "A machine needs a blade, so its last one stays.";
 const UNUSED: &str = "Your blades have their own offset. Change it on the Machine tab.";
@@ -1241,8 +1241,8 @@ fn a_plotter_that_sets_the_depth_dims_the_cap() {
     );
 }
 
-/// Makers count the angle of a blade in two ways: the field says which one
-/// FlatCraft means, and only while there is a field.
+/// The field for an angle says which number is meant, and only while there is
+/// a field.
 #[test]
 fn an_angle_says_how_it_is_counted() {
     let dir = tempfile::tempdir().unwrap();
@@ -1263,4 +1263,58 @@ fn an_angle_says_how_it_is_counted() {
     assert_eq!(lines(h), 1);
     segment(h, "Kind: Pen");
     assert_eq!(lines(h), 0);
+}
+
+/// Another window changed the tools, and a change here reads the file before
+/// the next frame does: the plans made with the old tools are old.
+#[test]
+fn a_change_of_a_machine_takes_the_tools_of_another_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let mut h = window_sized(&dir, &s, &id, [1400.0, 900.0]);
+    let revision = |s: &SharedSession| s.lock().unwrap().materials_revision();
+    for round in 0..2 {
+        let was = revision(&s);
+        let (_, written) = Machines::update(dir.path(), &Machines::default(), |all| {
+            let m = all.list.iter_mut().find(|m| m.id == id).unwrap();
+            m.blade = Some(format!("another-{round}"));
+        });
+        written.unwrap();
+        let app = app_mut(&mut h);
+        match round {
+            0 => app.pick_plotter(&id, Some("SER1".into())),
+            _ => app.clear_eject_mark(&id),
+        }
+        assert_eq!(machine(&s, &id).blade, Some(format!("another-{round}")));
+        assert_ne!(revision(&s), was, "round {round}");
+    }
+}
+
+/// `Session::take_machines` is the one way to take machines over in the
+/// window: it knows when the plans are old.
+#[test]
+fn the_window_never_sets_the_machines_of_the_session_itself() {
+    let mut dirs = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let lines = text.lines().enumerate();
+                found.extend(
+                    lines
+                        .filter(|(_, l)| l.contains("s.machines = "))
+                        .map(|(n, _)| format!("{}:{}", path.display(), n + 1)),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
 }

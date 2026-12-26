@@ -401,7 +401,7 @@ command!(
     mutates: true,
     params: StartAtOriginParams,
     run: run_set_start_at_origin,
-    description: "On a roll, moves the whole job to the corner where the cut starts (corner), so no material is wasted. on: true (the default) or false, then the job is cut where Layout has it. distance_mm: the room between the edge of the roll and the first cut, 0 to 1000; 0 is as close as the cutter can cut, null takes default_mm, the person's setting, which no command changes. More than default_mm only goes along the feed. true_distance_mm is what the cut really keeps: with FlatCraft's own blade correction 0 becomes about 0.3 mm, and a job nearly as large as the roll gets less than you asked for; the way into a cut may come up to about 4 mm nearer, in the waste. All steps move together, and send with ids moves by the same amount (only when the whole job is too large does the part start at the origin on its own). While it is on, the place of the objects in Layout does not matter, also beside the roll or at negative coordinates: only the size of the whole job counts. A job too large for the roll is not moved and not cut, and why says by how much. The objects in the document never move: add moved_by_mm to their positions to get the place on the roll. Where the head stops after the job: see job.preview. Saved with the project. Refused while the media is not a roll. Returns {on, distance_mm (the project's, or null), default_mm, corner (bottom_right, bottom_left, top_right or top_left, as seen on the canvas), moved_by_mm: {x, y} or null, true_distance_mm: {along, across} or null, why (why nothing moves, or null)}.",
+    description: "On a roll, moves the whole job to the corner where the cut starts (corner), so no material is wasted. on: true (the default) or false, then the job is cut where Layout has it. distance_mm: the room between the edge of the roll and the first cut, 0 to 1000; 0 is as close as the cutter can cut, null takes default_mm, the person's setting, which no command changes. More than default_mm only goes along the feed. true_distance_mm is what the cut really keeps: with FlatCraft's own blade correction 0 becomes about 0.3 mm, and a job nearly as large as the roll gets less than you asked for; the way into a cut may come up to about 4 mm nearer, in the waste. All steps move together, and send with ids moves by the same amount (only when the whole job is too large does the part start at the origin on its own). While it is on, the place of the objects in Layout does not matter, also beside the roll or at negative coordinates: only the size of the whole job counts. A job too large for the roll is not moved and not cut, and why says by how much. The objects in the document never move: add moved_by_mm to their positions to get the place on the roll. While it is off, the head goes back to 0,0 after the job when corner is top_left or top_right, so the same design sent again cuts over the first one. Where the head stops in the other cases: see job.preview. Saved with the project. Refused while the media is not a roll. Returns {on, distance_mm (the project's, or null), default_mm, corner (bottom_right, bottom_left, top_right or top_left, as seen on the canvas), moved_by_mm: {x, y} or null, true_distance_mm: {along, across} or null, why (why nothing moves, or null)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -488,7 +488,8 @@ impl Overrides {
     /// Puts the values into step `id` of the active document. What the
     /// person types is for the blade the step has now. The force decides:
     /// speed or passes typed next to a force leave it to the blade that force
-    /// was typed for.
+    /// was typed for. Without a force the values stay those of the blade of
+    /// before while a speed or passes typed for it stays.
     pub(crate) fn apply(&self, s: &mut Session, id: StepId) -> Result<(), CommandError> {
         let typed = self.speed.flatten().is_some()
             || self.force.flatten().is_some()
@@ -506,7 +507,13 @@ impl Overrides {
         if let Some(v) = self.passes {
             step.passes = v;
         }
-        if typed && (self.force.is_some() || step.force.is_none()) {
+        let stays = (self.speed.is_none() && step.speed.is_some())
+            || (self.passes.is_none() && step.passes.is_some());
+        let whose = match step.force {
+            Some(_) => self.force.is_some(),
+            None => !stays,
+        };
+        if typed && whose {
             step.values_for = blade;
         }
         step.settle_values_for();
@@ -548,7 +555,7 @@ command!(
     mutates: true,
     params: OverridesParams,
     run: run_set_overrides,
-    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a value given again, the same number too, is said for the blade the step cuts with now (values_for); a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
+    description: "Overrides the material's speed, force or passes for a step of the active document: step (an id from steps.list), default the active step. Values are checked against the plotter's speed_range, force_range and passes_range (Cameo 2: speed 1-10, force 1-33, passes 1-20). Fields you leave out stay as they are; a value given again, the same number too, is said for the blade the step cuts with now (values_for; when others typed for another blade stay, give the force or all of them again); a field set to null removes that override, so the material value applies again; clear: true first removes all overrides. A step with a picked pen never has an empty speed or force: null and clear give the pen's own values back. Returns {speed, force, passes, values_for (null, or the name of the blade the values were typed for), values_note (null, or that they are of another blade than the step cuts with, or of no blade FlatCraft knows: tell the person)}, where a null value means the material value.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]

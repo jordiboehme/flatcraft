@@ -28,7 +28,7 @@ GitHub's logo guidelines allow for a link to a repository.
 The fonts come from the release zips named in `assets/fonts/README.md` at the repository root
 (`@ibm/plex-sans@1.3.6` and `@ibm/plex-mono@2.5.0`, same checksums), path
 `fonts/split/woff2/`. Plex has the Reserved Font Name "Plex", so the files are used as IBM ships
-them, not subset by us.
+them, not subset by me.
 
 ## Preview locally
 

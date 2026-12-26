@@ -683,6 +683,10 @@ pub struct FrozenJob {
     /// The job starts at the origin although a test was cut on its own
     /// already ([`crate::start::Start::without_a_test`]). Not stored either.
     pub without_a_test: bool,
+    /// A whole job that lies on the roll where Layout has it, with the head
+    /// back at the origin after it: the same job again cuts over it. Not
+    /// stored either.
+    pub goes_back: bool,
 }
 
 impl FrozenJob {

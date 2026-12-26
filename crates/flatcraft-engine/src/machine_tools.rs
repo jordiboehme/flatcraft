@@ -625,16 +625,16 @@ impl Session {
             Ok(changed) => changed,
             Err((reason, fresh)) => {
                 if fresh != self.machines {
-                    self.machines = fresh;
+                    self.take_machines(fresh);
                     self.materials.revision += 1;
                 }
                 return Err(reason);
             }
         };
-        self.machines = match &written {
+        self.take_machines(match &written {
             Ok(()) => fresh,
             Err(_) => before.unwrap_or(fresh),
-        };
+        });
         self.materials.revision += 1;
         written.map_err(|e| format!("The machines could not be saved: {e}"))?;
         Ok(done)

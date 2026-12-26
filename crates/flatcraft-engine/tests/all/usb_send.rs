@@ -1504,7 +1504,8 @@ fn a_mark_of_another_machine_names_it() {
     assert!(text.contains("remove it in Machines."), "{text}");
     assert!(!text.contains('\u{2014}'));
     // The marked machine itself gets the usual text.
-    let id = r.send(Origin::User);
+    let marked = r.machine.clone();
+    let id = r.send_to(&marked);
     assert_eq!(failed(&r.start_and_finish(id)), NEEDS_RESET);
 }
 
@@ -1696,16 +1697,13 @@ fn machines_list_says_why_a_plotter_is_not_connected() {
 }
 
 #[test]
-fn machines_list_keeps_the_session_mark_when_the_file_lacks_the_machine() {
+fn machines_list_keeps_the_session_mark_while_the_file_cannot_be_read() {
     let mut r = rig_with(Setup {
         marked: true,
         ..Setup::default()
     });
-    // The file is readable but does not know this machine (another FlatCraft
-    // rewrote it): the session's own copy of the mark counts.
-    Machines::seeded(Some(r._out.path().to_path_buf()))
-        .save(r.config.path())
-        .unwrap();
+    // The session's own copy of the mark counts.
+    std::fs::write(r.config.path().join("machines.toml"), "[[machine").unwrap();
     let m = listed(&mut r);
     assert_eq!(m["needs_reset"], true);
     assert_eq!(m["ready"], false);

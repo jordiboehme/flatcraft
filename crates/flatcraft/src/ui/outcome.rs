@@ -72,7 +72,7 @@ pub const RATE_TAP: &str = "Rate...";
 pub const RATE_TAP_CARD: &str = "Opens How did it go? for this cut. It has several blade steps or a force ladder, so each one gets its own answer.";
 /// The thanks note's button.
 pub const CHANGE_TAP: &str = "Change...";
-pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to the best of us.";
+pub const CHANGE_TAP_CARD: &str = "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone.";
 /// The end note's text once a one-tap rating is kept.
 pub const THANKS: &str = "Thanks! FlatCraft will remember.";
 /// [`THANKS`] when the cut worked and is the setting now.
