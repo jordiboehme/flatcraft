@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flatcraft_core::document::{
-    CutMode, Document, GroupId, JobSettings, KeepMode, Mirror, Object, ObjectId, StepId, Tool,
+    CutMode, Document, GroupId, JobSettings, KeepMode, Mirror, Object, ObjectId, Step, StepId, Tool,
 };
 use flatcraft_core::nodes::GroupNode;
 use flatcraft_device::PlotterProfile;
@@ -428,14 +428,27 @@ impl Setup {
         let mut job = entry.job.clone();
         job.plotter_id = plotter.id.clone();
         // Values typed for another blade are said, whichever design has them.
-        // The values are equal, so only the words change.
+        // What a step is cut with is equal, so only the words change. It all
+        // comes from one design: with a blade setting of one and passes of
+        // another, the open values could come from other cuts than either's.
         for (i, step) in job.steps.iter_mut().enumerate() {
             let said = (picks.iter())
                 .map(|p| &p.entry.job.steps[i])
                 .find(|own| s.values_note(own, &plotter, machine).1.is_some());
             if let Some(own) = said {
-                (step.speed, step.force, step.passes) = (own.speed, own.force, own.passes);
-                step.values_for = own.values_for.clone();
+                let first = step.clone();
+                *step = Step {
+                    id: first.id,
+                    name: first.name,
+                    note: first.note,
+                    colour: first.colour,
+                    material_colour: first.material_colour,
+                    strategy: first.strategy,
+                    weed: first.weed,
+                    mat_stays_loaded: first.mat_stays_loaded,
+                    pause_before: first.pause_before,
+                    ..own.clone()
+                };
             }
         }
         Ok(Self {

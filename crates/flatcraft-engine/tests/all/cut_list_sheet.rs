@@ -7,7 +7,8 @@ use flatcraft_core::document::{Document, ObjectId};
 use flatcraft_core::project;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::cut_list::sheet::{self, Options, Pick, Sheet};
-use flatcraft_engine::cut_list::{Entry, EntryId, store, take};
+use flatcraft_engine::cut_list::{Entry, EntryId, fits, store, take};
+use flatcraft_engine::cutlog;
 use flatcraft_engine::jobs::{FrozenJob, freeze};
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::MachineId;
@@ -1363,6 +1364,180 @@ fn values_typed_for_another_blade_are_still_said() {
         Some(fine.clone())
     );
     assert_eq!(values_for(&[wrong, right]), Some(fine));
+}
+
+/// A Cameo 2 with the blades "Deep" and "Fine" and a design for "Deep".
+/// `rated` puts good cuts with "Deep" in the cut log: one with 2 passes at
+/// blade setting 4, then three with 1 pass at 2.
+struct TwoBlades {
+    b: Shop,
+    deep: String,
+    fine: String,
+    base: Pick,
+}
+
+/// The speed, force, passes and blade setting typed for a step.
+type Typed = (Option<u8>, Option<u8>, Option<u32>, Option<u8>);
+
+impl TwoBlades {
+    fn new(rated: bool) -> Self {
+        let mut b = Shop::new("mat-12x12");
+        let mut blade = |name: &str, angle_deg| {
+            let new = NewTool::Blade {
+                angle_deg,
+                offset_mm: 0.4,
+                numbered_cap: true,
+                name: name.into(),
+            };
+            b.s.add_tool(&b.kitchen, new, None).unwrap()
+        };
+        let (deep, fine) = (blade("Deep", 60.0), blade("Fine", 30.0));
+        if rated {
+            let cuts = [(2, 4, 14), (1, 2, 8), (1, 2, 8), (1, 2, 8)];
+            let line = |(i, (passes, depth, force)): (usize, (u32, u8, u8))| {
+                let record = json!({
+                    "schema": 1, "app": "0.5.0", "type": VINYL, "machine": CAMEO,
+                    "blade": deep, "blade_depth": depth, "cut_intent": "kiss",
+                    "date": "2026-12", "origin": "send",
+                    "cut": [{ "speed": 5, "force": force, "passes": passes, "result": "worked" }],
+                });
+                let local = json!({
+                    "id": format!("r-{i}"), "machine_id": b.kitchen, "material": VINYL,
+                    "at": format!("2026-12-2{i}T10:00:00Z"),
+                });
+                json!({ "kind": "result", "record": record, "local": local }).to_string() + "\n"
+            };
+            let text: String = cuts.into_iter().enumerate().map(line).collect();
+            std::fs::write(cutlog::path(b.d.config.path()), text).unwrap();
+            let log = b.s.cut_log();
+            assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+            assert_eq!(log.records().len(), 4);
+        }
+        b.rect("r", [30.0, 40.0, 20.0, 20.0]);
+        let mut base = b.pick("a", 1);
+        let step = &mut base.entry.job.steps[0];
+        step.tool_id = Some(deep.clone());
+        step.tool_name = "Deep".into();
+        Self {
+            b,
+            deep,
+            fine,
+            base,
+        }
+    }
+
+    /// The design with these values, typed for the blade `values_for`.
+    fn typed(&self, (speed, force, passes, setting): Typed, values_for: &str) -> Pick {
+        let mut p = self.base.clone();
+        let step = &mut p.entry.job.steps[0];
+        (step.speed, step.force, step.passes) = (speed, force, passes);
+        step.blade_setting = setting;
+        step.values_for = Some(values_for.into());
+        p
+    }
+
+    /// The speed, force, passes and blade setting `p` is cut with.
+    fn cut_with(&self, p: &Pick) -> (u8, u8, u32, Option<u8>) {
+        let step = &p.entry.job.steps[0];
+        let mut design = self.b.design().clone();
+        design.job.plotter_id = CAMEO.into();
+        let m = self.b.s.resolve_step(&design, step).unwrap();
+        (
+            step.speed.unwrap_or(m.speed),
+            step.force.unwrap_or(m.force),
+            step.passes.unwrap_or(m.passes),
+            step.blade_setting.or(m.blade_depth),
+        )
+    }
+
+    fn facts(&self, p: &Pick) -> fits::Facts {
+        fits::facts(&self.b.s, &p.entry).unwrap()
+    }
+
+    /// Joins two that fit together. The sheet has to come to what both are.
+    fn joins(&self, first: &Pick, other: &Pick) {
+        let picks = [first.clone(), other.clone()];
+        let what = || {
+            let of = |p: &Pick| {
+                let s = &p.entry.job.steps[0];
+                (s.speed, s.force, s.passes, s.blade_setting)
+            };
+            format!("{:?} and {:?}", of(first), of(other))
+        };
+        let sheet = (self.b.try_join(&picks, PLAIN)).unwrap_or_else(|e| panic!("{}: {e}", what()));
+        let mut own = first.clone();
+        own.entry.job = sheet.document.job;
+        let own = self.facts(&own);
+        for p in [first, other] {
+            assert_eq!(fits::differs(&self.facts(p), &own), None, "{}", what());
+        }
+    }
+}
+
+/// The values of a step come from one design. A mix can be of a pool of
+/// cuts that neither design has.
+#[test]
+fn a_step_takes_its_values_from_one_design() {
+    let t = TwoBlades::new(true);
+    let open = t.typed((None, None, None, None), &t.deep);
+    assert_eq!(t.cut_with(&open).2, 1, "1 pass is the strongest pool");
+    let other = t.typed((Some(5), None, None, Some(4)), &t.fine);
+    let (speed, force, passes, setting) = t.cut_with(&other);
+    assert_eq!((passes, setting), (2, Some(4)));
+    let first = t.typed((Some(speed), Some(force), Some(passes), None), &t.deep);
+    assert_eq!(t.cut_with(&first), t.cut_with(&other));
+    t.joins(&first, &other);
+    t.joins(&other, &first);
+    // The rest of the step stays that of the first design.
+    let mut named = first.clone();
+    let step = &mut named.entry.job.steps[0];
+    (step.name, step.note) = ("Mine".into(), "Careful".into());
+    let sheet = t.b.join(&[named, other], PLAIN);
+    let step = &sheet.document.job.steps[0];
+    assert_eq!(
+        (step.name.as_str(), step.note.as_str()),
+        ("Mine", "Careful")
+    );
+    assert_eq!((step.force, step.blade_setting), (None, Some(4)));
+}
+
+/// Whatever fits together can be joined, however its values came to be.
+#[test]
+fn what_fits_together_can_be_joined() {
+    for rated in [false, true] {
+        let t = TwoBlades::new(rated);
+        let pools = [(Some(1), Some(2)), (Some(2), Some(4))];
+        let [one, two] = pools
+            .map(|(passes, setting)| t.cut_with(&t.typed((None, None, passes, setting), &t.deep)));
+        let mut all: Vec<Typed> = Vec::new();
+        for speed in [None, Some(two.0)] {
+            for force in [None, Some(one.1), Some(two.1)] {
+                for passes in [None, Some(1), Some(2)] {
+                    for setting in [None, Some(2), Some(4)] {
+                        all.push((speed, force, passes, setting));
+                    }
+                }
+            }
+        }
+        for (of_first, of_other) in [(&t.deep, &t.fine), (&t.fine, &t.deep)] {
+            let with = |blade: &str| -> Vec<(Pick, fits::Facts)> {
+                let pick = |typed: &Typed| t.typed(*typed, blade);
+                let picks = all.iter().map(pick);
+                picks.map(|p| (p.clone(), t.facts(&p))).collect()
+            };
+            let mut joined = 0;
+            for (first, a) in &with(of_first) {
+                for (other, b) in &with(of_other) {
+                    if fits::differs(a, b).is_none() {
+                        t.joins(first, other);
+                        joined += 1;
+                    }
+                }
+            }
+            // More than each one with itself.
+            assert!(joined > 2 * all.len(), "{joined} of {}", all.len());
+        }
+    }
 }
 
 #[test]
