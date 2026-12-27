@@ -1,15 +1,15 @@
 //! Putting a design on the list: a copy of the open design, narrowed to
-//! what is cut of it, with its name, size and picture.
+//! what has a say in its cut, with its name, size and picture.
 //!
 //! [`snapshot`] takes what it needs from the session and is cheap;
 //! [`Taken::finish`] does the slow work without it, and [`put`] also
 //! writes the entry, holding the session lock only to look at the list and
 //! to change it. It opens, queues and sends nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flatcraft_core::document::{Document, Object, ObjectId, StepView};
+use flatcraft_core::document::{CutMode, Document, Object, ObjectId, StepId, StepView, Tool};
 use flatcraft_device::PlotterProfile;
 
 use super::{Entry, EntryId};
@@ -151,10 +151,11 @@ impl Taken {
             .unwrap_or_default();
         let mut design = self.document;
         narrow(&mut design, self.only.as_ref(), knife, self.seed)?;
+        let left = crate::offset::links::left_out(&design);
         let cut: Vec<ObjectId> = design
             .objects
             .iter()
-            .filter(|o| o.bridge.is_none())
+            .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
             .map(|o| o.id)
             .collect();
         let size = crate::commands::common_box(&design, &cut, knife)
@@ -169,6 +170,7 @@ impl Taken {
                 self.mat_light,
                 None,
             )
+            .map_err(|e| eprintln!("warning: cannot draw the cut list picture: {e}"))
             .ok()
         });
         let name = [self.selected, self.file]
@@ -192,11 +194,13 @@ impl Taken {
     }
 }
 
-/// Narrows `doc`, or `only` these objects of it, to what is cut: as a
-/// one-off send does ([`crate::job::restrict`]), then without the objects,
-/// bridges and steps that cut nothing, and with every Auto-arrange and
-/// Auto-copy group made a normal one. What stays lies and cuts as it did.
-/// Description, notes and hidden hints go.
+/// Narrows `doc`, or `only` these objects of it, so that it is cut exactly
+/// as a one-off send cuts them ([`crate::job::restrict`]). Of what is not
+/// cut, only what has a say in that stays, uncut: what covers a part of a
+/// visible outline, and the sources of the linked outlines that stay. The
+/// other objects, and the bridges and steps without anything to do, go, and
+/// every Auto-arrange and Auto-copy group becomes a normal one. Description,
+/// notes and hidden hints go.
 pub(crate) fn narrow(
     doc: &mut Document,
     only: Option<&BTreeSet<ObjectId>>,
@@ -207,37 +211,45 @@ pub(crate) fn narrow(
     let ids = match only {
         Some(ids) => ids,
         None => {
-            // [`crate::job::restrict`] would cut them again.
-            doc.objects.retain(|o| !o.cut_alone);
             all = doc.objects.iter().map(|o| o.id).collect();
             &all
         }
     };
-    crate::job::restrict(doc, ids, knife, seed.clone())?;
-
-    // Before the groups become plain, which would cut their overflow again.
-    let left = crate::offset::links::left_out(doc);
-    doc.objects
-        .retain(|o| o.bridge.is_some() || crate::offset::links::is_cut(o, &left));
-    unlink_from_the_gone(doc);
-    // A bridge holds objects of its own step only.
-    if doc.objects.iter().any(|o| o.bridge.is_some()) {
-        let cut = crate::commands::bridge::bridged_cut(doc, knife, seed);
-        let idle: BTreeSet<ObjectId> = doc
+    // A whole job leaves out a test cut on its own before, which restrict
+    // would cut again.
+    let alone: BTreeSet<ObjectId> = match only {
+        Some(_) => BTreeSet::new(),
+        None => doc
             .objects
             .iter()
-            .filter(|o| o.bridge.is_some())
+            .filter(|o| o.cut_alone)
             .map(|o| o.id)
-            .filter(|id| {
-                let hosts = cut
-                    .bridges
-                    .as_ref()
-                    .map_or_else(Vec::new, |l| l.hosts_of(*id));
-                crate::commands::bridge::own_step(doc, *id, hosts).is_empty()
-            })
-            .collect();
-        doc.objects.retain(|o| !idle.contains(&o.id));
+            .collect(),
+    };
+    crate::job::restrict(doc, ids, knife, seed.clone())?;
+    for o in doc.objects.iter_mut().filter(|o| alone.contains(&o.id)) {
+        o.cut_enabled = false;
     }
+
+    let left = crate::offset::links::left_out(doc);
+    let cut: BTreeSet<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
+        .map(|o| o.id)
+        .collect();
+    if cut.is_empty() {
+        return Err(CommandError::Refused(
+            crate::job::NOTHING_SELECTED_IS_CUT.into(),
+        ));
+    }
+    let mut keep = cut.clone();
+    keep.extend(coverers(doc, knife, seed.clone()));
+    keep_sources(doc, &mut keep, &left.overflow);
+    doc.objects
+        .retain(|o| o.bridge.is_some() || keep.contains(&o.id));
+    plain_without_their_original(doc);
+
     let auto: Vec<ObjectId> = doc
         .groups
         .iter()
@@ -249,6 +261,14 @@ pub(crate) fn narrow(
     }
     doc.normalize_groups();
     crate::projection::unlink_lost_groups(doc);
+    // What stays without being cut stays so: a plain group, or an outline
+    // that went, no longer keeps it out of the cut.
+    let left = crate::offset::links::left_out(doc);
+    for o in &mut doc.objects {
+        if o.bridge.is_none() && !cut.contains(&o.id) && crate::offset::links::is_cut(o, &left) {
+            o.cut_enabled = false;
+        }
+    }
 
     let left = crate::offset::links::left_out(doc);
     let steps: Vec<_> = doc
@@ -259,6 +279,9 @@ pub(crate) fn narrow(
         .cloned()
         .collect();
     doc.job.steps = steps;
+    out_of_sight_in_their_outline_step(doc);
+    drop_idle_bridges(doc, knife, seed);
+
     doc.step_view = StepView {
         active: doc.job.primary().id,
         hidden: Default::default(),
@@ -271,25 +294,107 @@ pub(crate) fn narrow(
     Ok(())
 }
 
-/// Makes plain every linked outline that lost a source and every copy in
-/// another step that lost its original: built or followed again, it would
-/// change its shape.
-fn unlink_from_the_gone(doc: &mut Document) {
-    let there: BTreeSet<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
-    for i in 0..doc.objects.len() {
-        let o = &mut doc.objects[i];
-        if o.offset
-            .as_ref()
-            .is_some_and(|f| f.sources.iter().any(|s| !there.contains(&s.object)))
-        {
-            o.offset = None;
-            crate::offset::object::rebase(o);
-        }
-        if o.projection.is_some_and(|p| !there.contains(&p.source)) {
-            let id = o.id;
-            crate::projection::make_plain(doc, id);
+/// The objects of `doc` that hide a part of a cut of a visible outline
+/// object ([`crate::cutgeom::cross::coverers`]).
+fn coverers(doc: &Document, knife: Knife, seed: Option<Arc<CutGeometry>>) -> BTreeSet<ObjectId> {
+    let mut objects = crate::job::JobInput::objects_of(doc);
+    // A pen draws every line of its step as it is.
+    for o in &mut objects {
+        if doc.job.step(o.step).is_some_and(|s| s.tool == Tool::Pen) {
+            o.cut.mode = CutMode::AllLines;
         }
     }
+    let cut = crate::cutgeom::objects_cut_geometry(
+        &objects,
+        knife.tolerance_mm,
+        knife.min_width_mm,
+        seed.as_ref(),
+    );
+    crate::cutgeom::cross::coverers(&objects, &cut)
+}
+
+/// Adds to `keep` the sources of the linked outlines in it. An outline
+/// lists only those it is built from from now on: one that waits under the
+/// frame of its group (`overflow`) would be wrapped once the group is
+/// plain.
+fn keep_sources(
+    doc: &mut Document,
+    keep: &mut BTreeSet<ObjectId>,
+    overflow: &BTreeMap<ObjectId, ObjectId>,
+) {
+    for i in 0..doc.objects.len() {
+        let o = &doc.objects[i];
+        if o.offset.is_none() || !keep.contains(&o.id) {
+            continue;
+        }
+        let from: BTreeSet<ObjectId> = crate::offset::links::built_from(doc, o, overflow)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        keep.extend(&from);
+        if let Some(offset) = &mut doc.objects[i].offset {
+            offset.sources.retain(|s| from.contains(&s.object));
+        }
+    }
+}
+
+/// Makes plain every copy in another step that lost its original.
+fn plain_without_their_original(doc: &mut Document) {
+    let there: BTreeSet<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+    let lost: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.projection.is_some_and(|p| !there.contains(&p.source)))
+        .map(|o| o.id)
+        .collect();
+    for id in lost {
+        crate::projection::make_plain(doc, id);
+    }
+}
+
+/// A source of an outline can lie in a step where nothing is cut, which is
+/// gone. It moves to the step of its outline, hidden: there it is not cut,
+/// covers nothing, and the outline still follows it.
+fn out_of_sight_in_their_outline_step(doc: &mut Document) {
+    let moves: Vec<(ObjectId, StepId)> = doc
+        .objects
+        .iter()
+        .filter(|o| o.bridge.is_none() && doc.job.step(o.step).is_none())
+        .filter_map(|o| {
+            let outline = *crate::offset::links::outlines_of(doc, o.id).first()?;
+            Some((o.id, doc.get(outline)?.step))
+        })
+        .collect();
+    for (id, step) in moves {
+        if let Some(o) = doc.get_mut(id) {
+            o.step = step;
+            o.visible = false;
+        }
+    }
+}
+
+/// Takes out the bridges that hold nothing any more. A bridge holds objects
+/// of its own step only.
+fn drop_idle_bridges(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeometry>>) {
+    if doc.objects.iter().all(|o| o.bridge.is_none()) {
+        return;
+    }
+    let cut = crate::commands::bridge::bridged_cut(doc, knife, seed);
+    let idle: BTreeSet<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.bridge.is_some())
+        .filter(|o| {
+            let hosts = cut
+                .bridges
+                .as_ref()
+                .map_or_else(Vec::new, |l| l.hosts_of(o.id));
+            doc.job.step(o.step).is_none()
+                || crate::commands::bridge::own_step(doc, o.id, hosts).is_empty()
+        })
+        .map(|o| o.id)
+        .collect();
+    doc.objects.retain(|o| !idle.contains(&o.id));
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

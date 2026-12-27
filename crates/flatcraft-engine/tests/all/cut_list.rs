@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use flatcraft_core::document::{Document, ObjectId, SourceLink};
+use flatcraft_core::document::{Document, ObjectId, SourceLink, StepId};
 use flatcraft_core::project::{self, Archive};
 use flatcraft_engine::cut_list::{CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutgeom::Knife;
 use flatcraft_engine::job::restrict;
 use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::offset::links::object_is_cut;
 use flatcraft_engine::session::{CommandError, Session};
 use serde_json::{Value, json};
 
@@ -669,10 +670,11 @@ fn what_is_not_cut_stays_behind() {
     assert_eq!(s.doc().document.job.steps.len(), 2);
 
     let (entry, design) = collect(&Mutex::new(s), None);
-    let left_behind = chosen(&[hidden, skipped, greyed, right, bridge, ring, idle]);
+    let left_behind = chosen(&[hidden, skipped, bridge, ring, idle]);
     assert!(object_ids(&design).is_disjoint(&left_behind));
-    assert!(object_ids(&design).is_superset(&chosen(&[kept, around, left, both, w])));
-    assert_eq!(design.objects.len(), 5 + 1, "with the second copy");
+    let stays = chosen(&[kept, around, left, both, w, greyed, right]);
+    assert!(object_ids(&design).is_superset(&stays));
+    assert_eq!(design.objects.len(), 7 + 1, "with the second copy");
     assert!(
         design
             .group_node(ObjectId(group))
@@ -683,23 +685,7 @@ fn what_is_not_cut_stays_behind() {
     assert_eq!(design.job.steps.len(), 1, "the empty step went");
     assert_eq!(entry.job, design.job);
 
-    for outline in [around, both] {
-        let o = design.get(ObjectId(outline)).unwrap();
-        assert!(o.offset.is_none(), "{} lost a source", o.name);
-    }
-    let d2 = dirs();
-    let mut other = session(&d2);
-    let file = d2.out.path().join("entry.flatcraft");
-    project::save_at(&design, &file, None).unwrap();
-    run(&mut other, "project.open", json!({ "path": file }));
-    // Any edit lets outlines follow their sources.
-    run(&mut other, "object.select", json!({ "ids": [kept] }));
-    run(
-        &mut other,
-        "object.rename",
-        json!({ "id": kept, "name": "still" }),
-    );
-    assert!(sent(&mut other, json!({})) == one_off, "the same cuts");
+    assert!(cuts_again(&design, kept) == one_off, "the same cuts");
 }
 
 #[test]
@@ -956,4 +942,278 @@ fn nothing_cut_is_refused() {
         );
         assert!(take::snapshot(&s, s.doc().id(), only, None).is_err());
     }
+}
+
+// ------------------------------------------------- cut as "Send selected only"
+
+/// The machine files of `design` in a session of its own, after an edit,
+/// which lets outlines and copies follow. `object` is renamed for it.
+fn cuts_again(design: &Document, object: u64) -> Vec<Vec<u8>> {
+    let d = dirs();
+    let mut other = session(&d);
+    let file = d.out.path().join("entry.flatcraft");
+    project::save_at(design, &file, None).unwrap();
+    run(&mut other, "project.open", json!({ "path": file }));
+    run(
+        &mut other,
+        "object.rename",
+        json!({ "id": object, "name": "still" }),
+    );
+    sent(&mut other, json!({}))
+}
+
+/// Sends `only` of the design of `s` (all of it for `None`) as the person
+/// would, puts the same on the list and asserts that the entry is cut byte
+/// for byte as that send. `object` is one of the entry.
+fn cut_as_sent(mut s: Session, only: Option<&[u64]>, object: u64) -> (Entry, Document) {
+    let params = only.map_or_else(|| json!({}), |ids| json!({ "ids": ids }));
+    let one_off = sent(&mut s, params);
+    let (entry, design) = collect(&Mutex::new(s), only.map(chosen));
+    assert!(cuts_again(&design, object) == one_off, "the same cuts");
+    (entry, design)
+}
+
+fn visible_outline(s: &mut Session, id: u64) {
+    run(
+        s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "visible_outline" }),
+    );
+}
+
+fn skip(s: &mut Session, id: u64) {
+    run(s, "object.set_cut", json!({ "ids": [id], "cut": false }));
+}
+
+fn outline(s: &mut Session, params: Value) -> u64 {
+    run(s, "object.offset", params)["created"][0]
+        .as_u64()
+        .unwrap()
+}
+
+fn assert_uncut(design: &Document, id: u64) {
+    let o = design.get(ObjectId(id)).expect("it stays");
+    assert!(!object_is_cut(design, o), "{} is cut", o.name);
+}
+
+fn assert_size(entry: &Entry, w: f64, h: f64) {
+    let (got_w, got_h) = entry.size_mm;
+    assert!(
+        (got_w - w).abs() < 0.1 && (got_h - h).abs() < 0.1,
+        "{entry:?}"
+    );
+}
+
+/// A back square in Visible outline at 10,10 and a front one over its
+/// lower right quarter.
+fn covered(s: &mut Session) -> (u64, u64) {
+    let back = rect(s, "back", [10.0, 10.0, 20.0, 20.0]);
+    let front = rect(s, "front", [20.0, 20.0, 20.0, 20.0]);
+    visible_outline(s, back);
+    (back, front)
+}
+
+#[test]
+fn a_skipped_front_still_covers() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (back, front) = covered(&mut s);
+    skip(&mut s, front);
+    let (entry, design) = cut_as_sent(s, Some(&[back, front]), back);
+    assert_uncut(&design, front);
+    assert_size(&entry, 20.0, 20.0);
+}
+
+#[test]
+fn a_greyed_front_still_covers() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (back, front) = covered(&mut s);
+    let around = outline(&mut s, json!({ "ids": [front], "distance_mm": 1 }));
+    let (_, design) = cut_as_sent(s, Some(&[back, front]), back);
+    assert_uncut(&design, front);
+    assert!(design.get(ObjectId(around)).unwrap().offset.is_some());
+}
+
+#[test]
+fn a_hidden_front_covers_nothing_and_goes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (back, front) = covered(&mut s);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [front], "visible": false }),
+    );
+    let (_, design) = cut_as_sent(s, Some(&[back, front]), back);
+    assert_eq!(object_ids(&design), chosen(&[back]));
+}
+
+#[test]
+fn a_hidden_source_keeps_the_mirror_of_its_outline() {
+    let d = dirs();
+    let mut s = session(&d);
+    let left = rect(&mut s, "left", [20.0, 20.0, 10.0, 10.0]);
+    let right = rect(&mut s, "right", [50.0, 20.0, 20.0, 10.0]);
+    let both = outline(
+        &mut s,
+        json!({ "ids": [left, right], "distance_mm": 3, "one_outline": true, "cut_original": true }),
+    );
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [right], "visible": false }),
+    );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    let (entry, design) = cut_as_sent(s, None, left);
+    assert_eq!(object_ids(&design), chosen(&[left, right, both]));
+    assert!(design.get(ObjectId(both)).unwrap().offset.is_some());
+    assert_size(&entry, 56.0, 16.0);
+}
+
+#[test]
+fn an_outline_keeps_its_skipped_original() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [20.0, 20.0, 10.0, 10.0]);
+    let around = outline(
+        &mut s,
+        json!({ "ids": [a], "distance_mm": 3, "cut_original": true }),
+    );
+    skip(&mut s, a);
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    let (entry, design) = cut_as_sent(s, None, around);
+    assert_uncut(&design, a);
+    assert!(design.get(ObjectId(around)).unwrap().offset.is_some());
+    assert_size(&entry, 16.0, 16.0);
+}
+
+#[test]
+fn a_selection_with_a_bridge_own_values_and_a_mirror() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ring = import_svg(&mut s, "ring", LETTER_O);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [ring], "x_mm": 20.0, "y_mm": 20.0 }),
+    );
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [ring], "keep": "stencil" }),
+    );
+    let bridge = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[16.0, 30.0], [28.0, 30.0]] }),
+    );
+    assert_eq!(bridge["hosts"], json!([ring]), "{bridge}");
+    let square = rect(&mut s, "square", [60.0, 30.0, 10.0, 10.0]);
+    rect(&mut s, "not picked", [100.0, 20.0, 10.0, 10.0]);
+    let step = s.doc().document.job.primary().id.0;
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": step, "speed": 3, "force": 12 }),
+    );
+    // Not "as laid out": a one-off send flips that about the middle of the
+    // whole design, and so puts the selection elsewhere than a job of its
+    // own.
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    let (entry, design) = cut_as_sent(s, Some(&[ring, square]), square);
+    assert_eq!(design.objects.len(), 3);
+    assert_eq!(entry.job.primary().speed, Some(3));
+    assert_eq!(entry.job.primary().force, Some(12));
+}
+
+#[test]
+fn a_waiting_copy_still_covers() {
+    let d = dirs();
+    let mut s = session(&d);
+    let back = rect(&mut s, "back", [100.0, 100.0, 20.0, 20.0]);
+    visible_outline(&mut s, back);
+    let w = rect(&mut s, "waits", [10.0, 10.0, 10.0, 10.0]);
+    run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": w, "frame": { "x": 10.0, "y": 10.0, "w": 25.0, "h": 10.5 }, "count": 3 }),
+    );
+    let waiting: Vec<ObjectId> = s.doc().document.overflow_leaves().into_keys().collect();
+    assert_eq!(waiting.len(), 1);
+    let at = s
+        .doc()
+        .document
+        .get(waiting[0])
+        .unwrap()
+        .transform
+        .center_mm;
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [back], "x_mm": at.x, "y_mm": at.y }),
+    );
+    assert_eq!(s.doc().document.overflow_leaves().len(), 1);
+    let (_, design) = cut_as_sent(s, None, back);
+    assert_uncut(&design, waiting[0].0);
+    assert!(design.groups.iter().all(|g| g.auto_arrange.is_none()));
+}
+
+#[test]
+fn a_waiting_member_does_not_join_the_outline_of_the_others() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    let b = rect(&mut s, "b", [30.0, 10.0, 10.0, 10.0]);
+    let c = rect(&mut s, "c", [50.0, 10.0, 30.0, 10.0]);
+    let group = run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [a, b, c], "frame": { "x": 10.0, "y": 10.0, "w": 27.0, "h": 11.0 } }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(s.doc().document.overflow_leaves().len(), 1);
+    let around = outline(
+        &mut s,
+        json!({ "ids": [group], "distance_mm": 2, "one_outline": true, "cut_original": true }),
+    );
+    let (_, design) = cut_as_sent(s, None, around);
+    assert_eq!(object_ids(&design), chosen(&[a, b, around]));
+    assert!(design.get(ObjectId(around)).unwrap().offset.is_some());
+}
+
+#[test]
+fn a_skipped_original_in_another_step_stays_out_of_sight() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [20.0, 20.0, 10.0, 10.0]);
+    let around = outline(
+        &mut s,
+        json!({ "ids": [a], "distance_mm": 3, "cut_original": true }),
+    );
+    let pen = run(&mut s, "steps.add", json!({ "tool": "pen" }))["id"].clone();
+    // No command takes an original from its outline's step; a file can.
+    let pen = StepId(pen.as_u64().unwrap().try_into().unwrap());
+    s.doc_mut().document.get_mut(ObjectId(a)).unwrap().step = pen;
+    skip(&mut s, a);
+    let (_, design) = cut_as_sent(s, None, around);
+    assert_eq!(design.job.steps.len(), 1);
+    let source = design.get(ObjectId(a)).unwrap();
+    assert_eq!(source.step, design.job.steps[0].id);
+    assert!(!source.visible);
+}
+
+#[test]
+fn a_skipped_shape_inside_a_visible_outline_covers_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    let back = rect(&mut s, "back", [10.0, 10.0, 20.0, 20.0]);
+    let inside = rect(&mut s, "inside", [15.0, 15.0, 5.0, 5.0]);
+    let beside = rect(&mut s, "beside", [40.0, 10.0, 5.0, 5.0]);
+    visible_outline(&mut s, back);
+    skip(&mut s, inside);
+    skip(&mut s, beside);
+    let (_, design) = cut_as_sent(s, None, back);
+    assert_eq!(object_ids(&design), chosen(&[back, inside]));
 }
