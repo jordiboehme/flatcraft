@@ -54,18 +54,30 @@ impl Entry {
         self.left.unwrap_or(self.count)
     }
 
-    /// Brings numbers and names within their limits, on write and on read:
-    /// anybody can edit the file, and a name is laid out in every frame.
+    /// Brings numbers, names and ids within their limits, on write and on
+    /// read: anybody can edit the file, and a name is laid out in every
+    /// frame. An over-long id is cut like a name, as in a stored job: it
+    /// then matches nothing, which the row can say, and the design is not
+    /// lost with it.
     fn tidy(&mut self) {
         self.count = self.count.clamp(1, MAX_COUNT);
         self.left = self.left.map(|left| left.clamp(1, self.count));
         cut_name(&mut self.name);
         cut_name(&mut self.date);
         cut_name(&mut self.machine_name);
+        if let Some(machine) = &mut self.machine {
+            cut_name(&mut machine.0);
+        }
+        cut_name(&mut self.job.plotter_id);
+        cut_name(&mut self.job.media_id);
         for step in &mut self.job.steps {
             cut_name(&mut step.name);
             cut_text(&mut step.note, MAX_NOTE_CHARS);
             cut_name(&mut step.tool_name);
+            cut_name(&mut step.material_id);
+            cut_name(&mut step.material_type);
+            cut_name(&mut step.material_name);
+            step.tool_id.iter_mut().for_each(cut_name);
         }
     }
 }
@@ -137,14 +149,16 @@ impl CutList {
         Ok(())
     }
 
-    /// Takes the entry off the list; one that is not on it is no error.
+    /// Takes the entry off the list and deletes its file. An id that is
+    /// not on the list is no error and touches nothing: a file that could
+    /// not be read stays.
     pub fn remove(&mut self, id: &EntryId) -> io::Result<()> {
-        store::remove(&self.config_dir, id)?;
-        let before = self.entries.len();
-        self.entries.retain(|e| e.id != *id);
-        if self.entries.len() != before {
-            self.changed();
+        if !self.entries.iter().any(|e| e.id == *id) {
+            return Ok(());
         }
+        store::remove(&self.config_dir, id)?;
+        self.entries.retain(|e| e.id != *id);
+        self.changed();
         Ok(())
     }
 

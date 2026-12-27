@@ -207,7 +207,9 @@ fn a_head_that_cannot_be_read_back_is_not_written() {
         id: EntryId("../a".into()),
         ..good.clone()
     };
-    for e in [no_steps, no_size, bad_id] {
+    let mut twice = good.clone();
+    twice.job.steps.push(twice.job.steps[0].clone());
+    for e in [no_steps, no_size, bad_id, twice] {
         assert!(store::write(d.config.path(), &e, &doc, PICTURE).is_err());
     }
     assert!(ids(d.config.path()).is_empty());
@@ -323,6 +325,121 @@ fn a_failed_write_leaves_the_old_entry() {
         assert_eq!(s.cut_list.entries(), std::slice::from_ref(&e));
         assert_eq!(s.cut_list.revision(), revision);
         assert_eq!(store::list(d.config.path()).entries, [e]);
+    }
+}
+
+/// Gives the entry file of `id` the head of a later format.
+fn make_newer(config: &Path, id: &str) {
+    let mut head = serde_json::to_value(entry(id, "2026-12-27T10:00:00.000000000Z")).unwrap();
+    head["kind"] = json!("flatcraft-cut-list-entry");
+    head["format_version"] = json!(2);
+    replace(
+        &file(config, id),
+        "head.json",
+        &serde_json::to_vec(&head).unwrap(),
+    );
+}
+
+#[test]
+fn a_file_that_is_no_entry_is_never_removed() {
+    let d = dirs();
+    let date = "2026-12-27T10:00:00.000000000Z";
+    put(&d, "newer", date);
+    make_newer(d.config.path(), "newer");
+    std::fs::write(file(d.config.path(), "empty"), b"").unwrap();
+    let mut s = session(&d);
+    assert_eq!(s.cut_list.not_read(), ["empty.fccut", "newer.fccut"]);
+    for id in ["newer", "empty"] {
+        s.cut_list.remove(&EntryId(id.into())).unwrap();
+        assert!(file(d.config.path(), id).is_file(), "{id}");
+    }
+    assert_eq!(s.cut_list.not_read(), ["empty.fccut", "newer.fccut"]);
+    assert_eq!(s.cut_list.revision(), 0);
+}
+
+#[test]
+fn a_head_is_changed_only_in_an_entry_that_reads() {
+    let d = dirs();
+    let date = "2026-12-27T10:00:00.000000000Z";
+    for id in ["newer", "damaged", "other", "copy"] {
+        put(&d, id, date);
+    }
+    make_newer(d.config.path(), "newer");
+    replace(&file(d.config.path(), "damaged"), "head.json", b"{");
+    std::fs::copy(
+        file(d.config.path(), "other"),
+        file(d.config.path(), "copy"),
+    )
+    .unwrap();
+    for (id, why) in [
+        ("newer", "newer FlatCraft"),
+        ("damaged", "damaged"),
+        ("copy", "another design"),
+    ] {
+        let before = std::fs::read(file(d.config.path(), id)).unwrap();
+        let error = store::write_head(d.config.path(), &entry(id, date)).unwrap_err();
+        assert!(error.to_string().contains(why), "{id}: {error}");
+        assert_eq!(std::fs::read(file(d.config.path(), id)).unwrap(), before);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_may_not_be_read_is_not_called_damaged() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dirs();
+    let e = put(&d, "a-0", "2026-12-27T10:00:00.000000000Z");
+    let path = file(d.config.path(), "a-0");
+    let mode = |m| std::fs::set_permissions(&path, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o000);
+    let error = store::write_head(d.config.path(), &e);
+    mode(0o644);
+    let error = error.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_not_written_to() {
+    let d = dirs();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), d.config.path().join("cut-list")).unwrap();
+    let e = entry("a-0", "2026-12-27T10:00:00.000000000Z");
+    let error = store::write(d.config.path(), &e, &design(), PICTURE).unwrap_err();
+    assert!(error.to_string().contains("is a link"), "{error}");
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn over_long_names_and_ids_are_cut() {
+    let d = dirs();
+    let long = "x".repeat(1000);
+    let mut e = entry("a-0", "2026-12-27T10:00:00.000000000Z");
+    e.machine = Some(flatcraft_engine::machines::MachineId(long.clone()));
+    e.job.plotter_id = long.clone();
+    e.job.media_id = long.clone();
+    let step = e.job.primary_mut();
+    step.material_id = long.clone();
+    step.material_type = long.clone();
+    step.material_name = long.clone();
+    step.tool_id = Some(long.clone());
+    store::write(d.config.path(), &e, &design(), PICTURE).unwrap();
+    let back = store::list(d.config.path()).entries.remove(0);
+    let step = back.job.primary();
+    for text in [
+        &back.machine.as_ref().unwrap().0,
+        &back.job.plotter_id,
+        &back.job.media_id,
+        &step.material_id,
+        &step.material_type,
+        &step.material_name,
+        step.tool_id.as_ref().unwrap(),
+    ] {
+        assert_eq!(text.len(), 255);
     }
 }
 

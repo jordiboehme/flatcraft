@@ -113,7 +113,7 @@ pub(crate) const MAX_ID: usize = 128;
 /// deletes it. A job's entry is written first, but a sweep can read the
 /// log before that and see the file after it. A temp file of a write that
 /// crashed goes at the same age: a younger one may still be written.
-pub(crate) const ORPHAN_AGE: Duration = Duration::from_secs(3600);
+const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
 /// Where the job of the log entry `entry_id` is kept; `None` for an id
 /// that is no plain name (the log is a file anybody can edit).

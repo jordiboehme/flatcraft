@@ -95,20 +95,38 @@ pub fn write(
     )
 }
 
-/// Changes what the head says; design and picture stay.
+/// Changes what the head says; design and picture stay. Refused unless
+/// the file on disk is an entry of this id that this FlatCraft reads: a
+/// newer or damaged one is never written over.
 pub fn write_head(config_dir: &Path, entry: &Entry) -> io::Result<()> {
     let path = path_to_write(config_dir, &entry.id)?;
-    let damaged = |why| match why {
-        Unusable::Missing => io::Error::new(io::ErrorKind::NotFound, "the saved entry is gone"),
-        _ => io::Error::new(io::ErrorKind::InvalidData, "the saved entry is damaged"),
+    // Asked first, for the system's own reason: [`open`] has none. A
+    // folder or a pipe is not opened.
+    if std::fs::metadata(&path)?.is_file() {
+        File::open(&path)?;
+    }
+    let refused = |why| {
+        let why = match why {
+            Unusable::Newer => "a newer FlatCraft saved this entry",
+            _ => "the saved entry is damaged",
+        };
+        io::Error::new(io::ErrorKind::InvalidData, why)
     };
-    let mut z = open(&path).map_err(damaged)?;
-    let design = part(&mut z, DESIGN, MAX_DESIGN).map_err(damaged)?;
-    let picture = part(&mut z, THUMBNAIL, MAX_PICTURE).map_err(damaged)?;
+    let mut z = open(&path).map_err(refused)?;
+    let head = part(&mut z, HEAD, MAX_HEAD).and_then(|head| parse_head(&head));
+    if head.map_err(refused)?.id != entry.id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file holds another design",
+        ));
+    }
+    let design = part(&mut z, DESIGN, MAX_DESIGN).map_err(refused)?;
+    let picture = part(&mut z, THUMBNAIL, MAX_PICTURE).map_err(refused)?;
     put(&path, entry, &design, &picture)
 }
 
 /// Writes an entry file at `path`, making its folder if there is none.
+/// Refused when the folder is a link.
 pub fn write_at(path: &Path, entry: &Entry, design: &Document, picture: &[u8]) -> io::Result<()> {
     let design = project::to_archive(design, None)
         .and_then(|a| a.to_bytes())
@@ -156,6 +174,12 @@ fn put(path: &Path, entry: &Entry, design: &[u8], picture: &[u8]) -> io::Result<
     z.finish()?;
 
     if let Some(dir) = path.parent() {
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) {
+            return Err(invalid(format!(
+                "the folder {} is a link to another place",
+                dir.display()
+            )));
+        }
         if std::fs::metadata(dir).is_ok_and(|m| !m.is_dir()) {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
@@ -292,6 +316,7 @@ fn parse_head(json: &[u8]) -> Result<Entry, Unusable> {
     // A job has a first step ([`flatcraft_core::document::JobSettings::primary`]).
     let good = plain(&entry.id.0)
         && (1..=MAX_STEPS).contains(&entry.job.steps.len())
+        && project::check_step_ids(&entry.job.steps).is_ok()
         && size.iter().all(|mm| mm.is_finite() && *mm >= 0.0);
     if !good {
         return Err(Unusable::Damaged);

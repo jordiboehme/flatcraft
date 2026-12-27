@@ -31,7 +31,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::document::{Document, ObjectId, Source};
+use crate::document::{Document, ObjectId, Source, Step};
 use crate::limits;
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -863,15 +863,21 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     Ok((doc, unlinked))
 }
 
-/// Every step is listed once, every object is in a step of the job, and
-/// every projection follows an object that exists in another step.
-fn check_steps(doc: &Document) -> Result<(), ProjectError> {
+/// Refuses a step listed twice.
+pub fn check_step_ids(steps: &[Step]) -> Result<(), ProjectError> {
     let mut seen = std::collections::BTreeSet::new();
-    for s in &doc.job.steps {
+    for s in steps {
         if !seen.insert(s.id) {
             return Err(ProjectError::DuplicateStep { id: s.id.0 });
         }
     }
+    Ok(())
+}
+
+/// Every step is listed once, every object is in a step of the job, and
+/// every projection follows an object that exists in another step.
+fn check_steps(doc: &Document) -> Result<(), ProjectError> {
+    check_step_ids(&doc.job.steps)?;
     for o in &doc.objects {
         if doc.job.step(o.step).is_none() {
             return Err(ProjectError::MissingStep {
