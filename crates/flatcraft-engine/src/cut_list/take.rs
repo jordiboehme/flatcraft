@@ -37,13 +37,8 @@ pub fn why_not(
     only: Option<&BTreeSet<ObjectId>>,
 ) -> Option<&'static str> {
     let doc = &s.docs[s.doc_index(doc_id).ok()?].document;
-    let among = match only {
-        Some(ids) => crate::job::with_linked(doc, ids),
-        None => doc.objects.iter().map(|o| o.id).collect(),
-    };
-    let cut = would_be_cut(doc, &among, only.is_some());
-    let tested = |o: &Object| o.test_pattern.is_some() && cut.contains(&o.id);
-    if doc.objects.iter().any(tested) {
+    let (among, cut) = chosen(doc, only);
+    if cuts_a_test(doc, &cut) {
         Some(TESTS_STAY)
     } else if cut.is_empty() {
         Some(NOTHING_CUT)
@@ -54,6 +49,27 @@ pub fn why_not(
     } else {
         None
     }
+}
+
+/// The objects of `doc`, or `only` these and what is joined to them, and
+/// those of them an entry would cut.
+fn chosen(
+    doc: &Document,
+    only: Option<&BTreeSet<ObjectId>>,
+) -> (BTreeSet<ObjectId>, BTreeSet<ObjectId>) {
+    let among = match only {
+        Some(ids) => crate::job::with_linked(doc, ids),
+        None => doc.objects.iter().map(|o| o.id).collect(),
+    };
+    let cut = would_be_cut(doc, &among, only.is_some());
+    (among, cut)
+}
+
+/// Whether a test pattern is among the objects `cut`: then the design stays
+/// off the list ([`TESTS_STAY`]).
+fn cuts_a_test(doc: &Document, cut: &BTreeSet<ObjectId>) -> bool {
+    let tested = |o: &Object| o.test_pattern.is_some() && cut.contains(&o.id);
+    doc.objects.iter().any(tested)
 }
 
 /// The objects an entry of `doc` would cut, of those in `among`. A
@@ -322,7 +338,8 @@ fn measured(
 }
 
 /// The head and design that `job`, logged as `logged`, keeps for the list;
-/// `None` for a job without a design. Refused like [`narrow`]. Slow.
+/// `None` for a job without a design and for one that cuts a test pattern.
+/// Refused like [`narrow`]. Slow.
 pub(crate) fn of_job(
     job: &FrozenJob,
     logged: &CutEntry,
@@ -330,6 +347,9 @@ pub(crate) fn of_job(
     let Some(frozen) = &job.design else {
         return Ok(None);
     };
+    if cuts_a_test(frozen, &chosen(frozen, job.design_only.as_deref()).1) {
+        return Ok(None);
+    }
     let knife = crate::commands::knife_of_plotter(&job.profile);
     let mut design = Document::clone(frozen);
     narrow(&mut design, job.design_only.as_deref(), knife, None)?;

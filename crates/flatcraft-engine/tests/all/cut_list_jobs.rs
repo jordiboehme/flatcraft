@@ -874,5 +874,5 @@ fn a_recent_job_is_cut_with_the_list_and_put_on_it() {
     let none = |id: &str| refused(take::put(&b.s, take::recent(config, id)));
     assert_eq!(none(&joined.id), NoDesign::Joined.text());
     std::fs::remove_file(stored::design_path(config, &first.id).unwrap()).unwrap();
-    assert_eq!(none(&first.id), NoDesign::Older.text());
+    assert_eq!(none(&first.id), NoDesign::Missing.text());
 }

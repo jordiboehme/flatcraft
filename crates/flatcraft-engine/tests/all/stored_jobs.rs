@@ -2383,7 +2383,7 @@ fn why_there_is_none() {
     // As a job of 0.5.0: its data and no design.
     let older = done();
     std::fs::remove_file(design_file(&d, &older)).unwrap();
-    assert_eq!(why_none(&d, &older), NoDesign::Older);
+    assert_eq!(why_none(&d, &older), NoDesign::Missing);
 
     let damaged = done();
     let other = done();
@@ -2443,9 +2443,14 @@ fn why_there_is_none() {
     }
 
     assert_eq!(
-        [NoDesign::Older, NoDesign::NotForThisKind, NoDesign::Damaged].map(NoDesign::text),
         [
-            "This job was sent with an older FlatCraft, which did not keep the design.",
+            NoDesign::Missing,
+            NoDesign::NotForThisKind,
+            NoDesign::Damaged
+        ]
+        .map(NoDesign::text),
+        [
+            "FlatCraft has no design of this job. Jobs sent before 0.6.0 and jobs with a test pattern don't keep one.",
             "FlatCraft keeps no design for this kind of job.",
             "The design of this job can't be read any more.",
         ]
@@ -2535,6 +2540,37 @@ fn run_it_again_takes_the_design_along() {
         assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
         let head = stored::design_head(d.config.path(), &log_entry(&d, &view.entry_id)).unwrap();
         assert_eq!(head.job.steps.len(), 2);
+    }
+}
+
+/// Test patterns belong to their project: a job that cuts one keeps no
+/// design, and that is no failure.
+#[test]
+fn a_job_with_a_test_pattern_keeps_no_design() {
+    let d = dirs();
+    let (mut s, ends) = workshop(&d);
+    let square = s.doc().document.objects[0].id;
+    run(&mut s, "tools.test_patterns", json!({ "tests": ["peel"] }));
+    let whole = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(whole.profile.clone());
+    let cameo = machine_named(&s, "Cameo");
+    let knife = flatcraft_engine::commands::knife_for(&s.profiles, &cameo.profile_id);
+    let only = BTreeSet::from([square]);
+    let without = freeze(&s, s.doc().id(), &cameo, None, Some((&only, knife))).unwrap();
+
+    let view = finished(&s, s.jobs.submit(without));
+    assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+    assert!(design_file(&d, &view.entry_id).exists(), "left out");
+
+    let first = finished(&s, s.jobs.submit(whole));
+    let s = Mutex::new(s);
+    let again = unlocked::run_again(&s, &first.entry_id, None).unwrap();
+    let again = finished(&s.lock().unwrap(), again);
+    for view in [first, again] {
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        assert_eq!(look(d.config.path(), &view.entry_id), Ok(()));
+        assert!(!design_file(&d, &view.entry_id).exists());
+        assert_eq!(why_none(&d, &view.entry_id), NoDesign::Missing);
     }
 }
 

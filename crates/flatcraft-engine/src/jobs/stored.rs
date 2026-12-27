@@ -1464,7 +1464,9 @@ pub const DESIGN_EXTENSION: &str = "fcdesign";
 /// Why a job under Recent has no design.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDesign {
-    Older,
+    /// There is no file: the job is older than 0.6.0, cut a test pattern,
+    /// or its design could not be written. The log does not say which.
+    Missing,
     NotForThisKind,
     Joined,
     Damaged,
@@ -1473,8 +1475,8 @@ pub enum NoDesign {
 impl NoDesign {
     pub fn text(self) -> &'static str {
         match self {
-            Self::Older => {
-                "This job was sent with an older FlatCraft, which did not keep the design."
+            Self::Missing => {
+                "FlatCraft has no design of this job. Jobs sent before 0.6.0 and jobs with a test pattern don't keep one."
             }
             Self::NotForThisKind => "FlatCraft keeps no design for this kind of job.",
             Self::Joined => "This job was cut together. \"Run it again\" repeats the whole sheet.",
@@ -1550,12 +1552,13 @@ fn why_none(entry: Option<&CutEntry>) -> NoDesign {
     } else if test {
         NoDesign::NotForThisKind
     } else {
-        NoDesign::Older
+        NoDesign::Missing
     }
 }
 
 /// Writes the design of `job`, logged as `entry`, beside its data: an entry
-/// file of the cut list. Nothing for a job without a design. Slow.
+/// file of the cut list. Nothing for a job that keeps none
+/// ([`take::of_job`]). Slow.
 pub(crate) fn write_design(
     config_dir: &Path,
     job: &FrozenJob,
