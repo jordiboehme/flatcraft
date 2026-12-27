@@ -1160,27 +1160,30 @@ fn a_waiting_copy_still_covers() {
 }
 
 #[test]
-fn a_waiting_member_does_not_join_the_outline_of_the_others() {
+fn an_outline_around_a_waiting_object_is_refused() {
     let d = dirs();
     let mut s = session(&d);
+    let c = rect(&mut s, "c", [50.0, 10.0, 30.0, 10.0]);
     let a = rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
     let b = rect(&mut s, "b", [30.0, 10.0, 10.0, 10.0]);
-    let c = rect(&mut s, "c", [50.0, 10.0, 30.0, 10.0]);
-    let group = run(
+    let lone = rect(&mut s, "lone", [120.0, 60.0, 10.0, 10.0]);
+    run(
         &mut s,
         "group.auto_arrange",
         json!({ "ids": [a, b, c], "frame": { "x": 10.0, "y": 10.0, "w": 27.0, "h": 11.0 } }),
-    )["group_id"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(s.doc().document.overflow_leaves().len(), 1);
-    let around = outline(
-        &mut s,
-        json!({ "ids": [group], "distance_mm": 2, "one_outline": true, "cut_original": true }),
     );
-    let (_, design) = cut_as_sent(s, None, around);
-    assert_eq!(object_ids(&design), chosen(&[a, b, around]));
-    assert!(design.get(ObjectId(around)).unwrap().offset.is_some());
+    let waiting: Vec<ObjectId> = s.doc().document.overflow_leaves().into_keys().collect();
+    assert_eq!(waiting, [ObjectId(c)]);
+    outline(
+        &mut s,
+        json!({ "ids": [c, lone], "distance_mm": 2, "one_outline": true, "cut_original": true }),
+    );
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    assert_eq!(why_not(&s, None), Some(take::OUTLINE_WAITS));
+    let error = take::snapshot(&s, s.doc().id(), None, None).err().unwrap();
+    assert_eq!(error.to_string(), refusal(take::OUTLINE_WAITS));
+    // Without the outline there is nothing to refuse.
+    assert_eq!(why_not(&s, Some(&chosen(&[a, b]))), None);
 }
 
 #[test]
@@ -1205,7 +1208,7 @@ fn a_skipped_original_in_another_step_stays_out_of_sight() {
 }
 
 #[test]
-fn a_skipped_shape_inside_a_visible_outline_covers_it() {
+fn what_is_skipped_beside_a_visible_outline_stays_uncut() {
     let d = dirs();
     let mut s = session(&d);
     let back = rect(&mut s, "back", [10.0, 10.0, 20.0, 20.0]);
@@ -1215,5 +1218,40 @@ fn a_skipped_shape_inside_a_visible_outline_covers_it() {
     skip(&mut s, inside);
     skip(&mut s, beside);
     let (_, design) = cut_as_sent(s, None, back);
-    assert_eq!(object_ids(&design), chosen(&[back, inside]));
+    assert_eq!(object_ids(&design), chosen(&[back, inside, beside]));
+}
+
+#[test]
+fn a_front_met_only_after_the_flip_covers() {
+    let d = dirs();
+    let mut s = session(&d);
+    let back = rect(&mut s, "back", [10.0, 10.0, 20.0, 20.0]);
+    let c = rect(&mut s, "c", [70.0, 50.0, 20.0, 20.0]);
+    let front = rect(&mut s, "front", [80.0, 20.0, 30.0, 20.0]);
+    visible_outline(&mut s, back);
+    run(&mut s, "object.group", json!({ "ids": [back, c] }));
+    skip(&mut s, front);
+    run(&mut s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    let (_, design) = cut_as_sent(s, Some(&[back, c, front]), back);
+    assert_uncut(&design, front);
+}
+
+#[test]
+fn without_a_visible_outline_a_skipped_object_stays_behind() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [10.0, 10.0, 20.0, 20.0]);
+    let front = rect(&mut s, "front", [20.0, 20.0, 20.0, 20.0]);
+    skip(&mut s, front);
+    // A Visible outline object in another step changes nothing here.
+    let b = rect(&mut s, "b", [60.0, 10.0, 10.0, 10.0]);
+    visible_outline(&mut s, b);
+    let pen = run(&mut s, "steps.add", json!({ "tool": "pen" }))["id"].clone();
+    run(
+        &mut s,
+        "object.set_step",
+        json!({ "ids": [b], "step": pen }),
+    );
+    let (_, design) = collect(&Mutex::new(s), None);
+    assert_eq!(object_ids(&design), chosen(&[a, b]));
 }

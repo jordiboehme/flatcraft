@@ -74,4 +74,3 @@ flatcraft-engine/src/sheet.rs | .any(|o| o.cut_enabled && o.bridge.is_none()) | 
 flatcraft-engine/src/sheet.rs | o.visible && o.cut_enabled && !o.cut_alone | 1 | Tells what this job cuts from what it leaves out on the sheet: reads the derived JobObject value.
 flatcraft-engine/src/sheet.rs | alone.cut_enabled = true; | 1 | A copy of an object the job leaves out: its lines are where it may be cut already.
 flatcraft-engine/src/cut_list/take.rs | o.cut_enabled = false; | 2 | A cut list entry sets the switch in its own copy, so that what only covers or feeds an outline stays uncut.
-flatcraft-engine/src/cutgeom/cross.rs | if back.cut.mode != CutMode::VisibleOutline || !back.cut_enabled { | 1 | coverers looks behind cut objects only: reads the derived JobObject value.

@@ -28,9 +28,9 @@
 //! Hidden objects never cover, never weld, and are still cut as if they
 //! were shown (the report checks them).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use flatcraft_core::document::{CutMode, CutOptions, ObjectId};
+use flatcraft_core::document::{CutMode, CutOptions};
 use flatcraft_core::geometry::CutPath;
 use i_overlay::core::fill_rule::FillRule as OverlayFill;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -41,9 +41,8 @@ use i_overlay::string::clip::ClipRule;
 use kurbo::{Affine, BezPath, Point, Rect, Shape};
 
 use super::{
-    Contour, CutGeometry, CutPiece, MIN_TOLERANCE_MM, PieceFacts, Solo, boolean, chain_once,
-    fill_rule, hairline_mm, is_finite, mean_width, outline_style, outlined_area, placed_width,
-    ring, subpaths,
+    Contour, CutGeometry, CutPiece, MIN_TOLERANCE_MM, PieceFacts, boolean, chain_once, fill_rule,
+    hairline_mm, is_finite, mean_width, outline_style, outlined_area, placed_width, ring, subpaths,
 };
 use crate::job::JobObject;
 
@@ -1020,57 +1019,6 @@ fn areas_weld(a: &[Contour], b: &[Contour], tol: f64) -> bool {
     areas_overlap(a, b, tol) || facing_run(a, b) > POINT_TOUCH_MM
 }
 
-/// Whether `o` covers what lies behind it in visible outline: every shown
-/// object with painted area does, cut or not.
-fn covers(o: &JobObject) -> bool {
-    o.visible
-}
-
-/// The objects of `objects`, in document order, that cover a part of a
-/// visible outline object behind them in their step: of its painted area,
-/// or of its cuts, as [`apply`] clips them (an edge they share). `cut` is
-/// the geometry of `objects`.
-pub(crate) fn coverers(objects: &[JobObject], cut: &CutGeometry) -> BTreeSet<ObjectId> {
-    let tol = tolerance_of(cut.tolerance_mm);
-    let mut out = BTreeSet::new();
-    for (k, back) in objects.iter().enumerate() {
-        if back.cut.mode != CutMode::VisibleOutline || !back.cut_enabled {
-            continue;
-        }
-        let Some(solo) = cut.solo.get(&back.id) else {
-            continue;
-        };
-        let area_of = |o: &JobObject, solo: &Solo| -> Vec<Contour> {
-            solo.painted(o, tol, cut.min_width_mm)
-                .iter()
-                .flat_map(|p| p.area.iter().cloned())
-                .collect()
-        };
-        let own = area_of(back, solo);
-        for front in objects[k + 1..]
-            .iter()
-            .filter(|o| covers(o) && o.step == back.step)
-        {
-            if out.contains(&front.id) {
-                continue;
-            }
-            let Some(shapes) = cut.solo.get(&front.id) else {
-                continue;
-            };
-            let area = area_of(front, shapes);
-            if areas_meet(&own, &area)
-                || solo
-                    .pieces
-                    .iter()
-                    .any(|piece| clip_piece(piece, &area, tol).1)
-            {
-                out.insert(front.id);
-            }
-        }
-    }
-    out
-}
-
 /// Works out the cross-object modes of `objects` over the first layer
 /// already in `out` (its solo pieces), and writes the final pieces, facts
 /// and boxes of the objects in those modes.
@@ -1181,7 +1129,7 @@ pub(super) fn apply(
             .position(|o| o.cut.mode == CutMode::VisibleOutline)
             .unwrap_or(0);
         let shapes: Vec<(usize, &Painted)> = (first + 1..objects.len())
-            .filter(|&j| covers(&objects[j]))
+            .filter(|&j| objects[j].visible)
             .flat_map(|j| painted(j).iter().map(move |p| (j, p)))
             .filter(|(_, p)| p.area_box.is_some())
             .collect();

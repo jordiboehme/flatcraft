@@ -6,10 +6,10 @@
 //! writes the entry, holding the session lock only to look at the list and
 //! to change it. It opens, queues and sends nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flatcraft_core::document::{CutMode, Document, Object, ObjectId, StepId, StepView, Tool};
+use flatcraft_core::document::{CutMode, Document, Object, ObjectId, StepId, StepView};
 use flatcraft_device::PlotterProfile;
 
 use super::{Entry, EntryId};
@@ -24,6 +24,7 @@ pub const NOTHING_CUT: &str =
     "Nothing here would be cut, so there is nothing to put on the cut list.";
 pub const TESTS_STAY: &str = "Test patterns belong to their project. Cut them from Prepare.";
 pub const FULL: &str = "The cut list is full. Remove designs you no longer need in Jobs.";
+pub const OUTLINE_WAITS: &str = "An object of an outline here doesn't fit its Auto-arrange group. Make the frame bigger, or take it out of the group.";
 
 /// Why the design `doc_id`, or `only` these objects of it, cannot go on the
 /// list; `None` when it can. Cheap enough to dim a menu item with.
@@ -33,11 +34,18 @@ pub fn why_not(
     only: Option<&BTreeSet<ObjectId>>,
 ) -> Option<&'static str> {
     let doc = &s.docs[s.doc_index(doc_id).ok()?].document;
-    let cut = would_be_cut(doc, only);
-    if cut.iter().any(|o| o.test_pattern.is_some()) {
+    let among = match only {
+        Some(ids) => crate::job::with_linked(doc, ids),
+        None => doc.objects.iter().map(|o| o.id).collect(),
+    };
+    let cut = would_be_cut(doc, &among, only.is_some());
+    let tested = |o: &Object| o.test_pattern.is_some() && cut.contains(&o.id);
+    if doc.objects.iter().any(tested) {
         Some(TESTS_STAY)
     } else if cut.is_empty() {
         Some(NOTHING_CUT)
+    } else if an_outline_waits(doc, &kept(doc, &among, &cut)) {
+        Some(OUTLINE_WAITS)
     } else if s.cut_list.entries().len() >= FULL_AT {
         Some(FULL)
     } else {
@@ -45,20 +53,74 @@ pub fn why_not(
     }
 }
 
-/// The objects an entry of `doc` would cut. A selection cuts a test again
-/// that was cut on its own before, as "Send selected only" does; the whole
-/// design leaves it out, as Send does.
-fn would_be_cut<'a>(doc: &'a Document, only: Option<&BTreeSet<ObjectId>>) -> Vec<&'a Object> {
-    let chosen = only.map(|ids| crate::job::with_linked(doc, ids));
+/// The objects an entry of `doc` would cut, of those in `among`. A
+/// selection cuts a test again that was cut on its own before, as "Send
+/// selected only" does; the whole design leaves it out, as Send does.
+fn would_be_cut(doc: &Document, among: &BTreeSet<ObjectId>, selection: bool) -> BTreeSet<ObjectId> {
     let left = crate::offset::links::left_out(doc);
     doc.objects
         .iter()
-        .filter(|o| o.bridge.is_none())
-        .filter(|o| match &chosen {
-            Some(chosen) => chosen.contains(&o.id) && crate::offset::links::is_cut_or_was(o, &left),
-            None => crate::offset::links::is_cut(o, &left),
+        .filter(|o| o.bridge.is_none() && among.contains(&o.id))
+        .filter(|o| {
+            if selection {
+                crate::offset::links::is_cut_or_was(o, &left)
+            } else {
+                crate::offset::links::is_cut(o, &left)
+            }
         })
+        .map(|o| o.id)
         .collect()
+}
+
+/// What of `among` an entry keeps: what is cut (`cut`), every shown object
+/// of a step where one of those is in Visible outline, since it may cover
+/// it, and the sources of the linked outlines among these. Which shape
+/// covers which is only known where the job lays them, after mirroring and
+/// turning, so no geometry is asked.
+fn kept(
+    doc: &Document,
+    among: &BTreeSet<ObjectId>,
+    cut: &BTreeSet<ObjectId>,
+) -> BTreeSet<ObjectId> {
+    let covered: BTreeSet<StepId> = doc
+        .objects
+        .iter()
+        .filter(|o| cut.contains(&o.id) && o.cut.mode == CutMode::VisibleOutline)
+        .map(|o| o.step)
+        .collect();
+    let mut keep = cut.clone();
+    keep.extend(
+        doc.objects
+            .iter()
+            .filter(|o| {
+                o.bridge.is_none()
+                    && o.visible
+                    && among.contains(&o.id)
+                    && covered.contains(&o.step)
+            })
+            .map(|o| o.id),
+    );
+    let sources: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| keep.contains(&o.id))
+        .flat_map(|o| crate::offset::links::sources_of(doc, o))
+        .map(|source| source.id)
+        .collect();
+    keep.extend(sources);
+    keep
+}
+
+/// Whether a linked outline in `keep` has a source that does not fit its
+/// Auto-arrange group. The entry's groups are plain, so the outline would
+/// wrap it where it waits, or lose it and be mirrored about another object.
+fn an_outline_waits(doc: &Document, keep: &BTreeSet<ObjectId>) -> bool {
+    let overflow = doc.overflow_leaves();
+    doc.objects
+        .iter()
+        .filter(|o| keep.contains(&o.id))
+        .flat_map(|o| crate::offset::links::sources_of(doc, o))
+        .any(|source| overflow.contains_key(&source.id))
 }
 
 /// A design as it was at the click, not yet narrowed.
@@ -194,13 +256,16 @@ impl Taken {
     }
 }
 
-/// Narrows `doc`, or `only` these objects of it, so that it is cut exactly
-/// as a one-off send cuts them ([`crate::job::restrict`]). Of what is not
-/// cut, only what has a say in that stays, uncut: what covers a part of a
-/// visible outline, and the sources of the linked outlines that stay. The
-/// other objects, and the bridges and steps without anything to do, go, and
-/// every Auto-arrange and Auto-copy group becomes a normal one. Description,
-/// notes and hidden hints go.
+/// Narrows `doc`, or `only` these objects of it, so that it is cut as a
+/// one-off send cuts them ([`crate::job::restrict`]). Of what is not cut,
+/// only what may have a say in that stays, uncut ([`kept`]). The other
+/// objects, and the bridges and steps without anything to do, go, and every
+/// Auto-arrange and Auto-copy group becomes a normal one. Description, notes
+/// and hidden hints go. Refused with [`OUTLINE_WAITS`].
+///
+/// One difference is meant: the entry is a design of its own, so mirroring,
+/// "as laid out" and "each group in place", looks at the chosen objects
+/// only.
 pub(crate) fn narrow(
     doc: &mut Document,
     only: Option<&BTreeSet<ObjectId>>,
@@ -231,21 +296,17 @@ pub(crate) fn narrow(
         o.cut_enabled = false;
     }
 
-    let left = crate::offset::links::left_out(doc);
-    let cut: BTreeSet<ObjectId> = doc
-        .objects
-        .iter()
-        .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
-        .map(|o| o.id)
-        .collect();
+    let among: BTreeSet<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+    let cut = would_be_cut(doc, &among, false);
     if cut.is_empty() {
         return Err(CommandError::Refused(
             crate::job::NOTHING_SELECTED_IS_CUT.into(),
         ));
     }
-    let mut keep = cut.clone();
-    keep.extend(coverers(doc, knife, seed.clone()));
-    keep_sources(doc, &mut keep, &left.overflow);
+    let keep = kept(doc, &among, &cut);
+    if an_outline_waits(doc, &keep) {
+        return Err(CommandError::Refused(OUTLINE_WAITS.into()));
+    }
     doc.objects
         .retain(|o| o.bridge.is_some() || keep.contains(&o.id));
     plain_without_their_original(doc);
@@ -292,50 +353,6 @@ pub(crate) fn narrow(
     doc.ignored_groups.clear();
     doc.hidden_issues.clear();
     Ok(())
-}
-
-/// The objects of `doc` that hide a part of a cut of a visible outline
-/// object ([`crate::cutgeom::cross::coverers`]).
-fn coverers(doc: &Document, knife: Knife, seed: Option<Arc<CutGeometry>>) -> BTreeSet<ObjectId> {
-    let mut objects = crate::job::JobInput::objects_of(doc);
-    // A pen draws every line of its step as it is.
-    for o in &mut objects {
-        if doc.job.step(o.step).is_some_and(|s| s.tool == Tool::Pen) {
-            o.cut.mode = CutMode::AllLines;
-        }
-    }
-    let cut = crate::cutgeom::objects_cut_geometry(
-        &objects,
-        knife.tolerance_mm,
-        knife.min_width_mm,
-        seed.as_ref(),
-    );
-    crate::cutgeom::cross::coverers(&objects, &cut)
-}
-
-/// Adds to `keep` the sources of the linked outlines in it. An outline
-/// lists only those it is built from from now on: one that waits under the
-/// frame of its group (`overflow`) would be wrapped once the group is
-/// plain.
-fn keep_sources(
-    doc: &mut Document,
-    keep: &mut BTreeSet<ObjectId>,
-    overflow: &BTreeMap<ObjectId, ObjectId>,
-) {
-    for i in 0..doc.objects.len() {
-        let o = &doc.objects[i];
-        if o.offset.is_none() || !keep.contains(&o.id) {
-            continue;
-        }
-        let from: BTreeSet<ObjectId> = crate::offset::links::built_from(doc, o, overflow)
-            .iter()
-            .map(|s| s.id)
-            .collect();
-        keep.extend(&from);
-        if let Some(offset) = &mut doc.objects[i].offset {
-            offset.sources.retain(|s| from.contains(&s.object));
-        }
-    }
 }
 
 /// Makes plain every copy in another step that lost its original.
