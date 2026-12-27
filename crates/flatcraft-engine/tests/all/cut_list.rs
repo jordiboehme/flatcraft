@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use flatcraft_core::document::{Document, ObjectId, SourceLink, StepId};
 use flatcraft_core::project::{self, Archive};
-use flatcraft_engine::cut_list::{CutList, Entry, EntryId, store, take};
+use flatcraft_engine::cut_list::{self, CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutgeom::Knife;
 use flatcraft_engine::job::restrict;
 use flatcraft_engine::machines::MachineId;
@@ -172,17 +172,24 @@ fn newest_is_first_and_survives_a_new_session() {
     assert!(again.cut_list.not_read().is_empty());
 
     let before = s.cut_list.revision();
-    let mut middle = s.cut_list.entries()[1].clone();
-    middle.count = 4;
-    s.cut_list.update(middle.clone()).unwrap();
-    s.cut_list.remove(&EntryId("a-0".into())).unwrap();
+    let session_of = Mutex::new(s);
+    let middle = session_of.lock().unwrap().cut_list.entries()[1].id.clone();
+    assert!(cut_list::change(&session_of, &middle, |e| e.count = 4).unwrap());
+    cut_list::remove(&session_of, &EntryId("a-0".into())).unwrap();
+    let s = session_of.into_inner().unwrap();
     assert!(s.cut_list.revision() > before + 1);
     assert_eq!(order(s.cut_list.entries()), ["b-2", "b-1"]);
     assert_eq!(session(&d).cut_list.entries(), s.cut_list.entries());
 
-    // An entry that is not on the list is not written by an update.
-    let gone = entry("a-0", "2026-12-26T09:00:00.000000000Z");
-    assert!(s.cut_list.update(gone).is_err());
+    // An id that is on the list is not put there again: it is changed.
+    let mut s = session(&d);
+    let kept = entry("b-2", "2026-12-26T09:00:00.000000000Z");
+    let error = s.cut_list.add(kept, &doc, PICTURE).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+
+    // An entry that is not on the list is not written by a change.
+    let gone = EntryId("a-0".into());
+    assert!(!cut_list::change(&Mutex::new(s), &gone, |e| e.count = 4).unwrap());
     assert_eq!(ids(d.config.path()), ["b-2", "b-1"]);
 }
 
@@ -321,14 +328,12 @@ fn a_failed_write_leaves_the_old_entry() {
         let revision = s.cut_list.revision();
         let mode = |m| std::fs::set_permissions(&dir, PermissionsExt::from_mode(m)).unwrap();
         mode(0o555);
-        let changed = Entry {
-            count: 3,
-            ..e.clone()
-        };
-        let updated = s.cut_list.update(changed);
-        let removed = s.cut_list.remove(&e.id);
+        let session_of = Mutex::new(s);
+        let changed = cut_list::change(&session_of, &e.id, |e| e.count = 3);
+        let removed = cut_list::remove(&session_of, &e.id);
         mode(0o755);
-        assert!(updated.is_err() && removed.is_err());
+        let s = session_of.into_inner().unwrap();
+        assert!(changed.is_err() && removed.is_err());
         assert_eq!(s.cut_list.entries(), std::slice::from_ref(&e));
         assert_eq!(s.cut_list.revision(), revision);
         assert_eq!(store::list(d.config.path()).entries, [e]);
@@ -354,12 +359,14 @@ fn a_file_that_is_no_entry_is_never_removed() {
     put(&d, "newer", date);
     make_newer(d.config.path(), "newer");
     std::fs::write(file(d.config.path(), "empty"), b"").unwrap();
-    let mut s = session(&d);
+    let s = session(&d);
     assert_eq!(s.cut_list.not_read(), ["empty.fccut", "newer.fccut"]);
+    let session_of = Mutex::new(s);
     for id in ["newer", "empty"] {
-        s.cut_list.remove(&EntryId(id.into())).unwrap();
+        cut_list::remove(&session_of, &EntryId(id.into())).unwrap();
         assert!(file(d.config.path(), id).is_file(), "{id}");
     }
+    let s = session_of.into_inner().unwrap();
     assert_eq!(s.cut_list.not_read(), ["empty.fccut", "newer.fccut"]);
     assert_eq!(s.cut_list.revision(), 0);
 }

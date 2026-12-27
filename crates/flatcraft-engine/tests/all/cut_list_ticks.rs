@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use flatcraft_engine::cut_list::ticks::{self, Row, Ticks};
-use flatcraft_engine::cut_list::{CutList, Entry, EntryId};
+use flatcraft_engine::cut_list::{self, CutList, Entry, EntryId, store};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::session::Session;
 
@@ -418,9 +418,11 @@ impl World {
                 self.t.ended(job, done);
                 if done {
                     self.done += pieces;
-                } else if !self.unticked {
-                    // All that the job took is offered again.
-                    assert!(self.held() >= (held + pieces).min(8), "not back");
+                    assert_eq!(self.held(), held, "a job that is done");
+                } else {
+                    // All that the job took is held again, and nothing that
+                    // was cut.
+                    assert_eq!(self.held(), (held + pieces).min(8), "cancelled");
                 }
             }
         }
@@ -572,8 +574,7 @@ fn after_a_restart() {
     t.set_count(row("c"), 3);
     let unsaved = t.take_unsaved();
     // An entry removed before the write is passed over and stays gone.
-    let gone = EntryId("c".into());
-    session.lock().unwrap().cut_list.remove(&gone).unwrap();
+    cut_list::remove(&session, &EntryId("c".into())).unwrap();
     assert!(ticks::save(&session, &unsaved).is_empty());
 
     let t = on_disk(d.config.path());
@@ -618,4 +619,98 @@ fn a_failed_write_is_due_again() {
     assert!(ticks::save(&session, &due).is_empty());
     let t = on_disk(d.config.path());
     assert_eq!((t.count(&row("a")), t.count(&row("b"))), (3, 5));
+}
+
+/// Starts `other` on a thread of `scope` and comes back once it waits for
+/// the running write, or is over.
+fn start_during_a_write<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    session: &Mutex<Session>,
+    other: impl FnOnce() + Send + 's,
+) {
+    let other = scope.spawn(other);
+    while session.lock().unwrap().cut_list.writers() < 2 && !other.is_finished() {
+        std::thread::yield_now();
+    }
+}
+
+fn names_and_counts(entries: &[Entry]) -> Vec<(&str, &str, u32)> {
+    let mut all: Vec<_> = (entries.iter())
+        .map(|e| (e.id.0.as_str(), e.name.as_str(), e.count))
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_rename_during_the_write_of_a_number_keeps_both() {
+    let d = dirs();
+    let session = listed(&d);
+    let id = EntryId("a".into());
+    std::thread::scope(|scope| {
+        let written = cut_list::change_writing(
+            &session,
+            &id,
+            |e| e.count = 12,
+            |config, entry| {
+                start_during_a_write(scope, &session, || {
+                    assert!(cut_list::change(&session, &id, |e| e.name = "new".into()).unwrap());
+                });
+                store::write_head(config, entry)
+            },
+        );
+        assert!(written.unwrap());
+    });
+    let both = ("a", "new", 12);
+    let on_disk = CutList::load(d.config.path());
+    assert_eq!(names_and_counts(on_disk.entries())[0], both);
+    let s = session.lock().unwrap();
+    assert_eq!(names_and_counts(s.cut_list.entries())[0], both);
+}
+
+#[test]
+fn a_remove_during_a_write_wins() {
+    let d = dirs();
+    let session = listed(&d);
+    let id = EntryId("a".into());
+    std::thread::scope(|scope| {
+        cut_list::change_writing(
+            &session,
+            &id,
+            |e| e.count = 12,
+            |config, entry| {
+                start_during_a_write(scope, &session, || {
+                    cut_list::remove(&session, &id).unwrap();
+                });
+                store::write_head(config, entry)
+            },
+        )
+        .unwrap();
+    });
+    assert_eq!(CutList::load(d.config.path()).entries().len(), 2);
+    assert_eq!(session.lock().unwrap().cut_list.entries().len(), 2);
+    // What is gone is not written again.
+    assert!(!cut_list::change(&session, &id, |e| e.count = 3).unwrap());
+    assert!(ticks::save(&session, &[(id, 3, None)]).is_empty());
+    assert_eq!(CutList::load(d.config.path()).entries().len(), 2);
+}
+
+#[test]
+fn the_session_is_free_while_a_write_is_under_way() {
+    let d = dirs();
+    let session = listed(&d);
+    let written = cut_list::change_writing(
+        &session,
+        &EntryId("a".into()),
+        |e| e.count = 12,
+        |config, entry| {
+            let free = std::thread::scope(|scope| {
+                let other = scope.spawn(|| session.try_lock().is_ok());
+                other.join().unwrap()
+            });
+            assert!(free);
+            store::write_head(config, entry)
+        },
+    );
+    assert!(written.unwrap());
 }

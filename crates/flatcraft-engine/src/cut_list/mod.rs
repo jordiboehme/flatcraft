@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::steps::MAX_NOTE_CHARS;
 use crate::jobs::stored::{cut_name, cut_text};
 use crate::machines::MachineId;
+use crate::session::Session;
 
 /// The most copies of one entry.
 pub const MAX_COUNT: u32 = 500;
@@ -127,19 +128,25 @@ fn sort(entries: &mut [Entry]) {
 
 /// The cut list of a session. Every change is written to disk first and
 /// reaches memory only when that worked.
+///
+/// A new entry comes with [`take::put`] or [`CutList::add`]. One that is on
+/// the list is changed only by [`change`] and taken off only by
+/// [`remove`].
+///
+/// Lock order, for those two, [`take::put`] and [`ticks::save`]: first the
+/// writers' gate, which is held for one whole change, then the session
+/// lock, held only to look at the list and to change it in memory. So
+/// changes of the list never overlap, each one sees the one before, and no
+/// write happens under the session lock. None of them may be called while
+/// the session lock is held.
 #[derive(Debug, Clone)]
 pub struct CutList {
     config_dir: PathBuf,
     entries: Vec<Entry>,
     not_read: Vec<String>,
     revision: u64,
-    /// Held by [`take::put`] and [`ticks::save`] while they write.
+    /// The writers' gate.
     gate: Arc<Mutex<()>>,
-    /// Held around every change of an existing entry's file, so that
-    /// [`ticks::save`], which writes without the session lock, cannot
-    /// write back a removed entry. Taken after the session lock, never
-    /// before it.
-    files: Arc<Mutex<()>>,
 }
 
 impl CutList {
@@ -151,7 +158,6 @@ impl CutList {
             not_read: listed.not_read,
             revision: 0,
             gate: Arc::default(),
-            files: Arc::default(),
         }
     }
 
@@ -170,66 +176,101 @@ impl CutList {
         self.revision
     }
 
-    /// Puts `entry` on the list, in place of one with the same id.
+    /// How many calls hold or wait for the writers' gate; for tests.
+    #[doc(hidden)]
+    pub fn writers(&self) -> usize {
+        Arc::strong_count(&self.gate) - 1
+    }
+
+    /// Puts a new entry on the list. An id that is on it is refused: that
+    /// entry is changed with [`change`].
     pub fn add(&mut self, entry: Entry, design: &Document, picture: &[u8]) -> io::Result<()> {
+        if self.get(&entry.id).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "this design is on the cut list already",
+            ));
+        }
         let entry = written(&self.config_dir, entry, design, picture)?;
         self.hold(entry);
         Ok(())
     }
 
-    /// The part of [`CutList::add`] in memory, after [`written`].
+    fn get(&self, id: &EntryId) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.id == *id)
+    }
+
+    /// Takes `entry`, as its file holds it, into memory, in place of one
+    /// with the same id.
     fn hold(&mut self, entry: Entry) {
         self.entries.retain(|e| e.id != entry.id);
         self.entries.push(entry);
         self.changed();
     }
 
-    /// Changes the entry with the id of `entry`; its design and picture
-    /// stay.
-    pub fn update(&mut self, mut entry: Entry) -> io::Result<()> {
-        entry.tidy();
-        let Some(at) = self.entries.iter().position(|e| e.id == entry.id) else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "this design is not on the cut list",
-            ));
-        };
-        {
-            let _writing = lock(&self.files);
-            store::write_head(&self.config_dir, &entry)?;
-        }
-        self.entries[at] = entry;
-        self.changed();
-        Ok(())
-    }
-
-    /// Takes the entry off the list and deletes its file. An id that is
-    /// not on the list is no error and touches nothing: a file that could
-    /// not be read stays.
-    pub fn remove(&mut self, id: &EntryId) -> io::Result<()> {
-        if !self.entries.iter().any(|e| e.id == *id) {
-            return Ok(());
-        }
-        {
-            let _writing = lock(&self.files);
-            store::remove(&self.config_dir, id)?;
-        }
-        self.entries.retain(|e| e.id != *id);
-        self.changed();
-        Ok(())
-    }
-
-    /// Takes over the number and "left" that [`ticks::save`] wrote.
-    fn hold_numbers(&mut self, written: &Entry) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == written.id) {
-            entry.count = written.count;
-            entry.left = written.left;
-            self.changed();
-        }
-    }
-
     fn changed(&mut self) {
         sort(&mut self.entries);
         self.revision += 1;
     }
+}
+
+/// Changes the entry `id` of the list: `f` gets it as it is now, and what
+/// it leaves is written and then held. Design and picture stay, and so does
+/// the id. False when the entry is not on the list (any more); then nothing
+/// is written.
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn change(
+    session: &Mutex<Session>,
+    id: &EntryId,
+    f: impl FnOnce(&mut Entry),
+) -> io::Result<bool> {
+    change_writing(session, id, f, store::write_head)
+}
+
+/// [`change`] with the write given, for tests.
+#[doc(hidden)]
+pub fn change_writing(
+    session: &Mutex<Session>,
+    id: &EntryId,
+    f: impl FnOnce(&mut Entry),
+    write: impl FnOnce(&Path, &Entry) -> io::Result<()>,
+) -> io::Result<bool> {
+    let gate = lock(session).cut_list.gate.clone();
+    let _one = lock(&gate);
+    let (config_dir, mut entry) = {
+        let list = &lock(session).cut_list;
+        let Some(entry) = list.get(id) else {
+            return Ok(false);
+        };
+        (list.config_dir.clone(), entry.clone())
+    };
+    f(&mut entry);
+    entry.id = id.clone();
+    entry.tidy();
+    write(&config_dir, &entry)?;
+    lock(session).cut_list.hold(entry);
+    Ok(true)
+}
+
+/// Takes the entry `id` off the list and deletes its file. An id that is
+/// not on the list is no error and touches nothing: a file that could not
+/// be read stays.
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn remove(session: &Mutex<Session>, id: &EntryId) -> io::Result<()> {
+    let gate = lock(session).cut_list.gate.clone();
+    let _one = lock(&gate);
+    let config_dir = {
+        let list = &lock(session).cut_list;
+        if list.get(id).is_none() {
+            return Ok(());
+        }
+        list.config_dir.clone()
+    };
+    store::remove(&config_dir, id)?;
+    let list = &mut lock(session).cut_list;
+    list.entries.retain(|e| e.id != *id);
+    list.changed();
+    Ok(())
 }

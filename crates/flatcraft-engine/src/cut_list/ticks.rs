@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
 
-use super::{Entry, EntryId, MAX_COUNT, lock, store, wanted};
+use super::{Entry, EntryId, MAX_COUNT, wanted};
+use crate::cut_list;
 use crate::jobs::JobId;
 use crate::session::Session;
 
@@ -304,42 +305,22 @@ impl Ticks {
     }
 }
 
-/// Writes what [`Ticks::take_unsaved`] gave, and returns what could not be
-/// written, each with its error. An entry removed meanwhile is passed over.
+/// Writes what [`Ticks::take_unsaved`] gave, each row with
+/// [`cut_list::change`], and returns what could not be written, each with
+/// its error. An entry removed meanwhile is passed over.
 ///
-/// Call it without the session lock, which is held only to look at the list
-/// and to change it, and one call after the other: of two at once the older
-/// numbers could be written last.
+/// Call it without the session lock, and one call after the other: of two
+/// at once the older numbers could be written last.
 pub fn save(session: &Mutex<Session>, unsaved: &[Unsaved]) -> Vec<(Unsaved, io::Error)> {
-    let (config_dir, gate, files) = {
-        let list = &lock(session).cut_list;
-        (
-            list.config_dir.clone(),
-            list.gate.clone(),
-            list.files.clone(),
-        )
-    };
-    let _one = lock(&gate);
     let mut failed = Vec::new();
-    for change in unsaved {
-        let (id, count, left) = change;
-        // `files` is taken before the session lock is let go, so that no
-        // remove comes between this look and the write.
-        let (mut entry, writing) = {
-            let s = lock(session);
-            let Some(entry) = s.cut_list.entries().iter().find(|e| e.id == *id) else {
-                continue;
-            };
-            (entry.clone(), lock(&files))
-        };
-        entry.count = *count;
-        entry.left = *left;
-        entry.tidy();
-        let written = store::write_head(&config_dir, &entry);
-        drop(writing);
-        match written {
-            Ok(()) => lock(session).cut_list.hold_numbers(&entry),
-            Err(e) => failed.push((change.clone(), e)),
+    for row in unsaved {
+        let (id, count, left) = row;
+        let written = cut_list::change(session, id, |entry| {
+            entry.count = *count;
+            entry.left = *left;
+        });
+        if let Err(e) = written {
+            failed.push((row.clone(), e));
         }
     }
     failed
