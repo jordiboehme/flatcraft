@@ -44,7 +44,7 @@ pub const FALLBACK_MAT: &str =
     "This plotter does not have the mat of this project. Pick a mat on the Job card first.";
 
 /// Refusal of a send to a machine id nobody has.
-fn unknown_machine(id: &str) -> CommandError {
+pub(crate) fn unknown_machine(id: &str) -> CommandError {
     CommandError::NotFound(format!(
         "There is no machine with the id '{id}'. machines.list names them."
     ))

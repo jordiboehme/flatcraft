@@ -1,12 +1,14 @@
 //! The cut list: designs collected to be cut together as one job.
 //!
 //! [`CutList`] is what a session holds of it; [`store`] is how it lies on
-//! disk, one file per entry.
+//! disk, one file per entry; [`take`] puts a design on it.
 
 pub mod store;
+pub mod take;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flatcraft_core::document::{Document, JobSettings};
 use serde::{Deserialize, Serialize};
@@ -78,8 +80,21 @@ impl Entry {
             cut_name(&mut step.material_type);
             cut_name(&mut step.material_name);
             step.tool_id.iter_mut().for_each(cut_name);
+            step.values_for.iter_mut().for_each(cut_name);
         }
     }
+}
+
+/// Writes `entry` and gives it as its file holds it.
+fn written(
+    config_dir: &Path,
+    mut entry: Entry,
+    design: &Document,
+    picture: &[u8],
+) -> io::Result<Entry> {
+    entry.tidy();
+    store::write(config_dir, &entry, design, picture)?;
+    Ok(entry)
 }
 
 /// Newest first; the id decides between two of the same date.
@@ -95,6 +110,8 @@ pub struct CutList {
     entries: Vec<Entry>,
     not_read: Vec<String>,
     revision: u64,
+    /// Held by [`take::put`] while it writes a new entry.
+    gate: Arc<Mutex<()>>,
 }
 
 impl CutList {
@@ -105,6 +122,7 @@ impl CutList {
             entries: listed.entries,
             not_read: listed.not_read,
             revision: 0,
+            gate: Arc::default(),
         }
     }
 
@@ -124,13 +142,17 @@ impl CutList {
     }
 
     /// Puts `entry` on the list, in place of one with the same id.
-    pub fn add(&mut self, mut entry: Entry, design: &Document, picture: &[u8]) -> io::Result<()> {
-        entry.tidy();
-        store::write(&self.config_dir, &entry, design, picture)?;
+    pub fn add(&mut self, entry: Entry, design: &Document, picture: &[u8]) -> io::Result<()> {
+        let entry = written(&self.config_dir, entry, design, picture)?;
+        self.hold(entry);
+        Ok(())
+    }
+
+    /// The part of [`CutList::add`] in memory, after [`written`].
+    fn hold(&mut self, entry: Entry) {
         self.entries.retain(|e| e.id != entry.id);
         self.entries.push(entry);
         self.changed();
-        Ok(())
     }
 
     /// Changes the entry with the id of `entry`; its design and picture

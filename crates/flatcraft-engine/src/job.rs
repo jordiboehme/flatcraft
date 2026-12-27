@@ -2825,6 +2825,32 @@ pub fn nothing_cut_reason(
     }
 }
 
+/// The objects of `ids`, the members of the groups in `ids`, and every
+/// object joined to one of them by an outline link, followed until none is
+/// added.
+pub(crate) fn with_linked(doc: &Document, ids: &BTreeSet<ObjectId>) -> BTreeSet<ObjectId> {
+    let wanted: Vec<ObjectId> = ids.iter().copied().collect();
+    let mut keep: BTreeSet<ObjectId> = doc.tree().expand(&wanted).into_iter().collect();
+    let mut todo: Vec<ObjectId> = keep.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        let Some(o) = doc.get(id) else {
+            continue;
+        };
+        let mut partners = crate::offset::links::outlines_of(doc, id);
+        partners.extend(
+            crate::offset::links::sources_of(doc, o)
+                .iter()
+                .map(|s| s.id),
+        );
+        for p in partners {
+            if keep.insert(p) {
+                todo.push(p);
+            }
+        }
+    }
+    keep
+}
+
 /// Narrows `doc` to a one-off send of `ids` (Send selected only): keeps
 /// the objects in `ids`, the members of the groups in `ids`, and every
 /// object joined to a kept one by an outline link (the linked outlines of
@@ -2846,28 +2872,9 @@ pub fn restrict(
     knife: crate::cutgeom::Knife,
     seed: Option<Arc<CutGeometry>>,
 ) -> Result<Vec<ObjectId>, CommandError> {
-    let tree = doc.tree();
-    let wanted: Vec<ObjectId> = ids.iter().copied().collect();
-    let mut keep: BTreeSet<ObjectId> = tree.expand(&wanted).into_iter().collect();
+    let mut keep = with_linked(doc, ids);
     if keep.is_empty() {
         return Err(CommandError::Refused(NOT_IN_DOCUMENT.into()));
-    }
-    let mut todo: Vec<ObjectId> = keep.iter().copied().collect();
-    while let Some(id) = todo.pop() {
-        let Some(o) = doc.get(id) else {
-            continue;
-        };
-        let mut partners = crate::offset::links::outlines_of(doc, id);
-        partners.extend(
-            crate::offset::links::sources_of(doc, o)
-                .iter()
-                .map(|s| s.id),
-        );
-        for p in partners {
-            if keep.insert(p) {
-                todo.push(p);
-            }
-        }
     }
     // The bridges that hold a kept object in the whole job come along:
     // they cut nothing themselves, but keep its cut as it is there. What

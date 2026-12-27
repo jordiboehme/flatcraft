@@ -1,18 +1,22 @@
-//! The cut list on disk: `cut-list/<id>.fccut` in the config dir.
+//! The cut list: `cut-list/<id>.fccut` in the config dir, and putting a
+//! design on it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use flatcraft_core::document::{Document, SourceLink};
+use flatcraft_core::document::{Document, ObjectId, SourceLink};
 use flatcraft_core::project::{self, Archive};
-use flatcraft_engine::cut_list::store;
-use flatcraft_engine::cut_list::{Entry, EntryId};
-use serde_json::json;
+use flatcraft_engine::cut_list::{CutList, Entry, EntryId, store, take};
+use flatcraft_engine::cutgeom::Knife;
+use flatcraft_engine::job::restrict;
+use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::session::{CommandError, Session};
+use serde_json::{Value, json};
 
-use crate::common::{Dirs, dirs, run, session, text_session};
+use crate::common::{Dirs, LETTER_O, dirs, import_svg, run, session, text_session};
 
 const PICTURE: &[u8] = b"\x89PNG not decoded here";
 
@@ -427,11 +431,13 @@ fn over_long_names_and_ids_are_cut() {
     step.material_type = long.clone();
     step.material_name = long.clone();
     step.tool_id = Some(long.clone());
+    step.values_for = Some(long.clone());
     store::write(d.config.path(), &e, &design(), PICTURE).unwrap();
     let back = store::list(d.config.path()).entries.remove(0);
     let step = back.job.primary();
     for text in [
         &back.machine.as_ref().unwrap().0,
+        step.values_for.as_ref().unwrap(),
         &back.job.plotter_id,
         &back.job.media_id,
         &step.material_id,
@@ -487,5 +493,467 @@ fn a_design_of_every_older_project_version_loads() {
             saved(&project::load_report_bytes(&bytes).unwrap().0)
         );
         assert!(!doc.objects.is_empty());
+    }
+}
+
+// ------------------------------------------------------- putting a design on
+
+/// A `w` x `h` mm rectangle named `name` with its top-left at `x`, `y`.
+fn rect(s: &mut Session, name: &str, [x, y, w, h]: [f64; 4]) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="M0 0H{w}V{h}H0Z"/></svg>"#,
+    );
+    let id = import_svg(s, name, &svg);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+fn chosen(list: &[u64]) -> BTreeSet<ObjectId> {
+    list.iter().copied().map(ObjectId).collect()
+}
+
+fn refusal(why: &str) -> String {
+    CommandError::Refused(why.into()).to_string()
+}
+
+fn object_ids(doc: &Document) -> BTreeSet<ObjectId> {
+    doc.objects.iter().map(|o| o.id).collect()
+}
+
+/// Puts `only` of the active design on the list and gives the entry and its
+/// design as saved.
+fn collect(session: &Mutex<Session>, only: Option<BTreeSet<ObjectId>>) -> (Entry, Document) {
+    let taken = {
+        let s = session.lock().unwrap();
+        take::snapshot(&s, s.doc().id(), only, None).unwrap()
+    };
+    let entry = take::put(session, taken).unwrap();
+    let config = session.lock().unwrap().config_dir.clone();
+    let design = store::design(&config, &entry.id).unwrap();
+    (entry, design)
+}
+
+fn why_not(s: &Session, only: Option<&BTreeSet<ObjectId>>) -> Option<&'static str> {
+    take::why_not(s, s.doc().id(), only)
+}
+
+/// The machine files (not the listing) `job.send` writes.
+fn sent(s: &mut Session, params: Value) -> Vec<Vec<u8>> {
+    let reply = run(s, "job.send", params);
+    let files: Vec<Vec<u8>> = reply["files"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|f| !f.ends_with(".txt"))
+        .map(|f| std::fs::read(f).unwrap())
+        .collect();
+    assert!(!files.is_empty(), "{reply}");
+    files
+}
+
+#[test]
+fn a_selection_takes_its_bridges_and_outlines() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = import_svg(&mut s, "a", LETTER_O);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a], "x_mm": 20.0, "y_mm": 20.0 }),
+    );
+    let framed = rect(&mut s, "framed", [100.0, 20.0, 20.0, 20.0]);
+    rect(&mut s, "other", [150.0, 20.0, 20.0, 20.0]);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [a], "keep": "stencil" }),
+    );
+    let bridge = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[16.0, 30.0], [28.0, 30.0]] }),
+    );
+    assert_eq!(bridge["hosts"], json!([a]), "{bridge}");
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [framed], "distance_mm": 3, "cut_original": true }),
+    );
+    let mut expected = s.doc().document.clone();
+    restrict(&mut expected, &chosen(&[a, framed]), Knife::default(), None).unwrap();
+    assert_eq!(expected.objects.len(), 4, "and the bridge and the outline");
+
+    let (_, design) = collect(&Mutex::new(s), Some(chosen(&[a, framed])));
+    assert_eq!(object_ids(&design), object_ids(&expected));
+}
+
+#[test]
+fn what_is_not_cut_stays_behind() {
+    let d = dirs();
+    let mut s = session(&d);
+    let kept = rect(&mut s, "kept", [10.0, 10.0, 20.0, 20.0]);
+    let hidden = rect(&mut s, "hidden", [40.0, 10.0, 20.0, 20.0]);
+    let skipped = rect(&mut s, "skipped", [70.0, 10.0, 20.0, 20.0]);
+    let greyed = rect(&mut s, "greyed", [10.0, 50.0, 20.0, 20.0]);
+    let around = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [greyed], "distance_mm": 3 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    // One outline around two, of which one is hidden afterwards.
+    let left = rect(&mut s, "left", [60.0, 50.0, 10.0, 10.0]);
+    let right = rect(&mut s, "right", [75.0, 50.0, 10.0, 10.0]);
+    let both = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [left, right], "distance_mm": 3, "one_outline": true, "cut_original": true }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let w = rect(&mut s, "waits", [10.0, 100.0, 10.0, 10.0]);
+    let group = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": w, "frame": { "x": 10.0, "y": 100.0, "w": 25.0, "h": 10.5 }, "count": 4 }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let waiting = s.doc().document.overflow_leaves().len();
+    assert_eq!(waiting, 2, "two of the four copies fit");
+    let bridge = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[35.0, 20.0], [45.0, 20.0]] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    // A bridge that holds only what is not cut.
+    let ring = import_svg(&mut s, "ring", LETTER_O);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [ring], "x_mm": 100.0, "y_mm": 50.0 }),
+    );
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [ring], "keep": "stencil" }),
+    );
+    let held = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[96.0, 60.0], [108.0, 60.0]] }),
+    );
+    assert_eq!(held["hosts"], json!([ring]), "{held}");
+    let idle = held["id"].as_u64().unwrap();
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden, right, ring], "visible": false }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [skipped], "cut": false }),
+    );
+    let all: Vec<u64> = s.doc().document.objects.iter().map(|o| o.id.0).collect();
+    let one_off = sent(&mut s, json!({ "ids": all }));
+    run(&mut s, "steps.add", json!({ "tool": "pen" }));
+    assert_eq!(s.doc().document.job.steps.len(), 2);
+
+    let (entry, design) = collect(&Mutex::new(s), None);
+    let left_behind = chosen(&[hidden, skipped, greyed, right, bridge, ring, idle]);
+    assert!(object_ids(&design).is_disjoint(&left_behind));
+    assert!(object_ids(&design).is_superset(&chosen(&[kept, around, left, both, w])));
+    assert_eq!(design.objects.len(), 5 + 1, "with the second copy");
+    assert!(
+        design
+            .group_node(ObjectId(group))
+            .unwrap()
+            .auto_arrange
+            .is_none()
+    );
+    assert_eq!(design.job.steps.len(), 1, "the empty step went");
+    assert_eq!(entry.job, design.job);
+
+    for outline in [around, both] {
+        let o = design.get(ObjectId(outline)).unwrap();
+        assert!(o.offset.is_none(), "{} lost a source", o.name);
+    }
+    let d2 = dirs();
+    let mut other = session(&d2);
+    let file = d2.out.path().join("entry.flatcraft");
+    project::save_at(&design, &file, None).unwrap();
+    run(&mut other, "project.open", json!({ "path": file }));
+    // Any edit lets outlines follow their sources.
+    run(&mut other, "object.select", json!({ "ids": [kept] }));
+    run(
+        &mut other,
+        "object.rename",
+        json!({ "id": kept, "name": "still" }),
+    );
+    assert!(sent(&mut other, json!({})) == one_off, "the same cuts");
+}
+
+#[test]
+fn auto_groups_become_plain_where_they_lie() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    let group = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 10.0, "y": 10.0, "w": 40.5, "h": 40.5 }, "count": 12 }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    s.doc_mut().document.description = "about".into();
+    s.doc_mut().document.notes = "notes".into();
+    let before = s.doc().document.clone();
+    let overflow = before.overflow_leaves();
+    assert_eq!(overflow.len(), 3);
+
+    let (_, design) = collect(&Mutex::new(s), None);
+    assert_eq!(design.objects.len(), 9);
+    for o in &design.objects {
+        assert!(!overflow.contains_key(&o.id));
+        assert_eq!(o.transform, before.get(o.id).unwrap().transform);
+    }
+    assert!(design.groups.iter().all(|g| g.auto_arrange.is_none()));
+    assert!(
+        design.group_node(ObjectId(group)).is_some(),
+        "still a group"
+    );
+    assert_eq!(design.description, "");
+    assert_eq!(design.notes, "");
+}
+
+#[test]
+fn a_copy_whose_original_stays_behind_is_plain() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [10.0, 10.0, 20.0, 20.0]);
+    let pen = run(&mut s, "steps.add", json!({ "tool": "pen" }))["id"].clone();
+    let copy = run(&mut s, "object.project", json!({ "ids": [a], "step": pen }));
+    let copy = copy["projections"][0]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{copy}"));
+
+    let (_, design) = collect(&Mutex::new(s), Some(chosen(&[copy])));
+    assert_eq!(object_ids(&design), chosen(&[copy]));
+    assert!(design.objects[0].projection.is_none());
+    assert_eq!(design.job.steps.len(), 1);
+    assert_eq!(design.step_view.active, design.job.steps[0].id);
+}
+
+#[test]
+fn the_project_does_not_notice() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [10.0, 10.0, 20.0, 20.0]);
+    rect(&mut s, "b", [50.0, 10.0, 20.0, 20.0]);
+    run(&mut s, "object.select", json!({ "ids": [a] }));
+    let revision = s.doc().revision();
+    let can_undo = s.doc().undo.can_undo();
+    let dirty = s.doc().dirty;
+    let selection = s.doc().selection.clone();
+    let before = saved(&s.doc().document);
+
+    let session = Mutex::new(s);
+    let (entry, design) = collect(&session, None);
+    let mut s = session.into_inner().unwrap();
+    assert_eq!(s.doc().revision(), revision);
+    assert_eq!(s.doc().undo.can_undo(), can_undo);
+    assert_eq!(s.doc().dirty, dirty);
+    assert_eq!(s.doc().selection, selection);
+    assert!(saved(&s.doc().document) == before);
+    assert!(s.jobs.jobs().is_empty());
+    assert_eq!(s.cut_list.entries(), std::slice::from_ref(&entry));
+    assert_eq!((entry.count, entry.left), (1, None));
+    assert!((entry.size_mm.0 - 60.0).abs() < 0.1, "{entry:?}");
+    assert!((entry.size_mm.1 - 20.0).abs() < 0.1, "{entry:?}");
+    let picture = store::picture(d.config.path(), &entry.id).unwrap();
+    assert!(picture.starts_with(b"\x89PNG"));
+
+    run(&mut s, "object.delete", json!({ "ids": [a] }));
+    let kept = store::design(d.config.path(), &entry.id).unwrap();
+    assert!(saved(&kept) == saved(&design));
+    assert_eq!(kept.objects.len(), 2);
+}
+
+#[test]
+fn names() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "Rocket", [10.0, 10.0, 10.0, 10.0]);
+    let b = rect(&mut s, "Moon", [30.0, 10.0, 10.0, 10.0]);
+    let c = rect(&mut s, "Star", [50.0, 10.0, 10.0, 10.0]);
+    let group = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": group, "name": "Sky" }),
+    );
+    let name = |s: &Session, only: Option<&[u64]>| {
+        let taken = take::snapshot(s, s.doc().id(), only.map(chosen), None).unwrap();
+        taken.in_tab("Untitled 3").finish().unwrap().0.name
+    };
+    assert_eq!(name(&s, Some(&[c])), "Star", "one object");
+    assert_eq!(name(&s, Some(&[a])), "Rocket", "one object in a group");
+    assert_eq!(name(&s, Some(&[group])), "Sky", "one group");
+    assert_eq!(name(&s, Some(&[a, b])), "Sky", "its members");
+    assert_eq!(name(&s, Some(&[a, c])), "Untitled 3", "loose selection");
+    assert_eq!(name(&s, None), "Untitled 3", "whole design, not saved");
+    let taken = take::snapshot(&s, s.doc().id(), None, None).unwrap();
+    assert_eq!(taken.finish().unwrap().0.name, "Untitled project");
+
+    s.doc_mut().path = Some(d.out.path().join("Space.flatcraft"));
+    assert_eq!(name(&s, None), "Space");
+    assert_eq!(name(&s, Some(&[a, c])), "Space");
+    assert_eq!(name(&s, Some(&[c])), "Star");
+}
+
+#[test]
+fn the_machine_is_the_named_one_else_the_pick() {
+    let d = dirs();
+    let mut s = session(&d);
+    rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    let doc = s.doc().id();
+    let machine = |s: &Session, named: Option<&str>| {
+        let taken = take::snapshot(s, s.doc().id(), None, named).unwrap();
+        let entry = taken.finish().unwrap().0;
+        (entry.machine, entry.machine_name)
+    };
+    assert_eq!(machine(&s, None), (None, String::new()));
+    let file = s.machines.file_output(&s.profiles).unwrap();
+    let (id, name) = (file.id.clone(), file.name.clone());
+    let named = machine(&s, Some(&id.0));
+    assert_eq!(named, (Some(id.clone()), name.clone()));
+    s.pick_machine(doc, Some(id.clone()));
+    assert_eq!(machine(&s, None), (Some(id), name));
+    let gone = MachineId("nobody".into());
+    assert!(take::snapshot(&s, doc, None, Some(&gone.0)).is_err());
+}
+
+#[test]
+fn the_same_design_twice_is_two_entries() {
+    let d = dirs();
+    let mut s = session(&d);
+    rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    let session = Mutex::new(s);
+    let (first, _) = collect(&session, None);
+    let (second, _) = collect(&session, None);
+    assert_ne!(first.id, second.id);
+    let s = session.into_inner().unwrap();
+    assert_eq!(s.cut_list.entries(), [second, first]);
+}
+
+/// A session on `d` with `n` entries on its list.
+fn session_with_entries(d: &Dirs, n: usize) -> Session {
+    let mut s = session(d);
+    rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    let doc = s.doc().document.clone();
+    for i in 0..n {
+        let e = entry(&format!("e{i}"), "2026-12-01T10:00:00Z");
+        store::write(d.config.path(), &e, &doc, b"").unwrap();
+    }
+    s.cut_list = CutList::load(d.config.path());
+    s
+}
+
+fn files(d: &Dirs) -> usize {
+    std::fs::read_dir(d.config.path().join(store::DIR))
+        .unwrap()
+        .count()
+}
+
+#[test]
+fn the_list_is_full_at_200() {
+    let d = dirs();
+    let s = session_with_entries(&d, take::FULL_AT - 1);
+    let taken = take::snapshot(&s, s.doc().id(), None, None).unwrap();
+    let late = take::snapshot(&s, s.doc().id(), None, None).unwrap();
+    let session = Mutex::new(s);
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| take::put(&session, taken));
+        let b = scope.spawn(|| take::put(&session, late));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let refused: Vec<String> = results
+        .iter()
+        .filter_map(|r| r.as_ref().err().map(ToString::to_string))
+        .collect();
+    assert_eq!(refused, [refusal(take::FULL)], "one of two at once");
+    assert_eq!(files(&d), take::FULL_AT);
+
+    let s = session.into_inner().unwrap();
+    assert_eq!(s.cut_list.entries().len(), take::FULL_AT);
+    assert_eq!(why_not(&s, None), Some(take::FULL));
+    let error = take::snapshot(&s, s.doc().id(), None, None).err().unwrap();
+    assert_eq!(error.to_string(), refusal(take::FULL));
+
+    // More than that on disk is shown whole.
+    let e = entry("more", "2026-12-01T10:00:00Z");
+    store::write(d.config.path(), &e, &s.doc().document, b"").unwrap();
+    let listed = CutList::load(d.config.path());
+    assert_eq!(listed.entries().len(), take::FULL_AT + 1);
+}
+
+#[test]
+fn test_patterns_stay() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    let test = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    for only in [Some(chosen(&[test])), Some(chosen(&[a, test])), None] {
+        assert_eq!(
+            why_not(&s, only.as_ref()),
+            Some(take::TESTS_STAY),
+            "{only:?}"
+        );
+        let error = take::snapshot(&s, s.doc().id(), only, None).err().unwrap();
+        assert_eq!(error.to_string(), refusal(take::TESTS_STAY));
+    }
+    assert_eq!(why_not(&s, Some(&chosen(&[a]))), None);
+    // One cut on its own already is out of the whole job, so it just stays.
+    run(&mut s, "job.send", json!({ "ids": [test] }));
+    assert_eq!(why_not(&s, None), None);
+    let (_, design) = collect(&Mutex::new(s), None);
+    assert_eq!(object_ids(&design), chosen(&[a]));
+}
+
+#[test]
+fn nothing_cut_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    assert_eq!(why_not(&s, None), Some(take::NOTHING_CUT), "empty");
+    let a = rect(&mut s, "a", [10.0, 10.0, 10.0, 10.0]);
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [a], "cut": false }),
+    );
+    for only in [None, Some(chosen(&[a])), Some(chosen(&[99]))] {
+        assert_eq!(
+            why_not(&s, only.as_ref()),
+            Some(take::NOTHING_CUT),
+            "{only:?}"
+        );
+        assert!(take::snapshot(&s, s.doc().id(), only, None).is_err());
     }
 }
