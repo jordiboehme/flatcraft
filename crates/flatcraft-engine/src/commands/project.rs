@@ -1132,7 +1132,7 @@ pub(crate) struct LoadNotes {
 /// off; `what` names the project in errors. Shape edits are built on the
 /// rebuilt base before linked outlines, as the end of every command does,
 /// so the first command after an open has nothing left to build.
-fn rebuild_loaded(
+pub(crate) fn rebuild_loaded(
     document: &mut flatcraft_core::document::Document,
     unlinked: &[ObjectId],
     blade: f64,

@@ -310,28 +310,18 @@ pub fn cut_flip(doc: &Document, facts: &MirrorFacts, knife: Knife) -> Option<Cut
             }
         }
         Mirror::EachGroup => {
-            let tops = doc.tree().top_of_each();
-            let top = |id: ObjectId| tops.get(&id).copied().unwrap_or(id);
-            let unit = |o: &Object| -> ObjectId {
-                if let Some(host) = o.bridge.as_ref().and_then(|b| b.hosts.first()) {
-                    return top(*host);
-                }
-                if let Some(source) = crate::offset::links::sources_of(doc, o).first() {
-                    return top(source.id);
-                }
-                top(o.id)
-            };
+            let units = flip_units(doc);
             let mut boxes: BTreeMap<ObjectId, Rect> = BTreeMap::new();
             for o in doc.objects.iter().filter(|o| flips(o)) {
                 if let Some(b) = boxed(o) {
                     boxes
-                        .entry(unit(o))
+                        .entry(units[&o.id])
                         .and_modify(|u| *u = u.union(b))
                         .or_insert(b);
                 }
             }
             for o in doc.objects.iter().filter(|o| flips(o)) {
-                if let Some(b) = boxes.get(&unit(o)) {
+                if let Some(b) = boxes.get(&units[&o.id]) {
                     axes.insert(o.id, b.center().x);
                 }
             }
@@ -342,6 +332,20 @@ pub fn cut_flip(doc: &Document, facts: &MirrorFacts, knife: Knife) -> Option<Cut
         steps,
         axes,
     })
+}
+
+/// What each object of `doc` flips with where each group flips in place: its
+/// top-level group, or itself. A bridge goes with the object it holds, a
+/// linked outline with its originals.
+pub(crate) fn flip_units(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
+    let tops = doc.tree().top_of_each();
+    let unit = |o: &Object| {
+        let host = o.bridge.as_ref().and_then(|b| b.hosts.first()).copied();
+        let source = || Some(crate::offset::links::sources_of(doc, o).first()?.id);
+        let with = host.or_else(source).unwrap_or(o.id);
+        tops.get(&with).copied().unwrap_or(with)
+    };
+    doc.objects.iter().map(|o| (o.id, unit(o))).collect()
 }
 
 /// How many objects of the mirrored steps are mirrored by hand

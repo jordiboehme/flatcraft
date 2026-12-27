@@ -357,7 +357,7 @@ fn is_drawn(doc: &Document, o: &Object) -> bool {
 
 /// The box of what is cut or drawn of `o`. A pen draws every line as it is
 /// ([`crate::job::JobInput::for_step`]).
-fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
+pub(crate) fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
     if !is_drawn(doc, o) {
         return crate::cutgeom::cut_bounds(o, knife);
     }
@@ -661,7 +661,7 @@ fn cuts_a_ring(o: &Object) -> bool {
 /// it, as wide as it is. The box does not know that, and the exact cut takes
 /// too long to work out for a frame. It matters only for a distance smaller
 /// than this, about half the width of the bridge.
-fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
+pub(crate) fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
     let mut out = Vec2::ZERO;
     // A pen draws without them.
     let bridges = |o: &&Object| is_cut_or_was(o, left) && !is_drawn(doc, o);

@@ -1,0 +1,566 @@
+//! One sheet from many designs: every ticked design, as often as its number
+//! says, packed into the cutting area as one document.
+//!
+//! A piece is a whole design with all its steps. It moves, and turns by 90
+//! degrees, as one, so it is cut as it would be alone. What is not cut but
+//! shapes a cut (a skipped front of a "Visible outline", the original of an
+//! outline) comes along in every piece.
+//!
+//! The mirror flips a job when it is made, not here. The room of a piece
+//! holds it both ways.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use flatcraft_core::document::{
+    CutMode, Document, GroupId, JobSettings, KeepMode, Mirror, Object, ObjectId, StepId,
+};
+use flatcraft_core::nodes::GroupNode;
+use flatcraft_device::PlotterProfile;
+use flatcraft_path::weed::MERGE_GAP_MM;
+use kurbo::Rect;
+
+use super::{Entry, EntryId, MAX_COUNT, fits};
+use crate::clipboard::{Clipboard, insert};
+use crate::cutgeom::{Knife, loose_object_bounds};
+use crate::mirror::{CutFlip, MirrorFacts, cut_flip, flip_units};
+use crate::offset::links::{is_cut, left_out};
+use crate::placement::{AUTO_TURN_DEG, FRAME_FIT_MM, PackItem, pack};
+use crate::session::{CommandError, Session};
+use crate::start::{ahead_mm, blade_steps, bridges_out, drawn_bounds, largest};
+
+/// The most pieces of one job.
+pub const MAX_PIECES: u32 = MAX_COUNT;
+
+/// The distance between two pieces a person may choose, mm.
+pub const GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+
+/// Lines nearer than this may count as one where shapes are united, covered
+/// or held by a bridge, mm. Pieces of such designs keep it whatever the gap.
+const APART_MM: f64 = 0.1;
+
+const NOTHING: &str = "No design is ticked, so there is nothing to cut.";
+
+const STEPS_PART: &str = "Whole layout mirrors only some of the steps here, so the steps of a design would no longer meet. Set Mirror to Each group in place in Prepare and put the designs on the cut list again, or cut one piece at a time.";
+
+/// A ticked design and how many pieces of it are wanted.
+#[derive(Debug, Clone)]
+pub struct Pick {
+    pub entry: Entry,
+    /// As [`super::store::design`] gives it, without its shapes.
+    pub design: Arc<Document>,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// The least distance between two pieces.
+    pub gap_mm: f64,
+    /// A piece may turn by 90 degrees when that saves room.
+    pub may_turn: bool,
+}
+
+/// The packed designs.
+#[derive(Debug, Clone)]
+pub struct Sheet {
+    pub document: Document,
+    /// How many pieces of each design are on the sheet, without zeros.
+    pub placed: Vec<(EntryId, u32)>,
+    /// How many found no room and fit on another sheet, without zeros.
+    pub left: Vec<(EntryId, u32)>,
+    /// The designs that fit on no sheet of this size.
+    pub too_large: Vec<TooLarge>,
+    /// The size of the box around everything that is cut.
+    pub used_mm: (f64, f64),
+    /// The objects of each piece in `document`.
+    pub pieces: Vec<(EntryId, Vec<ObjectId>)>,
+    /// What opening the designs said, such as shapes this computer cannot
+    /// make as they were.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TooLarge {
+    pub entry: EntryId,
+    /// The size of what is cut.
+    pub size_mm: (f64, f64),
+    /// The room there is for it.
+    pub free_mm: (f64, f64),
+}
+
+/// What every design of the sheet is cut with.
+struct Setup {
+    job: JobSettings,
+    plotter: PlotterProfile,
+    knife: Knife,
+}
+
+/// A design ready to be put on the sheet.
+struct Piece {
+    lies: Laid,
+    /// By 90 degrees, when it may.
+    turned: Option<Laid>,
+    /// The size of what is cut.
+    size: (f64, f64),
+}
+
+/// A design one way round.
+struct Laid {
+    clip: Clipboard,
+    /// The room it needs.
+    room: Rect,
+}
+
+/// Packs `picks` onto one sheet. `s` is a private session; its open designs
+/// do not matter. Slow: call it without the session lock.
+///
+/// Refused when the designs do not fit together ([`fits`]), with more than
+/// [`MAX_PIECES`] pieces, and when a piece would be cut otherwise than alone.
+pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandError> {
+    if !GAP_MM.contains(&o.gap_mm) {
+        return Err(CommandError::InvalidParams(
+            "the distance between pieces must be from 0 to 100 mm".into(),
+        ));
+    }
+    let refused = |why: &str| CommandError::Refused(why.into());
+    let picks: Vec<&Pick> = picks.iter().filter(|p| p.count > 0).collect();
+    let Some(first) = picks.first() else {
+        return Err(refused(NOTHING));
+    };
+    let wanted: u64 = picks.iter().map(|p| u64::from(p.count)).sum();
+    if wanted > u64::from(MAX_PIECES) {
+        return Err(CommandError::Refused(format!(
+            "At most {MAX_PIECES} pieces go into one job."
+        )));
+    }
+    fit_together(s, &picks)?;
+    let setup = Setup::of(s, &picks)?;
+
+    let mut warnings = Vec::new();
+    let mut links = 0;
+    let mut designs = Vec::new();
+    for pick in &picks {
+        designs.push(setup.design(s, pick, &mut links, &mut warnings)?);
+    }
+    let named = || picks.iter().map(|p| p.entry.name.as_str()).zip(&designs);
+    if let Some(why) = held_by_another(&named().collect::<Vec<_>>()) {
+        return Err(CommandError::Refused(why));
+    }
+    let facts = MirrorFacts::from_session(&designs[0], s);
+    if wanted > 1 && facts.choice == Some(Mirror::Layout) && parts_steps(&setup.job, &facts) {
+        return Err(refused(STEPS_PART));
+    }
+
+    let area = setup.area(s, &first.entry, &designs, &facts)?;
+    let gap = setup.gap(o.gap_mm, &designs);
+    let pieces: Vec<Piece> = (designs.into_iter())
+        .map(|design| setup.piece(design, &facts, o.may_turn))
+        .collect::<Result<_, _>>()?;
+
+    let fits_alone = |p: &Piece| {
+        let fits = |r: Rect| {
+            r.width() <= area.width() + FRAME_FIT_MM && r.height() <= area.height() + FRAME_FIT_MM
+        };
+        fits(p.lies.room) || p.turned.as_ref().is_some_and(|t| fits(t.room))
+    };
+    let mut items = Vec::new();
+    let mut too_large = Vec::new();
+    for (i, (pick, piece)) in picks.iter().zip(&pieces).enumerate() {
+        if !fits_alone(piece) {
+            too_large.push(TooLarge {
+                entry: pick.entry.id.clone(),
+                size_mm: piece.size,
+                free_mm: (area.width(), area.height()),
+            });
+            continue;
+        }
+        items.extend((0..pick.count).map(|n| PackItem {
+            key: (i, n),
+            bounds: piece.lies.room,
+            turned: piece.turned.as_ref().map(|t| t.room.size().to_vec2()),
+        }));
+    }
+    let packing = pack(&items, &[], area, gap);
+    let mut spots = packing.placed;
+    spots.sort_by_key(|p| p.key);
+
+    let mut document = Document::new(setup.job.clone());
+    let mut on_sheet = Vec::new();
+    for spot in &spots {
+        let (i, _) = spot.key;
+        let piece = &pieces[i];
+        let laid = match &piece.turned {
+            Some(turned) if spot.turned => turned,
+            _ => &piece.lies,
+        };
+        let to = piece.lies.room.origin() + spot.delta;
+        let ids = insert(
+            &mut document,
+            &laid.clip,
+            to - laid.room.origin(),
+            None,
+            false,
+        )
+        .leaves;
+        // `insert` keeps the links inside one piece only.
+        for (id, from) in ids.iter().zip(&laid.clip.content.objects) {
+            if let Some(o) = document.get_mut(*id) {
+                o.link_group = from.link_group;
+            }
+        }
+        on_sheet.push((picks[i].entry.id.clone(), ids));
+    }
+    document.dissolve_lonely_groups();
+    crate::offset::follow::follow(&mut document);
+    let bridges: Vec<ObjectId> = (document.objects.iter())
+        .filter(|o| o.bridge.is_some())
+        .map(|o| o.id)
+        .collect();
+    for id in bridges {
+        crate::bridge::follow::record(&mut document, id, None);
+    }
+
+    let count = |keys: &mut dyn Iterator<Item = (usize, u32)>| {
+        let mut n = vec![0; picks.len()];
+        keys.for_each(|(i, _)| n[i] += 1);
+        let ids = picks.iter().map(|p| p.entry.id.clone());
+        ids.zip(n).filter(|(_, n)| *n > 0).collect()
+    };
+    Ok(Sheet {
+        placed: count(&mut spots.iter().map(|p| p.key)),
+        left: count(&mut packing.did_not_fit.iter().copied()),
+        too_large,
+        used_mm: cut_box(&document, setup.knife).map_or((0.0, 0.0), |b| (b.width(), b.height())),
+        pieces: on_sheet,
+        warnings,
+        document,
+    })
+}
+
+impl Sheet {
+    /// The sheet for the Layout workspace: the loose parts of each piece are
+    /// one group, so it moves as one. Not where a group changes the cut:
+    /// with one weed box per object, and mirrored in place.
+    pub fn for_layout(self) -> Document {
+        let mut doc = self.document;
+        let by_group = doc.job.mirror == Some(Mirror::EachGroup)
+            || (doc.job.steps.iter()).any(|s| s.weed.any() && s.weed.per_object);
+        if by_group {
+            return doc;
+        }
+        // `Document::group` looks through the whole sheet for each group.
+        let tops = doc.tree().top_of_each();
+        let taken: BTreeSet<String> = doc.groups.iter().map(|g| g.name.clone()).collect();
+        let mut names = (1..).map(|n| format!("Group {n}"));
+        let mut parents: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
+        let mut added = Vec::new();
+        for (_, ids) in &self.pieces {
+            let units: BTreeSet<ObjectId> = ids.iter().map(|id| tops[id]).collect();
+            if units.len() < 2 {
+                continue;
+            }
+            let id = doc.take_id();
+            parents.extend(units.into_iter().map(|unit| (unit, id)));
+            added.push(GroupNode {
+                id,
+                name: names.find(|n| !taken.contains(n)).unwrap_or_default(),
+                parent: None,
+                rotation_deg: 0.0,
+                auto_arrange: None,
+                projection: None,
+            });
+        }
+        for o in &mut doc.objects {
+            o.parent = o.parent.or_else(|| parents.get(&o.id).copied());
+        }
+        for g in &mut doc.groups {
+            g.parent = g.parent.or_else(|| parents.get(&g.id).copied());
+        }
+        doc.groups.extend(added);
+        doc
+    }
+}
+
+/// Refuses designs that cannot be cut in one job.
+fn fit_together(s: &Session, picks: &[&Pick]) -> Result<(), CommandError> {
+    let mut first = None;
+    for pick in picks {
+        let facts = fits::facts(s, &pick.entry).map_err(CommandError::Refused)?;
+        let first = first.get_or_insert_with(|| facts.clone());
+        if let Some(why) = fits::differs(first, &facts) {
+            return Err(CommandError::Refused(why));
+        }
+        if pick.design.job.steps.len() != pick.entry.job.steps.len() {
+            return Err(CommandError::Failed(format!(
+                "The design of {} on the cut list is damaged. Put it on the cut list again.",
+                pick.entry.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Why the bridges of one design would hold on to the sheet another one
+/// keeps, in the same step; `None` when none does.
+fn held_by_another(designs: &[(&str, &Document)]) -> Option<String> {
+    let steps_with = |doc: &Document, what: fn(&Object) -> bool| -> Vec<StepId> {
+        let left = left_out(doc);
+        let own = doc.objects.iter().filter(|o| is_cut(o, &left) && what(o));
+        own.map(|o| o.step).collect()
+    };
+    let keeps = |doc| steps_with(doc, |o| o.bridge.is_none() && o.keep != KeepMode::Pieces);
+    let all: Vec<_> = (designs.iter())
+        .map(|(name, doc)| (*name, keeps(doc), steps_with(doc, |o| o.bridge.is_some())))
+        .collect();
+    all.iter().find_map(|(bridged, own_sheet, bridges)| {
+        let (frame, ..) = all.iter().find(|(_, sheet, _)| {
+            (sheet.iter()).any(|step| bridges.contains(step) && !own_sheet.contains(step))
+        })?;
+        Some(format!(
+            "{frame} keeps the sheet around its shapes, and next to it the bridges of {bridged} would hold on to that sheet. Cut the two in separate jobs."
+        ))
+    })
+}
+
+/// Whether two steps of `job` that may lie on one sheet are not flipped
+/// alike.
+fn parts_steps(job: &JobSettings, facts: &MirrorFacts) -> bool {
+    let flipped = facts.mirrored();
+    let steps: Vec<_> = (job.steps.iter())
+        .map(crate::sheet::OnSheet::of_run)
+        .collect();
+    let flips = |i: usize| flipped.contains(&job.steps[i].id);
+    (0..steps.len()).any(|own| {
+        let here = crate::sheet::on_the_sheet_of(&steps, own);
+        (here.iter().enumerate()).any(|(i, here)| *here && flips(i) != flips(own))
+    })
+}
+
+/// The box of what is cut of `doc`.
+fn cut_box(doc: &Document, knife: Knife) -> Option<Rect> {
+    let left = left_out(doc);
+    (doc.objects.iter())
+        .filter(|o| o.bridge.is_none() && is_cut(o, &left))
+        .filter_map(|o| drawn_bounds(doc, o, knife))
+        .reduce(|a, b| a.union(b))
+}
+
+/// The room of each visible object of `doc`, cut or not, as it lies and as
+/// `flip` cuts it.
+fn rooms(doc: &Document, flip: Option<&CutFlip>, knife: Knife) -> BTreeMap<ObjectId, Rect> {
+    let left = left_out(doc);
+    let room = |o: &Object| {
+        let b = match is_cut(o, &left) {
+            true => drawn_bounds(doc, o, knife),
+            // It covers with all it paints.
+            false => loose_object_bounds(o),
+        }?;
+        let axis = flip.filter(|f| f.mirror == Mirror::EachGroup);
+        Some(match axis.and_then(|f| f.axes.get(&o.id)) {
+            Some(x) => b.union(Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1)),
+            None => b,
+        })
+    };
+    let visible = doc.objects.iter().filter(|o| o.visible);
+    visible.filter_map(|o| Some((o.id, room(o)?))).collect()
+}
+
+/// Whether `doc` is cut the same once it is turned and then mirrored in
+/// place. What flips on its own then lands as if turned by 180 degrees, so
+/// nothing else may be near it, and all of the design has to flip. One unit
+/// alone turns as a whole.
+fn may_turn(doc: &Document, rooms: &BTreeMap<ObjectId, Rect>, flip: Option<&CutFlip>) -> bool {
+    let Some(flip) = flip.filter(|f| f.mirror == Mirror::EachGroup) else {
+        return true;
+    };
+    let units = flip_units(doc);
+    let mut of_unit: BTreeMap<ObjectId, Rect> = BTreeMap::new();
+    for (id, room) in rooms {
+        let unit = units.get(id).copied().unwrap_or(*id);
+        (of_unit.entry(unit))
+            .and_modify(|r| *r = r.union(*room))
+            .or_insert(*room);
+    }
+    let apart = |a: Rect, b: Rect| {
+        let a = a.inflate(APART_MM, APART_MM);
+        a.x1 < b.x0 || b.x1 < a.x0 || a.y1 < b.y0 || b.y1 < a.y0
+    };
+    let all: Vec<Rect> = of_unit.into_values().collect();
+    rooms.keys().all(|id| flip.axes.contains_key(id))
+        && (all.iter().enumerate()).all(|(i, a)| all[..i].iter().all(|b| apart(*a, *b)))
+}
+
+impl Setup {
+    /// The settings of the first of `picks`, with the preset the designs
+    /// were compared with.
+    fn of(s: &Session, picks: &[&Pick]) -> Result<Self, CommandError> {
+        let entry = &picks[0].entry;
+        let machine = entry.machine.as_ref();
+        let plotter = s.destination_of(machine, &entry.job.plotter_id)?.plotter;
+        let mut job = entry.job.clone();
+        job.plotter_id = plotter.id.clone();
+        // Values typed for another blade are said, whichever design has them.
+        // The values are equal, so only the words change.
+        for (i, step) in job.steps.iter_mut().enumerate() {
+            let said = (picks.iter())
+                .map(|p| &p.entry.job.steps[i])
+                .find(|own| s.values_note(own, &plotter, machine).1.is_some());
+            if let Some(own) = said {
+                (step.speed, step.force, step.passes) = (own.speed, own.force, own.passes);
+                step.values_for = own.values_for.clone();
+            }
+        }
+        Ok(Self {
+            knife: crate::commands::knife_of_plotter(&plotter),
+            job,
+            plotter,
+        })
+    }
+
+    /// The design of `pick` with its shapes and the steps of the sheet.
+    /// `links` is the last set of linked copies on the sheet: each object
+    /// gets one, so the pieces of an entry share their shapes.
+    fn design(
+        &self,
+        s: &Session,
+        pick: &Pick,
+        links: &mut u64,
+        warnings: &mut Vec<String>,
+    ) -> Result<Document, CommandError> {
+        let mut doc = (*pick.design).clone();
+        let blade = crate::commands::object::limit_offset_in(&s.profiles, &doc.job.plotter_id);
+        let name = &pick.entry.name;
+        let notes = crate::commands::project::rebuild_loaded(&mut doc, &[], blade, name)?;
+        warnings.extend(notes.warnings.iter().map(|w| format!("{name}: {w}")));
+
+        let steps: BTreeMap<StepId, StepId> = (doc.job.steps.iter())
+            .zip(&self.job.steps)
+            .map(|(own, sheet)| (own.id, sheet.id))
+            .collect();
+        let mut sets: BTreeMap<GroupId, GroupId> = BTreeMap::new();
+        for o in &mut doc.objects {
+            o.step = steps.get(&o.step).copied().unwrap_or(o.step);
+            // An outline follows its original and is never linked.
+            if o.offset.is_some() {
+                continue;
+            }
+            let mut new = || {
+                *links += 1;
+                GroupId(*links)
+            };
+            o.link_group = Some(match o.link_group {
+                Some(own) => *sets.entry(own).or_insert_with(new),
+                None => new(),
+            });
+        }
+        doc.job = self.job.clone();
+        Ok(doc)
+    }
+
+    /// Where the pieces go: the cutting area, less what the weed cuts, the
+    /// blade holder and a mirrored bridge need beside them.
+    fn area(
+        &self,
+        s: &Session,
+        entry: &Entry,
+        designs: &[Document],
+        facts: &MirrorFacts,
+    ) -> Result<Rect, CommandError> {
+        let (job, first) = (&self.job, &designs[0]);
+        let plotter = s.plotter_of_job(first, &self.plotter, entry.machine.as_ref());
+        let (media, _) = crate::commands::effective_media(&plotter, job)?;
+        let area = plotter
+            .cutting_area_for(&media.id, job.roll_width_mm)
+            .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+        let blades = blade_steps(first);
+        let margin = (blades.iter())
+            .filter(|step| step.weed.any())
+            .map(|step| step.weed.margin_mm)
+            .reduce(f64::max);
+        let ahead = ahead_mm(first, &plotter);
+        let (area, inset) = match largest(&plotter, job, !blades.is_empty()) {
+            // Its place on the roll follows from its size.
+            Some(most) => {
+                let width = area.width().min(most.width_mm);
+                let height = area.height().min(most.height_mm);
+                let area = Rect::from_origin_size(area.origin(), (width, height));
+                (area, margin.map_or(0.0, |mm| mm + ahead))
+            }
+            None => (area, margin.unwrap_or(0.0) + ahead),
+        };
+        // The sheet flips across the middle of its shapes. Their bridges
+        // may stick out, on the other side then.
+        let mut out = 0.0_f64;
+        if facts.choice == Some(Mirror::Layout) && !facts.mirrored().is_empty() {
+            for design in designs {
+                if let Some(b) = cut_box(design, self.knife) {
+                    out = out.max(bridges_out(design, &left_out(design), b).x);
+                }
+            }
+        }
+        let (x, y) = (inset + out, inset);
+        Ok(Rect::new(
+            area.x0 + x,
+            area.y0 + y,
+            (area.x1 - x).max(area.x0 + x),
+            (area.y1 - y).max(area.y0 + y),
+        ))
+    }
+
+    /// The distance between two pieces for the chosen one `gap_mm`.
+    fn gap(&self, gap_mm: f64, designs: &[Document]) -> f64 {
+        let weed = (blade_steps(&designs[0]).into_iter())
+            .filter(|step| step.weed.weed_box && step.weed.per_object)
+            // Nearer ones become one box.
+            .map(|step| 2.0 * step.weed.margin_mm + MERGE_GAP_MM + APART_MM);
+        let looks_around = |o: &Object| {
+            o.bridge.is_some()
+                || matches!(o.cut.mode, CutMode::MergedOutline | CutMode::VisibleOutline)
+        };
+        let apart = (designs.iter().flat_map(|d| &d.objects))
+            .any(looks_around)
+            .then_some(APART_MM);
+        weed.chain(apart).fold(gap_mm, f64::max)
+    }
+
+    /// `design` as it lies, and turned when `turning` and it can be.
+    fn piece(
+        &self,
+        design: Document,
+        facts: &MirrorFacts,
+        turning: bool,
+    ) -> Result<Piece, CommandError> {
+        let size = cut_box(&design, self.knife).map_or((0.0, 0.0), |b| (b.width(), b.height()));
+        let measured = |doc: &Document| {
+            let flip = cut_flip(doc, facts, self.knife);
+            let rooms = rooms(doc, flip.as_ref(), self.knife);
+            let room = rooms.values().copied().reduce(|a, b| a.union(b));
+            (
+                room.unwrap_or(Rect::ZERO),
+                may_turn(doc, &rooms, flip.as_ref()),
+            )
+        };
+        let laid = |doc: &Document, room| {
+            let units = doc
+                .tree()
+                .units(&doc.objects.iter().map(|o| o.id).collect::<Vec<_>>());
+            Laid {
+                clip: Clipboard::take(doc, 0, &units, self.knife),
+                room,
+            }
+        };
+        let (room, may) = measured(&design);
+        let lies = laid(&design, room);
+        let mut turned = None;
+        if turning && may {
+            let mut doc = design;
+            let ids: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+            let centre = room.center();
+            crate::commands::arrange::turn_unit(&mut doc, &ids, centre, AUTO_TURN_DEG, &[])?;
+            crate::offset::follow::follow(&mut doc);
+            let (room, may) = measured(&doc);
+            turned = may.then(|| laid(&doc, room));
+        }
+        Ok(Piece { lies, turned, size })
+    }
+}
