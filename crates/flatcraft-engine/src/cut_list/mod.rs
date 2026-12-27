@@ -1,8 +1,10 @@
 //! The cut list: designs collected to be cut together as one job.
 //!
 //! [`CutList`] is what a session holds of it; [`store`] is how it lies on
-//! disk, one file per entry; [`take`] puts a design on it.
+//! disk, one file per entry; [`take`] puts a design on it; [`fits`] says
+//! which entries can be cut together.
 
+pub mod fits;
 pub mod store;
 pub mod take;
 
@@ -42,6 +44,12 @@ pub struct Entry {
     pub date: String,
     pub machine: Option<MachineId>,
     pub machine_name: String,
+    /// The names of the plotter preset and the mat of `job`, for the line
+    /// that says one is gone. Empty when they were not known.
+    #[serde(default)]
+    pub plotter_name: String,
+    #[serde(default)]
+    pub media_name: String,
     pub job: JobSettings,
     pub size_mm: (f64, f64),
     /// How many copies the person wants, 1 to [`MAX_COUNT`].
@@ -67,6 +75,8 @@ impl Entry {
         cut_name(&mut self.name);
         cut_name(&mut self.date);
         cut_name(&mut self.machine_name);
+        cut_name(&mut self.plotter_name);
+        cut_name(&mut self.media_name);
         if let Some(machine) = &mut self.machine {
             cut_name(&mut machine.0);
         }

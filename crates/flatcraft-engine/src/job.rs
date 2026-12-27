@@ -1979,12 +1979,7 @@ pub(crate) fn pipeline_settings(
         material,
         ..
     } = input;
-    // A pen draws each line once, whatever the passes say.
-    let passes = if input.pen() {
-        1
-    } else {
-        job.primary().passes.unwrap_or(material.passes)
-    };
+    let (_, _, passes) = crate::materials::values_of_cut(job.primary(), material);
     let [lo, hi] = plotter.passes_range;
     if !input.pen() && (passes < lo.max(1) || passes > hi) {
         let from = if job.primary().passes.is_some() {
@@ -2134,9 +2129,10 @@ pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
         material,
         ..
     } = input;
+    let (speed, force, _) = crate::materials::values_of_cut(job.primary(), material);
     CutSettings {
-        speed: job.primary().speed.unwrap_or(material.speed),
-        force: job.primary().force.unwrap_or(material.force),
+        speed,
+        force,
         track_enhancing: material.track_enhancing
             && crate::materials::steady_feed_why(plotter).is_none(),
     }

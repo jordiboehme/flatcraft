@@ -60,6 +60,8 @@ fn entry(id: &str, date: &str) -> Entry {
         date: date.into(),
         machine: Some(flatcraft_engine::machines::MachineId("m-01".into())),
         machine_name: "Cameo".into(),
+        plotter_name: "Silhouette Cameo 2".into(),
+        media_name: "Mat 12x12".into(),
         job,
         size_mm: (80.5, 50.0),
         count: 8,
@@ -425,6 +427,8 @@ fn over_long_names_and_ids_are_cut() {
     let long = "x".repeat(1000);
     let mut e = entry("a-0", "2026-12-27T10:00:00.000000000Z");
     e.machine = Some(flatcraft_engine::machines::MachineId(long.clone()));
+    e.plotter_name = long.clone();
+    e.media_name = long.clone();
     e.job.plotter_id = long.clone();
     e.job.media_id = long.clone();
     let step = e.job.primary_mut();
@@ -439,6 +443,8 @@ fn over_long_names_and_ids_are_cut() {
     for text in [
         &back.machine.as_ref().unwrap().0,
         step.values_for.as_ref().unwrap(),
+        &back.plotter_name,
+        &back.media_name,
         &back.job.plotter_id,
         &back.job.media_id,
         &step.material_id,
@@ -542,7 +548,8 @@ fn why_not(s: &Session, only: Option<&BTreeSet<ObjectId>>) -> Option<&'static st
     take::why_not(s, s.doc().id(), only)
 }
 
-/// The machine files (not the listing) `job.send` writes.
+/// The machine files `job.send` writes, without the listing and the capture,
+/// which has the time of every write.
 fn sent(s: &mut Session, params: Value) -> Vec<Vec<u8>> {
     let reply = run(s, "job.send", params);
     let files: Vec<Vec<u8>> = reply["files"]
@@ -550,7 +557,7 @@ fn sent(s: &mut Session, params: Value) -> Vec<Vec<u8>> {
         .unwrap_or_else(|| panic!("{reply}"))
         .iter()
         .filter_map(Value::as_str)
-        .filter(|f| !f.ends_with(".txt"))
+        .filter(|f| !f.ends_with(".txt") && !f.ends_with(".jsonl"))
         .map(|f| std::fs::read(f).unwrap())
         .collect();
     assert!(!files.is_empty(), "{reply}");

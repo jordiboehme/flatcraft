@@ -318,18 +318,15 @@ pub fn freeze(
                         len
                     })
                     .sum();
+                let (speed, force, passes) = crate::materials::values_of_cut(step, &material);
                 let summary = JobSummary {
                     toolpaths: shapes.len(),
                     cut_mm,
                     travel_mm: 0.0,
                     warnings: Vec::new(),
-                    speed: step.speed.unwrap_or(material.speed),
-                    force: step.force.unwrap_or(material.force),
-                    passes: if input.pen() {
-                        1
-                    } else {
-                        step.passes.unwrap_or(material.passes)
-                    },
+                    speed,
+                    force,
+                    passes,
                 };
                 layers.push(ExportLayer {
                     name: layer_name(i + 1, &step.name),

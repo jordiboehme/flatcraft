@@ -133,6 +133,7 @@ pub struct Taken {
     seed: Option<Arc<CutGeometry>>,
     mat_light: [u8; 3],
     machine: Option<(crate::machines::MachineId, String)>,
+    plotter_name: String,
     /// The name of the one selected object or group.
     selected: Option<String>,
     file: Option<String>,
@@ -165,11 +166,21 @@ pub fn snapshot(
             .and_then(|id| s.machines.get(id)),
     };
     let planned = crate::jobs::send::plan_profile_id(&s.profiles, machine, plotter_id);
+    let mut document = doc.clone();
+    // The name says later which material is gone.
+    for step in &mut document.job.steps {
+        if step.material_name.is_empty()
+            && let Ok(label) = crate::commands::profiles::material_label(s, &step.material_id)
+        {
+            crate::commands::profiles::put_label(step, &label);
+        }
+    }
     Ok(Taken {
         plotter: s.profiles.plotter(planned).ok(),
         seed: st.cached_cut_geometry(),
         mat_light: s.prefs.mat_color_light,
         machine: machine.map(|m| (m.id.clone(), m.name.clone())),
+        plotter_name: (s.profiles.plotter(plotter_id)).map_or_else(|_| String::new(), |p| p.name),
         selected: only.as_ref().and_then(|ids| name_of_one(doc, ids)),
         file: st
             .path
@@ -177,7 +188,7 @@ pub fn snapshot(
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().into_owned()),
         tab: crate::recovery::UNTITLED.into(),
-        document: doc.clone(),
+        document,
         only,
     })
 }
@@ -222,6 +233,9 @@ impl Taken {
             .collect();
         let size = crate::commands::common_box(&design, &cut, knife)
             .map_or((0.0, 0.0), |b| (b.width(), b.height()));
+        let media = (self.plotter.as_ref())
+            .and_then(|p| p.media.iter().find(|m| m.id == design.job.media_id));
+        let media_name = media.map_or_else(String::new, |m| m.name.clone());
         let picture = self.plotter.and_then(|plotter| {
             let lines = crate::preview::document_cut_geometry(&plotter, &design, None);
             crate::preview::render_job_png(
@@ -247,6 +261,8 @@ impl Taken {
             date: crate::cutlog::now(),
             machine,
             machine_name: machine_name.unwrap_or_default(),
+            plotter_name: self.plotter_name,
+            media_name,
             job: design.job.clone(),
             size_mm: size,
             count: 1,

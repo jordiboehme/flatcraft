@@ -12,7 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flatcraft_core::document::{Document, Mirror, Object, ObjectId, Step, StepId, Tool};
+use flatcraft_core::document::{
+    Document, JobSettings, Mirror, Object, ObjectId, Step, StepId, Tool,
+};
 use flatcraft_core::transform::Transform;
 use flatcraft_materials::Materials;
 use kurbo::Rect;
@@ -85,13 +87,31 @@ impl MirrorFacts {
                     && crate::offset::links::is_cut(o, &left)
             })
         };
-        let back = back_steps(doc, cut_from_back);
+        Self::of_job(&doc.job, cut_from_back, holds)
+    }
+
+    /// [`MirrorFacts::from_session`] of a design of which only the settings
+    /// `job` are at hand and every step holds something to cut that a mirror
+    /// flips, as on the cut list. Without the names of the materials.
+    pub(crate) fn of_cutting_steps(job: &JobSettings, s: &crate::session::Session) -> Self {
+        let back = |step: &Step| s.step_material(step).is_some_and(|m| m.facts.cut_from_back);
+        Self::of_job(job, back, |_| true)
+    }
+
+    /// The facts of `job`; `holds` tells whether a step has something to cut
+    /// that a mirror flips.
+    fn of_job(
+        job: &JobSettings,
+        cut_from_back: impl Fn(&Step) -> bool,
+        holds: impl Fn(StepId) -> bool,
+    ) -> Self {
+        let back = back_steps(job, cut_from_back);
         Self {
-            choice: doc.job.mirror,
-            for_plain: doc.job.mirror_for_plain,
+            choice: job.mirror,
+            for_plain: job.mirror_for_plain,
             asking: back.iter().copied().filter(|id| holds(*id)).collect(),
             back,
-            steps: doc.job.steps.iter().map(|s| s.id).collect(),
+            steps: job.steps.iter().map(|s| s.id).collect(),
             materials: BTreeMap::new(),
         }
     }
@@ -196,11 +216,10 @@ impl MirrorFacts {
     }
 }
 
-/// The blade steps of `doc` whose material is cut from the back, with
+/// The blade steps of `job` whose material is cut from the back, with
 /// `cut_from_back` telling it for a material id.
-fn back_steps(doc: &Document, cut_from_back: impl Fn(&Step) -> bool) -> BTreeSet<StepId> {
-    doc.job
-        .steps
+fn back_steps(job: &JobSettings, cut_from_back: impl Fn(&Step) -> bool) -> BTreeSet<StepId> {
+    job.steps
         .iter()
         .filter(|s| s.tool == Tool::Blade && cut_from_back(s))
         .map(|s| s.id)
@@ -227,7 +246,7 @@ pub(crate) fn forget_on_change(
         crate::materials::step_material(materials, s, default)
             .is_some_and(|m| m.facts.cut_from_back)
     };
-    if back_steps(before, back).is_empty() != back_steps(after, back).is_empty() {
+    if back_steps(&before.job, back).is_empty() != back_steps(&after.job, back).is_empty() {
         after.job.mirror = None;
         after.job.mirror_for_plain = false;
     }

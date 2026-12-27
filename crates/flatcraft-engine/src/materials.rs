@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use flatcraft_core::document::{Document, Step, StepId, Tool};
 use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
-use flatcraft_materials::layers::{Kind, MaterialRef};
+use flatcraft_materials::layers::{IdResolution, Kind, MaterialRef};
 use flatcraft_materials::mapping::Mapping;
 use flatcraft_materials::model::MachineFile;
 use flatcraft_materials::observe::PoolKey;
@@ -110,13 +110,33 @@ pub fn steady_feed_why(plotter: &PlotterProfile) -> Option<&'static str> {
 /// name: the material itself, else its type, else `default` (see
 /// [`Materials::resolve_id`]). `None` only when even `default` is unknown.
 pub fn step_material(materials: &Materials, step: &Step, default: &str) -> Option<MaterialRef> {
-    let found = materials.resolve_id(
+    materials.material_ref(&find_material(materials, step, default).id)
+}
+
+/// The id [`step_material`] goes by, and the line that says so when it is
+/// not the step's own material.
+pub(crate) fn find_material(materials: &Materials, step: &Step, default: &str) -> IdResolution {
+    materials.resolve_id(
         &step.material_id,
         Some(step.material_type.as_str()).filter(|t| !t.is_empty()),
         &step.material_name,
         default,
-    );
-    materials.material_ref(&found.id)
+    )
+}
+
+/// The speed, the force and the passes `step` is cut with: its own values,
+/// else those of `m`, the material resolved for it. A pen draws each line
+/// once, whatever the passes say.
+pub(crate) fn values_of_cut(step: &Step, m: &MaterialProfile) -> (u8, u8, u32) {
+    let passes = match step.tool {
+        Tool::Pen => 1,
+        Tool::Blade => step.passes.unwrap_or(m.passes),
+    };
+    (
+        step.speed.unwrap_or(m.speed),
+        step.force.unwrap_or(m.force),
+        passes,
+    )
 }
 
 /// Where the values `step` cuts with come from: [`ValueSource::Override`]
@@ -1169,12 +1189,7 @@ impl Session {
         machine: Option<&MachineId>,
     ) -> Result<MaterialProfile, CommandError> {
         let data = &self.materials.data;
-        let found = data.resolve_id(
-            &step.material_id,
-            Some(step.material_type.as_str()).filter(|t| !t.is_empty()),
-            &step.material_name,
-            &self.prefs.default_material,
-        );
+        let found = find_material(data, step, &self.prefs.default_material);
         let m = data.material_ref(&found.id).ok_or_else(|| {
             CommandError::NotFound(format!(
                 "The material \"{}\" is not on this computer, and neither is the default material \"{}\".",
