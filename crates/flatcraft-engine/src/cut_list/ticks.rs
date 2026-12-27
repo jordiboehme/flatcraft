@@ -44,7 +44,8 @@ struct State {
 struct Share {
     row: Row,
     pieces: u32,
-    /// The person ticked or unticked the row after the click.
+    /// The person ticked or unticked the row after the click, and no
+    /// later click has taken it since.
     tick_changed: bool,
 }
 
@@ -109,11 +110,7 @@ impl Ticks {
         if !self.here(&row) || self.order.contains(&row) == on {
             return;
         }
-        for job in self.jobs.values_mut() {
-            for share in job.took.iter_mut().filter(|share| share.row == row) {
-                share.tick_changed = true;
-            }
-        }
+        self.mark_tick(&row, true);
         if on {
             self.clicks += 1;
             if let Some(state) = self.rows.get_mut(&row) {
@@ -182,6 +179,9 @@ impl Ticks {
             if self.left(row).is_none() {
                 self.order.retain(|r| r != row);
             }
+            // This click used up the person's tick: it says nothing any
+            // more about what older jobs took.
+            self.mark_tick(row, false);
             took.push(Share {
                 row: row.clone(),
                 pieces: *pieces,
@@ -202,7 +202,8 @@ impl Ticks {
     /// - A row with "left" gets them added to it (no "left" when that makes
     ///   its number), and its tick stays as the person has it.
     /// - A row without "left" is ticked again and asks for those pieces,
-    ///   unless the person ticked or unticked it since the click.
+    ///   unless the person ticked or unticked it since the click and no
+    ///   later click has taken the row since.
     ///
     /// Ticks that come back line up behind the rows ticked since the click,
     /// in their old order. True when a row on the list got pieces back.
@@ -282,6 +283,15 @@ impl Ticks {
     fn show(&mut self) {
         let shown = self.order.iter().filter(|row| self.here(row));
         self.shown = shown.cloned().collect();
+    }
+
+    /// Notes on the running jobs of `row` whether its tick was changed.
+    fn mark_tick(&mut self, row: &Row, changed: bool) {
+        for job in self.jobs.values_mut() {
+            for share in job.took.iter_mut().filter(|share| share.row == *row) {
+                share.tick_changed = changed;
+            }
+        }
     }
 
     fn set_left(&mut self, row: &Row, left: Option<u32>) {

@@ -297,6 +297,170 @@ fn two_jobs_of_one_row() {
 }
 
 #[test]
+fn a_tick_used_up_by_a_later_click_loses_nothing() {
+    // How job 2 ends, if it does, before and after job 1 is cancelled, and
+    // what `a` offers then.
+    for (before, after, left) in [
+        (None, None, Some(6)),
+        (Some(true), None, Some(6)),
+        (None, Some(true), Some(6)),
+        (Some(false), None, None),
+        (None, Some(false), None),
+    ] {
+        let mut t = ticked(&["a"]);
+        two_left(&mut t, FIRST);
+        t.tick(row("a"), false);
+        t.tick(row("a"), true);
+        send_all(&mut t, SECOND);
+        if let Some(done) = before {
+            t.ended(SECOND, done);
+        }
+        assert!(t.ended(FIRST, false), "{before:?} {after:?}");
+        if let Some(done) = after {
+            t.ended(SECOND, done);
+        }
+        assert_eq!(shows(&t, "a"), (8, left, true), "{before:?} {after:?}");
+    }
+}
+
+/// One thing that can happen to a row, without typing.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// A click that takes all of it, or about three quarters.
+    Send {
+        all: bool,
+    },
+    Tick(bool),
+    /// The oldest or the newest running job ends.
+    End {
+        oldest: bool,
+        done: bool,
+    },
+}
+
+const STEPS: [Step; 8] = [
+    Step::Send { all: true },
+    Step::Send { all: false },
+    Step::Tick(true),
+    Step::Tick(false),
+    Step::End {
+        oldest: true,
+        done: true,
+    },
+    Step::End {
+        oldest: true,
+        done: false,
+    },
+    Step::End {
+        oldest: false,
+        done: true,
+    },
+    Step::End {
+        oldest: false,
+        done: false,
+    },
+];
+
+/// The row `a` and what became of its pieces.
+#[derive(Clone)]
+struct World {
+    t: Ticks,
+    running: Vec<(JobId, u32)>,
+    done: u32,
+    /// The person's untick is the last word on the row.
+    unticked: bool,
+    jobs: u64,
+}
+
+impl World {
+    /// The pieces offered for the next click, or turned down by an untick.
+    fn held(&self) -> u32 {
+        let r = row("a");
+        if self.unticked || self.t.ticked().contains(&r) {
+            self.t.wanted(&r)
+        } else {
+            0
+        }
+    }
+
+    /// False when `step` cannot happen now.
+    fn take(&mut self, step: Step) -> bool {
+        let r = row("a");
+        let ticked = self.t.ticked().contains(&r);
+        match step {
+            Step::Send { all } => {
+                let wanted = self.t.wanted(&r);
+                let placed = if all { wanted } else { wanted * 3 / 4 };
+                if !ticked || placed == 0 {
+                    return false;
+                }
+                self.jobs += 1;
+                let job = JobId(self.jobs);
+                let left = [(r.clone(), wanted - placed)];
+                self.t.sent(job, &[(r, placed)], &left);
+                self.running.push((job, placed));
+            }
+            Step::Tick(on) => {
+                if ticked == on {
+                    return false;
+                }
+                self.t.tick(r, on);
+                self.unticked = !on;
+            }
+            Step::End { oldest, done } => {
+                // With one job the newest is the oldest.
+                if self.running.len() < if oldest { 1 } else { 2 } {
+                    return false;
+                }
+                let at = if oldest { 0 } else { self.running.len() - 1 };
+                let (job, pieces) = self.running.remove(at);
+                let held = self.held();
+                self.t.ended(job, done);
+                if done {
+                    self.done += pieces;
+                } else if !self.unticked {
+                    // All that the job took is offered again.
+                    assert!(self.held() >= (held + pieces).min(8), "not back");
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Every order of up to `more` further steps. After each one, the pieces of
+/// done and running jobs and those held are at least the number.
+fn every_order(world: &World, steps: &mut Vec<Step>, more: u32) {
+    for step in STEPS {
+        let mut next = world.clone();
+        steps.push(step);
+        let happened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| next.take(step)));
+        let happened = happened.unwrap_or_else(|_| panic!("after {steps:?}"));
+        if happened {
+            let running: u32 = next.running.iter().map(|(_, pieces)| pieces).sum();
+            let covered = next.done + running + next.held();
+            assert!(covered >= 8, "{covered} of 8 after {steps:?}");
+            if more > 1 {
+                every_order(&next, steps, more - 1);
+            }
+        }
+        steps.pop();
+    }
+}
+
+#[test]
+fn no_order_of_clicks_ticks_and_ends_loses_a_piece() {
+    let world = World {
+        t: ticked(&["a"]),
+        running: Vec::new(),
+        done: 0,
+        unticked: false,
+        jobs: 0,
+    };
+    every_order(&world, &mut Vec::new(), 7);
+}
+
+#[test]
 fn typing_ends_the_counting() {
     let mut t = ticked(&["a"]);
     two_left(&mut t, FIRST);
