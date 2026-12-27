@@ -14,7 +14,7 @@ use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::offset::links::object_is_cut;
 use flatcraft_engine::session::{CommandError, DocState, Session};
 use flatcraft_path::plan::ToolpathKind;
-use kurbo::{Point, Rect, Vec2};
+use kurbo::{ParamCurveNearest, Point, Rect, Vec2};
 use serde_json::{Value, json};
 
 use crate::common::{Dirs, LETTER_O, dirs, file_output_writes, import_svg, run, session};
@@ -37,6 +37,7 @@ struct Shop {
     d: Dirs,
     s: Session,
     kitchen: MachineId,
+    preset: String,
 }
 
 fn add_machine(s: &mut Session, preset: &str, name: &str) -> MachineId {
@@ -56,17 +57,28 @@ impl Shop {
     /// With an empty design on `media`.
     fn new(media: &str) -> Self {
         let d = dirs();
-        let mut s = session(&d);
-        let kitchen = add_machine(&mut s, CAMEO, "Kitchen");
+        let s = session(&d);
+        Self::on(d, s, CAMEO, media)
+    }
+
+    /// [`Shop::new`] with the preset `preset` for the machine.
+    fn on(d: Dirs, mut s: Session, preset: &str, media: &str) -> Self {
+        let kitchen = add_machine(&mut s, preset, "Kitchen");
         s.machines.save(d.config.path()).unwrap();
-        let mut shop = Self { d, s, kitchen };
+        let preset = preset.to_string();
+        let mut shop = Self {
+            d,
+            s,
+            kitchen,
+            preset,
+        };
         shop.empty(media);
         shop
     }
 
     fn empty(&mut self, media: &str) {
         *self.s.doc_mut() = DocState::new(self.s.new_doc_state().document);
-        self.run("job.set_plotter", json!({ "id": CAMEO }));
+        self.run("job.set_plotter", json!({ "id": self.preset }));
         self.run("job.set_media", json!({ "id": media }));
         self.run("job.set_material", json!({ "id": VINYL }));
     }
@@ -114,7 +126,7 @@ impl Shop {
     }
 
     fn area(&self, media: &str) -> Rect {
-        let plotter = self.s.profiles.plotter(CAMEO).unwrap();
+        let plotter = self.s.profiles.plotter(&self.preset).unwrap();
         plotter.cutting_area_for(media, None).unwrap()
     }
 
@@ -183,6 +195,7 @@ impl Shop {
         // `session` writes the machines of its folder anew.
         let d = dirs();
         let mut s = session(&d);
+        s.profiles = self.s.profiles.clone();
         s.machines = self.s.machines.clone();
         *s.doc_mut() = DocState::new(doc.clone());
         let machine = s.machines.get(&self.kitchen).unwrap().clone();
@@ -197,6 +210,7 @@ impl Shop {
                 kind: t.kind,
                 points: t.points.clone(),
                 lap: t.points[t.lap_range.clone()].to_vec(),
+                holder: t.runs().into_iter().flat_map(|r| r.points).collect(),
             };
             plan.toolpaths.iter().map(line).collect()
         };
@@ -223,28 +237,67 @@ impl Shop {
         }
     }
 
-    /// Asserts that every piece of the entry `id` is cut as `design` alone.
+    /// Asserts that every piece of the entry `id` is cut as `design` alone,
+    /// all steps together, and gives how many are turned.
     #[track_caller]
-    fn is_cut_as_alone(&self, sheet: &Sheet, id: &EntryId, design: &Document) {
-        let shape = |lines: &[&Line]| {
-            let from = of_points(lines.iter().copied()).origin().to_vec2();
-            let mut all: Vec<_> = lines.iter().map(|l| corners(l, from)).collect();
-            all.sort();
-            all
+    fn is_cut_as_alone(&self, sheet: &Sheet, id: &EntryId, design: &Document) -> usize {
+        let laps = |steps: &[Vec<Line>], ids: Option<&[ObjectId]>| -> Laps {
+            let own = |l: &&Line| {
+                l.kind == ToolpathKind::Cut && ids.is_none_or(|ids| ids.contains(&l.object))
+            };
+            let step = |(i, lines): (usize, &Vec<Line>)| -> Laps {
+                let own = lines.iter().filter(own);
+                own.map(|l| (i, l.lap.clone())).collect()
+            };
+            steps.iter().enumerate().flat_map(step).collect()
         };
         let joined = self.cut(&sheet.document);
-        let alone = self.cut(design);
-        assert_eq!(joined.len(), alone.len());
-        for (joined, alone) in joined.iter().zip(&alone) {
-            let design = |l: &&Line| l.kind == ToolpathKind::Cut;
-            let alone = shape(&alone.iter().filter(design).collect::<Vec<_>>());
-            for (_, ids) in sheet.pieces.iter().filter(|(of, _)| of == id) {
-                let own = |l: &&Line| design(l) && ids.contains(&l.object);
-                let own = shape(&joined.iter().filter(own).collect::<Vec<_>>());
-                assert!(own == alone, "{own:?}\nalone:\n{alone:?}");
-            }
+        let alone = laps(&self.cut(design), None);
+        let ways = [0.0, 90.0, -90.0].map(|deg| turned_by(&alone, deg));
+        let mut turned = 0;
+        for (_, ids) in sheet.pieces.iter().filter(|(of, _)| of == id) {
+            let own = turned_by(&laps(&joined, Some(ids)), 0.0);
+            let way = ways.iter().position(|way| same_laps(&own, way));
+            let way = way.unwrap_or_else(|| panic!("{own:?}\nalone:\n{:?}", ways[0]));
+            turned += usize::from(way > 0);
         }
+        turned
     }
+}
+
+/// The laps of a design, each with the number of its step.
+type Laps = Vec<(usize, Vec<Point>)>;
+
+/// `laps` turned, with the top left of all of them at 0,0.
+fn turned_by(laps: &Laps, deg: f64) -> Laps {
+    let turn = kurbo::Affine::rotate(deg.to_radians());
+    let turn = |p: &Point| turn * *p;
+    let all = laps.iter().flat_map(|(_, lap)| lap).map(turn);
+    let first = all.reduce(|a, b| Point::new(a.x.min(b.x), a.y.min(b.y)));
+    let from = first.expect("it cuts something").to_vec2();
+    let lap = |(step, lap): &(usize, Vec<Point>)| {
+        let points = lap.iter().map(|p| turn(p) - from);
+        (*step, points.collect())
+    };
+    laps.iter().map(lap).collect()
+}
+
+/// Whether two designs cut the same lines, wherever the knife starts.
+fn same_laps(a: &Laps, b: &Laps) -> bool {
+    let on = |p: &Point, lap: &[Point]| {
+        let mut parts = lap.windows(2).map(|w| kurbo::Line::new(w[0], w[1]));
+        parts.any(|part| part.nearest(*p, 1e-9).distance_sq < 0.03 * 0.03)
+    };
+    let covers = |a: &[Point], b: &[Point]| a.iter().all(|p| on(p, b));
+    let mut rest: Vec<_> = b.iter().collect();
+    a.len() == b.len()
+        && a.iter().all(|(step, lap)| {
+            let same = |(of, other): &&(usize, Vec<Point>)| {
+                of == step && covers(lap, other) && covers(other, lap)
+            };
+            let found = rest.iter().position(same);
+            found.map(|i| rest.swap_remove(i)).is_some()
+        })
 }
 
 /// One toolpath.
@@ -255,6 +308,8 @@ struct Line {
     points: Vec<Point>,
     /// One lap of `points`.
     lap: Vec<Point>,
+    /// Where the blade holder goes.
+    holder: Vec<Point>,
 }
 
 #[track_caller]
@@ -262,18 +317,6 @@ fn of_points<'a>(lines: impl Iterator<Item = &'a Line>) -> Rect {
     let points = lines.flat_map(|l| &l.points);
     let boxes = points.map(|p| Rect::from_points(*p, *p));
     boxes.reduce(|a, b| a.union(b)).expect("it cuts something")
-}
-
-/// The corners of `line`, wherever the knife starts on it, seen from `from`.
-fn corners(line: &Line, from: Vec2) -> Vec<(i64, i64)> {
-    // Off the round numbers, so noise rounds the same way.
-    let on_grid = |mm: f64| ((mm + 0.0137) / 0.05).floor() as i64;
-    let mut out: Vec<_> = (line.lap.iter())
-        .map(|p| (on_grid(p.x - from.x), on_grid(p.y - from.y)))
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
 }
 
 /// How far two boxes lie apart; negative when they overlap.
@@ -479,6 +522,32 @@ fn a_stencil_and_the_bridges_of_another_design_are_refused() {
     assert_eq!(b.refusal(&[stencil, bridged], PLAIN), says);
 }
 
+/// A pen draws without bridges and keeps no sheet.
+#[test]
+fn a_pen_step_holds_on_to_nothing() {
+    let mut b = Shop::new("mat-12x12");
+    b.run("steps.set", json!({ "id": 1, "tool": "pen" }));
+    let r = b.rect("r", [20.0, 20.0, 20.0, 20.0]);
+    let plain = b.pick("Star", 1);
+    b.run("object.set_keep", json!({ "ids": [r], "keep": "stencil" }));
+    let stencil = b.pick("Frame", 1);
+    // A bridge comes to a pen step only with its shapes.
+    let mut bridged = {
+        b.run("object.set_keep", json!({ "ids": [r], "keep": "pieces" }));
+        b.run("steps.set", json!({ "id": 1, "tool": "blade" }));
+        b.rect("s", [50.0, 20.0, 20.0, 20.0]);
+        let points = json!({ "points_mm": [[35.0, 30.0], [55.0, 30.0]] });
+        b.run("object.add_bridge", points);
+        b.pick("Rocket", 1)
+    };
+    bridged.entry.job = plain.entry.job.clone();
+    let mut design = (*bridged.design).clone();
+    design.job = plain.entry.job.clone();
+    bridged.design = Arc::new(design);
+    let sheet = b.join(&[bridged, stencil], PLAIN);
+    assert_eq!(sheet.pieces.len(), 2);
+}
+
 /// As in Layout: a stencil keeps the whole sheet, so no weed box is cut.
 #[test]
 fn a_stencil_takes_the_weed_box_from_the_others() {
@@ -634,6 +703,79 @@ fn weeding_and_overcut_stay_inside() {
     }
 }
 
+/// The holder of a steered blade runs ahead of the cut. It stays inside too,
+/// and so does a whole weed box.
+#[test]
+fn the_blade_holder_stays_inside() {
+    const HPGL: &str = "skycut-makercraft";
+    // The offset of the blade and the room for rounding.
+    let ahead = 0.25 + 0.05;
+    for (media, at_origin) in [("mat", false), ("roll", false), ("roll", true)] {
+        for margin in [None, Some(6.0)] {
+            let d = dirs();
+            let mut s = session(&d);
+            // No shipped preset steers the blade on a mat.
+            let mut p = s.profiles.plotter(HPGL).unwrap();
+            let mut mat = flatcraft_device::Media {
+                id: "mat".into(),
+                kind: flatcraft_device::MediaKind::Mat,
+                ..p.media[0].clone()
+            };
+            (mat.height_mm, mat.grid.height_mm) = (200.0, 200.0);
+            p.media.push(mat);
+            (p.id, p.name) = ("steered".into(), "Steered".into());
+            s.profiles.save_user_plotter(&p, HPGL).unwrap();
+            let mut b = Shop::on(d, s, "steered", media);
+            let area = b.area(media);
+            let what = format!("{media} {at_origin} {margin:?}");
+            let mut design = |w: f64| {
+                b.empty(media);
+                b.run("steps.set", json!({ "id": 1, "speed": 5, "force": 10 }));
+                if media == "roll" {
+                    b.run("job.set_start_at_origin", json!({ "on": at_origin }));
+                }
+                if let Some(mm) = margin {
+                    b.weed(json!({ "box": true, "margin_mm": mm }));
+                }
+                b.ell("l", [20.0, 20.0, w, 30.0]);
+                b.pick("a", 2)
+            };
+            // At the origin the holder may use the edge of the roll.
+            let beside = match (at_origin, margin) {
+                (true, None) => 0.0,
+                (_, margin) => margin.unwrap_or(0.0) + ahead,
+            };
+            let widest = area.width() - 2.0 * beside;
+            let (fits, larger) = (design(widest), design(widest + 0.1));
+            let sheet = b.join(&[fits], PLAIN);
+            assert_eq!(sheet.pieces.len(), 2, "{what}");
+            let job = b.job(&sheet.document);
+            let mut warnings = job.steps[0].summary.warnings.iter();
+            assert!(!warnings.any(|w| w.contains("weed")), "{what}");
+            if !at_origin {
+                let lines = b.cut(&sheet.document).remove(0);
+                let holder = lines.iter().flat_map(|l| &l.holder);
+                let holder = holder.map(|p| Rect::from_points(*p, *p));
+                let holder = holder.reduce(|a, b| a.union(b)).unwrap();
+                assert!(holds(area, holder), "{what}: {holder:?} {area:?}");
+            }
+            let sheet = b.join(&[larger], PLAIN);
+            assert_eq!(sheet.too_large.len(), 1, "{what}");
+        }
+    }
+}
+
+/// A shape `w` mm wide with a bridge over a notch in its left edge. The
+/// bridge sticks out by 1 mm.
+fn notched(b: &mut Shop, w: f64) {
+    let path = format!("M0 0H{w}V60H0V40H20V20H0Z");
+    b.shape("r", [10.0, 10.0, w, 60.0], &path);
+    let points = json!({ "points_mm": [[10.0, 20.0], [10.0, 60.0]] });
+    b.run("object.add_bridge", points);
+    let bridge = b.design().objects.iter().find_map(|o| o.bridge.as_ref());
+    assert_eq!(bridge.unwrap().width_mm, 2.0);
+}
+
 /// A bridge over a notch in the left edge sticks out there, and at the right
 /// once the whole layout is mirrored.
 #[test]
@@ -641,13 +783,7 @@ fn a_mirrored_bridge_stays_inside() {
     let area = Shop::new("mat-12x12").area("mat-12x12");
     let join = |mirror: &str, less: f64| {
         let mut b = Shop::new("mat-12x12");
-        let w = area.width() - less;
-        let notched = format!("M0 0H{w}V60H0V40H20V20H0Z");
-        b.shape("r", [10.0, 10.0, w, 60.0], &notched);
-        let points = json!({ "points_mm": [[10.0, 20.0], [10.0, 60.0]] });
-        b.run("object.add_bridge", points);
-        let bridge = b.design().objects.iter().find_map(|o| o.bridge.as_ref());
-        assert_eq!(bridge.unwrap().width_mm, 2.0);
+        notched(&mut b, area.width() - less);
         b.mirror(mirror);
         let sheet = b.join(&[b.pick("a", 1)], PLAIN);
         (b, sheet)
@@ -766,17 +902,22 @@ fn five_hundred_pieces_and_501() {
     assert_eq!(b.refusal(&[many.clone(), many], TURNING), says);
 }
 
+/// An "L" of iron-on with a drawing at its top left.
+fn pen_on_iron_on(b: &mut Shop, r: [f64; 4]) {
+    b.run("job.set_material", json!({ "id": IRON_ON }));
+    b.ell("l", r);
+    let step = b.run("steps.add", json!({}))["id"].clone();
+    b.run("steps.set", json!({ "id": step, "tool": "pen" }));
+    let drawn = b.rect("r", [r[0] + 2.0, r[1] + 2.0, 5.0, 5.0]);
+    b.run("object.set_step", json!({ "ids": [drawn], "step": step }));
+}
+
 /// The cut mirrors the whole sheet but not what the pen draws: a drawing
 /// would land on another piece.
 #[test]
 fn a_mirror_that_takes_the_steps_of_a_piece_apart_is_refused() {
     let mut b = Shop::new("mat-12x12");
-    b.run("job.set_material", json!({ "id": IRON_ON }));
-    b.ell("l", [30.0, 40.0, 40.0, 20.0]);
-    let step = b.run("steps.add", json!({}))["id"].clone();
-    b.run("steps.set", json!({ "id": step, "tool": "pen" }));
-    let r = b.rect("r", [32.0, 42.0, 5.0, 5.0]);
-    b.run("object.set_step", json!({ "ids": [r], "step": step }));
+    pen_on_iron_on(&mut b, [30.0, 40.0, 40.0, 20.0]);
     b.mirror("layout");
     b.join(&[b.pick("a", 1)], TURNING);
     let says = "Whole layout mirrors only some of the steps here, so the steps of a design would no longer meet. Set Mirror to Each group in place in Prepare and put the designs on the cut list again, or cut one piece at a time.";
@@ -786,33 +927,209 @@ fn a_mirror_that_takes_the_steps_of_a_piece_apart_is_refused() {
     b.each_is_cut_as_alone(&sheet);
 }
 
-/// Mirrored in place, two loose shapes that touch meet elsewhere once the
-/// piece is turned.
+/// Five designs of 60 x 165 mm: four stand side by side, and there is room
+/// for the fifth only when it is turned. Mirrored in place, only a design
+/// that flips as one can be: loose parts would each land the other way round
+/// than the design as a whole.
 #[test]
 fn a_piece_turns_only_when_it_is_cut_the_same() {
-    let turned = |b: &Shop| {
-        let sheet = b.join(&[b.pick("a", 5)], TURNING);
-        let boxes = b.piece_boxes(&sheet);
-        boxes.iter().any(|r| r.height() > r.width())
-    };
-    let build = |x: f64, mirror: &str| {
-        let mut b = Shop::new("mat-12x12");
-        for (name, r) in [
-            ("l", [30.0, 40.0, 60.0, 30.0]),
-            ("m", [x, 45.0, 60.0, 20.0]),
-        ] {
-            let id = b.ell(name, r);
-            b.mode(id, "merged_outline");
+    type Build = fn(&mut Shop);
+    fn loose(b: &mut Shop) -> [u64; 2] {
+        let top = b.ell("top", [20.0, 20.0, 60.0, 100.0]);
+        [top, b.ell("below", [20.0, 125.0, 60.0, 60.0])]
+    }
+    fn group(b: &mut Shop, ids: [u64; 2]) {
+        b.run("object.group", json!({ "ids": ids }));
+    }
+    /// The lower part in a step of its own.
+    fn two_steps(b: &mut Shop) -> [u64; 2] {
+        let ids = loose(b);
+        let step = b.run("steps.add", json!({}))["id"].clone();
+        let params = json!({ "ids": [ids[1]], "step": step });
+        b.run("object.set_step", params);
+        ids
+    }
+    fn outline(b: &mut Shop) {
+        let l = b.ell("l", [23.0, 23.0, 54.0, 159.0]);
+        let params = json!({ "ids": [l], "distance_mm": 3, "cut_original": true });
+        b.run("object.offset", params);
+    }
+    /// Two parts with a bridge from one to the other.
+    fn bridge(b: &mut Shop) -> [u64; 2] {
+        let ids = loose(b);
+        let points = json!({ "points_mm": [[30.0, 110.0], [30.0, 135.0]] });
+        let hosts = b.run("object.add_bridge", points)["hosts"].clone();
+        assert_eq!(hosts, json!(ids));
+        ids
+    }
+    /// A skipped front over the edge of the back.
+    fn covered(b: &mut Shop) -> [u64; 2] {
+        let back = b.ell("back", [26.0, 20.0, 54.0, 165.0]);
+        b.mode(back, "visible_outline");
+        let front = b.rect("front", [20.0, 50.0, 40.0, 30.0]);
+        b.skip(front);
+        [back, front]
+    }
+    // Whether it turns: right way round, whole layout, each group in place.
+    let cases: [(&str, Build, [bool; 3]); 13] = [
+        (
+            "one shape",
+            |b| {
+                b.ell("l", [20.0, 20.0, 60.0, 165.0]);
+            },
+            [true; 3],
+        ),
+        (
+            "loose parts",
+            |b| {
+                loose(b);
+            },
+            [true, true, false],
+        ),
+        (
+            "one group",
+            |b| {
+                let ids = loose(b);
+                group(b, ids);
+            },
+            [true; 3],
+        ),
+        (
+            "loose, two steps",
+            |b| {
+                two_steps(b);
+            },
+            [true, true, false],
+        ),
+        (
+            "an outline in another step",
+            |b| {
+                outline(b);
+                let step = b.run("steps.add", json!({}))["id"].clone();
+                let id = b.design().objects.iter().find(|o| o.offset.is_some());
+                let params = json!({ "ids": [id.unwrap().id.0], "step": step });
+                b.run("object.set_step", params);
+            },
+            [true; 3],
+        ),
+        ("an outline", outline, [true; 3]),
+        (
+            "an outline and a loose part",
+            |b| {
+                let l = b.ell("l", [23.0, 23.0, 54.0, 94.0]);
+                let params = json!({ "ids": [l], "distance_mm": 3, "cut_original": true });
+                b.run("object.offset", params);
+                b.ell("below", [20.0, 125.0, 60.0, 60.0]);
+            },
+            [true, true, false],
+        ),
+        (
+            "a bridge between loose parts",
+            |b| {
+                bridge(b);
+            },
+            [true, true, false],
+        ),
+        (
+            "a bridge in a group",
+            |b| {
+                let ids = bridge(b);
+                group(b, ids);
+            },
+            [true; 3],
+        ),
+        (
+            "a bridge in one shape",
+            |b| {
+                let path = "M0 0H60V165H0V60H20V40H0Z";
+                b.shape("notched", [20.0, 20.0, 60.0, 165.0], path);
+                let points = json!({ "points_mm": [[30.0, 50.0], [30.0, 90.0]] });
+                b.run("object.add_bridge", points);
+            },
+            [true; 3],
+        ),
+        (
+            "a loose skipped front",
+            |b| {
+                covered(b);
+            },
+            [true, true, false],
+        ),
+        (
+            "a skipped front in the group",
+            |b| {
+                let ids = covered(b);
+                group(b, ids);
+            },
+            [true; 3],
+        ),
+        (
+            "welded parts",
+            |b| {
+                let top = b.ell("top", [20.0, 20.0, 60.0, 100.0]);
+                let below = b.ell("below", [20.0, 100.0, 60.0, 85.0]);
+                b.mode(top, "merged_outline");
+                b.mode(below, "merged_outline");
+            },
+            [true, true, false],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, build, turns) in cases {
+        for (mirror, turns) in ["off", "layout", "each_group"].into_iter().zip(turns) {
+            let mut b = Shop::new("mat-12x12");
+            build(&mut b);
+            b.mirror(mirror);
+            let pick = b.pick("a", 5);
+            let sheet = b.join(std::slice::from_ref(&pick), TURNING);
+            let same = || b.is_cut_as_alone(&sheet, &pick.entry.id, b.design());
+            let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(same));
+            let (pieces, want) = (sheet.pieces.len(), usize::from(turns));
+            match turned {
+                Ok(turned) if (pieces, turned) == (4 + want, want) => {}
+                Ok(turned) => wrong.push(format!("{name}, {mirror}: {pieces}, {turned} turned")),
+                Err(_) => wrong.push(format!("{name}, {mirror}: cut otherwise than alone")),
+            }
         }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Only the blade step is mirrored, so a turned piece would have its drawing
+/// somewhere else on the shape. Too wide to fit as it lies.
+#[test]
+fn a_piece_with_a_step_that_is_not_mirrored_does_not_turn() {
+    for (mirror, fits) in [("off", true), ("layout", false), ("each_group", false)] {
+        let mut b = Shop::new("mat-12x24");
+        pen_on_iron_on(&mut b, [10.0, 40.0, 320.0, 50.0]);
         b.mirror(mirror);
-        b
-    };
-    assert!(turned(&build(80.0, "off")));
-    assert!(turned(&build(80.0, "layout")));
-    assert!(turned(&build(95.0, "each_group")));
-    let b = build(80.0, "each_group");
-    assert!(!turned(&b));
-    b.each_is_cut_as_alone(&b.join(&[b.pick("a", 4)], TURNING));
+        let sheet = b.join(&[b.pick("a", 1)], TURNING);
+        assert_eq!(sheet.pieces.len(), usize::from(fits), "{mirror}");
+        assert_eq!(sheet.too_large.is_empty(), fits, "{mirror}");
+    }
+}
+
+/// The other app mirrors an export, so nothing is mirrored here: nothing is
+/// refused, the whole area is there, and loose parts turn.
+#[test]
+fn an_export_is_packed_as_nothing_flips() {
+    for mirror in ["layout", "each_group"] {
+        let d = dirs();
+        let s = session(&d);
+        let mut b = Shop::on(d, s, "cricut-design-space-svg", "mat-12x24");
+        pen_on_iron_on(&mut b, [10.0, 40.0, 320.0, 50.0]);
+        b.mirror(mirror);
+        let sheet = b.join(&[b.pick("a", 2)], TURNING);
+        assert_eq!(sheet.pieces.len(), 2, "{mirror}: {:?}", sheet.too_large);
+
+        b.empty("mat-12x24");
+        let w = b.area("mat-12x24").width() - 1.0;
+        b.run("job.set_material", json!({ "id": IRON_ON }));
+        notched(&mut b, w);
+        b.mirror(mirror);
+        let sheet = b.join(&[b.pick("a", 1)], PLAIN);
+        assert_eq!(sheet.pieces.len(), 1, "{mirror}: {:?}", sheet.too_large);
+    }
 }
 
 // ------------------------------------------------------ what comes along

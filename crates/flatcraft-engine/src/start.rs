@@ -1134,6 +1134,12 @@ impl CutPlace {
     }
 }
 
+/// Whether `plotter` writes a file for another app: as Layout has it, never
+/// mirrored and never moved. The other app does both.
+pub(crate) fn written_as_layout(plotter: &PlotterProfile) -> bool {
+    matches!(plotter.protocol, Protocol::Export { .. })
+}
+
 /// How the cut of `doc` lies on `plotter`, the preset of the whole job
 /// ([`crate::session::Session::plotter_of_job`]). `doc` is the whole document,
 /// before a one-off send narrows it. An export machine writes its file as
@@ -1145,7 +1151,7 @@ pub fn cut_place(
     knife: Knife,
     default_mm: f64,
 ) -> CutPlace {
-    if matches!(plotter.protocol, Protocol::Export { .. }) {
+    if written_as_layout(plotter) {
         return CutPlace::default();
     }
     let flip = cut_flip(doc, facts, knife);

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flatcraft_core::document::{
-    CutMode, Document, GroupId, JobSettings, KeepMode, Mirror, Object, ObjectId, StepId,
+    CutMode, Document, GroupId, JobSettings, KeepMode, Mirror, Object, ObjectId, StepId, Tool,
 };
 use flatcraft_core::nodes::GroupNode;
 use flatcraft_device::PlotterProfile;
@@ -27,7 +27,7 @@ use crate::mirror::{CutFlip, MirrorFacts, cut_flip, flip_units};
 use crate::offset::links::{is_cut, left_out};
 use crate::placement::{AUTO_TURN_DEG, FRAME_FIT_MM, PackItem, pack};
 use crate::session::{CommandError, Session};
-use crate::start::{ahead_mm, blade_steps, bridges_out, drawn_bounds, largest};
+use crate::start::{ahead_mm, blade_steps, bridges_out, drawn_bounds, largest, written_as_layout};
 
 /// The most pieces of one job.
 pub const MAX_PIECES: u32 = MAX_COUNT;
@@ -146,7 +146,10 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
     if let Some(why) = held_by_another(&named().collect::<Vec<_>>()) {
         return Err(CommandError::Refused(why));
     }
-    let facts = MirrorFacts::from_session(&designs[0], s);
+    let facts = match written_as_layout(&setup.plotter) {
+        true => MirrorFacts::default(),
+        false => MirrorFacts::from_session(&designs[0], s),
+    };
     if wanted > 1 && facts.choice == Some(Mirror::Layout) && parts_steps(&setup.job, &facts) {
         return Err(refused(STEPS_PART));
     }
@@ -301,11 +304,15 @@ fn fit_together(s: &Session, picks: &[&Pick]) -> Result<(), CommandError> {
 }
 
 /// Why the bridges of one design would hold on to the sheet another one
-/// keeps, in the same step; `None` when none does.
+/// keeps, in the same step; `None` when none does. A bridge that lies inside
+/// its own design would not reach that sheet; it is refused all the same,
+/// since a design cut in two jobs is never cut wrong.
 fn held_by_another(designs: &[(&str, &Document)]) -> Option<String> {
     let steps_with = |doc: &Document, what: fn(&Object) -> bool| -> Vec<StepId> {
         let left = left_out(doc);
-        let own = doc.objects.iter().filter(|o| is_cut(o, &left) && what(o));
+        // A pen draws without bridges and keeps no sheet.
+        let blade = |o: &Object| (doc.job.step(o.step)).is_some_and(|s| s.tool == Tool::Blade);
+        let own = (doc.objects.iter()).filter(|o| is_cut(o, &left) && blade(o) && what(o));
         own.map(|o| o.step).collect()
     };
     let keeps = |doc| steps_with(doc, |o| o.bridge.is_none() && o.keep != KeepMode::Pieces);
@@ -365,29 +372,25 @@ fn rooms(doc: &Document, flip: Option<&CutFlip>, knife: Knife) -> BTreeMap<Objec
     visible.filter_map(|o| Some((o.id, room(o)?))).collect()
 }
 
-/// Whether `doc` is cut the same once it is turned and then mirrored in
-/// place. What flips on its own then lands as if turned by 180 degrees, so
-/// nothing else may be near it, and all of the design has to flip. One unit
-/// alone turns as a whole.
-fn may_turn(doc: &Document, rooms: &BTreeMap<ObjectId, Rect>, flip: Option<&CutFlip>) -> bool {
-    let Some(flip) = flip.filter(|f| f.mirror == Mirror::EachGroup) else {
+/// Whether a piece of `doc`, whose visible objects have the rooms `rooms`, is
+/// cut the same once it is turned. The mirror comes after the turn, so what
+/// it flips ends up turned the other way round than the places of the parts.
+/// That is the same design only when all of it flips as one.
+fn may_turn(
+    doc: &Document,
+    rooms: &BTreeMap<ObjectId, Rect>,
+    flip: Option<&CutFlip>,
+    facts: &MirrorFacts,
+) -> bool {
+    let Some(flip) = flip else {
         return true;
     };
-    let units = flip_units(doc);
-    let mut of_unit: BTreeMap<ObjectId, Rect> = BTreeMap::new();
-    for (id, room) in rooms {
-        let unit = units.get(id).copied().unwrap_or(*id);
-        (of_unit.entry(unit))
-            .and_modify(|r| *r = r.union(*room))
-            .or_insert(*room);
+    if flip.mirror == Mirror::Layout {
+        return !parts_steps(&doc.job, facts);
     }
-    let apart = |a: Rect, b: Rect| {
-        let a = a.inflate(APART_MM, APART_MM);
-        a.x1 < b.x0 || b.x1 < a.x0 || a.y1 < b.y0 || b.y1 < a.y0
-    };
-    let all: Vec<Rect> = of_unit.into_values().collect();
-    rooms.keys().all(|id| flip.axes.contains_key(id))
-        && (all.iter().enumerate()).all(|(i, a)| all[..i].iter().all(|b| apart(*a, *b)))
+    let units = flip_units(doc);
+    let of_all: BTreeSet<ObjectId> = rooms.keys().map(|id| units[id]).collect();
+    of_all.len() == 1 && rooms.keys().all(|id| flip.axes.contains_key(id))
 }
 
 impl Setup {
@@ -535,10 +538,8 @@ impl Setup {
             let flip = cut_flip(doc, facts, self.knife);
             let rooms = rooms(doc, flip.as_ref(), self.knife);
             let room = rooms.values().copied().reduce(|a, b| a.union(b));
-            (
-                room.unwrap_or(Rect::ZERO),
-                may_turn(doc, &rooms, flip.as_ref()),
-            )
+            let may = may_turn(doc, &rooms, flip.as_ref(), facts);
+            (room.unwrap_or(Rect::ZERO), may)
         };
         let laid = |doc: &Document, room| {
             let units = doc
@@ -558,8 +559,7 @@ impl Setup {
             let centre = room.center();
             crate::commands::arrange::turn_unit(&mut doc, &ids, centre, AUTO_TURN_DEG, &[])?;
             crate::offset::follow::follow(&mut doc);
-            let (room, may) = measured(&doc);
-            turned = may.then(|| laid(&doc, room));
+            turned = Some(laid(&doc, measured(&doc).0));
         }
         Ok(Piece { lies, turned, size })
     }
