@@ -108,12 +108,12 @@ const MAX_ESTIMATE_S: f64 = 1e7;
 /// Passes and laps. The presets allow 20.
 const MAX_PASSES: u32 = 1000;
 /// The longest entry id. The log's own ids are about 20 characters.
-const MAX_ID: usize = 128;
+pub(crate) const MAX_ID: usize = 128;
 /// How old a file without an entry in the log gets before [`sweep`]
 /// deletes it. A job's entry is written first, but a sweep can read the
 /// log before that and see the file after it. A temp file of a write that
 /// crashed goes at the same age: a younger one may still be written.
-const ORPHAN_AGE: Duration = Duration::from_secs(3600);
+pub(crate) const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
 /// Where the job of the log entry `entry_id` is kept; `None` for an id
 /// that is no plain name (the log is a file anybody can edit).
@@ -603,7 +603,7 @@ pub fn cut_name(name: &mut String) {
 }
 
 /// Cuts a `text` longer than `max` characters where a character ends.
-fn cut_text(text: &mut String, max: usize) {
+pub(crate) fn cut_text(text: &mut String, max: usize) {
     if let Some((at, _)) = text.char_indices().nth(max) {
         text.truncate(at);
     }
@@ -751,13 +751,18 @@ fn take_elements(left: &mut usize, n: usize) -> bool {
 }
 
 /// How much may still be inflated (or written).
-struct Budget {
+pub(crate) struct Budget {
     left: u64,
 }
 
 impl Budget {
     fn new() -> Self {
         Self { left: MAX_TOTAL }
+    }
+
+    /// One of its own, for a file with other limits.
+    pub(crate) fn of(left: u64) -> Self {
+        Self { left }
     }
 
     /// Takes `len` bytes of an entry of at most `limit`; false when that
@@ -1085,27 +1090,32 @@ fn pack<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> zip::result::
 
 /// The file of `entry_id` and its length.
 fn open(config_dir: &Path, entry_id: &str) -> Result<(File, u64), Unusable> {
+    let path = path(config_dir, entry_id).ok_or(Unusable::Missing)?;
+    open_file(&path, MAX_FILE)
+}
+
+/// Opens a plain file of at most `max` bytes and says its length.
+pub(crate) fn open_file(path: &Path, max: u64) -> Result<(File, u64), Unusable> {
     let why = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => Unusable::Missing,
         _ => Unusable::Damaged,
     };
-    let path = path(config_dir, entry_id).ok_or(Unusable::Missing)?;
     // Asked before it is opened: opening a named pipe would wait forever.
-    let meta = std::fs::metadata(&path).map_err(why)?;
+    let meta = std::fs::metadata(path).map_err(why)?;
     if !meta.is_file() {
         return Err(Unusable::Damaged);
     }
-    if meta.len() > MAX_FILE {
+    if meta.len() > max {
         return Err(Unusable::TooBig);
     }
-    Ok((File::open(&path).map_err(why)?, meta.len()))
+    Ok((File::open(path).map_err(why)?, meta.len()))
 }
 
 /// Opens the zip once its last record says that it holds no more entries
 /// than a job can have: the zip crate reads the whole directory at once.
 /// The file must end as [`write`] ends it, with the directory right before
 /// that record, no comment and no zip64, so the crate reads the same one.
-fn open_zip<R: Read + Seek>(mut r: R, len: u64) -> Result<ZipArchive<R>, Unusable> {
+pub(crate) fn open_zip<R: Read + Seek>(mut r: R, len: u64) -> Result<ZipArchive<R>, Unusable> {
     const END: u64 = 22;
     const LOCATOR: u64 = 20;
     /// More than a directory entry of ours takes.
@@ -1137,7 +1147,7 @@ fn open_zip<R: Read + Seek>(mut r: R, len: u64) -> Result<ZipArchive<R>, Unusabl
     Ok(z)
 }
 
-fn entry<R: Read + Seek>(
+pub(crate) fn entry<R: Read + Seek>(
     z: &mut ZipArchive<R>,
     budget: &mut Budget,
     name: &str,
@@ -1501,20 +1511,15 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
         if !file.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        let old = || {
-            let written = file.metadata().and_then(|m| m.modified()).ok();
-            written
-                .and_then(|t| now.duration_since(t).ok())
-                .is_some_and(|age| age > ORPHAN_AGE)
-        };
         let goes = if let Some(id) = swept_id(name) {
             log.removed.contains(id)
                 || keep.as_ref().is_some_and(|keep| {
                     !keep.contains(id)
-                        && (logged.contains(id) || (log.diagnostics.is_empty() && old()))
+                        && (logged.contains(id)
+                            || (log.diagnostics.is_empty() && is_old(&file, now)))
                 })
         } else {
-            is_temp(name) && old()
+            is_temp(name) && is_old(&file, now)
         };
         if goes {
             delete(&file.path());
@@ -1530,19 +1535,28 @@ fn swept_id(name: &str) -> Option<&str> {
     (!id.is_empty() && id.bytes().all(plain)).then_some(id)
 }
 
-/// Whether `name` is a temp file of [`fsio::write_atomic`] for a job's
-/// file: `.<id>.fcjob.<process>.<n>.tmp`.
-fn is_temp(name: &str) -> bool {
+/// The file a temp file of [`fsio::write_atomic`] was written for, from
+/// its name `.<file>.<process>.<n>.tmp`.
+pub(crate) fn temp_target(name: &str) -> Option<&str> {
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    let parts = || {
-        let (rest, n) = name
-            .strip_prefix('.')?
-            .strip_suffix(".tmp")?
-            .rsplit_once('.')?;
-        let (file, process) = rest.rsplit_once('.')?;
-        Some((swept_id(file)?, process, n))
-    };
-    parts().is_some_and(|(_, process, n)| digits(process) && digits(n))
+    let (rest, n) = name
+        .strip_prefix('.')?
+        .strip_suffix(".tmp")?
+        .rsplit_once('.')?;
+    let (file, process) = rest.rsplit_once('.')?;
+    (digits(process) && digits(n)).then_some(file)
+}
+
+fn is_temp(name: &str) -> bool {
+    temp_target(name).and_then(swept_id).is_some()
+}
+
+/// Older than [`ORPHAN_AGE`] at `now`.
+pub(crate) fn is_old(file: &std::fs::DirEntry, now: SystemTime) -> bool {
+    let written = file.metadata().and_then(|m| m.modified()).ok();
+    written
+        .and_then(|t| now.duration_since(t).ok())
+        .is_some_and(|age| age > ORPHAN_AGE)
 }
 
 /// Deletes the data of the jobs `ids`; one without any is no error. What

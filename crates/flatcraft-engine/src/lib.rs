@@ -19,6 +19,7 @@ pub mod calibrate;
 pub mod clipboard;
 pub mod colours;
 pub mod commands;
+pub mod cut_list;
 pub mod cutgeom;
 pub mod cutlog;
 pub mod debug_export;

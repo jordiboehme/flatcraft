@@ -1,0 +1,155 @@
+//! The cut list: designs collected to be cut together as one job.
+//!
+//! [`CutList`] is what a session holds of it; [`store`] is how it lies on
+//! disk, one file per entry.
+
+pub mod store;
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use flatcraft_core::document::{Document, JobSettings};
+use serde::{Deserialize, Serialize};
+
+use crate::commands::steps::MAX_NOTE_CHARS;
+use crate::jobs::stored::{cut_name, cut_text};
+use crate::machines::MachineId;
+
+/// The most copies of one entry.
+pub const MAX_COUNT: u32 = 500;
+
+/// An entry's id, which is also its file name: letters, digits and `-`.
+/// Never reused.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EntryId(pub String);
+
+impl EntryId {
+    /// A fresh id (the time and a counter, like the cut log's).
+    pub fn generate() -> Self {
+        Self(crate::cutlog::new_id())
+    }
+}
+
+/// One design on the list, without the design itself ([`store::design`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: EntryId,
+    pub name: String,
+    /// When it was put on the list ([`crate::cutlog::now`]).
+    pub date: String,
+    pub machine: Option<MachineId>,
+    pub machine_name: String,
+    pub job: JobSettings,
+    pub size_mm: (f64, f64),
+    /// How many copies the person wants, 1 to [`MAX_COUNT`].
+    pub count: u32,
+    /// How many of them are still to cut, when a job did not fit them all.
+    pub left: Option<u32>,
+}
+
+impl Entry {
+    /// How many copies the next job takes.
+    pub fn wanted(&self) -> u32 {
+        self.left.unwrap_or(self.count)
+    }
+
+    /// Brings numbers and names within their limits, on write and on read:
+    /// anybody can edit the file, and a name is laid out in every frame.
+    fn tidy(&mut self) {
+        self.count = self.count.clamp(1, MAX_COUNT);
+        self.left = self.left.map(|left| left.clamp(1, self.count));
+        cut_name(&mut self.name);
+        cut_name(&mut self.date);
+        cut_name(&mut self.machine_name);
+        for step in &mut self.job.steps {
+            cut_name(&mut step.name);
+            cut_text(&mut step.note, MAX_NOTE_CHARS);
+            cut_name(&mut step.tool_name);
+        }
+    }
+}
+
+/// Newest first; the id decides between two of the same date.
+fn sort(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| (&b.date, &b.id.0).cmp(&(&a.date, &a.id.0)));
+}
+
+/// The cut list of a session. Every change is written to disk first and
+/// reaches memory only when that worked.
+#[derive(Debug, Clone)]
+pub struct CutList {
+    config_dir: PathBuf,
+    entries: Vec<Entry>,
+    not_read: Vec<String>,
+    revision: u64,
+}
+
+impl CutList {
+    pub fn load(config_dir: &Path) -> Self {
+        let listed = store::list(config_dir);
+        Self {
+            config_dir: config_dir.to_path_buf(),
+            entries: listed.entries,
+            not_read: listed.not_read,
+            revision: 0,
+        }
+    }
+
+    /// Newest first.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The files of the list that could not be read, by name.
+    pub fn not_read(&self) -> &[String] {
+        &self.not_read
+    }
+
+    /// Grows with every change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Puts `entry` on the list, in place of one with the same id.
+    pub fn add(&mut self, mut entry: Entry, design: &Document, picture: &[u8]) -> io::Result<()> {
+        entry.tidy();
+        store::write(&self.config_dir, &entry, design, picture)?;
+        self.entries.retain(|e| e.id != entry.id);
+        self.entries.push(entry);
+        self.changed();
+        Ok(())
+    }
+
+    /// Changes the entry with the id of `entry`; its design and picture
+    /// stay.
+    pub fn update(&mut self, mut entry: Entry) -> io::Result<()> {
+        entry.tidy();
+        let Some(at) = self.entries.iter().position(|e| e.id == entry.id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "this design is not on the cut list",
+            ));
+        };
+        store::write_head(&self.config_dir, &entry)?;
+        self.entries[at] = entry;
+        self.changed();
+        Ok(())
+    }
+
+    /// Takes the entry off the list; one that is not on it is no error.
+    pub fn remove(&mut self, id: &EntryId) -> io::Result<()> {
+        store::remove(&self.config_dir, id)?;
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != *id);
+        if self.entries.len() != before {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self) {
+        sort(&mut self.entries);
+        self.revision += 1;
+    }
+}

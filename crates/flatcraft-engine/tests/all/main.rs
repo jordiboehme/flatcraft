@@ -21,6 +21,7 @@ mod colours;
 mod command_meta;
 mod commands;
 mod common;
+mod cut_list;
 mod cut_log;
 mod cut_mirror;
 mod cut_switch;

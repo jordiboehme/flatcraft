@@ -21,6 +21,7 @@ use flatcraft_import::text::library::FontLibrary;
 use kurbo::Rect;
 use thiserror::Error;
 
+use crate::cut_list::CutList;
 use crate::cutgeom::CutGeometry;
 use crate::destination::Goes;
 use crate::machines::Machines;
@@ -917,6 +918,8 @@ pub struct Session {
     pub prefs: Preferences,
     /// The saved machines (`machines.toml`).
     pub machines: Machines,
+    /// The designs collected to be cut together, newest first.
+    pub cut_list: CutList,
     /// The machine the person picked for an open design, by its id
     /// ([`Session::pick_machine`]).
     pub(crate) machine_picks: std::collections::HashMap<u64, crate::machines::MachineId>,
@@ -1145,7 +1148,9 @@ impl Session {
         let (machines, unread) = Machines::load_reporting(&config_dir);
         let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
         machines_watch.started_with(&config_dir, unread.as_ref());
+        let cut_list = CutList::load(&config_dir);
         let mut s = Self {
+            cut_list,
             docs: Vec::new(),
             active: 0,
             profiles,
@@ -1209,6 +1214,7 @@ impl Session {
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
+            cut_list: self.cut_list.clone(),
             machine_picks: self.machine_picks.clone(),
             machine_keeps: self.machine_keeps.clone(),
             goes: Default::default(),

@@ -1,0 +1,301 @@
+//! The files of the cut list: `cut-list/<entry id>.fccut` in the config
+//! dir, a zip.
+//!
+//! - `head.json`: what the file is, its version and the [`Entry`].
+//! - `design.flatcraft`: the design, a project file
+//!   ([`flatcraft_core::project`]), so every older version still loads.
+//! - `thumbnail.png`: empty for an entry without a picture.
+//!
+//! A file is written whole or not at all. One that cannot be read is left
+//! out and never deleted. The `_at` functions work on any path: the same
+//! format keeps a design elsewhere.
+
+use std::fs::File;
+use std::io::{self, BufReader, Cursor, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use flatcraft_core::document::{Document, MAX_STEPS};
+use flatcraft_core::{limits, project};
+use flatcraft_device::fsio;
+use serde::{Deserialize, Serialize};
+use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+
+use super::{Entry, EntryId};
+use crate::jobs::stored::{self, Budget, MAX_ID, Unusable};
+use crate::session::CommandError;
+
+/// The folder in the config dir.
+pub const DIR: &str = "cut-list";
+pub const EXTENSION: &str = "fccut";
+/// Goes up with every change an older FlatCraft cannot read.
+pub const FORMAT_VERSION: u32 = 1;
+
+const KIND: &str = "flatcraft-cut-list-entry";
+const HEAD: &str = "head.json";
+const DESIGN: &str = "design.flatcraft";
+const THUMBNAIL: &str = "thumbnail.png";
+
+/// The limits of the inflated entries, on write and on read.
+const MAX_HEAD: u64 = 1024 * 1024;
+const MAX_DESIGN: u64 = limits::MAX_PROJECT_TOTAL_BYTES;
+const MAX_PICTURE: u64 = limits::MAX_THUMBNAIL_BYTES;
+/// The three entries and the zip's own headers.
+const MAX_FILE: u64 = MAX_HEAD + MAX_DESIGN + MAX_PICTURE + 64 * 1024;
+
+/// What [`list`] found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Listed {
+    /// Newest first.
+    pub entries: Vec<Entry>,
+    /// The names of the files that could not be read, sorted; [`DIR`]
+    /// itself when the folder could not.
+    pub not_read: Vec<String>,
+}
+
+fn plain(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The id of the entry file `name`.
+fn id_of(name: &str) -> Option<&str> {
+    name.strip_suffix(EXTENSION)?
+        .strip_suffix('.')
+        .filter(|id| plain(id))
+}
+
+fn path(config_dir: &Path, id: &EntryId) -> Option<PathBuf> {
+    plain(&id.0).then(|| config_dir.join(DIR).join(format!("{}.{EXTENSION}", id.0)))
+}
+
+fn invalid(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, why)
+}
+
+fn path_to_write(config_dir: &Path, id: &EntryId) -> io::Result<PathBuf> {
+    path(config_dir, id).ok_or_else(|| invalid("the id is no plain name"))
+}
+
+// -------------------------------------------------------------------- writing
+
+pub fn write(
+    config_dir: &Path,
+    entry: &Entry,
+    design: &Document,
+    picture: &[u8],
+) -> io::Result<()> {
+    write_at(
+        &path_to_write(config_dir, &entry.id)?,
+        entry,
+        design,
+        picture,
+    )
+}
+
+/// Changes what the head says; design and picture stay.
+pub fn write_head(config_dir: &Path, entry: &Entry) -> io::Result<()> {
+    let path = path_to_write(config_dir, &entry.id)?;
+    let damaged = |why| match why {
+        Unusable::Missing => io::Error::new(io::ErrorKind::NotFound, "the saved entry is gone"),
+        _ => io::Error::new(io::ErrorKind::InvalidData, "the saved entry is damaged"),
+    };
+    let mut z = open(&path).map_err(damaged)?;
+    let design = part(&mut z, DESIGN, MAX_DESIGN).map_err(damaged)?;
+    let picture = part(&mut z, THUMBNAIL, MAX_PICTURE).map_err(damaged)?;
+    put(&path, entry, &design, &picture)
+}
+
+/// Writes an entry file at `path`, making its folder if there is none.
+pub fn write_at(path: &Path, entry: &Entry, design: &Document, picture: &[u8]) -> io::Result<()> {
+    let design = project::to_archive(design, None)
+        .and_then(|a| a.to_bytes())
+        .map_err(io::Error::other)?;
+    put(path, entry, &design, picture)
+}
+
+fn put(path: &Path, entry: &Entry, design: &[u8], picture: &[u8]) -> io::Result<()> {
+    #[derive(Serialize)]
+    struct Head<'a> {
+        kind: &'a str,
+        format_version: u32,
+        #[serde(flatten)]
+        entry: &'a Entry,
+    }
+    let mut entry = entry.clone();
+    entry.tidy();
+    let head = serde_json::to_vec(&Head {
+        kind: KIND,
+        format_version: FORMAT_VERSION,
+        entry: &entry,
+    })?;
+    // What is written can be read.
+    parse_head(&head).map_err(|_| invalid("the entry holds something its file cannot"))?;
+    if head.len() as u64 > MAX_HEAD
+        || design.len() as u64 > MAX_DESIGN
+        || picture.len() as u64 > MAX_PICTURE
+    {
+        return Err(invalid("the design is too big"));
+    }
+
+    let mut bytes = Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut bytes);
+    let deflated = SimpleFileOptions::default();
+    // A project is compressed already, and so is a picture.
+    let stored = deflated.compression_method(zip::CompressionMethod::Stored);
+    for (name, data, options) in [
+        (HEAD, head.as_slice(), deflated),
+        (DESIGN, design, stored),
+        (THUMBNAIL, picture, stored),
+    ] {
+        z.start_file(name, options)?;
+        z.write_all(data)?;
+    }
+    z.finish()?;
+
+    if let Some(dir) = path.parent() {
+        if std::fs::metadata(dir).is_ok_and(|m| !m.is_dir()) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!("{} is not a folder", dir.display()),
+            ));
+        }
+        std::fs::create_dir_all(dir)?;
+    }
+    fsio::write_atomic(path, &bytes.into_inner())
+}
+
+/// Deletes the file of the entry `id`; one without a file is no error.
+pub fn remove(config_dir: &Path, id: &EntryId) -> io::Result<()> {
+    match std::fs::remove_file(path_to_write(config_dir, id)?) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+// -------------------------------------------------------------------- reading
+
+/// The entries of the list, from their heads alone. Deletes nothing but
+/// the old temp files of its own crashed writes. Links and folders are
+/// not entries.
+pub fn list(config_dir: &Path) -> Listed {
+    let dir = config_dir.join(DIR);
+    let mut listed = Listed::default();
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                eprintln!("warning: cannot list {}: {e}", dir.display());
+                listed.not_read.push(DIR.into());
+            }
+            return listed;
+        }
+    };
+    // A linked folder is read, but nothing is deleted through it.
+    let own_folder = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+    let now = SystemTime::now();
+    for file in files.filter_map(Result::ok) {
+        let name = file.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        // Not true for a link.
+        if !file.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        if let Some(id) = id_of(name) {
+            match read_head_at(&file.path()) {
+                // A copy under another name is not a second entry.
+                Ok(entry) if entry.id.0 == id => listed.entries.push(entry),
+                _ => listed.not_read.push(name.into()),
+            }
+        } else if own_folder
+            && stored::temp_target(name).and_then(id_of).is_some()
+            && stored::is_old(&file, now)
+            && let Err(e) = std::fs::remove_file(file.path())
+        {
+            eprintln!("warning: cannot delete {}: {e}", file.path().display());
+        }
+    }
+    super::sort(&mut listed.entries);
+    listed.not_read.sort_unstable();
+    listed
+}
+
+pub fn design(config_dir: &Path, id: &EntryId) -> Result<Document, CommandError> {
+    read_design_at(&path(config_dir, id).ok_or_else(gone)?)
+}
+
+/// The picture of the entry; `None` when it has none or cannot be read.
+pub fn picture(config_dir: &Path, id: &EntryId) -> Option<Vec<u8>> {
+    read_picture_at(&path(config_dir, id)?)
+}
+
+pub fn read_head_at(path: &Path) -> Result<Entry, Unusable> {
+    let mut z = open(path)?;
+    parse_head(&part(&mut z, HEAD, MAX_HEAD)?)
+}
+
+pub fn read_design_at(path: &Path) -> Result<Document, CommandError> {
+    let bytes = open(path)
+        .and_then(|mut z| part(&mut z, DESIGN, MAX_DESIGN))
+        .map_err(|why| match why {
+            Unusable::Missing => gone(),
+            _ => CommandError::Failed("The saved design cannot be read.".into()),
+        })?;
+    project::load_report_bytes(&bytes)
+        .map(|(design, _)| design)
+        .map_err(|e| CommandError::Failed(format!("The saved design cannot be read. {e}")))
+}
+
+pub fn read_picture_at(path: &Path) -> Option<Vec<u8>> {
+    let mut z = open(path).ok()?;
+    let picture = part(&mut z, THUMBNAIL, MAX_PICTURE).ok()?;
+    (!picture.is_empty()).then_some(picture)
+}
+
+fn gone() -> CommandError {
+    CommandError::NotFound("This design is not saved on this computer any more.".into())
+}
+
+fn open(path: &Path) -> Result<ZipArchive<BufReader<File>>, Unusable> {
+    let (file, len) = stored::open_file(path, MAX_FILE)?;
+    stored::open_zip(BufReader::new(file), len)
+}
+
+/// One part of the file, at most `limit` bytes of what really inflates.
+fn part<R: Read + Seek>(
+    z: &mut ZipArchive<R>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>, Unusable> {
+    stored::entry(z, &mut Budget::of(limit), name, limit)
+}
+
+fn parse_head(json: &[u8]) -> Result<Entry, Unusable> {
+    #[derive(Deserialize)]
+    struct Tag {
+        kind: String,
+        format_version: u64,
+    }
+    let tag: Tag = serde_json::from_slice(json).map_err(|_| Unusable::Damaged)?;
+    if tag.kind != KIND {
+        return Err(Unusable::Damaged);
+    }
+    if tag.format_version != u64::from(FORMAT_VERSION) {
+        return Err(Unusable::Newer);
+    }
+    let mut entry: Entry = serde_json::from_slice(json).map_err(|_| Unusable::Damaged)?;
+    let size = [entry.size_mm.0, entry.size_mm.1];
+    // A job has a first step ([`flatcraft_core::document::JobSettings::primary`]).
+    let good = plain(&entry.id.0)
+        && (1..=MAX_STEPS).contains(&entry.job.steps.len())
+        && size.iter().all(|mm| mm.is_finite() && *mm >= 0.0);
+    if !good {
+        return Err(Unusable::Damaged);
+    }
+    entry.tidy();
+    Ok(entry)
+}
