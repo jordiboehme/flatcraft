@@ -137,12 +137,12 @@ impl Shop {
         }
     }
 
-    fn weed(&mut self, params: Value) {
+    pub(crate) fn weed(&mut self, params: Value) {
         self.run("job.set_weeding", params);
     }
 
     /// A stencil "O" at 20,20 with a bridge across its left side.
-    fn bridged(&mut self) -> u64 {
+    pub(crate) fn bridged(&mut self) -> u64 {
         let ring = import_svg(&mut self.s, "ring", LETTER_O);
         self.at(ring, 20.0, 20.0);
         self.run(

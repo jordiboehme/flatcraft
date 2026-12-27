@@ -27,7 +27,8 @@ use super::entry;
 use super::freeze;
 use super::log::{JobMarker, LogRow, MarkerEdge, MarkerEnd, SessionLog};
 use super::state::{
-    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Payload, Setup, StepState, Then,
+    CheckReason, FrozenJob, JobId, JobPhase, JobState, JobView, Joined, Payload, Setup, StepState,
+    Then,
 };
 use super::stored;
 use crate::cutlog::{self, JobEnd, Target};
@@ -264,6 +265,8 @@ struct Entry {
     origin: Origin,
     state: JobState,
     job: Option<Arc<FrozenJob>>,
+    /// What is known of a joined job before it is planned.
+    joined: Joined,
     steps: Vec<(String, StepState)>,
     files: Vec<PathBuf>,
     thumbnail: Arc<Vec<u8>>,
@@ -349,10 +352,15 @@ impl Entry {
                 .as_ref()
                 .and_then(|j| j.again.as_ref())
                 .map(|a| a.of.clone()),
-            designs: self
-                .job
-                .as_ref()
-                .map_or_else(Vec::new, |j| j.designs.clone()),
+            designs: match &self.job {
+                Some(job) => job.designs.clone(),
+                None => self.joined.designs.clone(),
+            },
+            warnings: match &self.job {
+                Some(job) if job.is_joined() => job.warnings(),
+                Some(_) => Vec::new(),
+                None => self.joined.warnings.clone(),
+            },
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             not_stored: self.not_stored.clone(),
@@ -700,6 +708,7 @@ impl JobRunner {
             origin,
             state,
             job,
+            joined: Joined::default(),
             steps,
             files: Vec::new(),
             thumbnail,
@@ -746,12 +755,14 @@ impl JobRunner {
     /// snapshot taken at the click, see [`super::freeze`]) runs on a
     /// thread of its own. Until it is done the job is `Preparing` and
     /// holds its place in the machine's queue; a plan that fails makes it
-    /// `Failed` with the reason, and nothing is sent.
+    /// `Failed` with the reason, and nothing is sent. `joined` is what a
+    /// job of packed designs shows until it is planned, and when that fails.
     pub fn submit_preparing(
         &self,
         name: String,
         machine: MachineId,
         origin: Origin,
+        joined: Joined,
         prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
     ) -> JobId {
         let machine_name = self
@@ -759,6 +770,7 @@ impl JobRunner {
             .map_or_else(|| machine.0.clone(), |m| m.name);
         let mut entry = Self::entry_of(None, name, machine, machine_name);
         entry.origin = origin;
+        entry.joined = joined;
         let id = {
             let mut g = self.lock();
             self.push(&mut g, entry)

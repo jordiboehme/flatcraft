@@ -26,9 +26,8 @@ use flatcraft_device::{PlotterProfile, TransportSpec};
 use serde_json::{Value, json};
 
 use super::runner::JobRunner;
-use super::state::{FrozenJob, JobId, JobState, JobView, Payload};
+use super::state::{FrozenJob, JobId, JobState, JobView, Joined, Payload};
 use crate::commands::profile_error;
-use crate::cut_list::CutDesign;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
@@ -265,10 +264,8 @@ pub struct Click {
     /// The knife a one-off send was narrowed with at the click.
     knife: Option<crate::cutgeom::Knife>,
     origin: Origin,
-    /// The designs of a joined job and what opening them said
-    /// ([`Click::of_designs`]).
-    designs: Vec<CutDesign>,
-    design_warnings: Vec<String>,
+    /// What a joined job has from its sheet ([`Click::of_designs`]).
+    joined: Joined,
     runner: Arc<JobRunner>,
     snapshot: Session,
 }
@@ -359,8 +356,7 @@ fn click_to(
         only,
         knife,
         origin,
-        designs: Vec::new(),
-        design_warnings: Vec::new(),
+        joined: Joined::default(),
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
@@ -421,15 +417,10 @@ impl Click {
         }
     }
 
-    /// The job is that of a packed sheet with `designs`, and `warnings` is
-    /// what opening them said. Its document is not one of the person's, so
+    /// The job is that of a packed sheet. Its document is not one of the person's, so
     /// the job points to none, and is called by its name everywhere.
-    pub(crate) fn of_designs(self, designs: Vec<CutDesign>, warnings: Vec<String>) -> Self {
-        Self {
-            designs,
-            design_warnings: warnings,
-            ..self
-        }
+    pub(crate) fn of_designs(self, joined: Joined) -> Self {
+        Self { joined, ..self }
     }
 
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
@@ -497,6 +488,7 @@ impl Click {
             name,
             machine,
             origin,
+            self.joined.clone(),
             Box::new(move || self.freeze(None).map(|r| r.job)),
         )
     }
@@ -506,12 +498,12 @@ impl Click {
             job.name.clone_from(name);
         }
         job.origin = self.origin;
-        if !self.designs.is_empty() {
-            job.designs.clone_from(&self.designs);
+        if !self.joined.designs.is_empty() {
+            job.designs.clone_from(&self.joined.designs);
             job.document.clone_from(&job.name);
             job.at_click = None;
             let first = &mut job.steps[0].summary.warnings;
-            first.splice(0..0, self.design_warnings.iter().cloned());
+            first.splice(0..0, self.joined.warnings.iter().cloned());
         }
     }
 }
@@ -770,7 +762,6 @@ impl Sent {
 pub(crate) fn numbers(job: &FrozenJob) -> Value {
     let mut bytes = 0;
     let (mut toolpaths, mut cut_mm, mut travel_mm) = (0, 0.0, 0.0);
-    let mut warnings = Vec::new();
     for s in &job.steps {
         bytes += match &s.payload {
             Payload::Commands(c) => c.bytes.len(),
@@ -780,14 +771,13 @@ pub(crate) fn numbers(job: &FrozenJob) -> Value {
         toolpaths += s.summary.toolpaths;
         cut_mm += s.summary.cut_mm;
         travel_mm += s.summary.travel_mm;
-        warnings.extend(s.summary.warnings.iter().cloned());
     }
     json!({
         "bytes_sent": bytes,
         "toolpaths": toolpaths,
         "cut_mm": cut_mm,
         "travel_mm": travel_mm,
-        "warnings": warnings,
+        "warnings": job.warnings(),
     })
 }
 
@@ -809,9 +799,13 @@ pub fn state_name(state: &JobState) -> &'static str {
 }
 
 /// The reply of a knife job that found its place: `job_id`, `state`, and
-/// the start check while it waits.
+/// the start check while it waits. A joined job has its `warnings` too:
+/// nobody saw its sheet as an open document.
 fn placed_json(view: &JobView) -> Value {
     let mut v = json!({ "job_id": view.id, "state": state_name(&view.state) });
+    if !view.warnings.is_empty() {
+        v["warnings"] = json!(view.warnings);
+    }
     if let JobState::Waiting(check) = &view.state {
         v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
         folder_message(&mut v, check);
@@ -833,7 +827,7 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 /// `progress` (paused), `reason` (failed); a job that ended has
 /// `ended_at` and, when it ran, `cut_log_entry`; one that repeats an
 /// earlier job has that one's entry in `again_of`, and one of packed
-/// designs has these in `designs`.
+/// designs has these in `designs` and what to watch out for in `warnings`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -892,6 +886,9 @@ pub fn job_json(view: &JobView) -> Value {
     }
     if !view.designs.is_empty() {
         v["designs"] = json!(view.designs);
+    }
+    if !view.warnings.is_empty() {
+        v["warnings"] = json!(view.warnings);
     }
     if let Some(entry) = &view.cut_log_entry {
         v["cut_log_entry"] = json!(entry);

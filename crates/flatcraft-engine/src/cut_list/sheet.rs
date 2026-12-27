@@ -41,6 +41,8 @@ const APART_MM: f64 = 0.1;
 
 const NOTHING: &str = "No design is ticked, so there is nothing to cut.";
 
+pub(super) const CHANGED: &str = "Something these designs are cut with changed while they were packed, so nothing was sent. Cut them together again.";
+
 const STEPS_PART: &str = "Whole layout mirrors only some of the steps here, so the steps of a design would no longer meet. Set Mirror to Each group in place in Prepare and put the designs on the cut list again, or cut one piece at a time.";
 
 /// A ticked design and how many pieces of it are wanted.
@@ -77,9 +79,10 @@ pub struct Sheet {
     /// What opening the designs said, such as shapes this computer cannot
     /// make as they were.
     pub warnings: Vec<String>,
-    /// The first design and what of it was compared. The job is cut only
-    /// while this holds ([`super::send`]).
-    pub(crate) compared: (Entry, fits::Facts),
+    /// The first design, and what the designs have in common. The job is
+    /// cut only while the sheet still has it ([`Sheet::still_as_compared`]).
+    pub(super) first: Entry,
+    compared: fits::Facts,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,8 +139,7 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
             "At most {MAX_PIECES} pieces go into one job."
         )));
     }
-    let facts = fit_together(s, first, &picks)?;
-    let compared = (first.entry.clone(), facts);
+    let compared = fit_together(s, first, &picks)?;
     let setup = Setup::of(s, &picks)?;
 
     let mut warnings = Vec::new();
@@ -233,19 +235,37 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
         let ids = picks.iter().map(|p| p.entry.id.clone());
         ids.zip(n).filter(|(_, n)| *n > 0).collect()
     };
-    Ok(Sheet {
+    let sheet = Sheet {
         placed: count(&mut spots.iter().map(|p| p.key)),
         left: count(&mut packing.did_not_fit.iter().copied()),
         too_large,
         used_mm: cut_box(&document, setup.knife).map_or((0.0, 0.0), |b| (b.width(), b.height())),
         pieces: on_sheet,
         warnings,
+        first: first.entry.clone(),
         compared,
         document,
-    })
+    };
+    sheet.still_as_compared(s)?;
+    Ok(sheet)
 }
 
 impl Sheet {
+    /// Refuses when the settings the sheet is cut with do not come to what
+    /// was compared any more. They are not those of the first design alone:
+    /// typed values can be another one's ([`Setup::of`]).
+    pub(super) fn still_as_compared(&self, s: &Session) -> Result<(), CommandError> {
+        let own = Entry {
+            job: self.document.job.clone(),
+            ..self.first.clone()
+        };
+        let now = fits::facts(s, &own).map_err(CommandError::Refused)?;
+        match fits::differs(&self.compared, &now) {
+            Some(_) => Err(CommandError::Refused(CHANGED.into())),
+            None => Ok(()),
+        }
+    }
+
     /// The sheet for the Layout workspace: the loose parts of each piece are
     /// one group, so it moves as one. Not where a group changes the cut:
     /// with one weed box per object, and mirrored in place.

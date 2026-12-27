@@ -33,6 +33,7 @@ fn view(id: u64, state: JobState) -> JobView {
         entry_id: format!("e-{id}"),
         again_of: None,
         designs: Vec::new(),
+        warnings: Vec::new(),
         cut_log_entry: None,
         cut_log_error: None,
         not_stored: None,

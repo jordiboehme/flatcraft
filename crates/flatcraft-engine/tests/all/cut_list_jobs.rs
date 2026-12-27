@@ -13,6 +13,7 @@ use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::send::{FALLBACK_MAT, prepared_reply};
 use flatcraft_engine::jobs::{FrozenJob, JobId, JobState, Payload, TransportFactory, stored};
+use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{Machine, MachineId};
 use flatcraft_engine::mirror::CHOOSE_FIRST;
 use flatcraft_engine::save_file::{self, Taken};
@@ -165,6 +166,18 @@ fn packed(shop: &mut Shop, media: &str, steps: usize) -> Sheet {
 fn cameo(steps: usize) -> (Bench, Sheet) {
     let mut shop = Shop::new(MAT);
     let sheet = packed(&mut shop, MAT, steps);
+    (Bench::of(shop, CAMEO), sheet)
+}
+
+/// A sheet of a material nothing is known about, on a Cameo 2.
+fn no_data() -> (Bench, Sheet) {
+    let mut shop = Shop::new(MAT);
+    let no_start = |t: String| t.split("[[start]]").next().unwrap().to_string();
+    own_type(shop.d.config.path(), VINYL, OWN, "Sparkle", no_start);
+    shop.s.reload_materials();
+    shop.run("job.set_material", json!({ "id": OWN }));
+    shop.rect("r", [30.0, 40.0, 20.0, 20.0]);
+    let sheet = shop.join(&[shop.pick("Rocket", 2)], PLAIN);
     (Bench::of(shop, CAMEO), sheet)
 }
 
@@ -384,14 +397,7 @@ fn the_refusals_are_those_of_send() {
     assert_eq!(ours, sent(&b, &sheet, Origin::User));
 
     // A material nothing is known about.
-    let mut shop = Shop::new(MAT);
-    let no_start = |t: String| t.split("[[start]]").next().unwrap().to_string();
-    own_type(shop.d.config.path(), VINYL, OWN, "Sparkle", no_start);
-    shop.s.reload_materials();
-    shop.run("job.set_material", json!({ "id": OWN }));
-    shop.rect("r", [30.0, 40.0, 20.0, 20.0]);
-    let sheet = shop.join(&[shop.pick("Rocket", 2)], PLAIN);
-    let b = Bench::of(shop, CAMEO);
+    let (b, sheet) = no_data();
     let ours = text(joined(&b, &sheet, Origin::User).unwrap_err());
     assert_eq!(ours, NO_DATA);
     assert_eq!(ours, sent(&b, &sheet, Origin::User));
@@ -619,18 +625,152 @@ fn run_it_again() {
     assert_eq!(e.designs, job.designs, "each piece got this step");
 }
 
-/// What opening a design said reaches whoever sent the job, once.
+/// A sheet takes values typed for another blade from the design that has
+/// them, so what counts is what the sheet is cut with, not its first design.
+#[test]
+fn values_the_sheet_has_from_another_design_are_compared_too() {
+    let mut shop = Shop::new(MAT);
+    let mut blade = |name: &str, angle_deg| {
+        let new = NewTool::Blade {
+            angle_deg,
+            offset_mm: 0.4,
+            numbered_cap: false,
+            name: name.into(),
+        };
+        shop.s.add_tool(&shop.kitchen, new, None).unwrap()
+    };
+    let (deep, fine) = (blade("Deep", 60.0), blade("Fine", 30.0));
+    own_type(shop.d.config.path(), VINYL, OWN, "Sparkle", |t| t);
+    shop.s.reload_materials();
+    shop.run("job.set_material", json!({ "id": OWN }));
+    shop.rect("r", [30.0, 40.0, 20.0, 20.0]);
+    let m = {
+        let doc = &shop.s.doc().document;
+        let mut step = doc.job.steps[0].clone();
+        step.tool_id = Some(deep.clone());
+        shop.s.resolve_step(doc, &step).unwrap()
+    };
+    let with = |name: &str, force, passes, values_for: &str| {
+        let mut pick = shop.pick(name, 1);
+        let step = &mut pick.entry.job.steps[0];
+        step.tool_id = Some(deep.clone());
+        step.tool_name = "Deep".into();
+        (step.speed, step.force, step.passes) = (Some(m.speed), force, passes);
+        step.values_for = Some(values_for.into());
+        pick
+    };
+    let first = with("Rocket", Some(m.force), Some(m.passes), &deep);
+    let other = with("Fox", None, None, &fine);
+    let sheet = shop.join(&[first, other], PLAIN);
+    let step = &sheet.document.job.steps[0];
+    assert_eq!(
+        (step.speed, step.force, step.passes),
+        (Some(m.speed), None, None)
+    );
+    let b = Bench::of(shop, CAMEO);
+    let (job, _) = b.cut(&sheet);
+    assert_eq!(job.steps[0].force, m.force);
+
+    // The material gets another force: only the values the sheet did not
+    // type change.
+    own_type(b.d.config.path(), VINYL, OWN, "Sparkle", |t| {
+        let lines = t.lines().map(|l| match l.starts_with("force = ") {
+            true => format!("force = {}", m.force + 7),
+            false => l.to_string(),
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    });
+    b.lock().reload_materials();
+    let why = refused(b.queue(&sheet));
+    assert!(why.contains("changed while"), "{why}");
+    assert_eq!(b.queued(), 1);
+}
+
+/// The reply of a send, once it is there.
+fn reply(b: &Bench, id: JobId) -> Result<Value, CommandError> {
+    let jobs = Arc::clone(&b.lock().jobs);
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(reply) = prepared_reply(&jobs, id, None) {
+            return reply.map(|sent| sent.value);
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn jobs_get(b: &Bench, id: JobId) -> Value {
+    let what = json!({ "id": id });
+    b.lock().execute("jobs.get", what, Origin::Agent).unwrap()
+}
+
+/// What opening a design said reaches whoever sent the job, once: on a
+/// plotter while the job still waits for its start.
 #[test]
 fn the_warnings_of_the_sheet_are_those_of_the_job() {
-    let (b, mut sheet) = cameo(2);
     let line = "Rocket: a shape looks different on this computer.";
-    sheet.warnings.push(line.into());
+    for preset in [CAMEO, FILE] {
+        let mut shop = match preset {
+            FILE => file_output(dirs(), preset, MAT),
+            _ => Shop::new(MAT),
+        };
+        let mut sheet = packed(&mut shop, MAT, 2);
+        let b = Bench::of(shop, preset);
+        let plain = b.queue(&sheet).unwrap();
+        reply(&b, plain).unwrap();
+        assert_eq!(jobs_get(&b, plain).get("warnings"), None, "{preset}");
+        b.ends(plain);
+
+        sheet.warnings.push(line.into());
+        let id = b.queue(&sheet).unwrap();
+        let said = reply(&b, id).unwrap();
+        let state = if preset == CAMEO { "waiting" } else { "done" };
+        assert_eq!(said["state"], state);
+        assert_eq!(said["warnings"], json!([line]), "{preset}");
+        assert_eq!(jobs_get(&b, id)["warnings"], json!([line]), "{preset}");
+        assert_eq!(b.ends(id), JobState::Done);
+
+        // A repeat of it cuts the same shapes.
+        let entry = b.last_entry().id;
+        let again = unlocked::run_again(&b.s, &entry, None).unwrap();
+        assert_eq!(jobs_get(&b, again)["warnings"], json!([line]), "{preset}");
+        b.ends(again);
+    }
+    let all = flatcraft_engine::registry::all();
+    let get = all.iter().find(|c| c.id() == "jobs.get").unwrap();
+    assert!(get.description().contains("warnings (only"));
+}
+
+/// Other jobs answer as before, with warnings or without.
+#[test]
+fn a_job_of_one_document_answers_as_before() {
+    let mut shop = Shop::new(MAT);
+    shop.bridged();
+    shop.weed(json!({ "box": true }));
+    let b = Bench::of(shop, CAMEO);
+    let sent = run(&mut b.lock(), "job.send", json!({}));
+    let id = JobId(sent["job_id"].as_u64().unwrap());
+    let job = b.lock().jobs.frozen(id).unwrap();
+    assert!(!job.steps[0].summary.warnings.is_empty());
+    assert_eq!(sent.get("warnings"), None);
+    let get = jobs_get(&b, id);
+    assert_eq!((get.get("warnings"), get.get("designs")), (None, None));
+    b.ends(id);
+}
+
+/// A job that could not be planned still says what it was.
+#[test]
+fn a_job_that_fails_while_it_is_planned_has_its_designs() {
+    let (b, mut sheet) = no_data();
+    sheet.warnings.push("Rocket: careful.".into());
     let id = b.queue(&sheet).unwrap();
-    assert_eq!(b.ends(id), JobState::Done);
-    let jobs = Arc::clone(&b.lock().jobs);
-    let job = jobs.frozen(id).unwrap();
-    let said = |i: usize| job.steps[i].summary.warnings.iter().filter(|w| *w == line);
-    assert_eq!((said(0).count(), said(1).count()), (1, 0));
+    let before = b.lock().jobs.get(id).unwrap();
+    assert_eq!(before.designs, designs(&sheet));
+    assert!(matches!(b.ends(id), JobState::Failed(_)));
+    assert!(b.lock().jobs.frozen(id).is_none());
+    let get = jobs_get(&b, id);
+    assert_eq!(get["designs"], json!(designs(&sheet)));
+    assert_eq!(get["warnings"], json!(["Rocket: careful."]));
 }
 
 /// The window never waits for the planning.

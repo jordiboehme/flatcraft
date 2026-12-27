@@ -9,9 +9,9 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::CutDesign;
-use super::fits;
-use super::sheet::Sheet;
+use super::sheet::{CHANGED, Sheet};
 use crate::job::{MAX_NAME_LEN, display_name};
+use crate::jobs::Joined;
 use crate::jobs::send::{self, Click};
 use crate::jobs::{FrozenJob, JobId};
 use crate::machines::MachineId;
@@ -19,8 +19,6 @@ use crate::session::{CommandError, Origin, Session, UnlockedHook};
 use crate::unlocked;
 
 const NOTHING_FITS: &str = "None of the ticked designs fits, so there is nothing to cut.";
-
-const CHANGED: &str = "Something these designs are cut with changed while they were packed, so nothing was sent. Cut them together again.";
 
 /// The name of the job of `designs`: "Rocket", "Rocket x 4" or
 /// "Rocket + 2 more". A long name of a design is cut, not what follows it.
@@ -80,8 +78,7 @@ fn click(
         && (designs.iter().zip(&sheet.placed)).all(|(d, (id, count))| {
             d.count == *count && d.entry.as_ref().is_none_or(|entry| *entry == id.0)
         });
-    let (lead, compared) = &sheet.compared;
-    if !on_sheet || lead.machine.as_ref() != Some(machine) {
+    if !on_sheet || sheet.first.machine.as_ref() != Some(machine) {
         return Err(CommandError::Failed(
             "internal: these are not the designs of the sheet".into(),
         ));
@@ -99,20 +96,13 @@ fn click(
     if own.machines.get(machine).is_none() {
         return Err(send::unknown_machine(&machine.0));
     }
-    let as_compared = || match fits::facts(&own, lead) {
-        Err(why) => Err(CommandError::Refused(why)),
-        Ok(now) if fits::differs(compared, &now).is_some() => {
-            Err(CommandError::Refused(CHANGED.into()))
-        }
-        Ok(_) => Ok(()),
-    };
     // The job goes where the sheet's preset leads, as from a project with
     // this machine picked. Naming the machine would take its own preset,
     // and a design on an own File Output preset was compared with that one.
     let doc_id = own.doc().id();
     let to = own.destination(doc_id)?.machine;
     if to.is_none_or(|m| m.id != *machine) {
-        as_compared()?;
+        sheet.still_as_compared(&own)?;
         return Err(CommandError::Refused(CHANGED.into()));
     }
     let name = Some(job_name(&designs));
@@ -120,8 +110,11 @@ fn click(
         true => send::click_for_file(&own, doc_id, None, name, None, origin),
         false => send::click(&own, doc_id, None, name, None, origin),
     }?;
-    // After the refusals of Send, which say more. The job is planned on
-    // what this session holds now, so nothing can change after it.
-    as_compared()?;
-    Ok((click.of_designs(designs, sheet.warnings.clone()), hook))
+    // After the refusals of Send, which say more. The job is planned with
+    // the presets, materials, machines and settings of this session. Only
+    // the cut log is read again then: a cut rated in that moment can still
+    // change values nobody typed.
+    sheet.still_as_compared(&own)?;
+    let warnings = sheet.warnings.clone();
+    Ok((click.of_designs(Joined { designs, warnings }), hook))
 }

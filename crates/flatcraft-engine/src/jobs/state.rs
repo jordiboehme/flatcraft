@@ -704,10 +704,27 @@ impl FrozenJob {
             .map_or(&self.profile, |a| &a.then.profile)
     }
 
+    /// What the plan of every step has to say, and in a joined job first
+    /// what opening its designs said.
+    pub fn warnings(&self) -> Vec<String> {
+        let all = self.steps.iter().flat_map(|s| &s.summary.warnings);
+        all.cloned().collect()
+    }
+
     /// Whether designs of the cut list were packed together for this job.
     pub fn is_joined(&self) -> bool {
         !self.designs.is_empty()
     }
+}
+
+/// What a joined job brings along from its packed sheet, before it is
+/// planned; empty for any other job.
+#[derive(Debug, Clone, Default)]
+pub struct Joined {
+    /// [`FrozenJob::designs`].
+    pub designs: Vec<CutDesign>,
+    /// What opening the designs said.
+    pub warnings: Vec<String>,
 }
 
 /// A job as the window and agents see it.
@@ -744,9 +761,14 @@ pub struct JobView {
     #[serde(skip)]
     pub again_of: Option<String>,
     /// The designs of a joined job ([`FrozenJob::designs`]); empty for any
-    /// other job and while the job is prepared.
+    /// other job.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub designs: Vec<CutDesign>,
+    /// The warnings of a joined job ([`FrozenJob::warnings`]), to show
+    /// before the knife moves; until it is planned only those of its
+    /// designs. Empty for any other job.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
