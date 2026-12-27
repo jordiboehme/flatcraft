@@ -521,7 +521,65 @@ fn a_preset_that_is_gone_or_changed() {
     );
     // The preset the machine works with is the one that is gone.
     s.machines.put_profile(&kitchen, "thick");
-    assert!(fits::facts(&s, &shipped).is_err());
+    assert_eq!(
+        dimmed(&s, &shipped),
+        "The plotter preset of Kitchen is missing. Pick another one for it in Machines."
+    );
+}
+
+#[test]
+fn a_machine_that_is_no_place_for_the_design_says_why() {
+    let d = dirs();
+    let (mut s, kitchen) = ready(&d);
+    let bench = add_machine(&mut s, "test-machine", "Bench");
+    let base = entry(&s, &kitchen);
+    let on_bench = Entry {
+        machine: Some(bench),
+        machine_name: "Bench".into(),
+        ..with(&base, |job| job.plotter_id = "test-machine".into())
+    };
+    assert!(!s.prefs.developer);
+    assert_eq!(
+        dimmed(&s, &on_bench),
+        "Bench is a test machine, and test machines are switched off. Turn on Show developer machines in Settings, or pick another machine in Prepare and put the design on the cut list again."
+    );
+    s.prefs.developer = true;
+    let on = fits::facts(&s, &on_bench);
+    assert!(!on.is_err_and(|why| why.contains("test machine")));
+
+    let simulated = with(&base, |job| job.plotter_id = format!("simulator:{CAMEO}"));
+    assert_eq!(
+        dimmed(&s, &simulated),
+        "This design is set to a simulator, and that cuts nothing. Pick a machine in Prepare and put the design on the cut list again."
+    );
+}
+
+/// Such a machine has one blade and nothing to pick, so the pick of the
+/// design comes from another machine. It still says what the design is for.
+#[test]
+fn picked_tools_count_on_a_machine_without_a_list() {
+    let d = dirs();
+    let (s, kitchen) = ready(&d);
+    assert!(s.machines.get(&kitchen).unwrap().tools.is_empty());
+    let none = entry(&s, &kitchen);
+    let picked = |id: &str, name: &str| {
+        step(&none, |st| {
+            (st.tool_id, st.tool_name) = (Some(id.into()), name.into());
+        })
+    };
+    let deep = picked("blade-a-1", "Deep blade 60°");
+    let fine = picked("blade-b-2", "Fine blade 45°");
+    let other = |name: &str| Some(format!("Other tool: {name}."));
+    assert_eq!(says(&s, &deep, &fine), other("Fine blade 45°"));
+    assert_eq!(says(&s, &fine, &deep), other("Deep blade 60°"));
+    assert_eq!(says(&s, &none, &deep), other("Deep blade 60°"));
+    assert_eq!(says(&s, &deep, &none), other("Blade"));
+    assert_eq!(says(&s, &deep, &deep.clone()), None);
+    assert_eq!(says(&s, &none, &none), None);
+
+    let pen = |e: &Entry| step(e, |st| st.tool = Tool::Pen);
+    assert_eq!(says(&s, &pen(&deep), &pen(&fine)), other("Fine blade 45°"));
+    assert_eq!(says(&s, &pen(&none), &pen(&none)), None);
 }
 
 #[test]

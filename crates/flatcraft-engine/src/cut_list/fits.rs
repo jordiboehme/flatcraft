@@ -9,10 +9,10 @@
 //! a roll) stay as they are.
 
 use flatcraft_core::document::{JobSettings, Mirror, Step, Tool, WeedLines, WeedSettings};
-use flatcraft_device::{PlotterProfile, ProfileError, Protocol};
+use flatcraft_device::{PlotterProfile, ProfileError, Protocol, TransportSpec};
 
 use super::Entry;
-use crate::machines::Machine;
+use crate::machines::{Machine, MachineKind, kind};
 use crate::materials::{invented_values, step_depth, values_of_cut};
 use crate::mirror::MirrorFacts;
 use crate::session::{CommandError, Session};
@@ -206,12 +206,30 @@ fn cut_on<'s>(s: &'s Session, e: &Entry) -> Result<(&'s Machine, PlotterProfile)
     }
     let to = s.destination_of(Some(id), plotter_id).map_err(reason)?;
     if to.machine_id() != Some(id) {
-        return Err(format!(
-            "{} has another plotter preset now, and this design is not made for it. Pick the machine again in Prepare and put the design on the cut list again.",
-            machine.name
-        ));
+        return Err(not_there(s, machine, &to.plotter));
     }
     Ok((machine, to.plotter))
+}
+
+/// Why a design whose own preset is here does not go to its `machine`;
+/// `plotter` is what it is planned with instead.
+fn not_there(s: &Session, machine: &Machine, plotter: &PlotterProfile) -> String {
+    let name = &machine.name;
+    if plotter.transport == TransportSpec::Simulator {
+        return "This design is set to a simulator, and that cuts nothing. Pick a machine in Prepare and put the design on the cut list again.".into();
+    }
+    match s.profiles.plotter(&machine.profile_id) {
+        Err(ProfileError::UnknownPreset { .. }) => {
+            format!("The plotter preset of {name} is missing. Pick another one for it in Machines.")
+        }
+        Err(broken) => crate::commands::profile_problem_text(&broken),
+        Ok(p) if kind(&p) == MachineKind::Test && !s.prefs.developer => format!(
+            "{name} is a test machine, and test machines are switched off. Turn on Show developer machines in Settings, or pick another machine in Prepare and put the design on the cut list again."
+        ),
+        Ok(_) => format!(
+            "{name} has another plotter preset now, and this design is not made for it. Pick the machine again in Prepare and put the design on the cut list again."
+        ),
+    }
 }
 
 /// The words of `e` for a person, without the kind of error in front.
@@ -264,15 +282,20 @@ fn of_step(
 ) -> Result<Vec<Fact>, String> {
     let on = Some(&machine.id);
     let tool = s.tool_of(step, plotter, on);
-    // Without a list a machine has one blade and nothing to pick.
-    if step.tool_id.is_some() && !machine.tools.is_empty() && tool.why != ToolWhy::Picked {
-        let id = step.tool_id.as_deref().unwrap_or_default();
-        return Err(format!(
-            "The tool {} is not on {}. {PICK_ANOTHER}",
-            name_or_id(&step.tool_name, id),
-            machine.name
-        ));
-    }
+    let picked = (step.tool_id.as_deref()).map(|id| (id, name_or_id(&step.tool_name, id)));
+    // Without a list a machine has one blade and nothing to pick. A pick
+    // made elsewhere still says which tool the design is for.
+    let listed = !machine.tools.is_empty();
+    let (id, called) = match picked {
+        Some((_, name)) if listed && tool.why != ToolWhy::Picked => {
+            return Err(format!(
+                "The tool {name} is not on {}. {PICK_ANOTHER}",
+                machine.name
+            ));
+        }
+        Some((id, name)) if !listed => (Some(id), Some(name)),
+        _ => (tool.id.as_deref(), tool.name.as_deref()),
+    };
     let found = crate::materials::find_material(&s.materials.data, step, &s.prefs.default_material);
     if found.missing.is_some() {
         return Err(format!(
@@ -282,7 +305,7 @@ fn of_step(
     }
     let material = s.resolve_material(step, plotter, on).map_err(reason)?;
     let (speed, force, passes) = values_of_cut(step, &material);
-    let kind = match step.tool {
+    let any = match step.tool {
         Tool::Blade => "Blade",
         Tool::Pen => "Pen",
     };
@@ -291,12 +314,11 @@ fn of_step(
         false => Fact::value("force", force),
     };
     let depth = step_depth(step, &material).map_or("none".into(), |d| d.to_string());
-    let called = tool.name.clone().unwrap_or_else(|| kind.into());
     let mut out = vec![
         Fact::named(
             "tool",
-            format!("{:?}", (step.tool, &tool.id, &tool.name)),
-            called,
+            format!("{:?}", (step.tool, id, called)),
+            called.unwrap_or(any),
         ),
         Fact::named("material", &material.id, &material.name),
         Fact::value("speed", speed),
