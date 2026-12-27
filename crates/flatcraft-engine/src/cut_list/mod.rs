@@ -2,11 +2,13 @@
 //!
 //! [`CutList`] is what a session holds of it; [`store`] is how it lies on
 //! disk, one file per entry; [`take`] puts a design on it; [`fits`] says
-//! which entries can be cut together.
+//! which entries can be cut together; [`ticks`] holds the tick and the
+//! number of every row.
 
 pub mod fits;
 pub mod store;
 pub mod take;
+pub mod ticks;
 
 use std::io;
 use std::path::{Path, PathBuf};

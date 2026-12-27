@@ -1,0 +1,336 @@
+//! The ticks and numbers of the cut list.
+
+use std::path::Path;
+
+use flatcraft_engine::cut_list::ticks::{self, Row, Ticks};
+use flatcraft_engine::cut_list::{CutList, Entry, EntryId};
+use flatcraft_engine::jobs::JobId;
+
+use crate::common::{dirs, session};
+
+const FIRST: JobId = JobId(1);
+const SECOND: JobId = JobId(2);
+
+fn entry(id: &str, count: u32, left: Option<u32>) -> Entry {
+    let d = dirs();
+    Entry {
+        id: EntryId(id.into()),
+        name: id.into(),
+        date: "2026-12-27T10:00:00Z".into(),
+        machine: None,
+        machine_name: String::new(),
+        plotter_name: String::new(),
+        media_name: String::new(),
+        job: session(&d).doc().document.job.clone(),
+        size_mm: (80.0, 50.0),
+        count,
+        left,
+    }
+}
+
+fn row(id: &str) -> Row {
+    Row::Entry(EntryId(id.into()))
+}
+
+/// The entries `a`, `b` and `c`, each 8 times, nothing ticked.
+fn three() -> Vec<Entry> {
+    ["a", "b", "c"].map(|id| entry(id, 8, None)).to_vec()
+}
+
+fn model() -> Ticks {
+    let mut t = Ticks::default();
+    t.rows(&three(), &[]);
+    t
+}
+
+/// Ticks `ids` in this order.
+fn ticked(ids: &[&str]) -> Ticks {
+    let mut t = model();
+    for id in ids {
+        t.tick(row(id), true);
+    }
+    t
+}
+
+/// Sends all ticked rows as they are.
+fn send_all(t: &mut Ticks, job: JobId) {
+    let placed: Vec<_> = t
+        .ticked()
+        .iter()
+        .map(|r| (r.clone(), t.wanted(r)))
+        .collect();
+    t.sent(job, &placed, &[]);
+}
+
+/// 6 of the 8 pieces of `a` fit.
+fn two_left(t: &mut Ticks, job: JobId) {
+    t.sent(job, &[(row("a"), 6)], &[(row("a"), 2)]);
+}
+
+/// The number, what is left, and whether it is ticked.
+fn shows(t: &Ticks, id: &str) -> (u32, Option<u32>, bool) {
+    let r = row(id);
+    (t.count(&r), t.left(&r), t.ticked().contains(&r))
+}
+
+#[test]
+fn a_click_takes_the_ticks_away() {
+    let mut t = ticked(&["b", "a"]);
+    send_all(&mut t, FIRST);
+    assert!(t.ticked().is_empty());
+    send_all(&mut t, SECOND);
+    assert!(!t.ended(SECOND, false), "the second click took nothing");
+    assert_eq!(shows(&t, "a"), (8, None, false));
+    assert_eq!(shows(&t, "b"), (8, None, false));
+    assert!(t.take_unsaved().is_empty());
+}
+
+#[test]
+fn two_of_eight_left() {
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+    assert_eq!(t.wanted(&row("a")), 2);
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, Some(2))]);
+    send_all(&mut t, SECOND);
+    assert_eq!(shows(&t, "a"), (8, None, false));
+    assert_eq!(t.wanted(&row("a")), 8);
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, None)]);
+}
+
+#[test]
+fn a_row_of_which_nothing_fits_stays_as_it_is() {
+    let mut t = ticked(&["a"]);
+    t.sent(FIRST, &[], &[(row("a"), 8)]);
+    assert_eq!(shows(&t, "a"), (8, None, true));
+    assert!(!t.ended(FIRST, false));
+}
+
+#[test]
+fn cancelled_and_failed_bring_the_ticks_back() {
+    let mut t = ticked(&["b", "a", "c"]);
+    send_all(&mut t, FIRST);
+    assert!(t.ended(FIRST, false));
+    assert_eq!(t.ticked(), [row("b"), row("a"), row("c")]);
+    assert_eq!(shows(&t, "a"), (8, None, true));
+
+    // `left` as before the click.
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    assert!(t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (8, None, true));
+    two_left(&mut t, FIRST);
+    t.sent(SECOND, &[(row("a"), 1)], &[(row("a"), 1)]);
+    assert!(t.ended(SECOND, false));
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+    send_all(&mut t, SECOND);
+    assert!(t.ended(SECOND, false));
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+}
+
+#[test]
+fn a_job_that_is_done_brings_nothing_back() {
+    let mut t = ticked(&["a"]);
+    send_all(&mut t, FIRST);
+    assert!(!t.ended(FIRST, true));
+    assert!(!t.ended(FIRST, false), "a job ends once");
+    assert_eq!(shows(&t, "a"), (8, None, false));
+}
+
+#[test]
+fn an_unknown_job_and_a_second_end_change_nothing() {
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    assert!(!t.ended(SECOND, false));
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+    assert!(t.ended(FIRST, false));
+    assert!(!t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (8, None, true));
+}
+
+#[test]
+fn what_the_person_did_meanwhile_stays() {
+    let mut t = ticked(&["a", "b", "c"]);
+    send_all(&mut t, FIRST);
+    t.set_count(row("a"), 3);
+    t.tick(row("b"), true);
+    t.tick(row("b"), false);
+    t.rows(&three()[..2], &[]);
+    assert!(!t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (3, None, false));
+    assert_eq!(shows(&t, "b"), (8, None, false));
+    assert!(t.ticked().is_empty());
+}
+
+#[test]
+fn a_tick_or_number_that_changes_nothing_is_no_change() {
+    let mut t = ticked(&["a"]);
+    send_all(&mut t, FIRST);
+    t.tick(row("a"), false);
+    t.set_count(row("a"), 8);
+    assert!(t.take_unsaved().is_empty());
+    assert!(t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (8, None, true));
+}
+
+#[test]
+fn a_row_unticked_before_the_job_was_made_keeps_that() {
+    let mut t = ticked(&["a"]);
+    t.tick(row("a"), false);
+    t.sent(FIRST, &[(row("a"), 8)], &[]);
+    assert!(!t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (8, None, false));
+}
+
+#[test]
+fn two_jobs_at_once() {
+    let mut t = ticked(&["a"]);
+    send_all(&mut t, FIRST);
+    t.tick(row("b"), true);
+    send_all(&mut t, SECOND);
+    assert!(t.ended(SECOND, false));
+    assert_eq!(t.ticked(), [row("b")]);
+    assert!(t.ended(FIRST, false));
+    assert_eq!(t.ticked(), [row("a"), row("b")]);
+}
+
+#[test]
+fn two_jobs_of_one_row() {
+    // How the two end, and what `a` shows after both.
+    for (first_done, second_done, second_ends_first, left, tick) in [
+        (false, true, false, Some(6), true),
+        (false, true, true, Some(6), true),
+        (true, false, false, Some(2), true),
+        (false, false, false, None, true),
+        (false, false, true, None, true),
+        (true, true, false, None, false),
+    ] {
+        let mut t = ticked(&["a"]);
+        two_left(&mut t, FIRST);
+        send_all(&mut t, SECOND);
+        let mut ends = [(FIRST, first_done), (SECOND, second_done)];
+        if second_ends_first {
+            ends.reverse();
+        }
+        for (job, done) in ends {
+            assert_eq!(t.ended(job, done), !done);
+        }
+        assert_eq!(
+            shows(&t, "a"),
+            (8, left, tick),
+            "{first_done} {second_done} {second_ends_first}"
+        );
+    }
+}
+
+#[test]
+fn typing_ends_the_counting() {
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    t.take_unsaved();
+    // The number typed is the one that was there.
+    t.set_count(row("a"), 8);
+    assert_eq!(shows(&t, "a"), (8, None, true));
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, None)]);
+    assert!(!t.ended(FIRST, false));
+}
+
+#[test]
+fn limits() {
+    let mut t = model();
+    t.set_count(row("a"), 0);
+    assert_eq!(t.count(&row("a")), 1);
+    t.set_count(row("a"), 501);
+    assert_eq!(t.count(&row("a")), 500);
+}
+
+#[test]
+fn five_changes_are_one_write() {
+    let mut t = model();
+    for n in 1..=5 {
+        t.set_count(row("a"), n);
+    }
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 5, None)]);
+    assert!(t.take_unsaved().is_empty());
+}
+
+#[test]
+fn the_first_ticked_row_leads() {
+    let mut t = ticked(&["c", "a", "b"]);
+    assert_eq!(t.ticked(), [row("c"), row("a"), row("b")]);
+    t.tick(row("c"), true);
+    assert_eq!(t.ticked()[0], row("c"));
+    t.tick(row("c"), false);
+    assert_eq!(t.ticked()[0], row("a"));
+    t.tick(row("c"), true);
+    assert_eq!(t.ticked(), [row("a"), row("b"), row("c")]);
+}
+
+#[test]
+fn rows_follow_the_list() {
+    let mut t = ticked(&["a", "b"]);
+    t.set_count(row("a"), 3);
+    // The list still holds the old number of `a`.
+    t.rows(&three(), &[]);
+    assert_eq!(t.count(&row("a")), 3);
+    t.set_count(row("b"), 4);
+    t.rows(&[entry("a", 8, None), entry("d", 5, Some(2))], &[]);
+    assert_eq!(t.ticked(), [row("a")]);
+    assert_eq!(shows(&t, "d"), (5, Some(2), false));
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 3, None)]);
+    // A row that is gone takes no tick.
+    t.tick(row("b"), true);
+    t.set_count(row("b"), 2);
+    assert_eq!(t.ticked(), [row("a")]);
+    assert!(t.take_unsaved().is_empty());
+}
+
+#[test]
+fn recent_rows_are_kept_in_memory_only() {
+    let recent = Row::Recent("job-1".into());
+    let ids = ["job-1".to_string()];
+    let mut t = Ticks::default();
+    t.rows(&[], &ids);
+    assert_eq!(t.count(&recent), 1);
+    t.set_count(recent.clone(), 4);
+    t.tick(recent.clone(), true);
+    t.sent(FIRST, &[(recent.clone(), 3)], &[(recent.clone(), 1)]);
+    t.rows(&[], &ids);
+    assert_eq!((t.count(&recent), t.left(&recent)), (4, Some(1)));
+    assert!(t.take_unsaved().is_empty());
+    t.rows(&[], &[]);
+    assert!(t.ticked().is_empty());
+    assert!(!t.ended(FIRST, false));
+}
+
+fn on_disk(config: &Path) -> Ticks {
+    let mut t = Ticks::default();
+    t.rows(CutList::load(config).entries(), &[]);
+    t
+}
+
+#[test]
+fn after_a_restart() {
+    let d = dirs();
+    let design = session(&d).doc().document.clone();
+    let mut list = CutList::load(d.config.path());
+    for e in three() {
+        list.add(e, &design, b"").unwrap();
+    }
+    let mut t = on_disk(d.config.path());
+    t.set_count(row("b"), 12);
+    t.tick(row("a"), true);
+    two_left(&mut t, FIRST);
+    t.set_count(row("c"), 3);
+    let mut unsaved = t.take_unsaved();
+    // An entry removed before the write is passed over.
+    list.remove(&EntryId("c".into())).unwrap();
+    unsaved.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+    ticks::save(&mut list, &unsaved).unwrap();
+
+    let t = on_disk(d.config.path());
+    assert!(t.ticked().is_empty());
+    assert_eq!(shows(&t, "a"), (8, Some(2), false));
+    assert_eq!(shows(&t, "b"), (12, None, false));
+    assert_eq!(list.entries().len(), 2);
+}
