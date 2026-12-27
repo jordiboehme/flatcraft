@@ -1208,8 +1208,28 @@ impl Session {
     /// (`crate::unlocked`). It never reads the preferences file, never
     /// sends and never saves.
     pub(crate) fn scratch_of(&self, index: usize) -> Session {
+        self.scratch_with(self.docs[index].twin())
+    }
+
+    /// [`Session::scratch_of`] with `sheet` as its one, unsaved document,
+    /// for a joined job on `machine` (`crate::cut_list::send`): what is open
+    /// here stays as it is.
+    pub(crate) fn for_sheet(
+        &self,
+        sheet: Document,
+        machine: &crate::machines::MachineId,
+    ) -> Session {
+        let doc = DocState::new(sheet);
+        let picks = std::collections::HashMap::from([(doc.id(), machine.clone())]);
         Session {
-            docs: vec![self.docs[index].twin()],
+            machine_picks: picks,
+            ..self.scratch_with(doc)
+        }
+    }
+
+    fn scratch_with(&self, doc: DocState) -> Session {
+        Session {
+            docs: vec![doc],
             active: 0,
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),

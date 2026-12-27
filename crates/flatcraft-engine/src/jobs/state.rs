@@ -9,6 +9,7 @@ use flatcraft_device::{Media, PlotterProfile};
 use flatcraft_path::Toolpath;
 use serde::{Deserialize, Serialize};
 
+use crate::cut_list::CutDesign;
 use crate::cutlog::Calibration;
 use crate::job::JobResult;
 use crate::machines::MachineId;
@@ -658,8 +659,8 @@ pub struct FrozenJob {
     /// (`None` without a mark).
     pub blade_cut_m: Option<f64>,
     /// The document the job was frozen from, as it was at the click.
-    /// `None` for jobs not frozen from an open document (tests that build
-    /// one by hand).
+    /// `None` for jobs not frozen from an open document: a job run again, a
+    /// joined one ([`Self::designs`]).
     pub at_click: Option<DocAtClick>,
     /// How wide the roll is that the job is cut on, as the document said
     /// at the click (`JobSettings::roll_width_mm`); `None` is the widest
@@ -687,6 +688,10 @@ pub struct FrozenJob {
     /// back at the origin after it: the same job again cuts over it. Not
     /// stored either.
     pub goes_back: bool,
+    /// The designs of the cut list that were packed together for this job;
+    /// empty for any other job. A joined job belongs to no open document
+    /// ([`Self::at_click`]) and to no file ([`Self::path`]).
+    pub designs: Vec<CutDesign>,
 }
 
 impl FrozenJob {
@@ -697,6 +702,11 @@ impl FrozenJob {
         self.again
             .as_ref()
             .map_or(&self.profile, |a| &a.then.profile)
+    }
+
+    /// Whether designs of the cut list were packed together for this job.
+    pub fn is_joined(&self) -> bool {
+        !self.designs.is_empty()
     }
 }
 
@@ -733,6 +743,10 @@ pub struct JobView {
     /// The entry this job was run again from; `None` for any other job.
     #[serde(skip)]
     pub again_of: Option<String>,
+    /// The designs of a joined job ([`FrozenJob::designs`]); empty for any
+    /// other job and while the job is prepared.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub designs: Vec<CutDesign>,
     /// The id of the job's cut log entry, once a job that ran ended.
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.

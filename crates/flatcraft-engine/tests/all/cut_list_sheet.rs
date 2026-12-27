@@ -23,7 +23,7 @@ const CAMEO: &str = "silhouette-cameo-2";
 const VINYL: &str = "adhesive-vinyl-permanent";
 const IRON_ON: &str = "heat-transfer-vinyl";
 const ROLL: &str = "no-mat";
-const PLAIN: Options = Options {
+pub(crate) const PLAIN: Options = Options {
     gap_mm: 5.0,
     may_turn: false,
 };
@@ -33,10 +33,10 @@ const TURNING: Options = Options {
 };
 
 /// A session with the Cameo 2 "Kitchen".
-struct Shop {
-    d: Dirs,
-    s: Session,
-    kitchen: MachineId,
+pub(crate) struct Shop {
+    pub(crate) d: Dirs,
+    pub(crate) s: Session,
+    pub(crate) kitchen: MachineId,
     preset: String,
 }
 
@@ -55,14 +55,14 @@ fn add_machine(s: &mut Session, preset: &str, name: &str) -> MachineId {
 
 impl Shop {
     /// With an empty design on `media`.
-    fn new(media: &str) -> Self {
+    pub(crate) fn new(media: &str) -> Self {
         let d = dirs();
         let s = session(&d);
         Self::on(d, s, CAMEO, media)
     }
 
     /// [`Shop::new`] with the preset `preset` for the machine.
-    fn on(d: Dirs, mut s: Session, preset: &str, media: &str) -> Self {
+    pub(crate) fn on(d: Dirs, mut s: Session, preset: &str, media: &str) -> Self {
         let kitchen = add_machine(&mut s, preset, "Kitchen");
         s.machines.save(d.config.path()).unwrap();
         let preset = preset.to_string();
@@ -76,14 +76,14 @@ impl Shop {
         shop
     }
 
-    fn empty(&mut self, media: &str) {
+    pub(crate) fn empty(&mut self, media: &str) {
         *self.s.doc_mut() = DocState::new(self.s.new_doc_state().document);
         self.run("job.set_plotter", json!({ "id": self.preset }));
         self.run("job.set_media", json!({ "id": media }));
         self.run("job.set_material", json!({ "id": VINYL }));
     }
 
-    fn run(&mut self, id: &str, params: Value) -> Value {
+    pub(crate) fn run(&mut self, id: &str, params: Value) -> Value {
         run(&mut self.s, id, params)
     }
 
@@ -92,7 +92,7 @@ impl Shop {
         id
     }
 
-    fn rect(&mut self, name: &str, [x, y, w, h]: [f64; 4]) -> u64 {
+    pub(crate) fn rect(&mut self, name: &str, [x, y, w, h]: [f64; 4]) -> u64 {
         self.shape(name, [x, y, w, h], &format!("M0 0H{w}V{h}H0Z"))
     }
 
@@ -162,7 +162,7 @@ impl Shop {
     }
 
     /// The open design as it comes off the list, `count` times.
-    fn pick(&self, name: &str, count: u32) -> Pick {
+    pub(crate) fn pick(&self, name: &str, count: u32) -> Pick {
         let taken = take::snapshot(&self.s, self.s.doc().id(), None, Some(&self.kitchen.0));
         let (mut entry, design, picture) = taken.unwrap().finish().unwrap();
         entry.name = name.into();
@@ -176,7 +176,7 @@ impl Shop {
         }
     }
 
-    fn join(&self, picks: &[Pick], o: Options) -> Sheet {
+    pub(crate) fn join(&self, picks: &[Pick], o: Options) -> Sheet {
         self.try_join(picks, o).unwrap()
     }
 

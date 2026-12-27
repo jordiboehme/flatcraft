@@ -128,6 +128,7 @@ pub(crate) fn of(dir: &Path, job: &FrozenJob, ended: Ended, machine: Option<&Mac
         hpgl_speed,
         again_of: job.again.as_ref().map(|a| a.of.clone()),
         test_cut: !job.tests_alone.is_empty(),
+        designs: job.designs.clone(),
         rating: None,
         recipe: None,
         notes: Vec::new(),

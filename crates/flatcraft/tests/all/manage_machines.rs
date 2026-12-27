@@ -980,6 +980,7 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         hpgl_speed: None,
         again_of: None,
         test_cut: false,
+        designs: Vec::new(),
         rating: None,
         recipe: None,
         notes: Vec::new(),

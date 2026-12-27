@@ -77,6 +77,9 @@ pub struct Sheet {
     /// What opening the designs said, such as shapes this computer cannot
     /// make as they were.
     pub warnings: Vec<String>,
+    /// The first design and what of it was compared. The job is cut only
+    /// while this holds ([`super::send`]).
+    pub(crate) compared: (Entry, fits::Facts),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,7 +136,8 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
             "At most {MAX_PIECES} pieces go into one job."
         )));
     }
-    fit_together(s, &picks)?;
+    let facts = fit_together(s, first, &picks)?;
+    let compared = (first.entry.clone(), facts);
     let setup = Setup::of(s, &picks)?;
 
     let mut warnings = Vec::new();
@@ -236,6 +240,7 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
         used_mm: cut_box(&document, setup.knife).map_or((0.0, 0.0), |b| (b.width(), b.height())),
         pieces: on_sheet,
         warnings,
+        compared,
         document,
     })
 }
@@ -284,13 +289,13 @@ impl Sheet {
     }
 }
 
-/// Refuses designs that cannot be cut in one job.
-fn fit_together(s: &Session, picks: &[&Pick]) -> Result<(), CommandError> {
-    let mut first = None;
+/// What `picks` have in common with `first`, one of them. Refuses designs
+/// that cannot be cut in one job.
+fn fit_together(s: &Session, first: &Pick, picks: &[&Pick]) -> Result<fits::Facts, CommandError> {
+    let facts = |pick: &Pick| fits::facts(s, &pick.entry).map_err(CommandError::Refused);
+    let common = facts(first)?;
     for pick in picks {
-        let facts = fits::facts(s, &pick.entry).map_err(CommandError::Refused)?;
-        let first = first.get_or_insert_with(|| facts.clone());
-        if let Some(why) = fits::differs(first, &facts) {
+        if let Some(why) = fits::differs(&common, &facts(pick)?) {
             return Err(CommandError::Refused(why));
         }
         if pick.design.job.steps.len() != pick.entry.job.steps.len() {
@@ -300,7 +305,7 @@ fn fit_together(s: &Session, picks: &[&Pick]) -> Result<(), CommandError> {
             )));
         }
     }
-    Ok(())
+    Ok(common)
 }
 
 /// Why the bridges of one design would hold on to the sheet another one

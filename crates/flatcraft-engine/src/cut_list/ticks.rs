@@ -170,6 +170,23 @@ impl Ticks {
     /// with the rest as "left". One of which nothing fitted, or that is
     /// not ticked, stays as it is.
     pub fn sent(&mut self, job: JobId, placed: &[(Row, u32)], left: &[(Row, u32)]) {
+        let took = self.take(placed, left);
+        if !took.is_empty() {
+            let at = self.clicks;
+            self.jobs.insert(job, Job { at, took });
+        }
+        self.show();
+    }
+
+    /// The sheet of a click was saved as a file: the rows change as with
+    /// [`Self::sent`]. No job runs that could end, so this is final at once.
+    pub fn saved(&mut self, placed: &[(Row, u32)], left: &[(Row, u32)]) {
+        self.take(placed, left);
+        self.show();
+    }
+
+    /// Takes the pieces `placed` out of their rows; what each gave.
+    fn take(&mut self, placed: &[(Row, u32)], left: &[(Row, u32)]) -> Vec<Share> {
         let mut took = Vec::new();
         for (row, pieces) in placed {
             if *pieces == 0 || !self.shown.contains(row) {
@@ -189,11 +206,7 @@ impl Ticks {
                 tick_changed: false,
             });
         }
-        if !took.is_empty() {
-            let at = self.clicks;
-            self.jobs.insert(job, Job { at, took });
-        }
-        self.show();
+        took
     }
 
     /// `job` is over, `done` or else cancelled or failed. A job that was

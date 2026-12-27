@@ -349,6 +349,10 @@ impl Entry {
                 .as_ref()
                 .and_then(|j| j.again.as_ref())
                 .map(|a| a.of.clone()),
+            designs: self
+                .job
+                .as_ref()
+                .map_or_else(Vec::new, |j| j.designs.clone()),
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             not_stored: self.not_stored.clone(),

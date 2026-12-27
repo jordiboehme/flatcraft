@@ -23,6 +23,7 @@ mod commands;
 mod common;
 mod cut_list;
 mod cut_list_fits;
+mod cut_list_jobs;
 mod cut_list_sheet;
 mod cut_list_ticks;
 mod cut_log;

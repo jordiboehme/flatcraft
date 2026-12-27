@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use super::runner::JobRunner;
 use super::state::{FrozenJob, JobId, JobState, JobView, Payload};
 use crate::commands::profile_error;
+use crate::cut_list::CutDesign;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
@@ -264,6 +265,10 @@ pub struct Click {
     /// The knife a one-off send was narrowed with at the click.
     knife: Option<crate::cutgeom::Knife>,
     origin: Origin,
+    /// The designs of a joined job and what opening them said
+    /// ([`Click::of_designs`]).
+    designs: Vec<CutDesign>,
+    design_warnings: Vec<String>,
     runner: Arc<JobRunner>,
     snapshot: Session,
 }
@@ -354,6 +359,8 @@ fn click_to(
         only,
         knife,
         origin,
+        designs: Vec::new(),
+        design_warnings: Vec::new(),
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
@@ -411,6 +418,17 @@ impl Click {
             let st = &mut self.snapshot.docs[i];
             st.path = Some(path.to_path_buf());
             st.dirty = false;
+        }
+    }
+
+    /// The job is that of a packed sheet with `designs`, and `warnings` is
+    /// what opening them said. Its document is not one of the person's, so
+    /// the job points to none, and is called by its name everywhere.
+    pub(crate) fn of_designs(self, designs: Vec<CutDesign>, warnings: Vec<String>) -> Self {
+        Self {
+            designs,
+            design_warnings: warnings,
+            ..self
         }
     }
 
@@ -488,6 +506,13 @@ impl Click {
             job.name.clone_from(name);
         }
         job.origin = self.origin;
+        if !self.designs.is_empty() {
+            job.designs.clone_from(&self.designs);
+            job.document.clone_from(&job.name);
+            job.at_click = None;
+            let first = &mut job.steps[0].summary.warnings;
+            first.splice(0..0, self.design_warnings.iter().cloned());
+        }
     }
 }
 
@@ -807,7 +832,8 @@ fn folder_message(v: &mut Value, check: &super::state::Check) {
 /// `phase` (running: sending, cutting or paused_on_plotter), `step` and
 /// `progress` (paused), `reason` (failed); a job that ended has
 /// `ended_at` and, when it ran, `cut_log_entry`; one that repeats an
-/// earlier job has that one's entry in `again_of`.
+/// earlier job has that one's entry in `again_of`, and one of packed
+/// designs has these in `designs`.
 pub fn job_json(view: &JobView) -> Value {
     let mut v = json!({
         "id": view.id,
@@ -863,6 +889,9 @@ pub fn job_json(view: &JobView) -> Value {
     }
     if let Some(of) = &view.again_of {
         v["again_of"] = json!(of);
+    }
+    if !view.designs.is_empty() {
+        v["designs"] = json!(view.designs);
     }
     if let Some(entry) = &view.cut_log_entry {
         v["cut_log_entry"] = json!(entry);

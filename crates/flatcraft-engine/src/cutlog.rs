@@ -68,6 +68,7 @@ use flatcraft_materials::facts::CutIntent;
 use flatcraft_materials::record::{CutResult, Local, OwnRecord, RecordOrigin, ResultRecord};
 use serde::{Deserialize, Serialize};
 
+use crate::cut_list::CutDesign;
 use crate::machines::MachineId;
 
 /// The log's file name in the config dir.
@@ -348,6 +349,11 @@ pub struct CutEntry {
     /// to run it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_cut: bool,
+    /// The designs of the cut list that were packed together for this job,
+    /// with the numbers that were in it; empty for any other job. New in
+    /// 0.6.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub designs: Vec<CutDesign>,
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -2131,6 +2137,7 @@ mod tests {
             hpgl_speed: None,
             again_of: None,
             test_cut: false,
+            designs: Vec::new(),
             rating: None,
             recipe: None,
             notes: Vec::new(),

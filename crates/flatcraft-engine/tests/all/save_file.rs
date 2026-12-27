@@ -268,11 +268,14 @@ fn a_note_goes_to_the_newer_of_cut_and_file() {
 
 /// Transports that open nothing and keep what they were given.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<(usize, Vec<Vec<u8>>)>>, Option<PlotterProfile>);
+pub(crate) struct Fake(
+    pub(crate) Arc<Mutex<(usize, Vec<Vec<u8>>)>>,
+    pub(crate) Option<PlotterProfile>,
+);
 
 impl Fake {
     /// How often a plotter was opened, and what it got.
-    fn got(&self) -> (usize, Vec<Vec<u8>>) {
+    pub(crate) fn got(&self) -> (usize, Vec<Vec<u8>>) {
         self.0.lock().unwrap().clone()
     }
 }

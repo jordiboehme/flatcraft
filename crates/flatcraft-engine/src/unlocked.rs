@@ -164,7 +164,7 @@ impl Key {
 
 /// The first step of every command here, under the lock: what
 /// [`Session::execute`] does before it runs a command.
-fn begin(s: &mut Session, origin: Origin) {
+pub(crate) fn begin(s: &mut Session, origin: Origin) {
     if origin == Origin::Agent {
         s.mark_agent_activity();
     }
@@ -174,7 +174,7 @@ fn begin(s: &mut Session, origin: Origin) {
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is
 /// the plain internal error of `id`.
-fn compute<T>(
+pub(crate) fn compute<T>(
     id: &str,
     hook: Option<crate::session::UnlockedHook>,
     step: impl FnOnce() -> Result<T, CommandError>,

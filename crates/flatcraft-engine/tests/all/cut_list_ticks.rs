@@ -130,6 +130,33 @@ fn cancelled_and_failed_bring_the_ticks_back() {
     assert_eq!(shows(&t, "a"), (8, Some(2), true));
 }
 
+/// A sheet saved as a file has no job that could end. It is final at once,
+/// and no job gives anything of it back.
+#[test]
+fn a_saved_sheet_is_final_at_once() {
+    let mut t = ticked(&["a", "b"]);
+    t.saved(&[(row("a"), 6), (row("b"), 8)], &[(row("a"), 2)]);
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+    assert_eq!(shows(&t, "b"), (8, None, false));
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, Some(2))]);
+    for id in 0..50 {
+        assert!(!t.ended(JobId(id), false), "{id}");
+    }
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+    assert_eq!(shows(&t, "b"), (8, None, false));
+}
+
+/// A job that runs meanwhile gives back only its own pieces.
+#[test]
+fn a_saved_sheet_leaves_a_running_job_alone() {
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    t.saved(&[(row("a"), 2)], &[]);
+    assert_eq!(shows(&t, "a"), (8, None, false));
+    assert!(t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (8, Some(6), true));
+}
+
 #[test]
 fn a_job_that_is_done_brings_nothing_back() {
     let mut t = ticked(&["a"]);

@@ -3,9 +3,11 @@
 //! [`CutList`] is what a session holds of it; [`store`] is how it lies on
 //! disk, one file per entry; [`take`] puts a design on it; [`fits`] says
 //! which entries can be cut together; [`ticks`] holds the tick and the
-//! number of every row; [`sheet`] packs the ticked ones onto one sheet.
+//! number of every row; [`sheet`] packs the ticked ones onto one sheet;
+//! [`send`] makes one job of that sheet.
 
 pub mod fits;
+pub mod send;
 pub mod sheet;
 pub mod store;
 pub mod take;
@@ -46,6 +48,18 @@ impl EntryId {
     pub fn generate() -> Self {
         Self(crate::cutlog::new_id())
     }
+}
+
+/// A design in a joined job, with the number of its pieces that are really in
+/// that job. Kept with the job and in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutDesign {
+    /// Its entry on the cut list; `None` for one that came from a job under
+    /// Recent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    pub name: String,
+    pub count: u32,
 }
 
 /// One design on the list, without the design itself ([`store::design`]).

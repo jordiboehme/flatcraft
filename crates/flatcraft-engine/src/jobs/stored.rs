@@ -55,6 +55,8 @@ use super::state::{
 };
 use crate::commands::sources::sha256_hex;
 use crate::commands::steps::MAX_NOTE_CHARS;
+use crate::cut_list::CutDesign;
+use crate::cut_list::sheet::MAX_PIECES;
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::line_styles::CutAs;
 use crate::machines::MachineId;
@@ -257,6 +259,10 @@ struct JobFile {
     keep_mode: Option<String>,
     mirrored_twice: usize,
     left_out: Vec<String>,
+    /// New in 0.6.0 and not written for a job of one document. Never an
+    /// entry of its own in the zip: 0.5.0 refuses a file with one more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    designs: Vec<CutDesign>,
     steps: Vec<StepFile>,
 }
 
@@ -628,6 +634,12 @@ impl JobFile {
         }
         self.left_out.truncate(MAX_STEPS);
         self.left_out.iter_mut().for_each(cut_name);
+        self.designs.truncate(MAX_PIECES as usize);
+        for d in &mut self.designs {
+            cut_name(&mut d.name);
+            d.entry.iter_mut().for_each(cut_name);
+            d.count = d.count.clamp(1, MAX_PIECES);
+        }
         for s in &mut self.steps {
             cut_name(&mut s.step.name);
             cut_text(&mut s.step.note, MAX_NOTE_CHARS);
@@ -1002,6 +1014,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
         keep_mode: job.keep_mode.clone(),
         mirrored_twice: job.mirrored_twice,
         left_out: job.left_out.clone(),
+        designs: job.designs.clone(),
         steps: job
             .steps
             .iter()
@@ -1321,6 +1334,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             part_of_a_job: false,
             without_a_test: false,
             goes_back: false,
+            designs: job.designs,
         }),
         media,
     })

@@ -498,6 +498,7 @@ pub fn freeze(
         part_of_a_job: part && place.start.is_some(),
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
         goes_back: same_place_again && !part,
+        designs: Vec::new(),
     })
 }
 
@@ -1007,6 +1008,7 @@ pub fn freeze_built(
         part_of_a_job: false,
         without_a_test,
         goes_back,
+        designs: Vec::new(),
     })
 }
 
