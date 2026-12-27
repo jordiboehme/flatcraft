@@ -16,6 +16,7 @@ use super::state::{
     Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
 };
 use crate::commands::{effective_media, profile_error};
+use crate::cut_list::take;
 use crate::cutgeom::Knife;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
@@ -499,6 +500,9 @@ pub fn freeze(
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
         goes_back: same_place_again && !part,
         designs: Vec::new(),
+        design: Some(Arc::new(take::as_saved(s, &st.document))),
+        design_only: only.map(|ids| Arc::new(ids.clone())),
+        design_plotter_name: take::plotter_name(s, &st.document),
     })
 }
 
@@ -911,6 +915,8 @@ pub fn freeze_built(
         result.calibration.is_none() && crate::roll::same_place_again(&profile, media, &doc.job);
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
+    // A calibration series cuts its own tiles, not the document.
+    let design = (result.calibration.is_none()).then(|| take::as_saved(s, &st.document));
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {
@@ -1009,6 +1015,9 @@ pub fn freeze_built(
         without_a_test,
         goes_back,
         designs: Vec::new(),
+        design: design.map(Arc::new),
+        design_only: None,
+        design_plotter_name: take::plotter_name(s, &st.document),
     })
 }
 

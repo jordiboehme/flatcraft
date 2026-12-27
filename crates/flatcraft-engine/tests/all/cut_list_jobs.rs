@@ -5,13 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use flatcraft_core::project;
 use flatcraft_device::{PlotterProfile, Transport, TransportError};
-use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::cut_list::send::{freeze_for_file, job_name, queue};
-use flatcraft_engine::cut_list::sheet::Sheet;
+use flatcraft_engine::cut_list::sheet::{self, Pick, Sheet};
+use flatcraft_engine::cut_list::ticks::Row;
+use flatcraft_engine::cut_list::{CutDesign, fits, store, take};
 use flatcraft_engine::cutlog::{self, CutEntry};
 use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::send::{FALLBACK_MAT, prepared_reply};
+use flatcraft_engine::jobs::stored::NoDesign;
 use flatcraft_engine::jobs::{FrozenJob, JobId, JobState, Payload, TransportFactory, stored};
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{Machine, MachineId};
@@ -128,8 +131,11 @@ impl Bench {
 fn designs(sheet: &Sheet) -> Vec<CutDesign> {
     let names = ["Rocket", "Fox", "Cat"];
     (sheet.placed.iter().zip(names))
-        .map(|((id, count), name)| CutDesign {
-            entry: Some(id.0.clone()),
+        .map(|((row, count), name)| CutDesign {
+            entry: match row {
+                Row::Entry(id) => Some(id.0.clone()),
+                Row::Recent(_) => None,
+            },
             name: name.into(),
             count: *count,
         })
@@ -443,10 +449,9 @@ fn only_what_is_on_the_sheet_is_taken() {
     let r = queue(&b.s, &empty, Vec::new(), &b.machine, Origin::User);
     let why = refused(r);
     assert!(why.contains("nothing to cut"), "{why}");
+    // An entry of the list is named by its id.
+    changed(&|all| all[0].entry = None).unwrap_err();
     assert_eq!(b.queued(), 0);
-    // A job under Recent has no entry.
-    let id = changed(&|all| all[0].entry = None).unwrap();
-    assert_eq!(b.ends(id), JobState::Done);
 }
 
 #[test]
@@ -800,4 +805,74 @@ fn it_is_planned_off_the_lock() {
     })));
     freeze_for_file(&s, &sheet, designs(&sheet), &b.machine, Origin::User).unwrap();
     assert_eq!(*seen.lock().unwrap(), 1);
+}
+
+/// A job under Recent is a row of the list like any other.
+#[test]
+fn a_recent_job_is_cut_with_the_list_and_put_on_it() {
+    let mut shop = Shop::new(MAT);
+    values(&mut shop, &json!(1));
+    shop.rect("base", [30.0, 40.0, 20.0, 20.0]);
+    let listed = shop.pick("Fox", 1);
+    let b = Bench::of(shop, CAMEO);
+    {
+        let mut s = b.lock();
+        let doc = s.doc().id();
+        s.pick_machine(doc, Some(b.machine.clone()));
+    }
+    b.send(json!({}));
+    let first = b.last_entry();
+    let config = b.d.config.path();
+    let head = stored::design_head(config, &first).unwrap();
+    let design = Arc::new(stored::design(config, &first.id).unwrap());
+    let recent = Pick {
+        entry: head.clone(),
+        design: Arc::clone(&design),
+        count: 2,
+        recent: true,
+    };
+    let sheet = {
+        let s = b.lock();
+        let of = |p: &Pick| fits::facts(&s, &p.entry).unwrap();
+        assert_eq!(fits::differs(&of(&listed), &of(&recent)), None);
+        sheet::join(&s, &[recent, listed.clone()], PLAIN).unwrap()
+    };
+    let row = Row::Recent(first.id.clone());
+    assert_eq!(
+        sheet.placed,
+        [(row.clone(), 2), (Row::Entry(listed.entry.id.clone()), 1)]
+    );
+    assert_eq!(sheet.pieces[0].0, row);
+    // A job's record is no entry of the list.
+    let mut wrong = designs(&sheet);
+    wrong[0].entry = Some(first.id.clone());
+    let queued = queue(&b.s, &sheet, wrong, &b.machine, Origin::User);
+    assert!(matches!(queued, Err(CommandError::Failed(_))));
+    let (job, _) = b.cut(&sheet);
+    assert_eq!(job.designs[0].entry, None);
+    assert!(job.design.is_none());
+    let joined = b.last_entry();
+    assert_eq!(stored::design_head(config, &joined), Err(NoDesign::Joined));
+    let whole = stored::design(config, &joined.id).map(|_| ());
+    assert_eq!(whole, Err(NoDesign::Joined));
+
+    let put = take::put(&b.s, take::recent(config, &first.id)).unwrap();
+    assert_ne!(put.id.0, first.id);
+    assert_eq!((put.count, put.left), (1, None));
+    assert_eq!(
+        (&put.name, &put.job, put.size_mm, &put.machine),
+        (&head.name, &head.job, head.size_mm, &head.machine)
+    );
+    let listed = store::design(config, &put.id).unwrap();
+    assert_eq!(
+        project::to_value(&listed).unwrap(),
+        project::to_value(&design).unwrap()
+    );
+    assert!(store::picture(config, &put.id).is_some());
+    assert_eq!(b.lock().cut_list.entries()[0].id, put.id);
+
+    let none = |id: &str| refused(take::put(&b.s, take::recent(config, id)));
+    assert_eq!(none(&joined.id), NoDesign::Joined.text());
+    std::fs::remove_file(stored::design_path(config, &first.id).unwrap()).unwrap();
+    assert_eq!(none(&first.id), NoDesign::Older.text());
 }

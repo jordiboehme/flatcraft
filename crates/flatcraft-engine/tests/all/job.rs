@@ -584,7 +584,9 @@ fn agent_job_names_never_reach_the_config_dir() {
     let mut kept: Vec<String> = flatcraft_engine::cutlog::read(d.config.path())
         .entries
         .iter()
-        .map(|e| format!("{}.{}", e.id, stored::EXTENSION))
+        .flat_map(|e| {
+            [stored::EXTENSION, stored::DESIGN_EXTENSION].map(|end| format!("{}.{end}", e.id))
+        })
         .collect();
     kept.sort();
     assert_eq!(files(&d.config.path().join(stored::DIR)), kept);

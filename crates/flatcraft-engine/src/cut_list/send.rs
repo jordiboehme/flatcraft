@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::CutDesign;
 use super::sheet::{CHANGED, Sheet};
+use super::ticks::Row;
 use crate::job::{MAX_NAME_LEN, display_name};
 use crate::jobs::Joined;
 use crate::jobs::send::{self, Click};
@@ -75,8 +76,12 @@ fn click(
     for_file: bool,
 ) -> Result<(Click, Option<UnlockedHook>), CommandError> {
     let on_sheet = designs.len() == sheet.placed.len()
-        && (designs.iter().zip(&sheet.placed)).all(|(d, (id, count))| {
-            d.count == *count && d.entry.as_ref().is_none_or(|entry| *entry == id.0)
+        && (designs.iter().zip(&sheet.placed)).all(|(d, (row, count))| {
+            let entry = match row {
+                Row::Entry(id) => Some(&id.0),
+                Row::Recent(_) => None,
+            };
+            d.count == *count && d.entry.as_ref() == entry
         });
     if !on_sheet || sheet.first.machine.as_ref() != Some(machine) {
         return Err(CommandError::Failed(

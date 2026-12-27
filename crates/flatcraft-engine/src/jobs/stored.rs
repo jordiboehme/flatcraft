@@ -17,6 +17,12 @@
 //! and the bytes pass the safety check of their language again. The hashes
 //! find damage, not intent.
 //!
+//! Beside it lies `recent-jobs/<entry id>.fcdesign`, the design the job was
+//! frozen from, in the format of an entry of the cut list
+//! ([`crate::cut_list::store`]). [`design_head`] and [`design`] read it. It
+//! is a file of its own because 0.5.0 calls a job file with an extra part
+//! damaged.
+//!
 //! [`sweep`] deletes the files of the jobs Recent does not show any more
 //! and [`remove`] those of the jobs the person takes out of the journal.
 //! The files stay on this computer: no report and no reply to an agent
@@ -36,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flatcraft_core::document::{CutMode, Mirror, ObjectId, Step, Tool};
+use flatcraft_core::document::{CutMode, Document, Mirror, ObjectId, Step, Tool};
 use flatcraft_core::geometry::{CutPath, Join, Paint};
 use flatcraft_device::fsio;
 use flatcraft_device::gpgl::{CheckedJob, EmittedJob};
@@ -55,8 +61,8 @@ use super::state::{
 };
 use crate::commands::sources::sha256_hex;
 use crate::commands::steps::MAX_NOTE_CHARS;
-use crate::cut_list::CutDesign;
 use crate::cut_list::sheet::MAX_PIECES;
+use crate::cut_list::{CutDesign, Entry, fits, store, take};
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::line_styles::CutAs;
 use crate::machines::MachineId;
@@ -1335,6 +1341,9 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             without_a_test: false,
             goes_back: false,
             designs: job.designs,
+            design: None,
+            design_only: None,
+            design_plotter_name: String::new(),
         }),
         media,
     })
@@ -1448,6 +1457,117 @@ fn frozen_step(
     })
 }
 
+// ------------------------------------------------------------------ the design
+
+pub const DESIGN_EXTENSION: &str = "fcdesign";
+
+/// Why a job under Recent has no design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoDesign {
+    Older,
+    NotForThisKind,
+    Joined,
+    Damaged,
+}
+
+impl NoDesign {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Older => {
+                "This job was sent with an older FlatCraft, which did not keep the design."
+            }
+            Self::NotForThisKind => "FlatCraft keeps no design for this kind of job.",
+            Self::Joined => "This job was cut together. \"Run it again\" repeats the whole sheet.",
+            Self::Damaged => "The design of this job can't be read any more.",
+        }
+    }
+}
+
+pub fn design_path(config_dir: &Path, entry_id: &str) -> Option<PathBuf> {
+    path(config_dir, entry_id).map(|p| p.with_extension(DESIGN_EXTENSION))
+}
+
+/// The head of the design of the job logged as `entry`: what a row under
+/// Recent is checked with ([`crate::cut_list::fits::facts`]). It reads the
+/// head alone, never the design. It looks at the disk, so call it away from
+/// the window's thread and keep the answer until the log changes.
+pub fn design_head(config_dir: &Path, entry: &CutEntry) -> Result<Entry, NoDesign> {
+    read_head(config_dir, &entry.id, || why_none(Some(entry)))
+}
+
+/// The design of the job `entry_id`, as it was saved, without its shapes.
+pub fn design(config_dir: &Path, entry_id: &str) -> Result<Document, NoDesign> {
+    design_with_head(config_dir, entry_id).map(|(_, design)| design)
+}
+
+/// [`design_head`] and [`design`] in one.
+pub(crate) fn design_with_head(
+    config_dir: &Path,
+    entry_id: &str,
+) -> Result<(Entry, Document), NoDesign> {
+    let head = read_head(config_dir, entry_id, || {
+        why_none(cutlog::read(config_dir).get(entry_id))
+    })?;
+    let path = design_path(config_dir, entry_id).ok_or(NoDesign::Damaged)?;
+    let design = store::read_design_at(&path).map_err(|_| NoDesign::Damaged)?;
+    Ok((head, design))
+}
+
+/// Gives `job`, a repeat of the job `entry_id`, that one's design, when it
+/// has one that reads. A job carries it until it ends: the old one may be
+/// gone by then.
+pub(crate) fn carry_design(config_dir: &Path, entry_id: &str, job: &mut FrozenJob) {
+    if let Ok((head, design)) = design_with_head(config_dir, entry_id) {
+        job.design = Some(Arc::new(design));
+        job.design_plotter_name = head.plotter_name;
+    }
+}
+
+fn read_head(
+    config_dir: &Path,
+    entry_id: &str,
+    missing: impl FnOnce() -> NoDesign,
+) -> Result<Entry, NoDesign> {
+    let Some(path) = design_path(config_dir, entry_id) else {
+        return Err(missing());
+    };
+    match store::read_head_at(&path) {
+        Ok(head) if head.id.0 == entry_id => Ok(head),
+        Err(Unusable::Missing) => Err(missing()),
+        _ => Err(NoDesign::Damaged),
+    }
+}
+
+/// Why the job logged as `entry` has no file with its design. A job the log
+/// does not have never ran on a plotter or a file machine.
+fn why_none(entry: Option<&CutEntry>) -> NoDesign {
+    let Some(e) = entry else {
+        return NoDesign::NotForThisKind;
+    };
+    let test = e.test_cut || e.calibration.is_some() || e.steps.iter().any(|s| s.ladder.is_some());
+    if !e.designs.is_empty() {
+        NoDesign::Joined
+    } else if test {
+        NoDesign::NotForThisKind
+    } else {
+        NoDesign::Older
+    }
+}
+
+/// Writes the design of `job`, logged as `entry`, beside its data: an entry
+/// file of the cut list. Nothing for a job without a design. Slow.
+pub(crate) fn write_design(
+    config_dir: &Path,
+    job: &FrozenJob,
+    entry: &CutEntry,
+) -> Result<(), String> {
+    let Some((head, design)) = take::of_job(job, entry).map_err(fits::reason)? else {
+        return Ok(());
+    };
+    let path = design_path(config_dir, &entry.id).ok_or("the id is no plain name")?;
+    store::write_at(&path, &head, &design, &job.thumbnail).map_err(|e| e.to_string())
+}
+
 // ------------------------------------------------------------------- cleaning
 
 /// The ids of the entries Recent can show with `limit` at `now` (seconds
@@ -1544,7 +1664,10 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
 /// The entry id in the file name `name`; `None` for a name the sweep
 /// leaves alone. The log's own ids have no dot.
 fn swept_id(name: &str) -> Option<&str> {
-    let id = name.strip_suffix(EXTENSION)?.strip_suffix('.')?;
+    let (id, extension) = name.rsplit_once('.')?;
+    if extension != EXTENSION && extension != DESIGN_EXTENSION {
+        return None;
+    }
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
     (!id.is_empty() && id.bytes().all(plain)).then_some(id)
 }
@@ -1577,7 +1700,8 @@ pub(crate) fn is_old(file: &std::fs::DirEntry, now: SystemTime) -> bool {
 /// cannot be deleted now goes in a later [`sweep`] when the log says that
 /// the job was removed.
 pub fn remove(config_dir: &Path, ids: &[String]) {
-    for path in ids.iter().filter_map(|id| path(config_dir, id)) {
+    let both = |id: &String| [path(config_dir, id), design_path(config_dir, id)];
+    for path in ids.iter().flat_map(both).flatten() {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             delete(&path);
         }

@@ -502,6 +502,8 @@ impl Click {
             job.designs.clone_from(&self.joined.designs);
             job.document.clone_from(&job.name);
             job.at_click = None;
+            // A joined job keeps no design.
+            job.design = None;
             let first = &mut job.steps[0].summary.warnings;
             first.splice(0..0, self.joined.warnings.iter().cloned());
         }

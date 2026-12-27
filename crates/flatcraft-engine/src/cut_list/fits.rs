@@ -233,7 +233,7 @@ fn not_there(s: &Session, machine: &Machine, plotter: &PlotterProfile) -> String
 }
 
 /// The words of `e` for a person, without the kind of error in front.
-fn reason(e: CommandError) -> String {
+pub(crate) fn reason(e: CommandError) -> String {
     match e {
         CommandError::InvalidParams(m)
         | CommandError::NotFound(m)

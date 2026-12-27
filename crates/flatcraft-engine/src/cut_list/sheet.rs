@@ -20,7 +20,8 @@ use flatcraft_device::PlotterProfile;
 use flatcraft_path::weed::MERGE_GAP_MM;
 use kurbo::Rect;
 
-use super::{Entry, EntryId, MAX_COUNT, fits};
+use super::ticks::Row;
+use super::{Entry, MAX_COUNT, fits};
 use crate::clipboard::{Clipboard, insert};
 use crate::cutgeom::{Knife, loose_object_bounds};
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip, flip_units};
@@ -48,10 +49,25 @@ const STEPS_PART: &str = "Whole layout mirrors only some of the steps here, so t
 /// A ticked design and how many pieces of it are wanted.
 #[derive(Debug, Clone)]
 pub struct Pick {
+    /// The head of an entry, or of a job under Recent
+    /// ([`crate::jobs::stored::design_head`]).
     pub entry: Entry,
-    /// As [`super::store::design`] gives it, without its shapes.
+    /// As [`super::store::design`] or [`crate::jobs::stored::design`] gives
+    /// it, without its shapes.
     pub design: Arc<Document>,
     pub count: u32,
+    /// `entry` is that of a job under Recent: its id is the job's record.
+    pub recent: bool,
+}
+
+impl Pick {
+    /// The row of the list that this is.
+    pub fn row(&self) -> Row {
+        match self.recent {
+            true => Row::Recent(self.entry.id.0.clone()),
+            false => Row::Entry(self.entry.id.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,15 +83,15 @@ pub struct Options {
 pub struct Sheet {
     pub document: Document,
     /// How many pieces of each design are on the sheet, without zeros.
-    pub placed: Vec<(EntryId, u32)>,
+    pub placed: Vec<(Row, u32)>,
     /// How many found no room and fit on another sheet, without zeros.
-    pub left: Vec<(EntryId, u32)>,
+    pub left: Vec<(Row, u32)>,
     /// The designs that fit on no sheet of this size.
     pub too_large: Vec<TooLarge>,
     /// The size of the box around everything that is cut.
     pub used_mm: (f64, f64),
     /// The objects of each piece in `document`.
-    pub pieces: Vec<(EntryId, Vec<ObjectId>)>,
+    pub pieces: Vec<(Row, Vec<ObjectId>)>,
     /// What opening the designs said, such as shapes this computer cannot
     /// make as they were.
     pub warnings: Vec<String>,
@@ -87,7 +103,7 @@ pub struct Sheet {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TooLarge {
-    pub entry: EntryId,
+    pub row: Row,
     /// The size of what is cut.
     pub size_mm: (f64, f64),
     /// The room there is for it.
@@ -177,7 +193,7 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
     for (i, (pick, piece)) in picks.iter().zip(&pieces).enumerate() {
         if !fits_alone(piece) {
             too_large.push(TooLarge {
-                entry: pick.entry.id.clone(),
+                row: pick.row(),
                 size_mm: piece.size,
                 free_mm: (area.width(), area.height()),
             });
@@ -217,7 +233,7 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
                 o.link_group = from.link_group;
             }
         }
-        on_sheet.push((picks[i].entry.id.clone(), ids));
+        on_sheet.push((picks[i].row(), ids));
     }
     document.dissolve_lonely_groups();
     crate::offset::follow::follow(&mut document);
@@ -232,7 +248,7 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
     let count = |keys: &mut dyn Iterator<Item = (usize, u32)>| {
         let mut n = vec![0; picks.len()];
         keys.for_each(|(i, _)| n[i] += 1);
-        let ids = picks.iter().map(|p| p.entry.id.clone());
+        let ids = picks.iter().map(|p| p.row());
         ids.zip(n).filter(|(_, n)| *n > 0).collect()
     };
     let sheet = Sheet {

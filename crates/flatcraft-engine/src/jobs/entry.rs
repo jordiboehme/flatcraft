@@ -203,9 +203,9 @@ pub(crate) fn new_angles(
     angles
 }
 
-/// Keeps what `job`, logged as `entry`, needs to run again. Returns why it
-/// could not; `None` when it did. A crash in there is a reason like any other: the
-/// job ran, and how it ended stays.
+/// Keeps what `job`, logged as `entry`, needs to run again, and its design.
+/// Returns why it could not; `None` when it did. A crash in there is a reason
+/// like any other: the job ran, and how it ended stays.
 pub(crate) fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Option<String> {
     let logged = Logged {
         entry_id: &entry.id,
@@ -214,14 +214,26 @@ pub(crate) fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Option<Str
         path: entry.path.as_deref(),
         unsaved_changes: entry.unsaved_changes,
     };
+    const BUG: &str = "internal: this is a bug, please report it";
     let written = catch_unwind(AssertUnwindSafe(|| stored::write(dir, job, &logged)));
     let why = match written {
-        Ok(Ok(())) => return None,
+        // The design comes last: without it the job still runs again.
+        Ok(Ok(())) => {
+            match catch_unwind(AssertUnwindSafe(|| stored::write_design(dir, job, entry))) {
+                Ok(Ok(())) => return None,
+                Ok(Err(e)) => no_design_kept(e),
+                Err(_) => no_design_kept(BUG.into()),
+            }
+        }
         Ok(Err(e)) => not_stored(e),
-        Err(_) => not_stored("internal: this is a bug, please report it"),
+        Err(_) => not_stored(BUG),
     };
     eprintln!("warning: {why}");
     Some(why)
+}
+
+fn no_design_kept(why: String) -> String {
+    format!("The design of this job could not be kept for the cut list: {why}")
 }
 
 fn not_stored(why: impl std::fmt::Display) -> String {

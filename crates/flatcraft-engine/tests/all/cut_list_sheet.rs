@@ -7,7 +7,8 @@ use flatcraft_core::document::{Document, ObjectId};
 use flatcraft_core::project;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::cut_list::sheet::{self, Options, Pick, Sheet};
-use flatcraft_engine::cut_list::{Entry, EntryId, fits, store, take};
+use flatcraft_engine::cut_list::ticks::Row;
+use flatcraft_engine::cut_list::{Entry, fits, store, take};
 use flatcraft_engine::cutlog;
 use flatcraft_engine::jobs::{FrozenJob, freeze};
 use flatcraft_engine::machine_tools::NewTool;
@@ -174,6 +175,7 @@ impl Shop {
             entry,
             design: Arc::new(design),
             count,
+            recent: false,
         }
     }
 
@@ -241,7 +243,7 @@ impl Shop {
     /// Asserts that every piece of the entry `id` is cut as `design` alone,
     /// all steps together, and gives how many are turned.
     #[track_caller]
-    fn is_cut_as_alone(&self, sheet: &Sheet, id: &EntryId, design: &Document) -> usize {
+    fn is_cut_as_alone(&self, sheet: &Sheet, id: &Row, design: &Document) -> usize {
         let laps = |steps: &[Vec<Line>], ids: Option<&[ObjectId]>| -> Laps {
             let own = |l: &&Line| {
                 l.kind == ToolpathKind::Cut && ids.is_none_or(|ids| ids.contains(&l.object))
@@ -333,8 +335,13 @@ fn least_apart(boxes: &[Rect]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-fn count_of(list: &[(EntryId, u32)], entry: &Entry) -> u32 {
-    let own = list.iter().filter(|(id, _)| *id == entry.id);
+/// The row of an entry of the list.
+fn on_list(entry: &Entry) -> Row {
+    Row::Entry(entry.id.clone())
+}
+
+fn count_of(list: &[(Row, u32)], entry: &Entry) -> u32 {
+    let own = list.iter().filter(|(row, _)| *row == on_list(entry));
     own.map(|(_, n)| n).sum()
 }
 
@@ -475,8 +482,8 @@ fn an_uncut_front_never_covers_a_neighbour() {
         let covered = b.pick("a", 6);
         let sheet = b.join(&[behind.clone(), covered.clone()], PLAIN);
         assert_eq!(sheet.pieces.len(), 14, "{mirror}");
-        b.is_cut_as_alone(&sheet, &behind.entry.id, &alone);
-        b.is_cut_as_alone(&sheet, &covered.entry.id, b.design());
+        b.is_cut_as_alone(&sheet, &on_list(&behind.entry), &alone);
+        b.is_cut_as_alone(&sheet, &on_list(&covered.entry), b.design());
     }
 }
 
@@ -815,8 +822,8 @@ fn not_all_fit() {
     b.rect("big", [20.0, 20.0, 140.0, 90.0]);
     let big = b.pick("big", 8);
     let sheet = b.join(std::slice::from_ref(&big), PLAIN);
-    assert_eq!(sheet.placed, [(big.entry.id.clone(), 6)]);
-    assert_eq!(sheet.left, [(big.entry.id.clone(), 2)]);
+    assert_eq!(sheet.placed, [(on_list(&big.entry), 6)]);
+    assert_eq!(sheet.left, [(on_list(&big.entry), 2)]);
     assert!(sheet.too_large.is_empty());
     assert_eq!(sheet.pieces.len(), 6);
     let (w, h) = sheet.used_mm;
@@ -833,7 +840,10 @@ fn not_all_fit() {
                 count_of(&sheet.left, &p.entry),
             );
             assert_eq!(placed + left, p.count);
-            let pieces = sheet.pieces.iter().filter(|(id, _)| *id == p.entry.id);
+            let pieces = sheet
+                .pieces
+                .iter()
+                .filter(|(row, _)| *row == on_list(&p.entry));
             assert_eq!(pieces.count(), placed as usize);
         }
         assert!(sheet.left.iter().all(|(_, n)| *n > 0), "{:?}", sheet.left);
@@ -856,7 +866,7 @@ fn too_large_alone() {
     let turned = b.join(&[long.clone(), small.clone()], TURNING);
     assert_eq!(count_of(&turned.placed, &long.entry), 2);
     let sheet = b.join(&[long.clone(), small.clone()], PLAIN);
-    assert_eq!(sheet.placed, [(small.entry.id, 1)]);
+    assert_eq!(sheet.placed, [(on_list(&small.entry), 1)]);
     assert!(
         sheet.left.is_empty(),
         "never offered again: {:?}",
@@ -865,7 +875,7 @@ fn too_large_alone() {
     let [t] = &sheet.too_large[..] else {
         panic!("{:?}", sheet.too_large);
     };
-    assert_eq!(t.entry, long.entry.id);
+    assert_eq!(t.row, on_list(&long.entry));
     let near = |a: (f64, f64), b: (f64, f64)| close(a.0, b.0, 0.01) && close(a.1, b.1, 0.01);
     assert!(
         near(t.size_mm, (400.0, 50.0)) && near(t.free_mm, free),
@@ -1083,7 +1093,7 @@ fn a_piece_turns_only_when_it_is_cut_the_same() {
             b.mirror(mirror);
             let pick = b.pick("a", 5);
             let sheet = b.join(std::slice::from_ref(&pick), TURNING);
-            let same = || b.is_cut_as_alone(&sheet, &pick.entry.id, b.design());
+            let same = || b.is_cut_as_alone(&sheet, &on_list(&pick.entry), b.design());
             let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(same));
             let (pieces, want) = (sheet.pieces.len(), usize::from(turns));
             match turned {

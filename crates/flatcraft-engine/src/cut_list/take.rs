@@ -7,6 +7,7 @@
 //! to change it. It opens, queues and sends nothing.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use flatcraft_core::document::{CutMode, Document, Object, ObjectId, StepId, StepView};
@@ -14,6 +15,8 @@ use flatcraft_device::PlotterProfile;
 
 use super::{Entry, EntryId, lock};
 use crate::cutgeom::{CutGeometry, Knife};
+use crate::cutlog::CutEntry;
+use crate::jobs::{FrozenJob, stored};
 use crate::session::{CommandError, Session};
 
 /// The most entries [`put`] fills the list to. A folder that holds more is
@@ -123,8 +126,20 @@ fn an_outline_waits(doc: &Document, keep: &BTreeSet<ObjectId>) -> bool {
         .any(|source| overflow.contains_key(&source.id))
 }
 
-/// A design as it was at the click, not yet narrowed.
-pub struct Taken {
+/// A design to [`put`] on the list, not yet worked out.
+pub struct Taken(From);
+
+enum From {
+    Open(Box<Open>),
+    /// The design a job under Recent kept.
+    Recent {
+        config_dir: PathBuf,
+        entry_id: String,
+    },
+}
+
+/// An open design as it was at the click, not yet narrowed.
+struct Open {
     document: Document,
     only: Option<BTreeSet<ObjectId>>,
     /// The preset the machine would cut it with; `None` when it is not
@@ -166,21 +181,12 @@ pub fn snapshot(
             .and_then(|id| s.machines.get(id)),
     };
     let planned = crate::jobs::send::plan_profile_id(&s.profiles, machine, plotter_id);
-    let mut document = doc.clone();
-    // The name says later which material is gone.
-    for step in &mut document.job.steps {
-        if step.material_name.is_empty()
-            && let Ok(label) = crate::commands::profiles::material_label(s, &step.material_id)
-        {
-            crate::commands::profiles::put_label(step, &label);
-        }
-    }
-    Ok(Taken {
+    Ok(Taken(From::Open(Box::new(Open {
         plotter: s.profiles.plotter(planned).ok(),
         seed: st.cached_cut_geometry(),
         mat_light: s.prefs.mat_color_light,
         machine: machine.map(|m| (m.id.clone(), m.name.clone())),
-        plotter_name: (s.profiles.plotter(plotter_id)).map_or_else(|_| String::new(), |p| p.name),
+        plotter_name: plotter_name(s, doc),
         selected: only.as_ref().and_then(|ids| name_of_one(doc, ids)),
         file: st
             .path
@@ -188,9 +194,29 @@ pub fn snapshot(
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().into_owned()),
         tab: crate::recovery::UNTITLED.into(),
-        document,
+        document: as_saved(s, doc),
         only,
-    })
+    }))))
+}
+
+/// The name of the preset `doc` is set to; empty when it is not here.
+pub(crate) fn plotter_name(s: &Session, doc: &Document) -> String {
+    let preset = s.profiles.plotter(&doc.job.plotter_id);
+    preset.map_or_else(|_| String::new(), |p| p.name)
+}
+
+/// `doc` as an entry or a job's design keeps it: the name of each material
+/// says later which one is gone.
+pub(crate) fn as_saved(s: &Session, doc: &Document) -> Document {
+    let mut document = doc.clone();
+    for step in &mut document.job.steps {
+        if step.material_name.is_empty()
+            && let Ok(label) = crate::commands::profiles::material_label(s, &step.material_id)
+        {
+            crate::commands::profiles::put_label(step, &label);
+        }
+    }
+    document
 }
 
 /// The name of the one object, or of the one group, that `ids` are.
@@ -210,13 +236,27 @@ fn name_of_one(doc: &Document, ids: &BTreeSet<ObjectId>) -> Option<String> {
 impl Taken {
     /// The name the window's tab shows, for a design without a file.
     pub fn in_tab(mut self, name: &str) -> Self {
-        self.tab = name.into();
+        if let From::Open(open) = &mut self.0 {
+            open.tab = name.into();
+        }
         self
     }
 
     /// The entry, its design and its picture (empty when none can be
     /// drawn). Slow: call it without the session lock.
     pub fn finish(self) -> Result<(Entry, Document, Vec<u8>), CommandError> {
+        match self.0 {
+            From::Open(open) => open.finish(),
+            From::Recent {
+                config_dir,
+                entry_id,
+            } => kept_by_the_job(&config_dir, &entry_id),
+        }
+    }
+}
+
+impl Open {
+    fn finish(self) -> Result<(Entry, Document, Vec<u8>), CommandError> {
         let knife = self
             .plotter
             .as_ref()
@@ -224,18 +264,7 @@ impl Taken {
             .unwrap_or_default();
         let mut design = self.document;
         narrow(&mut design, self.only.as_ref(), knife, self.seed)?;
-        let left = crate::offset::links::left_out(&design);
-        let cut: Vec<ObjectId> = design
-            .objects
-            .iter()
-            .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
-            .map(|o| o.id)
-            .collect();
-        let size = crate::commands::common_box(&design, &cut, knife)
-            .map_or((0.0, 0.0), |b| (b.width(), b.height()));
-        let media = (self.plotter.as_ref())
-            .and_then(|p| p.media.iter().find(|m| m.id == design.job.media_id));
-        let media_name = media.map_or_else(String::new, |m| m.name.clone());
+        let (size_mm, media_name) = measured(&design, knife, self.plotter.as_ref());
         let picture = self.plotter.and_then(|plotter| {
             let lines = crate::preview::document_cut_geometry(&plotter, &design, None);
             crate::preview::render_job_png(
@@ -264,12 +293,79 @@ impl Taken {
             plotter_name: self.plotter_name,
             media_name,
             job: design.job.clone(),
-            size_mm: size,
+            size_mm,
             count: 1,
             left: None,
         };
         Ok((entry, design, picture.unwrap_or_default()))
     }
+}
+
+/// The size of what the narrowed `design` cuts, and the name of its mat on
+/// `plotter`; empty when that is not known.
+fn measured(
+    design: &Document,
+    knife: Knife,
+    plotter: Option<&PlotterProfile>,
+) -> ((f64, f64), String) {
+    let left = crate::offset::links::left_out(design);
+    let cut: Vec<ObjectId> = design
+        .objects
+        .iter()
+        .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
+        .map(|o| o.id)
+        .collect();
+    let size = crate::commands::common_box(design, &cut, knife)
+        .map_or((0.0, 0.0), |b| (b.width(), b.height()));
+    let media = plotter.and_then(|p| p.media.iter().find(|m| m.id == design.job.media_id));
+    (size, media.map_or_else(String::new, |m| m.name.clone()))
+}
+
+/// The head and design that `job`, logged as `logged`, keeps for the list;
+/// `None` for a job without a design. Refused like [`narrow`]. Slow.
+pub(crate) fn of_job(
+    job: &FrozenJob,
+    logged: &CutEntry,
+) -> Result<Option<(Entry, Document)>, CommandError> {
+    let Some(frozen) = &job.design else {
+        return Ok(None);
+    };
+    let knife = crate::commands::knife_of_plotter(&job.profile);
+    let mut design = Document::clone(frozen);
+    narrow(&mut design, job.design_only.as_deref(), knife, None)?;
+    let (size_mm, media_name) = measured(&design, knife, Some(&job.profile));
+    let entry = Entry {
+        id: EntryId(logged.id.clone()),
+        name: crate::job::display_name(&logged.document),
+        date: logged.date.clone(),
+        machine: Some(job.machine.clone()),
+        machine_name: job.machine_name.clone(),
+        plotter_name: job.design_plotter_name.clone(),
+        media_name,
+        job: design.job.clone(),
+        size_mm,
+        count: 1,
+        left: None,
+    };
+    Ok(Some((entry, design)))
+}
+
+/// What the job `entry_id` kept, as a new entry of one copy.
+fn kept_by_the_job(
+    config_dir: &Path,
+    entry_id: &str,
+) -> Result<(Entry, Document, Vec<u8>), CommandError> {
+    let (head, design) = stored::design_with_head(config_dir, entry_id)
+        .map_err(|why| CommandError::Refused(why.text().into()))?;
+    let picture = stored::design_path(config_dir, entry_id)
+        .and_then(|path| super::store::read_picture_at(&path))
+        .unwrap_or_default();
+    let entry = Entry {
+        id: EntryId::generate(),
+        date: crate::cutlog::now(),
+        ..head
+    };
+    Ok((entry, design, picture))
 }
 
 /// Narrows `doc`, or `only` these objects of it, so that it is cut as a
@@ -428,6 +524,15 @@ fn drop_idle_bridges(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeome
         .map(|o| o.id)
         .collect();
     doc.objects.retain(|o| !idle.contains(&o.id));
+}
+
+/// The design of the job `entry_id` under Recent, to [`put`] on the list.
+/// Reads nothing yet.
+pub fn recent(config_dir: &Path, entry_id: &str) -> Taken {
+    Taken(From::Recent {
+        config_dir: config_dir.to_path_buf(),
+        entry_id: entry_id.into(),
+    })
 }
 
 /// Finishes `taken`, writes it and puts it on top of the list of `session`,

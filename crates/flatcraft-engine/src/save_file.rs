@@ -91,7 +91,8 @@ pub struct Saved {
     pub entry_id: Option<String>,
     /// Why there is none. The files are there all the same.
     pub log_error: Option<String>,
-    /// Why the job cannot run again from the Journal. The files are fine.
+    /// Why the job cannot run again from the Journal, or why its design
+    /// was not kept. The files are fine.
     pub not_stored: Option<String>,
 }
 
@@ -243,7 +244,7 @@ pub fn stored(config_dir: &Path, entry_id: &str) -> Result<FrozenJob, CommandErr
     // The design it names is the one of the log, not of the file.
     let mut document = entry.document.clone();
     stored::cut_name(&mut document);
-    Ok(FrozenJob {
+    let mut job = FrozenJob {
         document,
         path: entry.path.clone(),
         at_click: None,
@@ -256,7 +257,9 @@ pub fn stored(config_dir: &Path, entry_id: &str) -> Result<FrozenJob, CommandErr
             },
         }),
         ..was.clone()
-    })
+    };
+    stored::carry_design(config_dir, entry_id, &mut job);
+    Ok(job)
 }
 
 /// The step `i` of the [`stored`] `job` alone, counted from 0, named like a
@@ -877,6 +880,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::cutlog::CutEntry;
     use crate::jobs::send::click_for_file;
     use crate::prefs::Preferences;
 
@@ -959,6 +963,32 @@ mod tests {
         let job = click.freeze(None).unwrap().into_job();
         assert_eq!(job.steps.len(), 3);
         (Mutex::new(s), job)
+    }
+
+    /// The design is written last: when it cannot be, the job stays whole.
+    #[test]
+    fn a_full_disk_does_not_lose_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, job) = three_steps(dir.path());
+        assert!(job.design.is_some());
+        let entry: CutEntry = serde_json::from_value(json!({
+            "id": "e", "date": "2026-12-27T11:00:00Z", "document": "Fox",
+            "plotter_id": "p", "plotter": "P", "material_id": "v", "material": "V",
+            "mat_id": "m", "mat": "M", "speed": 5, "force": 10, "passes": 1,
+            "strategy": "quality",
+            "size": { "bytes": 1, "toolpaths": 1, "cut_mm": 1.0, "travel_mm": 1.0 },
+            "target": { "kind": "usb" },
+        }))
+        .unwrap();
+        // A folder where the design's file would go.
+        let path = crate::jobs::stored::design_path(dir.path(), "e").unwrap();
+        std::fs::create_dir_all(path.join("in the way")).unwrap();
+        let why = entry::store(dir.path(), &job, &entry).expect("it says why");
+        assert!(
+            why.starts_with("The design of this job could not be kept"),
+            "{why}"
+        );
+        assert_eq!(crate::jobs::stored::look(dir.path(), "e"), Ok(()));
     }
 
     /// All files in `dir` with their bytes, the hidden ones too.

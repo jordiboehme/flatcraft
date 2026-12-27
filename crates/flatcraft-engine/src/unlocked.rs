@@ -497,11 +497,12 @@ pub fn run_again(
         (today, Arc::clone(&s.jobs), document, entry.path.clone())
     };
     // The design it names is the one of the log, not of the file.
-    let job = FrozenJob {
+    let mut job = FrozenJob {
         document,
         path,
         ..again::rebuild(&stored, today, only)?
     };
+    stored::carry_design(&config_dir, entry_id, &mut job);
     Ok(runner.submit(job))
 }
 

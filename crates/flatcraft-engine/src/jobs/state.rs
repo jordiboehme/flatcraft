@@ -1,9 +1,10 @@
 //! What a job is: frozen at the click, then a state the runner moves on.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutStrategy, ObjectId, Step, Tool};
+use flatcraft_core::document::{CutStrategy, Document, ObjectId, Step, Tool};
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{Media, PlotterProfile};
 use flatcraft_path::Toolpath;
@@ -614,7 +615,7 @@ pub struct Then {
 
 /// A job, frozen at the click: everything it sends and shows. A document
 /// changed later never leaks into it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct FrozenJob {
     /// The job name as the person sees it (see `job::display_name`); the
     /// files it writes take it through `job::sanitize_name`.
@@ -692,6 +693,86 @@ pub struct FrozenJob {
     /// empty for any other job. A joined job belongs to no open document
     /// ([`Self::at_click`]) and to no file ([`Self::path`]).
     pub designs: Vec<CutDesign>,
+    /// The document the job was frozen from, not yet narrowed, kept while
+    /// the job lives and written beside its data once it ran
+    /// ([`super::stored::design`]). `None` for a joined job, a calibration
+    /// series and a job from data that had no design. Compared by pointer.
+    pub design: Option<Arc<Document>>,
+    /// The objects a one-off send cuts of [`Self::design`]; `None` for a
+    /// whole job.
+    pub design_only: Option<Arc<BTreeSet<ObjectId>>>,
+    /// The name of the preset [`Self::design`] is set to, which is not
+    /// always the one the job was planned with; empty when not known.
+    pub design_plotter_name: String,
+}
+
+/// Every field, so that a new one is not forgotten. The design is compared
+/// by pointer: a whole document compared on every look is too dear.
+impl PartialEq for FrozenJob {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            document,
+            path,
+            machine,
+            machine_name,
+            thumbnail,
+            mat_id,
+            mat,
+            steps,
+            origin,
+            profile,
+            folder,
+            keep_mode,
+            previous,
+            tests_alone,
+            left_out,
+            mirrored_twice,
+            blade_cut_m,
+            at_click,
+            roll_width_mm,
+            again,
+            moved,
+            on_its_own,
+            part_of_a_job,
+            without_a_test,
+            goes_back,
+            designs,
+            design,
+            design_only,
+            design_plotter_name,
+        } = self;
+        *name == other.name
+            && *document == other.document
+            && *path == other.path
+            && *machine == other.machine
+            && *machine_name == other.machine_name
+            && *thumbnail == other.thumbnail
+            && *mat_id == other.mat_id
+            && *mat == other.mat
+            && *steps == other.steps
+            && *origin == other.origin
+            && *profile == other.profile
+            && *folder == other.folder
+            && *keep_mode == other.keep_mode
+            && *previous == other.previous
+            && *tests_alone == other.tests_alone
+            && *left_out == other.left_out
+            && *mirrored_twice == other.mirrored_twice
+            && *blade_cut_m == other.blade_cut_m
+            && *at_click == other.at_click
+            && *roll_width_mm == other.roll_width_mm
+            && *again == other.again
+            && *moved == other.moved
+            && *on_its_own == other.on_its_own
+            && *part_of_a_job == other.part_of_a_job
+            && *without_a_test == other.without_a_test
+            && *goes_back == other.goes_back
+            && *designs == other.designs
+            && *design_plotter_name == other.design_plotter_name
+            && design.as_ref().map(Arc::as_ptr) == other.design.as_ref().map(Arc::as_ptr)
+            && design_only.as_ref().map(Arc::as_ptr) == other.design_only.as_ref().map(Arc::as_ptr)
+    }
 }
 
 impl FrozenJob {
@@ -773,9 +854,9 @@ pub struct JobView {
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
-    /// Why the data to run the job again could not be saved, once a job
-    /// that ran ended. `None` too for a job that is never kept
-    /// ([`super::stored::not_kept`]).
+    /// Why the data to run the job again, or its design, could not be
+    /// saved, once a job that ran ended. `None` too for a job that is
+    /// never kept ([`super::stored::not_kept`]).
     #[serde(skip)]
     pub not_stored: Option<String>,
     /// Why the job cannot be paused (a job on a USB plotter), or `None`.
