@@ -718,8 +718,6 @@ pub fn rebuild(
         // One step alone was cut for every design, too.
         designs: was.designs.clone(),
         design: was.design.clone(),
-        design_only: was.design_only.clone(),
-        design_plotter_name: was.design_plotter_name.clone(),
     })
 }
 

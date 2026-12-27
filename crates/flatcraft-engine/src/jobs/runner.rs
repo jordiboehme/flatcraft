@@ -310,6 +310,7 @@ struct Entry {
     cut_log_error: Option<String>,
     /// Why its data is not on disk ([`JobView::not_stored`]).
     not_stored: Option<String>,
+    design_not_kept: Option<String>,
     /// When the job ended, RFC 3339 UTC.
     ended_at: Option<String>,
     /// The job holds the connection to its USB plotter, from its first
@@ -320,6 +321,14 @@ struct Entry {
 }
 
 impl Entry {
+    /// Lets go of the design of a job that ended: nothing writes it any
+    /// more, and the list keeps ended jobs until the app closes.
+    fn release_design(&self) {
+        if let Some(job) = &self.job {
+            job.design.release();
+        }
+    }
+
     fn view(&self) -> JobView {
         JobView {
             id: self.id,
@@ -364,6 +373,7 @@ impl Entry {
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
             not_stored: self.not_stored.clone(),
+            design_not_kept: self.design_not_kept.clone(),
             ended_at: self.ended_at.clone(),
             pause_refused: self
                 .job
@@ -730,6 +740,7 @@ impl JobRunner {
             cut_log_entry: None,
             cut_log_error: None,
             not_stored: None,
+            design_not_kept: None,
             ended_at: None,
             holds_plotter: false,
             entry_id: cutlog::new_id(),
@@ -1408,6 +1419,7 @@ impl JobRunner {
                 JobState::Preparing | JobState::Queued => {
                     e.state = JobState::Cancelled;
                     e.ended_at = Some(cutlog::now());
+                    e.release_design();
                 }
                 JobState::Waiting(_) | JobState::Running { .. } | JobState::Paused { .. } => {
                     e.stop = true;
@@ -1429,11 +1441,13 @@ impl JobRunner {
                 JobState::Preparing | JobState::Queued => {
                     e.state = JobState::Cancelled;
                     e.ended_at = Some(cutlog::now());
+                    e.release_design();
                 }
                 JobState::Waiting(_) => {
                     if e.steps.iter().all(|(_, s)| *s == StepState::Pending) {
                         e.state = JobState::Cancelled;
                         e.ended_at = Some(cutlog::now());
+                        e.release_design();
                     } else {
                         e.stop = true;
                     }
@@ -1714,6 +1728,7 @@ impl JobRunner {
                     JobState::Preparing | JobState::Queued => {
                         e.state = JobState::Cancelled;
                         e.ended_at = Some(now.clone());
+                        e.release_design();
                     }
                     JobState::Waiting(_) | JobState::Running { .. } | JobState::Paused { .. } => {
                         e.stop = true;
@@ -1805,6 +1820,8 @@ impl JobRunner {
             }
             if let (id, Some(job)) = next {
                 let run = catch_unwind(AssertUnwindSafe(|| self.run(id, &job)));
+                // For every way out of the run that ended the job.
+                job.design.release();
                 if run.is_err() {
                     {
                         let mut g = self.lock();
@@ -2328,6 +2345,7 @@ impl JobRunner {
                 };
                 e.pause = false;
                 e.ended_at = Some(cutlog::now());
+                e.release_design();
             }
         }
         self.changed();
@@ -2552,7 +2570,7 @@ impl JobRunner {
             MachineKind::Test => Vec::new(),
             _ => entry::new_angles(dir, job, &entry, machine.as_ref()),
         };
-        let (appended, not_stored) =
+        let (appended, unkept) =
             entry::log_then_store(dir, angles, &entry, kept, || entry::store(dir, job, &entry));
         let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
@@ -2568,7 +2586,8 @@ impl JobRunner {
                 Ok(entry) => e.cut_log_entry = Some(entry),
                 Err(text) => e.cut_log_error = Some(text),
             }
-            e.not_stored = not_stored;
+            e.not_stored = unkept.data;
+            e.design_not_kept = unkept.design;
         }
         // The last step that ran is what the machine holds now.
         let last = steps

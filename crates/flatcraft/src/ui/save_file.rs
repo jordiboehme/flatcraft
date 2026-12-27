@@ -227,6 +227,7 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
     if saved.not_stored.is_some() {
         lines.push(NOT_KEPT.to_string());
     }
+    lines.extend(saved.design_not_kept.clone());
     let mut toast = match &saved.log_error {
         Some(e) => {
             lines.push(e.clone());

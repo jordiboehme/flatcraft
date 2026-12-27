@@ -57,12 +57,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use zip::ZipArchive;
 
 use super::state::{
-    Bounds, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan, ToolLine,
+    Bounds, Design, DesignSlot, FrozenJob, FrozenStep, Payload, Setup, StepShape, StoredPlan,
+    ToolLine,
 };
 use crate::commands::sources::sha256_hex;
 use crate::commands::steps::MAX_NOTE_CHARS;
 use crate::cut_list::sheet::MAX_PIECES;
-use crate::cut_list::{CutDesign, Entry, fits, store, take};
+use crate::cut_list::{CutDesign, Entry, EntryId, fits, store, take};
 use crate::cutlog::{self, Calibration, CutEntry, CutLog};
 use crate::line_styles::CutAs;
 use crate::machines::MachineId;
@@ -1341,9 +1342,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             without_a_test: false,
             goes_back: false,
             designs: job.designs,
-            design: None,
-            design_only: None,
-            design_plotter_name: String::new(),
+            design: DesignSlot::default(),
         }),
         media,
     })
@@ -1515,14 +1514,21 @@ pub(crate) fn design_with_head(
     Ok((head, design))
 }
 
-/// Gives `job`, a repeat of the job `entry_id`, that one's design, when it
-/// has one that reads. A job carries it until it ends: the old one may be
-/// gone by then.
+/// Gives `job`, a repeat of the job `entry_id`, that one's design file,
+/// opened and not read: nothing about a design delays a cut or stops it.
 pub(crate) fn carry_design(config_dir: &Path, entry_id: &str, job: &mut FrozenJob) {
-    if let Ok((head, design)) = design_with_head(config_dir, entry_id) {
-        job.design = Some(Arc::new(design));
-        job.design_plotter_name = head.plotter_name;
-    }
+    let Some(path) = design_path(config_dir, entry_id) else {
+        return;
+    };
+    job.design = match open_file(&path, store::MAX_FILE) {
+        Ok((file, len)) => DesignSlot::new(Design::Kept {
+            file,
+            len,
+            of: entry_id.into(),
+        }),
+        Err(Unusable::Missing) => DesignSlot::default(),
+        Err(_) => DesignSlot::new(Design::Unreadable),
+    };
 }
 
 fn read_head(
@@ -1556,19 +1562,48 @@ fn why_none(entry: Option<&CutEntry>) -> NoDesign {
     }
 }
 
+/// Why the design of a repeat is not the old job's.
+const OLD_UNREADABLE: &str = "the old design can't be read any more";
+
 /// Writes the design of `job`, logged as `entry`, beside its data: an entry
 /// file of the cut list. Nothing for a job that keeps none
-/// ([`take::of_job`]). Slow.
+/// ([`take::of_job`]). A repeat takes the old file over, under its own
+/// entry. Slow.
 pub(crate) fn write_design(
     config_dir: &Path,
     job: &FrozenJob,
     entry: &CutEntry,
 ) -> Result<(), String> {
-    let Some((head, design)) = take::of_job(job, entry).map_err(fits::reason)? else {
-        return Ok(());
-    };
-    let path = design_path(config_dir, &entry.id).ok_or("the id is no plain name")?;
-    store::write_at(&path, &head, &design, &job.thumbnail).map_err(|e| e.to_string())
+    let path = || design_path(config_dir, &entry.id).ok_or("the id is no plain name");
+    job.design.with(|held| match held {
+        None => Ok(()),
+        Some(Design::Frozen {
+            document,
+            only,
+            plotter_name,
+        }) => {
+            let taken = take::of_job(job, document, only.as_deref(), plotter_name, entry)
+                .map_err(fits::reason)?;
+            let Some((head, design)) = taken else {
+                return Ok(());
+            };
+            store::write_at(&path()?, &head, &design, &job.thumbnail).map_err(|e| e.to_string())
+        }
+        Some(Design::Kept { file, len, of }) => {
+            let renamed = |old: Entry| Entry {
+                id: EntryId(entry.id.clone()),
+                name: crate::job::display_name(&entry.document),
+                date: entry.date.clone(),
+                machine: Some(job.machine.clone()),
+                machine_name: job.machine_name.clone(),
+                ..old
+            };
+            store::copy_at(file, *len, of, &path()?, renamed)
+                .map_err(|_| OLD_UNREADABLE)?
+                .map_err(|e| e.to_string())
+        }
+        Some(Design::Unreadable) => Err(OLD_UNREADABLE.into()),
+    })
 }
 
 // ------------------------------------------------------------------- cleaning

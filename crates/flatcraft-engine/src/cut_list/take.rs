@@ -342,17 +342,17 @@ fn measured(
 /// Refused like [`narrow`]. Slow.
 pub(crate) fn of_job(
     job: &FrozenJob,
+    frozen: &Document,
+    only: Option<&BTreeSet<ObjectId>>,
+    plotter_name: &str,
     logged: &CutEntry,
 ) -> Result<Option<(Entry, Document)>, CommandError> {
-    let Some(frozen) = &job.design else {
-        return Ok(None);
-    };
-    if cuts_a_test(frozen, &chosen(frozen, job.design_only.as_deref()).1) {
+    if cuts_a_test(frozen, &chosen(frozen, only).1) {
         return Ok(None);
     }
     let knife = crate::commands::knife_of_plotter(&job.profile);
     let mut design = Document::clone(frozen);
-    narrow(&mut design, job.design_only.as_deref(), knife, None)?;
+    narrow(&mut design, only, knife, None)?;
     let (size_mm, media_name) = measured(&design, knife, Some(&job.profile));
     let entry = Entry {
         id: EntryId(logged.id.clone()),
@@ -360,7 +360,7 @@ pub(crate) fn of_job(
         date: logged.date.clone(),
         machine: Some(job.machine.clone()),
         machine_name: job.machine_name.clone(),
-        plotter_name: job.design_plotter_name.clone(),
+        plotter_name: plotter_name.into(),
         media_name,
         job: design.job.clone(),
         size_mm,

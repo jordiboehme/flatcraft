@@ -37,6 +37,7 @@ fn view(id: u64, state: JobState) -> JobView {
         cut_log_entry: None,
         cut_log_error: None,
         not_stored: None,
+        design_not_kept: None,
         pause_refused: None,
         usb: false,
         ended_at: ended.then(|| "2026-12-20T11:00:00Z".to_string()),

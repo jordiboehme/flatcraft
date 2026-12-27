@@ -203,10 +203,19 @@ pub(crate) fn new_angles(
     angles
 }
 
+/// What could not be kept of a job that ran.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Unkept {
+    /// Why it cannot run again.
+    pub data: Option<String>,
+    /// Why its design is not under Recent. It runs again all the same.
+    pub design: Option<String>,
+}
+
 /// Keeps what `job`, logged as `entry`, needs to run again, and its design.
-/// Returns why it could not; `None` when it did. A crash in there is a reason
-/// like any other: the job ran, and how it ended stays.
-pub(crate) fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Option<String> {
+/// Returns what it could not. A crash in there is a reason like any other:
+/// the job ran, and how it ended stays.
+pub(crate) fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Unkept {
     let logged = Logged {
         entry_id: &entry.id,
         machine_name: entry.machine.as_deref().unwrap_or_default(),
@@ -216,20 +225,25 @@ pub(crate) fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Option<Str
     };
     const BUG: &str = "internal: this is a bug, please report it";
     let written = catch_unwind(AssertUnwindSafe(|| stored::write(dir, job, &logged)));
-    let why = match written {
-        // The design comes last: without it the job still runs again.
-        Ok(Ok(())) => {
-            match catch_unwind(AssertUnwindSafe(|| stored::write_design(dir, job, entry))) {
-                Ok(Ok(())) => return None,
-                Ok(Err(e)) => no_design_kept(e),
-                Err(_) => no_design_kept(BUG.into()),
-            }
-        }
-        Ok(Err(e)) => not_stored(e),
-        Err(_) => not_stored(BUG),
+    let data = match written {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(not_stored(e)),
+        Err(_) => Some(not_stored(BUG)),
     };
-    eprintln!("warning: {why}");
-    Some(why)
+    // The design comes last and on its own: without it the job still runs
+    // again.
+    let design = match data {
+        Some(_) => None,
+        None => match catch_unwind(AssertUnwindSafe(|| stored::write_design(dir, job, entry))) {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(no_design_kept(e)),
+            Err(_) => Some(no_design_kept(BUG.into())),
+        },
+    };
+    for why in data.iter().chain(&design) {
+        eprintln!("warning: {why}");
+    }
+    Unkept { data, design }
 }
 
 fn no_design_kept(why: String) -> String {
@@ -242,23 +256,26 @@ fn not_stored(why: impl std::fmt::Display) -> String {
 
 /// Appends `entry` to the log, then calls `store` for its data when the
 /// job is one that is `kept`. An entry that cannot be appended gets no
-/// data: nothing would name it. Returns how the append ended and why there
-/// is no data.
+/// data: nothing would name it. Returns how the append ended and what was
+/// not kept.
 pub(crate) fn log_then_store(
     dir: &Path,
     angles: Vec<BladeAngle>,
     entry: &CutEntry,
     kept: bool,
-    store: impl FnOnce() -> Option<String>,
-) -> (std::io::Result<()>, Option<String>) {
+    store: impl FnOnce() -> Unkept,
+) -> (std::io::Result<()>, Unkept) {
     let appended = match entry.is_saved_file() {
         true => cutlog::append_saved_file(dir, angles, entry),
         false => cutlog::append_cut(dir, angles, entry),
     };
     let why = match &appended {
-        _ if !kept => None,
+        _ if !kept => Unkept::default(),
         Ok(()) => store(),
-        Err(_) => Some(not_stored("the job is not in the cut log")),
+        Err(_) => Unkept {
+            data: Some(not_stored("the job is not in the cut log")),
+            design: None,
+        },
     };
     (appended, why)
 }
@@ -286,11 +303,14 @@ mod tests {
         let (appended, why) = log_then_store(dir.path(), Vec::new(), &entry(), true, || {
             called = true;
             assert_eq!(cutlog::read(dir.path()).entries, [entry()]);
-            Some("no room".into())
+            Unkept {
+                data: Some("no room".into()),
+                design: None,
+            }
         });
         assert!(called);
         appended.unwrap();
-        assert_eq!(why.as_deref(), Some("no room"));
+        assert_eq!(why.data.as_deref(), Some("no room"));
         assert_eq!(cutlog::read(dir.path()).entries, [entry()], "still whole");
     }
 
@@ -303,7 +323,7 @@ mod tests {
                 panic!("the data was written");
             });
             assert!(appended.is_err());
-            assert_eq!(why.is_some(), kept, "a job never kept is no failure");
+            assert_eq!(why.data.is_some(), kept, "a job never kept is no failure");
         }
     }
 }

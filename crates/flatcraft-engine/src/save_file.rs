@@ -91,9 +91,10 @@ pub struct Saved {
     pub entry_id: Option<String>,
     /// Why there is none. The files are there all the same.
     pub log_error: Option<String>,
-    /// Why the job cannot run again from the Journal, or why its design
-    /// was not kept. The files are fine.
+    /// Why the job cannot run again from the Journal. The files are fine.
     pub not_stored: Option<String>,
+    /// Why its design was not kept. The files are fine, and it runs again.
+    pub design_not_kept: Option<String>,
 }
 
 // -------------------------------------------------------- what is said of it
@@ -174,6 +175,7 @@ pub(crate) fn reply(job: &FrozenJob, saved: &Saved) -> Value {
         "entry_id": saved.entry_id,
         "log_error": saved.log_error,
         "not_stored": saved.not_stored.as_deref().or_else(|| never_kept(job)),
+        "design_not_kept": saved.design_not_kept,
     })
 }
 
@@ -798,13 +800,15 @@ fn write_and_log(
         entry_id: None,
         log_error: None,
         not_stored: None,
+        design_not_kept: None,
     };
     let machine = Machines::read(config_dir)
         .ok()
         .and_then(|m| m.get(&job.machine).cloned());
-    let (logged, not_stored) = log(config_dir, job, files, machine.as_ref());
+    let (logged, unkept) = log(config_dir, job, files, machine.as_ref());
     let saved = Saved {
-        not_stored,
+        not_stored: unkept.data,
+        design_not_kept: unkept.design,
         ..saved
     };
     Ok(match logged {
@@ -820,13 +824,13 @@ fn write_and_log(
 }
 
 /// The entry of `job`, saved as `files`, in the cut log, with what it needs
-/// to run again. Returns its id, and why that data could not be kept.
+/// to run again. Returns its id, and what could not be kept.
 fn log(
     dir: &Path,
     job: &FrozenJob,
     files: Vec<PathBuf>,
     machine: Option<&Machine>,
-) -> (Result<String, String>, Option<String>) {
+) -> (Result<String, String>, entry::Unkept) {
     let dirty = job.path.is_some() && job.at_click.is_some_and(|d| d.dirty);
     let logged = entry::Ended {
         id: cutlog::new_id(),
@@ -841,7 +845,7 @@ fn log(
     let entry = entry::of(dir, job, logged, machine);
     let angles = entry::new_angles(dir, job, &entry, machine);
     let kept = stored::not_kept(job).is_none();
-    let (appended, not_stored) =
+    let (appended, unkept) =
         entry::log_then_store(dir, angles, &entry, kept, || entry::store(dir, job, &entry));
     let several = job.steps.len() > 1;
     let logged = appended.map(|()| entry.id).map_err(|e| {
@@ -849,7 +853,7 @@ fn log(
         eprintln!("warning: the {files} saved, but the cut log could not be written: {e}");
         format!("The {files} saved, but the cut log could not be written: {e}")
     });
-    (logged, not_stored)
+    (logged, unkept)
 }
 
 /// Notes the folder of `to` at the machine of `job`, for the next file of the
@@ -970,7 +974,7 @@ mod tests {
     fn a_full_disk_does_not_lose_the_job() {
         let dir = tempfile::tempdir().unwrap();
         let (_s, job) = three_steps(dir.path());
-        assert!(job.design.is_some());
+        assert!(job.design.is_held());
         let entry: CutEntry = serde_json::from_value(json!({
             "id": "e", "date": "2026-12-27T11:00:00Z", "document": "Fox",
             "plotter_id": "p", "plotter": "P", "material_id": "v", "material": "V",
@@ -983,7 +987,9 @@ mod tests {
         // A folder where the design's file would go.
         let path = crate::jobs::stored::design_path(dir.path(), "e").unwrap();
         std::fs::create_dir_all(path.join("in the way")).unwrap();
-        let why = entry::store(dir.path(), &job, &entry).expect("it says why");
+        let unkept = entry::store(dir.path(), &job, &entry);
+        assert_eq!(unkept.data, None);
+        let why = unkept.design.expect("it says why");
         assert!(
             why.starts_with("The design of this job could not be kept"),
             "{why}"

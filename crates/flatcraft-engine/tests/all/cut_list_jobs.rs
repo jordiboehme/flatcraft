@@ -850,7 +850,7 @@ fn a_recent_job_is_cut_with_the_list_and_put_on_it() {
     assert!(matches!(queued, Err(CommandError::Failed(_))));
     let (job, _) = b.cut(&sheet);
     assert_eq!(job.designs[0].entry, None);
-    assert!(job.design.is_none());
+    assert!(!job.design.is_held());
     let joined = b.last_entry();
     assert_eq!(stored::design_head(config, &joined), Err(NoDesign::Joined));
     let whole = stored::design(config, &joined.id).map(|_| ());

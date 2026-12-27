@@ -13,7 +13,8 @@ use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
 use super::state::{
-    Bounds, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay, StepShape, ToolLine,
+    Bounds, Design, DesignSlot, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay,
+    StepShape, ToolLine,
 };
 use crate::commands::{effective_media, profile_error};
 use crate::cut_list::take;
@@ -500,9 +501,11 @@ pub fn freeze(
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
         goes_back: same_place_again && !part,
         designs: Vec::new(),
-        design: Some(Arc::new(take::as_saved(s, &st.document))),
-        design_only: only.map(|ids| Arc::new(ids.clone())),
-        design_plotter_name: take::plotter_name(s, &st.document),
+        design: DesignSlot::new(Design::Frozen {
+            document: Arc::new(take::as_saved(s, &st.document)),
+            only: only.map(|ids| Arc::new(ids.clone())),
+            plotter_name: take::plotter_name(s, &st.document),
+        }),
     })
 }
 
@@ -1015,9 +1018,13 @@ pub fn freeze_built(
         without_a_test,
         goes_back,
         designs: Vec::new(),
-        design: design.map(Arc::new),
-        design_only: None,
-        design_plotter_name: take::plotter_name(s, &st.document),
+        design: design.map_or_else(DesignSlot::default, |document| {
+            DesignSlot::new(Design::Frozen {
+                document: Arc::new(document),
+                only: None,
+                plotter_name: take::plotter_name(s, &st.document),
+            })
+        }),
     })
 }
 

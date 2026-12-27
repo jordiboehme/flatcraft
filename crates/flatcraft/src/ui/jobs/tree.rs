@@ -202,6 +202,8 @@ pub struct JobRow {
     /// That job, for the card.
     pub earlier: Option<Earlier>,
     pub can_run: CanRun,
+    /// Why this run kept no design of the job. It runs again all the same.
+    pub design_not_kept: Option<String>,
 }
 
 impl JobRow {
@@ -346,11 +348,12 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     let in_log: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
     let mut cleared = cleared.clone();
     // The jobs of this run by their cut log entry, for the preview of an
-    // entry row, with why their data could not be saved.
-    let mut by_entry: HashMap<String, (JobId, Option<String>)> = HashMap::new();
+    // entry row, with why their data or their design could not be saved.
+    let mut by_entry: HashMap<String, (JobId, Option<String>, Option<String>)> = HashMap::new();
     for j in &jobs {
         if let Some(e) = &j.cut_log_entry {
-            by_entry.insert(e.clone(), (j.id, j.not_stored.clone()));
+            let why = (j.not_stored.clone(), j.design_not_kept.clone());
+            by_entry.insert(e.clone(), (j.id, why.0, why.1));
             if cleared.contains(&RowKey::Job(j.id)) {
                 cleared.insert(RowKey::Entry(e.clone()));
             }
@@ -387,16 +390,18 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
             continue;
         }
         let of_this_run = by_entry.get(&e.id);
-        let source = if let Some(job) = of_this_run.and_then(|(id, _)| frozen(*id)) {
+        let source = if let Some(job) = of_this_run.and_then(|(id, ..)| frozen(*id)) {
             Source::Live(job)
         } else if let Some((_, job)) = stored.filter(|(id, _)| *id == e.id) {
             Source::Stored(Arc::clone(job))
         } else {
             Source::Logged
         };
-        let not_stored = of_this_run.and_then(|(_, why)| why.as_deref());
+        let not_stored = of_this_run.and_then(|(_, why, _)| why.as_deref());
         let can_run = can_run(e, kept.get(&e.id), not_stored);
-        ended.push(entry_row(e, log, config_dir, source, can_run));
+        let mut row = entry_row(e, log, config_dir, source, can_run);
+        row.design_not_kept = of_this_run.and_then(|(_, _, why)| why.clone());
+        ended.push(row);
     }
     ended.sort_by_key(|r| std::cmp::Reverse(r.at));
     match limit.clamped() {
@@ -531,6 +536,7 @@ fn entry_row(
             .as_deref()
             .map(|of| earlier(log, of, &e.document, e.path.as_deref())),
         can_run,
+        design_not_kept: None,
     }
 }
 
@@ -600,6 +606,7 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &C
         again_of: again.map(|(_, of)| of.to_string()),
         earlier: again.map(|(f, of)| earlier(log, of, &f.document, f.path.as_deref())),
         can_run: can_run_unlogged(&j, job.as_deref()),
+        design_not_kept: j.design_not_kept.clone(),
         source: job.map_or(Source::Logged, Source::Live),
         swatches: swatches_of(&steps),
         bounds: bounds_of(&steps),
@@ -665,6 +672,7 @@ mod tests {
             cut_log_entry: None,
             cut_log_error: None,
             not_stored: None,
+            design_not_kept: None,
             pause_refused: None,
             usb: false,
             ended_at: ended.then(|| at(id as i64)),
@@ -1422,6 +1430,7 @@ mod tests {
         let frozen = move |id: JobId| Some(Arc::clone(if id.0 == 7 { &sim } else { &plain }));
         let mut fine = one(1, JobState::Done);
         fine.cut_log_entry = Some("fine".into());
+        fine.design_not_kept = Some("No design: junk".into());
         let mut full = one(2, JobState::Done);
         full.cut_log_entry = Some("full".into());
         full.not_stored = Some("Not saved: disk full".into());
@@ -1488,6 +1497,10 @@ mod tests {
             })
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+        // A missing design is said on the card and stops nothing.
+        let fine = rows.iter().find(|r| r.key == e("fine")).expect("a row");
+        let card = crate::ui::jobs::panel::job_card(fine, &jiff::tz::TimeZone::UTC);
+        assert!(card.contains("No design: junk"), "{card}");
     }
 
     #[test]

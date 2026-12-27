@@ -26,7 +26,7 @@ use flatcraft_device::{PlotterProfile, TransportSpec};
 use serde_json::{Value, json};
 
 use super::runner::JobRunner;
-use super::state::{FrozenJob, JobId, JobState, JobView, Joined, Payload};
+use super::state::{DesignSlot, FrozenJob, JobId, JobState, JobView, Joined, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
@@ -503,7 +503,7 @@ impl Click {
             job.document.clone_from(&job.name);
             job.at_click = None;
             // A joined job keeps no design.
-            job.design = None;
+            job.design = DesignSlot::default();
             let first = &mut job.steps[0].summary.warnings;
             first.splice(0..0, self.joined.warnings.iter().cloned());
         }

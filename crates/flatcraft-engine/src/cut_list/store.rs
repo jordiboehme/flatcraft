@@ -42,7 +42,7 @@ const MAX_HEAD: u64 = 1024 * 1024;
 const MAX_DESIGN: u64 = limits::MAX_PROJECT_TOTAL_BYTES;
 const MAX_PICTURE: u64 = limits::MAX_THUMBNAIL_BYTES;
 /// The three entries and the zip's own headers.
-const MAX_FILE: u64 = MAX_HEAD + MAX_DESIGN + MAX_PICTURE + 64 * 1024;
+pub(crate) const MAX_FILE: u64 = MAX_HEAD + MAX_DESIGN + MAX_PICTURE + 64 * 1024;
 
 /// What [`list`] found.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -123,6 +123,30 @@ pub fn write_head(config_dir: &Path, entry: &Entry) -> io::Result<()> {
     let design = part(&mut z, DESIGN, MAX_DESIGN).map_err(refused)?;
     let picture = part(&mut z, THUMBNAIL, MAX_PICTURE).map_err(refused)?;
     put(&path, entry, &design, &picture)
+}
+
+/// Writes at `path` the entry file that is open as `file`, `len` bytes
+/// long, under the head `change` makes of its own. Design and picture stay
+/// byte for byte. The outer error says that `file` is no whole entry of the
+/// id `of` with a design that reads; nothing is written then.
+pub(crate) fn copy_at(
+    file: &File,
+    len: u64,
+    of: &str,
+    path: &Path,
+    change: impl FnOnce(Entry) -> Entry,
+) -> Result<io::Result<()>, Unusable> {
+    let mut file = file;
+    file.rewind().map_err(|_| Unusable::Damaged)?;
+    let mut z = stored::open_zip(BufReader::new(file), len)?;
+    let head = parse_head(&part(&mut z, HEAD, MAX_HEAD)?)?;
+    if head.id.0 != of {
+        return Err(Unusable::Damaged);
+    }
+    let design = part(&mut z, DESIGN, MAX_DESIGN)?;
+    project::load_report_bytes(&design).map_err(|_| Unusable::Damaged)?;
+    let picture = part(&mut z, THUMBNAIL, MAX_PICTURE)?;
+    Ok(put(path, &change(head), &design, &picture))
 }
 
 /// Writes an entry file at `path`, making its folder if there is none.

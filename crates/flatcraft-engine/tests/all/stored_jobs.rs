@@ -20,7 +20,8 @@ use flatcraft_device::{
     Transport, TransportError,
 };
 use flatcraft_engine::calibrate;
-use flatcraft_engine::cut_list::{CutDesign, take};
+use flatcraft_engine::cut_list::store::read_picture_at;
+use flatcraft_engine::cut_list::{CutDesign, Entry, EntryId, take};
 use flatcraft_engine::cutlog::{self, Calibration, CutEntry, CutLanguage, CutLog};
 use flatcraft_engine::jobs::freeze::freeze_built;
 use flatcraft_engine::jobs::runner::OutputFolder;
@@ -34,6 +35,7 @@ use flatcraft_engine::jobs::{
 };
 use flatcraft_engine::machines::{Machine, MachineId, Machines, SaveTo};
 use flatcraft_engine::prefs::{JobsListLimit, Preferences};
+use flatcraft_engine::save_file::{self, Taken};
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::unlocked;
 use flatcraft_path::Toolpath;
@@ -2446,12 +2448,14 @@ fn why_there_is_none() {
         [
             NoDesign::Missing,
             NoDesign::NotForThisKind,
+            NoDesign::Joined,
             NoDesign::Damaged
         ]
         .map(NoDesign::text),
         [
             "FlatCraft has no design of this job. Jobs sent before 0.6.0 and jobs with a test pattern don't keep one.",
             "FlatCraft keeps no design for this kind of job.",
+            "This job was cut together. \"Run it again\" repeats the whole sheet.",
             "The design of this job can't be read any more.",
         ]
     );
@@ -2522,7 +2526,7 @@ fn run_it_again_takes_the_design_along() {
     let first = finished(&s, s.jobs.submit(job)).entry_id;
     let kept = stored::design(d.config.path(), &first).unwrap();
     let file = flatcraft_engine::save_file::stored(d.config.path(), &first).unwrap();
-    assert!(file.design.is_some());
+    assert!(file.design.is_held());
 
     let s = Mutex::new(s);
     for only in [None, Some(1)] {
@@ -2540,6 +2544,172 @@ fn run_it_again_takes_the_design_along() {
         assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
         let head = stored::design_head(d.config.path(), &log_entry(&d, &view.entry_id)).unwrap();
         assert_eq!(head.job.steps.len(), 2);
+    }
+}
+
+/// The repeat is queued and waits at its start check: the old job and its
+/// files go, and the design still comes along.
+#[test]
+fn a_repeat_keeps_the_design_when_the_old_job_goes_first() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let first = finished(&s, s.jobs.submit(job)).entry_id;
+    let kept = stored::design(d.config.path(), &first).unwrap();
+
+    let s = Mutex::new(s);
+    let id = unlocked::run_again(&s, &first, None).unwrap();
+    let mut s = s.into_inner().unwrap();
+    until("the repeat never waited", || {
+        matches!(s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+    });
+    s.remove_cut_entries(std::slice::from_ref(&first)).unwrap();
+    assert!(!design_file(&d, &first).exists());
+    let view = finished(&s, id);
+    assert_eq!(
+        (&view.state, &view.not_stored, &view.design_not_kept),
+        (&JobState::Done, &None, &None)
+    );
+    let design = stored::design(d.config.path(), &view.entry_id).unwrap();
+    assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
+}
+
+/// An old design that cannot be read stops no repeat: the job runs, can run
+/// again, and says at its end that it has no design.
+#[test]
+fn a_damaged_old_design_is_said_at_the_end_of_a_repeat() {
+    const WHY: &str = "The design of this job could not be kept for the cut list: \
+                       the old design can't be read any more";
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let done = || finished(&s, s.jobs.submit(frozen_for(&s, "Cameo"))).entry_id;
+    let (junk, other, gone, another) = (done(), done(), done(), done());
+    // Not a zip, and the design of another job under this name.
+    std::fs::write(design_file(&d, &junk), b"not a zip").unwrap();
+    std::fs::copy(design_file(&d, &another), design_file(&d, &other)).unwrap();
+    std::fs::remove_file(design_file(&d, &gone)).unwrap();
+
+    let s = Arc::new(Mutex::new(s));
+    for (i, (first, why)) in [(junk, Some(WHY)), (other, Some(WHY)), (gone, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = unlocked::run_again(&s, &first, None).unwrap();
+        let view = finished(&s.lock().unwrap(), id);
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        assert_eq!(view.design_not_kept.as_deref(), why);
+        assert_eq!(look(d.config.path(), &view.entry_id), Ok(()));
+        assert!(!design_file(&d, &view.entry_id).exists());
+
+        let file = save_file::stored(d.config.path(), &first).unwrap();
+        let to = d.out.path().join(format!("again{i}.gpgl"));
+        let saved = save_file::save(&s, &file, &to, Taken::Refuse, Origin::User).unwrap();
+        assert_eq!(saved.not_stored, None);
+        assert_eq!(saved.design_not_kept.as_deref(), why);
+    }
+}
+
+/// The runner keeps ended jobs until the app closes, but not their designs.
+#[test]
+fn an_ended_job_lets_go_of_its_design() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let held = |id| s.jobs.frozen(id).unwrap().design.is_held();
+    let waiting = |id| {
+        until("the job never waited", || {
+            matches!(s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+        })
+    };
+
+    let id = s.jobs.submit(job.clone());
+    waiting(id);
+    assert!(held(id) && job.design.is_held());
+    finished(&s, id);
+    assert!(!held(id), "written");
+
+    // Refused: a folder is in the way of the design's file.
+    let id = s.jobs.submit(frozen_for(&s, "Cameo"));
+    let entry = s.jobs.get(id).unwrap().entry_id;
+    std::fs::create_dir_all(design_file(&d, &entry).join("in the way")).unwrap();
+    assert!(finished(&s, id).design_not_kept.is_some());
+    assert!(!held(id), "refused");
+
+    // Never run.
+    let id = s.jobs.submit(frozen_for(&s, "Cameo"));
+    waiting(id);
+    s.jobs.cancel(id);
+    until("still held", || !held(id));
+}
+
+/// The [`workshop`] with a bridged stencil O, and a square with a linked
+/// outline around it.
+fn bridged_and_outlined(s: &mut Session) {
+    let o = s.doc().document.objects[0].id.0;
+    let square = import_svg(s, "square", SQUARE);
+    for (id, x) in [(o, 20), (square, 100)] {
+        run(
+            s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": 20 }),
+        );
+    }
+    run(
+        s,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "stencil" }),
+    );
+    let bridge = json!({ "points_mm": [[16.0, 30.0], [28.0, 30.0]] });
+    run(s, "object.add_bridge", bridge);
+    let around = json!({ "ids": [square], "distance_mm": 3, "cut_original": true });
+    run(s, "object.offset", around);
+}
+
+/// A repeat neither narrows nor measures: the saved design is taken over.
+#[test]
+fn a_repeat_takes_the_saved_design_over_as_it_is() {
+    let d = dirs();
+    let (mut s, ends) = workshop(&d);
+    bridged_and_outlined(&mut s);
+    let job = frozen_for(&s, "Cameo");
+    *ends.1.lock().unwrap() = Some(job.profile.clone());
+    let first = finished(&s, s.jobs.submit(job)).entry_id;
+    let was = stored::design_head(d.config.path(), &log_entry(&d, &first)).unwrap();
+    let kept = stored::design(d.config.path(), &first).unwrap();
+    assert_eq!(kept.objects.len(), 5, "with the bridge and the outline");
+    assert!(was.size_mm.0 > 20.0 && was.size_mm.1 > 10.0);
+    let picture = |id: &str| read_picture_at(&design_file(&d, id));
+
+    let s = Arc::new(Mutex::new(s));
+    let file = save_file::stored(d.config.path(), &first).unwrap();
+    let to = d.out.path().join("again.gpgl");
+    let saved = save_file::save(&s, &file, &to, Taken::Refuse, Origin::User).unwrap();
+    let again = |id: &str| {
+        let id = unlocked::run_again(&s, id, None).unwrap();
+        let view = finished(&s.lock().unwrap(), id);
+        assert_eq!((&view.state, &view.not_stored), (&JobState::Done, &None));
+        view.entry_id
+    };
+    let second = again(&first);
+    let third = again(&second);
+    for id in [saved.entry_id.unwrap(), second, third] {
+        let entry = log_entry(&d, &id);
+        let head = stored::design_head(d.config.path(), &entry).unwrap();
+        assert_eq!(head.size_mm, was.size_mm);
+        let design = stored::design(d.config.path(), &id).unwrap();
+        assert_eq!(saved_as_a_project(&design), saved_as_a_project(&kept));
+        assert_eq!(picture(&id), picture(&first));
+        let want = Entry {
+            id: EntryId(id),
+            name: was.name.clone(),
+            date: entry.date,
+            ..was.clone()
+        };
+        assert_eq!(head, want);
     }
 }
 
@@ -2607,7 +2777,8 @@ fn a_design_that_cannot_be_kept_leaves_the_job() {
     let job = frozen_on(&s, &preset, None);
     let view = finished(&s, s.jobs.submit(job));
     assert_eq!(view.state, JobState::Done);
-    let why = view.not_stored.expect("it says why");
+    assert_eq!(view.not_stored, None, "it can run again");
+    let why = view.design_not_kept.expect("it says why");
     assert!(why.contains(take::OUTLINE_WAITS), "{why}");
     assert!(
         why.starts_with("The design of this job could not be kept"),

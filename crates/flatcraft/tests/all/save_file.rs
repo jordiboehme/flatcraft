@@ -1094,6 +1094,32 @@ fn an_older_job_keeps_its_bytes_through_the_window() {
     assert_eq!(std::fs::read(&to[1]).unwrap(), then);
 }
 
+/// A design that was not kept is no reason to think the job is lost: the
+/// note says which of the two it is.
+#[test]
+fn a_design_that_was_not_kept_is_said_after_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = shop(&dir, JINKA, "Jinka");
+    let stick = folder(&dir, "stick");
+    let to = [stick.join("then.plt"), stick.join("again.plt")];
+    let (mut h, ..) = window(&dir, &s, to.to_vec());
+    save(&mut h);
+    let entry = newest(&dir);
+    let design = flatcraft_engine::jobs::stored::design_path(dir.path(), &entry).unwrap();
+    std::fs::write(design, b"junk").unwrap();
+    app_mut(&mut h).ui.toasts.clear();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).save_old_job_now(&ctx, entry, None);
+    h.step();
+    wait_until(&mut h, |a| a.file_save.busy());
+    let said = toasts(&h).join("\n");
+    assert!(
+        said.contains("The design of this job could not be kept"),
+        "{said}"
+    );
+    assert!(!said.contains("to run this job again"), "{said}");
+}
+
 #[test]
 fn a_rating_of_a_saved_file_is_stored() {
     let dir = tempfile::tempdir().unwrap();
