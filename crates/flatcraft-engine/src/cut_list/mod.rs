@@ -12,7 +12,7 @@ pub mod ticks;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flatcraft_core::document::{Document, JobSettings};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,15 @@ use crate::machines::MachineId;
 
 /// The most copies of one entry.
 pub const MAX_COUNT: u32 = 500;
+
+/// How many pieces a row with this number and "left" asks for.
+fn wanted(count: u32, left: Option<u32>) -> u32 {
+    left.unwrap_or(count)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// An entry's id, which is also its file name: letters, digits and `-`.
 /// Never reused.
@@ -61,9 +70,11 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// How many copies the next job takes.
+    /// How many copies the entry as saved asks for. A click on "Cut
+    /// together" asks [`ticks::Ticks::wanted`] instead: the numbers there
+    /// may be newer than the entry.
     pub fn wanted(&self) -> u32 {
-        self.left.unwrap_or(self.count)
+        wanted(self.count, self.left)
     }
 
     /// Brings numbers, names and ids within their limits, on write and on
@@ -122,8 +133,13 @@ pub struct CutList {
     entries: Vec<Entry>,
     not_read: Vec<String>,
     revision: u64,
-    /// Held by [`take::put`] while it writes a new entry.
+    /// Held by [`take::put`] and [`ticks::save`] while they write.
     gate: Arc<Mutex<()>>,
+    /// Held around every change of an existing entry's file, so that
+    /// [`ticks::save`], which writes without the session lock, cannot
+    /// write back a removed entry. Taken after the session lock, never
+    /// before it.
+    files: Arc<Mutex<()>>,
 }
 
 impl CutList {
@@ -135,6 +151,7 @@ impl CutList {
             not_read: listed.not_read,
             revision: 0,
             gate: Arc::default(),
+            files: Arc::default(),
         }
     }
 
@@ -177,7 +194,10 @@ impl CutList {
                 "this design is not on the cut list",
             ));
         };
-        store::write_head(&self.config_dir, &entry)?;
+        {
+            let _writing = lock(&self.files);
+            store::write_head(&self.config_dir, &entry)?;
+        }
         self.entries[at] = entry;
         self.changed();
         Ok(())
@@ -190,10 +210,22 @@ impl CutList {
         if !self.entries.iter().any(|e| e.id == *id) {
             return Ok(());
         }
-        store::remove(&self.config_dir, id)?;
+        {
+            let _writing = lock(&self.files);
+            store::remove(&self.config_dir, id)?;
+        }
         self.entries.retain(|e| e.id != *id);
         self.changed();
         Ok(())
+    }
+
+    /// Takes over the number and "left" that [`ticks::save`] wrote.
+    fn hold_numbers(&mut self, written: &Entry) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == written.id) {
+            entry.count = written.count;
+            entry.left = written.left;
+            self.changed();
+        }
     }
 
     fn changed(&mut self) {

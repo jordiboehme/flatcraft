@@ -7,12 +7,12 @@
 //! to change it. It opens, queues and sends nothing.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use flatcraft_core::document::{CutMode, Document, Object, ObjectId, StepId, StepView};
 use flatcraft_device::PlotterProfile;
 
-use super::{Entry, EntryId};
+use super::{Entry, EntryId, lock};
 use crate::cutgeom::{CutGeometry, Knife};
 use crate::session::{CommandError, Session};
 
@@ -428,10 +428,6 @@ fn drop_idle_bridges(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeome
         .map(|o| o.id)
         .collect();
     doc.objects.retain(|o| !idle.contains(&o.id));
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Finishes `taken`, writes it and puts it on top of the list of `session`,

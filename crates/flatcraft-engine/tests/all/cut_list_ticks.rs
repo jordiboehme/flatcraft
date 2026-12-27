@@ -1,12 +1,14 @@
 //! The ticks and numbers of the cut list.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use flatcraft_engine::cut_list::ticks::{self, Row, Ticks};
 use flatcraft_engine::cut_list::{CutList, Entry, EntryId};
 use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::session::Session;
 
-use crate::common::{dirs, session};
+use crate::common::{Dirs, dirs, session};
 
 const FIRST: JobId = JobId(1);
 const SECOND: JobId = JobId(2);
@@ -163,6 +165,76 @@ fn what_the_person_did_meanwhile_stays() {
 }
 
 #[test]
+fn a_changed_tick_loses_no_piece_of_a_row_with_left() {
+    for ticked_again in [false, true] {
+        // Cancelled and failed are the same to `ended`.
+        for done in [false, true] {
+            let mut t = ticked(&["a"]);
+            two_left(&mut t, FIRST);
+            t.tick(row("a"), false);
+            if ticked_again {
+                t.tick(row("a"), true);
+            }
+            assert_eq!(t.ended(FIRST, done), !done);
+            let left = done.then_some(2);
+            assert_eq!(
+                shows(&t, "a"),
+                (8, left, ticked_again),
+                "{ticked_again} {done}"
+            );
+            assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, left)]);
+        }
+    }
+}
+
+#[test]
+fn ticks_that_come_back_line_up_behind_newer_ones() {
+    let mut t = ticked(&["a", "b"]);
+    send_all(&mut t, FIRST);
+    t.tick(row("c"), true);
+    assert!(t.ended(FIRST, false));
+    assert_eq!(t.ticked(), [row("c"), row("a"), row("b")]);
+
+    // Among themselves the old order stays, also with a row that kept its
+    // tick.
+    let mut t = ticked(&["b", "a"]);
+    t.sent(FIRST, &[(row("a"), 6), (row("b"), 8)], &[(row("a"), 2)]);
+    assert!(t.ended(FIRST, false));
+    assert_eq!(t.ticked(), [row("b"), row("a")]);
+}
+
+#[test]
+fn a_removed_row_comes_back_as_it_was() {
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    t.take_unsaved();
+    t.rows(&three()[1..], &[]);
+    assert!(t.ticked().is_empty());
+    assert!(t.take_unsaved().is_empty());
+    // The entry as it was saved.
+    let saved = [entry("a", 8, Some(2))];
+    t.rows(&saved, &[]);
+    assert_eq!(shows(&t, "a"), (8, Some(2), true));
+    assert!(t.take_unsaved().is_empty(), "nothing differs");
+    assert!(t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (8, None, true));
+
+    // The job ends while the row is gone: it is due when it is back.
+    let mut t = ticked(&["a"]);
+    two_left(&mut t, FIRST);
+    t.take_unsaved();
+    t.rows(&[], &[]);
+    assert!(
+        !t.ended(FIRST, false),
+        "nothing to say of a row that is gone"
+    );
+    assert!(t.take_unsaved().is_empty());
+    t.rows(&saved, &[]);
+    assert_eq!(shows(&t, "a"), (8, None, true));
+    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, None)]);
+}
+
+#[test]
 fn a_tick_or_number_that_changes_nothing_is_no_change() {
     let mut t = ticked(&["a"]);
     send_all(&mut t, FIRST);
@@ -191,7 +263,8 @@ fn two_jobs_at_once() {
     assert!(t.ended(SECOND, false));
     assert_eq!(t.ticked(), [row("b")]);
     assert!(t.ended(FIRST, false));
-    assert_eq!(t.ticked(), [row("a"), row("b")]);
+    // `b` was ticked after the first click, so it goes on leading.
+    assert_eq!(t.ticked(), [row("b"), row("a")]);
 }
 
 #[test]
@@ -309,28 +382,76 @@ fn on_disk(config: &Path) -> Ticks {
     t
 }
 
+/// A session with the entries of [`three`] on its list.
+fn listed(d: &Dirs) -> Mutex<Session> {
+    let mut s = session(d);
+    let design = s.doc().document.clone();
+    for e in three() {
+        s.cut_list.add(e, &design, b"").unwrap();
+    }
+    Mutex::new(s)
+}
+
+fn by_id(mut unsaved: Vec<ticks::Unsaved>) -> Vec<ticks::Unsaved> {
+    unsaved.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+    unsaved
+}
+
 #[test]
 fn after_a_restart() {
     let d = dirs();
-    let design = session(&d).doc().document.clone();
-    let mut list = CutList::load(d.config.path());
-    for e in three() {
-        list.add(e, &design, b"").unwrap();
-    }
+    let session = listed(&d);
     let mut t = on_disk(d.config.path());
     t.set_count(row("b"), 12);
     t.tick(row("a"), true);
     two_left(&mut t, FIRST);
     t.set_count(row("c"), 3);
-    let mut unsaved = t.take_unsaved();
-    // An entry removed before the write is passed over.
-    list.remove(&EntryId("c".into())).unwrap();
-    unsaved.sort_by(|a, b| a.0.0.cmp(&b.0.0));
-    ticks::save(&mut list, &unsaved).unwrap();
+    let unsaved = t.take_unsaved();
+    // An entry removed before the write is passed over and stays gone.
+    let gone = EntryId("c".into());
+    session.lock().unwrap().cut_list.remove(&gone).unwrap();
+    assert!(ticks::save(&session, &unsaved).is_empty());
 
     let t = on_disk(d.config.path());
     assert!(t.ticked().is_empty());
     assert_eq!(shows(&t, "a"), (8, Some(2), false));
     assert_eq!(shows(&t, "b"), (12, None, false));
-    assert_eq!(list.entries().len(), 2);
+    assert_eq!(CutList::load(d.config.path()).entries().len(), 2);
+    let s = session.lock().unwrap();
+    let mut held: Vec<_> = (s.cut_list.entries().iter())
+        .map(|e| (e.id.0.as_str(), e.count, e.left))
+        .collect();
+    held.sort();
+    assert_eq!(held, [("a", 8, Some(2)), ("b", 12, None)]);
+}
+
+#[test]
+fn a_failed_write_is_due_again() {
+    let d = dirs();
+    let session = listed(&d);
+    let mut t = on_disk(d.config.path());
+    t.set_count(row("a"), 3);
+    t.set_count(row("b"), 4);
+    // A file in place of the folder blocks every write.
+    let folder = d.config.path().join("cut-list");
+    let away = d.config.path().join("away");
+    std::fs::rename(&folder, &away).unwrap();
+    std::fs::write(&folder, b"").unwrap();
+    let failed = ticks::save(&session, &t.take_unsaved());
+    assert_eq!(failed.len(), 2);
+    let count = |s: &Mutex<Session>| s.lock().unwrap().cut_list.entries()[0].count;
+    assert_eq!(count(&session), 8, "memory follows the disk");
+    // `b` changes, and its newer number is taken for writing.
+    t.set_count(row("b"), 5);
+    let newer = t.take_unsaved();
+    t.put_back(&failed);
+    let again = t.take_unsaved();
+    assert_eq!(again, [(EntryId("a".into()), 3, None)]);
+
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&away, &folder).unwrap();
+    let due = by_id([again, newer].concat());
+    assert!(ticks::save(&session, &due).is_empty());
+    let t = on_disk(d.config.path());
+    assert_eq!((t.count(&row("a")), t.count(&row("b"))), (3, 5));
 }
