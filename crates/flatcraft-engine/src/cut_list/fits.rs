@@ -196,6 +196,28 @@ pub fn apart(s: &Session) -> Session {
     s.scratch_with(s.new_doc_state())
 }
 
+/// Whether `a` and `b` have the same [`facts`] in the same session: they
+/// differ at most in their names, numbers and dates.
+pub fn same_facts(a: &Entry, b: &Entry) -> bool {
+    // Taken apart, so a new field has to be thought of here.
+    let Entry {
+        id,
+        name: _,
+        date: _,
+        machine,
+        machine_name,
+        plotter_name,
+        media_name,
+        job,
+        size_mm: _,
+        count: _,
+        left: _,
+    } = a;
+    (id, machine, job) == (&b.id, &b.machine, &b.job)
+        && (machine_name, plotter_name, media_name)
+            == (&b.machine_name, &b.plotter_name, &b.media_name)
+}
+
 /// What of `e` must be equal, with the values a job sent right now would
 /// get. The error is the reason the row is dimmed by itself: something the
 /// design needs is gone. Sending would take a stand-in for some of these;

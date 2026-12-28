@@ -11,6 +11,7 @@ use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::Preferences;
 use flatcraft_engine::cut_list::fits::{self, NO_MACHINE};
 use flatcraft_engine::cut_list::{Entry, store, take};
+use flatcraft_engine::cutlog;
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::mirror::MirrorFacts;
@@ -708,7 +709,21 @@ fn a_basis_ends_with_what_facts_depend_on() {
     assert_eq!(fits::facts(&fits::apart(&s), &e), fits::facts(&s, &e));
     let mut wrong = Vec::new();
     type Change = fn(&mut Session, &MachineId);
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 9] = [
+        ("cut log", |s, _| {
+            let date = "2026-12-20T10:00:00Z";
+            let line = json!({ "kind": "cut", "id": "one", "date": date, "document": "One" });
+            let log = s.config_dir.join(cutlog::FILE);
+            std::fs::write(log, format!("{line}\n")).unwrap();
+        }),
+        ("removed from the cut log", |s, _| {
+            s.remove_cut_entries(&["one".into()]).unwrap();
+        }),
+        ("materials", |s, _| {
+            own_type(&s.config_dir, VINYL, OWN, "Sparkle", |t| t);
+            s.reload_materials();
+        }),
+        ("presets", |s, _| s.profiles.reload().unwrap()),
         ("default material", |s, _| {
             s.prefs.default_material = IRON_ON.into();
         }),
