@@ -161,6 +161,16 @@ pub(crate) fn keep_pdf_open<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Inside [`keep_pdf_open`]: closes the PDF that was read last, when no more
+/// of it is wanted.
+pub(crate) fn close_pdf() {
+    OPEN_PDF.with(|o| {
+        if let Some(open) = o.borrow_mut().as_mut() {
+            *open = None;
+        }
+    });
+}
+
 thread_local! {
     /// Inside [`within_segments`]: how many lines and curves are left.
     static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
@@ -588,6 +598,14 @@ pub(crate) mod tests {
         let ((), memo) = record(|| keep_pdf_open(read));
         assert_eq!(opened(), 1);
         assert!(OPEN_PDF.with(|o| o.borrow().is_none()));
+        // It can be closed before the end.
+        keep_pdf_open(|| {
+            pdf(&bytes, 0, true).expect("reads");
+            assert!(OPEN_PDF.with(|o| matches!(*o.borrow(), Some(Some(_)))));
+            close_pdf();
+            assert!(OPEN_PDF.with(|o| matches!(*o.borrow(), Some(None))));
+        });
+        assert_eq!(opened(), 1);
         assert!(!replay(memo, || keep_pdf_open(read)).1);
         assert_eq!(opened(), 0);
     }

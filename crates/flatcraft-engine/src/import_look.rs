@@ -6,7 +6,7 @@
 //! It promises nothing about the import: that reads the file again.
 //! [`Looked::changed`] says whether it still is the file that was looked at.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -126,7 +126,9 @@ pub struct Looked {
 
 impl Looked {
     /// Whether the file at `path` is another one by now, or gone. It reads
-    /// only the size and the time of the file.
+    /// only the size and the time of the file. So it misses a change that
+    /// keeps the size and gets the same time, which can happen on a drive
+    /// with coarse times (2 seconds on FAT) right after the look.
     pub fn changed(&self, path: &Path) -> bool {
         self.version.is_none() || crate::thumbnails::project_version(path) != self.version
     }
@@ -204,9 +206,11 @@ fn look_into(path: &Path, usable: Option<Usable>, stopped: &dyn Fn() -> bool) ->
         Ok(file) => file.bytes,
         Err(e) => return failed(sentence(e.text())),
     };
+    reached(Step::Read);
     if stopped() {
         return None;
     }
+    reached(Step::Work);
     if kind == FileKind::Pdf {
         return match pdf::sheets(&bytes) {
             Ok(sheets) if sheets.len() == 1 => Some(Look::Plain),
@@ -279,7 +283,7 @@ pub struct Reader {
 pub const MAX_PICTURE_PX: u32 = 2048;
 
 /// The most points a picture has for each pixel of its longest side.
-pub const POINTS_PER_PIXEL: usize = 50;
+pub const POINTS_PER_PIXEL: usize = 180;
 
 impl Reader {
     /// The picture of `entry` of the file at `path`, `px` pixels on its
@@ -287,9 +291,11 @@ impl Reader {
     /// the import gives. Dashed lines are drawn whole.
     ///
     /// It has at most [`POINTS_PER_PIXEL`] points for each of the `px`, so
-    /// 8000 in one of 160 pixels, however many lines the file has. What
-    /// falls on the same half pixel is drawn once, and only as far as that
-    /// is not enough, on larger spots.
+    /// 28800 in one of 160 pixels, however many lines the file has. When
+    /// there are more, first only shapes of up to 4 pixels get coarser, down
+    /// to a line or a box of their size, and then those side by side become
+    /// one. Larger shapes keep a point every half pixel unless they alone
+    /// are too many.
     ///
     /// `None` when `stop` was set: it is asked before the file is read,
     /// before the entry is converted, and while its lines are drawn.
@@ -321,9 +327,11 @@ impl Reader {
             Ok(bytes) => bytes,
             Err(e) => return Some(Picture::Failed(sentence(e.text()))),
         };
+        reached(Step::Read);
         if stopped() {
             return None;
         }
+        reached(Step::Work);
         let read = match entry {
             Entry::Page(0) => Err(ImportError::Parse("its pages count from 1".into())),
             Entry::Page(page) => match crate::memo::pdf(&bytes, page - 1, true) {
@@ -357,6 +365,7 @@ impl Reader {
         }
         // The old one goes before the new one comes.
         self.file = None;
+        crate::memo::close_pdf();
         let bytes = crate::memo::read(path)?.bytes;
         self.file = version.map(|v| (path.to_path_buf(), v, Arc::clone(&bytes)));
         Ok(bytes)
@@ -399,6 +408,23 @@ fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }
 
+/// Where a look or a picture is, for the tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The file was read.
+    Read,
+    /// The long step begins: opening the file, or converting an entry.
+    Work,
+}
+
+/// Does nothing outside the tests.
+fn reached(step: Step) {
+    #[cfg(test)]
+    tests::reached(step);
+    #[cfg(not(test))]
+    let _ = step;
+}
+
 // ---------------------------------------------------------------- lines
 
 /// The lines of `paths` on the page `page` (both in mm), `None` when
@@ -418,14 +444,14 @@ fn coloured_lines(
         1.0
     };
     let to = Affine::scale(scale) * Affine::translate(-all.origin().to_vec2());
-    let mut spot = 0.5;
+    let max = px as usize * POINTS_PER_PIXEL;
+    let mut detail = Detail::FINEST;
     let lines = loop {
-        let max = px as usize * POINTS_PER_PIXEL;
-        match thinned(paths, to, spot, max, stopped)? {
+        match thinned(paths, to, detail, max, stopped)? {
             Some(lines) => break lines,
-            // It ends: once a spot is as large as the picture there are
+            // It ends: once the spots are as large as the picture there are
             // only a few of them.
-            None => spot *= 2.0,
+            None => detail = detail.coarser(),
         }
     };
     let on = to.transform_rect_bbox(page);
@@ -436,26 +462,70 @@ fn coloured_lines(
     })
 }
 
-/// `paths` moved by `to`, without what falls on the same spots of `spot`
-/// pixels as something that is there. `Some(None)` as soon as they have more
-/// than `max` points, so it never keeps more; `None` when stopped.
+/// How exactly a picture is drawn. All in pixels.
+#[derive(Debug, Clone, Copy)]
+struct Detail {
+    /// The distance of the points of a small shape. One that is not twice as
+    /// long becomes a mark: a line or a box of its size.
+    small: f64,
+    /// Marks whose middles are in the same square of this side become one.
+    marks: f64,
+    /// The side of the spots of the other shapes: they have a point in each
+    /// spot, and a line between two spots is drawn once.
+    large: f64,
+}
+
+/// The longer side of a small shape at most.
+const SMALL: f64 = 4.0;
+
+/// The most points of a small shape that are looked at.
+const SMALL_POINTS: usize = 256;
+
+impl Detail {
+    const FINEST: Self = Self {
+        small: 0.5,
+        marks: 0.25,
+        large: 0.5,
+    };
+
+    /// The next step: small shapes first, then their marks, and the large
+    /// ones only when all that was not enough.
+    fn coarser(self) -> Self {
+        const STEP: f64 = 1.25;
+        let mut next = self;
+        if self.small * 2.0 <= SMALL {
+            next.small *= STEP;
+        } else {
+            next.marks *= STEP;
+            if self.marks > SMALL {
+                next.large *= STEP;
+            }
+        }
+        next
+    }
+}
+
+/// `paths` moved by `to`, drawn as exactly as `detail` says. `Some(None)`
+/// when they have more than `max` points: it ends there, so it never keeps
+/// many more. `None` when stopped.
 fn thinned(
     paths: &[CutPath],
     to: Affine,
-    spot: f64,
+    detail: Detail,
     max: usize,
     stopped: &dyn Fn() -> bool,
 ) -> Option<Option<Vec<ColouredLine>>> {
     // As the preview colours a piece without a colour of its own.
     let first = paths.iter().find_map(|p| p.color);
     let mut pen = Pen {
-        spot,
+        detail,
+        max,
         joined: HashSet::new(),
+        marked: HashMap::new(),
+        boxes: Vec::new(),
         lines: Vec::new(),
         points: 0,
         colour: None,
-        at: Point::ZERO,
-        goes_on: false,
     };
     // From the top, so the one that is seen stays.
     for path in paths.iter().rev() {
@@ -463,99 +533,232 @@ fn thinned(
             return None;
         }
         pen.colour = path.color.or(first);
-        pen.draw(path.path.iter().map(|el| to * el), max);
+        pen.draw(path.path.iter().map(|el| to * el));
         if pen.points > max {
             return Some(None);
         }
     }
-    pen.lines.reverse();
-    Some(Some(pen.lines))
+    Some(pen.finish())
 }
 
 struct Pen {
-    spot: f64,
-    /// The pairs of spots that have a line between them.
+    detail: Detail,
+    max: usize,
+    /// The pairs of spots that have a line of a large shape between them.
     joined: HashSet<[[u32; 2]; 2]>,
+    /// The number in `boxes` of the mark in a square.
+    marked: HashMap<[u32; 2], usize>,
+    /// The marks that are drawn at the end, when they have grown together:
+    /// the number of their line, and their box.
+    boxes: Vec<(usize, Rect)>,
     lines: Vec<ColouredLine>,
     points: usize,
     colour: Option<[u8; 3]>,
-    /// The last point drawn or moved to.
+}
+
+/// A part of a path that is drawn in one go.
+struct Part {
+    start: Point,
     at: Point,
-    /// Whether the last line ends at `at`.
+    /// Its box so far.
+    all: Rect,
+    /// Its points so far, while it is small.
+    points: Vec<Point>,
+    /// Whether it draws anything.
+    drawn: bool,
+    /// Whether a large one left its first spot.
+    left_spot: bool,
+    /// It turned out to be large.
+    large: bool,
+    /// Whether the last line ends at `at`, for a large one.
     goes_on: bool,
 }
 
+impl Part {
+    fn new(start: Point) -> Self {
+        Self {
+            start,
+            at: start,
+            all: Rect::from_points(start, start),
+            points: vec![start],
+            drawn: false,
+            left_spot: false,
+            large: false,
+            goes_on: false,
+        }
+    }
+}
+
 impl Pen {
-    fn draw(&mut self, path: impl IntoIterator<Item = PathEl>, max: usize) {
-        let mut start = Point::ZERO;
-        // A part of the path that is not longer than a spot so far.
-        let mut dot = false;
-        kurbo::flatten(path, self.spot / 4.0, |el| {
-            if self.points > max {
+    fn draw(&mut self, path: impl IntoIterator<Item = PathEl>) {
+        let mut part = Part::new(Point::ZERO);
+        kurbo::flatten(path, self.detail.large / 4.0, |el| {
+            if self.points > self.max {
                 return;
             }
-            let p = match el {
+            match el {
                 PathEl::MoveTo(p) => {
-                    if std::mem::take(&mut dot) {
-                        self.dot();
-                    }
-                    (start, self.at, self.goes_on) = (p, p, false);
-                    dot = false;
-                    return;
+                    let done = std::mem::replace(&mut part, Part::new(p));
+                    self.end(done);
                 }
-                PathEl::LineTo(p) => p,
-                _ => start,
-            };
-            if self.spot_of(p) == self.spot_of(self.at) {
-                dot |= !self.goes_on;
-            } else {
-                dot = false;
-                self.line_to(p);
+                PathEl::LineTo(p) => self.go_to(&mut part, p),
+                _ => {
+                    let start = part.start;
+                    self.go_to(&mut part, start);
+                }
             }
         });
-        if dot {
-            self.dot();
+        self.end(part);
+    }
+
+    fn go_to(&mut self, part: &mut Part, p: Point) {
+        part.drawn = true;
+        part.all = part.all.union_pt(p);
+        if part.large {
+            return self.line_to(part, p);
         }
+        if part.all.width().max(part.all.height()) > SMALL {
+            part.large = true;
+            let points = std::mem::take(&mut part.points);
+            part.at = points[0];
+            for p in points.into_iter().skip(1).chain([p]) {
+                self.line_to(part, p);
+            }
+            return;
+        }
+        if part.points.len() == SMALL_POINTS {
+            // A scribble that fills its box either way.
+            let mut n = 0;
+            part.points.retain(|_| {
+                n += 1;
+                n % 2 == 1
+            });
+        }
+        part.points.push(p);
     }
 
     fn spot_of(&self, p: Point) -> [u32; 2] {
-        [p.x, p.y].map(|v| (v / self.spot) as u32)
+        [p.x, p.y].map(|v| (v / self.detail.large) as u32)
     }
 
-    fn line_to(&mut self, p: Point) {
-        let mut pair = [self.spot_of(self.at), self.spot_of(p)];
+    fn line_to(&mut self, part: &mut Part, p: Point) {
+        let mut pair = [self.spot_of(part.at), self.spot_of(p)];
+        if pair[0] == pair[1] {
+            return;
+        }
+        part.left_spot = true;
         pair.sort_unstable();
-        let point = |p: Point| [p.x as f32, p.y as f32];
         if !self.joined.insert(pair) {
-            self.goes_on = false;
-        } else if self.goes_on
+            part.goes_on = false;
+        } else if part.goes_on
             && let Some(line) = self.lines.last_mut()
         {
-            line.points.push(point(p));
+            line.points.push(pixel(p));
             self.points += 1;
         } else {
-            self.lines.push(ColouredLine {
-                colour: self.colour,
-                points: vec![point(self.at), point(p)],
-            });
-            self.points += 2;
-            self.goes_on = true;
+            self.line(vec![pixel(part.at), pixel(p)]);
+            part.goes_on = true;
         }
-        self.at = p;
+        part.at = p;
     }
 
-    /// Something smaller than a spot: a line of half a pixel, so it is seen.
-    fn dot(&mut self) {
-        let spot = self.spot_of(self.at);
-        if self.joined.insert([spot, spot]) {
-            let [x, y] = [self.at.x as f32, self.at.y as f32];
-            self.lines.push(ColouredLine {
-                colour: self.colour,
-                points: vec![[x, y], [x + 0.5, y]],
-            });
-            self.points += 2;
-        }
+    fn line(&mut self, points: Vec<[f32; 2]>) {
+        self.points += points.len();
+        self.lines.push(ColouredLine {
+            colour: self.colour,
+            points,
+        });
     }
+
+    /// Draws a small part, which is all there now.
+    fn end(&mut self, part: Part) {
+        if !part.drawn {
+            return;
+        }
+        if part.large {
+            // Spots can be larger than it in the end.
+            if !part.left_spot {
+                self.mark(part.all);
+            }
+            return;
+        }
+        let distance = self.detail.small;
+        if part.all.width().max(part.all.height()) < 2.0 * distance {
+            return self.mark(part.all);
+        }
+        let mut points = vec![part.start];
+        let mut last = part.start;
+        for &p in &part.points[1..] {
+            if p.distance(last) >= distance {
+                points.push(p);
+                last = p;
+            }
+        }
+        let end = part.points[part.points.len() - 1];
+        if last != end {
+            // Not two points side by side at its end.
+            if points.len() > 2 && end.distance(last) < distance / 2.0 {
+                points.pop();
+            }
+            points.push(end);
+        }
+        self.line(points.into_iter().map(pixel).collect());
+    }
+
+    /// A mark of the size of `b`, together with the one that is there.
+    fn mark(&mut self, b: Rect) {
+        let middle = b.center();
+        let square = [middle.x, middle.y].map(|v| (v / self.detail.marks) as u32);
+        if let Some(&there) = self.marked.get(&square) {
+            let there = &mut self.boxes[there].1;
+            *there = there.union(b);
+            return;
+        }
+        self.marked.insert(square, self.boxes.len());
+        self.boxes.push((self.lines.len(), b));
+        self.line(mark(b));
+    }
+
+    /// The lines, the topmost last; `None` when they are too many.
+    fn finish(mut self) -> Option<Vec<ColouredLine>> {
+        for (line, b) in self.boxes {
+            let points = &mut self.lines[line].points;
+            self.points -= points.len();
+            *points = mark(b);
+            self.points += points.len();
+        }
+        self.lines.reverse();
+        (self.points <= self.max).then_some(self.lines)
+    }
+}
+
+fn pixel(p: Point) -> [f32; 2] {
+    [p.x as f32, p.y as f32]
+}
+
+/// `b` as a line through its middle, at least half a pixel long so it is
+/// seen, or as a box when it is large enough to have an inside.
+fn mark(b: Rect) -> Vec<[f32; 2]> {
+    /// The least width of an inside beside lines of about a pixel.
+    const INSIDE: f64 = 1.5;
+    let (w, h, middle) = (b.width(), b.height(), b.center());
+    if w.min(h) >= INSIDE {
+        let corners = [
+            (b.x0, b.y0),
+            (b.x1, b.y0),
+            (b.x1, b.y1),
+            (b.x0, b.y1),
+            (b.x0, b.y0),
+        ];
+        return corners.map(|c| pixel(c.into())).into();
+    }
+    let half = (w.max(h) / 2.0).max(0.25);
+    // What is as high as it is wide lies, whatever its last digits say.
+    let half = match h <= w * 1.1 {
+        true => kurbo::Vec2::new(half, 0.0),
+        false => kurbo::Vec2::new(0.0, half),
+    };
+    vec![pixel(middle - half), pixel(middle + half)]
 }
 
 #[cfg(test)]
@@ -565,9 +768,35 @@ mod tests {
     use flatcraft_core::geometry::Paint;
     use flatcraft_import::pdf::testing::pages_pdf;
     use kurbo::BezPath;
+    use std::cell::RefCell;
 
     static GO: AtomicBool = AtomicBool::new(false);
     const PAGE: (&str, &[u8]) = ("/MediaBox [0 0 90 90]", b"20 20 50 30 re S");
+
+    type Hook = Box<dyn FnMut(Step)>;
+
+    thread_local! {
+        /// Called at every [`Step`] on this thread.
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn reached(step: Step) {
+        // Taken out, so a panic in it does not leave it borrowed.
+        if let Some(mut hook) = HOOK.with(|h| h.borrow_mut().take()) {
+            hook(step);
+            HOOK.with(|h| *h.borrow_mut() = Some(hook));
+        }
+    }
+
+    fn on_step(hook: impl FnMut(Step) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn pdf_file(dir: &Path, pages: &[(&str, &[u8])]) -> PathBuf {
+        let file = dir.join("p.pdf");
+        std::fs::write(&file, pages_pdf(pages, &[])).unwrap();
+        file
+    }
 
     fn path(svg: &str, color: Option<[u8; 3]>) -> CutPath {
         CutPath {
@@ -612,11 +841,171 @@ mod tests {
         assert_eq!(OPENED.with(std::cell::Cell::get), 1);
     }
 
+    /// A panic is the answer for its file or page, and the next one is read.
+    /// The hook is gone after its panic.
     #[test]
     fn a_panic_is_kept_from_the_worker() {
-        assert_eq!(guarded(|| 1), Some(1));
-        assert_eq!(guarded(|| -> u8 { panic!("on purpose") }), None);
-        assert!(broke_off().ends_with("which is a mistake in FlatCraft."));
+        let dir = tempfile::tempdir().unwrap();
+        let file = pdf_file(dir.path(), &[PAGE; 2]);
+        let panics = || on_step(|step| assert_ne!(step, Step::Work, "on purpose"));
+        let why =
+            "The file could not be parsed: reading it broke off, which is a mistake in FlatCraft.";
+        panics();
+        let looked = look(&file, None, &GO).unwrap();
+        assert_eq!(looked.look, Look::Failed(why.into()));
+        let looked = look(&file, None, &GO).unwrap();
+        assert!(matches!(looked.look, Look::Pages(_)), "{looked:?}");
+        reading(|r| {
+            let good = |p: Option<Picture>| assert!(matches!(p, Some(Picture::Lines(_))), "{p:?}");
+            good(r.picture(&file, Entry::Page(1), 100, &GO));
+            panics();
+            let p = r.picture(&file, Entry::Page(1), 100, &GO);
+            assert_eq!(p, Some(Picture::Failed(why.into())));
+            good(r.picture(&file, Entry::Page(2), 100, &GO));
+        });
+    }
+
+    /// Stopped while the file is read, the long step does not begin.
+    #[test]
+    fn a_stop_is_seen_before_the_long_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = pdf_file(dir.path(), &[PAGE; 2]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let steps = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (set, seen) = (Arc::clone(&stop), std::rc::Rc::clone(&steps));
+        on_step(move |step| {
+            seen.borrow_mut().push(step);
+            set.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(look(&file, None, &stop), None);
+        assert_eq!(steps.take(), [Step::Read]);
+        stop.store(false, Ordering::Relaxed);
+        CONVERTED.with(|n| n.set(0));
+        assert_eq!(picture(&file, Entry::Page(1), 100, &stop), None);
+        assert_eq!(steps.take(), [Step::Read]);
+        assert_eq!(CONVERTED.with(std::cell::Cell::get), 0);
+        // Without a stop both go on to it.
+        let seen = std::rc::Rc::clone(&steps);
+        on_step(move |step| seen.borrow_mut().push(step));
+        assert!(look(&file, None, &GO).is_some());
+        assert!(picture(&file, Entry::Page(1), 100, &GO).is_some());
+        assert_eq!(steps.take(), [Step::Read, Step::Work].repeat(2));
+    }
+
+    const FONT: &str = "/MediaBox [0 0 595 842] /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+
+    /// The baseline of a line of [`text_page`], in points from the top.
+    fn baseline(line: usize, size: f64) -> f64 {
+        40.0 + size + line as f64 * size * 1.3
+    }
+
+    /// An A4 page of text, with a red circle of 400 pt in its middle.
+    fn text_page(lines: usize, size: f64) -> String {
+        const WORDS: &str = "Cut the small parts first and leave the mat loaded until every step of the job is done, then peel ";
+        let letters = (515.0 / size / 0.5) as usize;
+        let mut out = String::from("1 0 0 RG 1 w ");
+        let (r, k) = (200.0, 200.0 * 0.552_284_75);
+        out += &format!(
+            "q 1 0 0 1 297.5 421 cm {r} 0 m {r} {k} {k} {r} 0 {r} c -{k} {r} -{r} {k} -{r} 0 c -{r} -{k} -{k} -{r} 0 -{r} c {k} -{r} {r} -{k} {r} 0 c s Q "
+        );
+        for line in 0..lines {
+            let text: String = WORDS
+                .chars()
+                .cycle()
+                .skip(line * 17)
+                .take(letters)
+                .collect();
+            let y = 842.0 - baseline(line, size);
+            out += &format!("BT /F {size} Tf 40 {y} Td ({text}) Tj ET ");
+        }
+        out
+    }
+
+    /// `n` circles of 3 pt, evenly spread over an A4 page.
+    fn circles_page(n: usize) -> String {
+        let columns = (n as f64 * 515.0 / 762.0).sqrt().ceil() as usize;
+        let step = 515.0 / columns as f64;
+        let mut out = String::new();
+        for i in 0..n {
+            let (x, y) = (
+                (i % columns) as f64 * step + 40.0,
+                (i / columns) as f64 * step + 40.0,
+            );
+            out += &format!(
+                "q 1 0 0 1 {x} {y} cm 1.5 0 m 1.5 .83 .83 1.5 0 1.5 c -.83 1.5 -1.5 .83 -1.5 0 c -1.5 -.83 -.83 -1.5 0 -1.5 c .83 -1.5 1.5 -.83 1.5 0 c s Q "
+            );
+        }
+        out
+    }
+
+    fn page_picture(content: &str, px: u32) -> ColouredLines {
+        let dir = tempfile::tempdir().unwrap();
+        let file = pdf_file(dir.path(), &[(FONT, content.as_bytes())]);
+        match picture(&file, Entry::Page(1), px, &GO) {
+            Some(Picture::Lines(lines)) => lines,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A page of small text does not make the large circle on it less round,
+    /// its rows stay rows, and the points have their limit.
+    #[test]
+    fn a_page_of_text_looks_like_one() {
+        for (lines, size, px) in [
+            (20, 12.0, 160),
+            (45, 11.0, 160),
+            (60, 10.0, 160),
+            (60, 10.0, 320),
+        ] {
+            let p = page_picture(&text_page(lines, size), px);
+            let what = format!("{lines} lines at {px} px, {} points", points(&p));
+            assert!(points(&p) <= px as usize * POINTS_PER_PIXEL, "{what}");
+            let pt = f64::from(px) / 842.0;
+            let (red, text): (Vec<_>, Vec<_>) =
+                p.lines.iter().partition(|l| l.colour == Some([255, 0, 0]));
+
+            // The circle: every point and the middle of every side.
+            let mut length = 0.0;
+            for side in red.iter().flat_map(|l| l.points.windows(2)) {
+                let [a, b] = [side[0], side[1]].map(|[x, y]| Point::new(x.into(), y.into()));
+                length += a.distance(b);
+                for at in [a, a.midpoint(b)] {
+                    let r = at.distance(Point::new(297.5 * pt, 421.0 * pt));
+                    assert!((r - 200.0 * pt).abs() < 0.2, "{what}: {at:?} is {r} away");
+                }
+            }
+            let round = 400.0 * pt * std::f64::consts::PI;
+            assert!(length > 0.95 * round, "{what}: {length} of {round}");
+
+            // The text: no line leaves its row, and every row is filled.
+            let mut filled = vec![HashSet::new(); lines];
+            for l in &text {
+                let on = |f: fn(f32, f32) -> f32, i: usize| {
+                    l.points.iter().map(|p| p[i]).reduce(f).unwrap_or_default()
+                };
+                let (top, bottom) = (f64::from(on(f32::min, 1)), f64::from(on(f32::max, 1)));
+                let row = (0..lines).find(|&row| {
+                    let base = baseline(row, size);
+                    top > (base - 0.8 * size) * pt - 0.3 && bottom < (base + 0.25 * size) * pt + 0.3
+                });
+                let row = row.unwrap_or_else(|| panic!("{what}: ink from {top} to {bottom}"));
+                filled[row].extend(on(f32::min, 0) as u32..=on(f32::max, 0) as u32);
+            }
+            for (row, columns) in filled.iter().enumerate() {
+                let share = columns.len() as f64 / (450.0 * pt);
+                assert!(share > 0.7, "{what}: row {row} is filled to {share}");
+            }
+        }
+    }
+
+    /// Many small circles are all there, each drawn in the same way.
+    #[test]
+    fn small_circles_all_look_the_same() {
+        let p = page_picture(&circles_page(7000), 160);
+        assert!(points(&p) <= 160 * POINTS_PER_PIXEL);
+        assert_eq!(p.lines.len(), 7000);
+        let kinds: HashSet<usize> = p.lines.iter().map(|l| l.points.len()).collect();
+        assert_eq!(kinds.len(), 1, "{kinds:?}");
     }
 
     #[test]
@@ -644,7 +1033,7 @@ mod tests {
                 Some([(i % 251) as u8, 0, 0]),
             ));
         }
-        for px in [16, 160, 1000] {
+        for px in [16, 160, 1000, 2048] {
             let p = drawn(&many, f64::from(n), px);
             let max = px as usize * POINTS_PER_PIXEL;
             assert!((100..=max).contains(&points(&p)), "{px}: {}", points(&p));
@@ -657,7 +1046,11 @@ mod tests {
             .map(|i| format!("L{} {}", i % 397, i * 7 % 389))
             .collect();
         let p = drawn(&[path(&format!("M0 0{zigzag}"), None)], 400.0, 160);
-        assert!((100..=8000).contains(&points(&p)), "{}", points(&p));
+        assert!(
+            (100..=160 * POINTS_PER_PIXEL).contains(&points(&p)),
+            "{}",
+            points(&p)
+        );
     }
 
     #[test]
@@ -684,7 +1077,7 @@ mod tests {
             (red, square.to_vec()),
             (red, vec![[70.0, 70.0], [90.0, 70.0]]),
             (Some([0, 0, 255]), vec![[90.0, 20.0], [70.0, 20.0]]),
-            (red, vec![[30.0, 80.0], [30.5, 80.0]]),
+            (red, vec![[29.8, 80.05], [30.3, 80.05]]),
         ];
         let got: Vec<_> = p
             .lines
