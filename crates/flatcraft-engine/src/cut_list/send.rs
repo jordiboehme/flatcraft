@@ -8,18 +8,21 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use super::CutDesign;
+use flatcraft_core::document::{Document, Mirror};
+
 use super::sheet::{CHANGED, Sheet};
 use super::ticks::Row;
+use super::{CutDesign, fits};
 use crate::job::{MAX_NAME_LEN, display_name};
 use crate::jobs::Joined;
 use crate::jobs::send::{self, Click};
 use crate::jobs::{FrozenJob, JobId};
 use crate::machines::MachineId;
-use crate::session::{CommandError, Origin, Session, UnlockedHook};
+use crate::session::{CommandError, DocState, Origin, Session, UnlockedHook};
 use crate::unlocked;
 
-const NOTHING_FITS: &str = "None of the ticked designs fits, so there is nothing to cut.";
+/// Why a sheet without a piece is not cut.
+pub const NOTHING_FITS: &str = "None of the ticked designs fits, so there is nothing to cut.";
 
 /// The name of the job of `designs`: "Rocket", "Rocket x 4" or
 /// "Rocket + 2 more". A long name of a design is cut, not what follows it.
@@ -65,6 +68,53 @@ pub fn freeze_for_file(
     let (click, hook) = click(session, sheet, designs, machine, origin, true)?;
     let ready = unlocked::compute("job.save_file", hook, || click.freeze(None))?;
     Ok(ready.into_job())
+}
+
+/// The job of [`queue`] as it would be planned right now, only to look at:
+/// it goes nowhere. What Send refuses is refused here in the same words, but
+/// for the open question how to mirror, which is asked at the click: until
+/// then the job shows the right way round. Its designs have no names. `s` is a private session
+/// ([`super::fits::apart`]). Slow: call it without the session lock.
+pub fn look(s: &Session, sheet: &Sheet) -> Result<FrozenJob, CommandError> {
+    let Some(machine) = sheet
+        .first
+        .machine
+        .as_ref()
+        .filter(|_| !sheet.placed.is_empty())
+    else {
+        return Err(CommandError::Refused(NOTHING_FITS.into()));
+    };
+    let mut document = sheet.document.clone();
+    if fits::asks_mirror(s, &sheet.first) {
+        document.job.mirror = Some(Mirror::Off);
+    }
+    let own = s.for_sheet(document, machine);
+    let doc_id = own.doc().id();
+    let click = send::click(&own, doc_id, None, None, None, Origin::User)?;
+    let warnings = sheet.warnings.clone();
+    let designs = (sheet.placed.iter())
+        .map(|(_, count)| CutDesign {
+            entry: None,
+            name: String::new(),
+            count: *count,
+        })
+        .collect();
+    let ready = click
+        .of_designs(Joined { designs, warnings })
+        .freeze(None)?;
+    Ok(ready.into_job())
+}
+
+/// Opens `sheet`, as [`Sheet::for_layout`] gives it, in a new project that is
+/// active and not saved yet; its id. The cut list stays as it is. The window
+/// picks the machine of the sheet for it: no command of the engine picks.
+pub fn open_in_layout(s: &mut Session, sheet: Document) -> u64 {
+    let mut doc = DocState::new(sheet);
+    doc.dirty = true;
+    let id = doc.id();
+    s.docs.push(doc);
+    s.active = s.docs.len() - 1;
+    id
 }
 
 fn click(

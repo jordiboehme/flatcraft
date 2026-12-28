@@ -5,9 +5,12 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use flatcraft_core::document::{Document, Mirror};
 use flatcraft_core::project;
 use flatcraft_device::{PlotterProfile, Transport, TransportError};
-use flatcraft_engine::cut_list::send::{freeze_for_file, job_name, queue};
+use flatcraft_engine::cut_list::send::{
+    NOTHING_FITS, freeze_for_file, job_name, look, open_in_layout, queue,
+};
 use flatcraft_engine::cut_list::sheet::{self, Pick, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{CutDesign, fits, store, take};
@@ -429,6 +432,70 @@ fn the_refusals_are_those_of_send() {
     b.as_project(&sheet);
     let sent = run(&mut b.lock(), "job.send", json!({}));
     assert_eq!(ours, b.ends(JobId(sent["job_id"].as_u64().unwrap())));
+}
+
+/// What the preview shows is the job that a click cuts, and it is refused in
+/// the same words. Only the open question how to mirror does not stop it.
+#[test]
+fn a_look_is_the_job_of_the_click() {
+    let (b, sheet) = cameo(2);
+    let seen = look(&fits::apart(&b.lock()), &sheet).unwrap();
+    assert_eq!(b.queued(), 0);
+    let (job, _) = b.cut(&sheet);
+    assert_eq!(bytes_of(&seen), bytes_of(&job));
+    assert_eq!(seen.warnings(), job.warnings());
+
+    let words = |sheet: &Sheet, b: &Bench| refused(look(&fits::apart(&b.lock()), sheet));
+    let mut other = sheet.clone();
+    other.document.job.media_id = "a-mat-nobody-has".into();
+    assert_eq!(words(&other, &b), FALLBACK_MAT);
+    let mut empty = sheet.clone();
+    empty.placed.clear();
+    assert_eq!(words(&empty, &b), NOTHING_FITS);
+    let (b, sheet) = no_data();
+    let own = fits::apart(&b.lock());
+    let Err(CommandError::Refused(why) | CommandError::Failed(why)) = look(&own, &sheet) else {
+        panic!("a material nothing is known about");
+    };
+    assert_eq!(why, NO_DATA);
+
+    // The question how to mirror is open until it is answered.
+    let mut shop = Shop::new(MAT);
+    shop.run(
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl-glitter" }),
+    );
+    shop.rect("r", [30.0, 40.0, 20.0, 20.0]);
+    let mut pick = shop.pick("Rocket", 2);
+    assert!(fits::asks_mirror(&shop.s, &pick.entry));
+    let sheet = shop.join(std::slice::from_ref(&pick), PLAIN);
+    let seen = look(&shop.s, &sheet).unwrap();
+    assert_eq!(seen.steps[0].mirror, None, "the right way round");
+    pick.entry.answer_mirror(Mirror::Layout);
+    assert!(!fits::asks_mirror(&shop.s, &pick.entry));
+    let sheet = shop.join(&[pick], PLAIN);
+    let seen = look(&shop.s, &sheet).unwrap();
+    assert_eq!(seen.steps[0].mirror, Some(Mirror::Layout));
+}
+
+/// "Edit in Layout": a new project, active and not saved, without a pick of a
+/// machine. The others stay as they are.
+#[test]
+fn the_sheet_opens_as_a_new_project() {
+    let words = |doc: &Document| format!("{doc:?}");
+    let (b, sheet) = cameo(2);
+    let mut s = b.lock();
+    let (before, active) = (s.docs.len(), s.doc().document.clone());
+    let list = s.cut_list.entries().to_vec();
+    let layout = sheet.clone().for_layout();
+    let id = open_in_layout(&mut s, layout.clone());
+    assert_eq!((s.docs.len(), s.doc().id()), (before + 1, id));
+    let doc = s.doc();
+    assert!(doc.dirty && doc.path.is_none());
+    assert_eq!(words(&doc.document), words(&layout));
+    assert_eq!(s.machine_pick(id), None, "only the window picks");
+    assert_eq!(words(&s.docs[before - 1].document), words(&active));
+    assert_eq!(s.cut_list.entries(), list);
 }
 
 /// The names and numbers are those of the pieces in the job.

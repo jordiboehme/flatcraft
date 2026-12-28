@@ -198,6 +198,13 @@ pub(crate) fn not_a_folder(path: &Path) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Refuses a `path` no job can be saved to: not a full one, or a folder. It
+/// looks at the disk.
+pub fn check_path(path: &Path) -> Result<(), CommandError> {
+    full_path(path)?;
+    not_a_folder(path)
+}
+
 fn folder(path: &Path) -> CommandError {
     let shown = path.display();
     CommandError::InvalidParams(format!(

@@ -108,6 +108,57 @@ pub struct TooLarge {
     pub size_mm: (f64, f64),
     /// The room there is for it.
     pub free_mm: (f64, f64),
+    pub why: NoRoom,
+}
+
+/// Why a design fits on no sheet, which says what to do about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRoom {
+    /// It is too large either way round.
+    Size,
+    /// It fits turned, and the person switched turning off.
+    TurningOff,
+    /// It would fit turned, but each of its parts is mirrored in its place.
+    PartsInPlace,
+    /// It would fit turned, but the mirror leaves some of its steps as they
+    /// are.
+    StepsApart,
+    /// What is cut fits. Something else in it, such as a skipped object or a
+    /// bridge, reaches further.
+    NotCut,
+}
+
+impl TooLarge {
+    /// What the person reads about the design `name`: its size, the room
+    /// there is and what to do.
+    pub fn text(&self, name: &str) -> String {
+        const AGAIN: &str = "and put it on the cut list again";
+        // Rounded away from each other, so a size never looks as if it fits.
+        let size = |(w, h): (f64, f64), round: fn(f64) -> f64| {
+            let tenth = |mm: f64| round(mm * 10.0) / 10.0;
+            format!("{} x {} mm", tenth(w), tenth(h))
+        };
+        let is = size(self.size_mm, |v| (v - 1e-3).ceil());
+        let free = size(self.free_mm, |v| (v + 1e-3).floor());
+        let turned = format!(
+            "{name} is {is} and there is room for {free}, so it fits only when it is turned."
+        );
+        match self.why {
+            NoRoom::Size => format!(
+                "{name} is too large: {is}, and there is room for {free}. Make it smaller in Layout, or pick a larger mat or a wider roll in Prepare, {AGAIN}."
+            ),
+            NoRoom::TurningOff => format!("{turned} Turn on May turn the pieces."),
+            NoRoom::PartsInPlace => format!(
+                "{turned} FlatCraft can't turn it, because its parts are each mirrored in place. Make all of it one group or turn it by 90 degrees in Layout, {AGAIN}."
+            ),
+            NoRoom::StepsApart => format!(
+                "{turned} FlatCraft can't turn it, because only some of its steps are mirrored. Turn it by 90 degrees in Layout, {AGAIN}."
+            ),
+            NoRoom::NotCut => format!(
+                "{name} cuts {is} and there is room for {free}, but something in it that is not cut, or a bridge, reaches further. Make that smaller or delete it in Layout, {AGAIN}."
+            ),
+        }
+    }
 }
 
 /// What every design of the sheet is cut with.
@@ -124,6 +175,8 @@ struct Piece {
     turned: Option<Laid>,
     /// The size of what is cut.
     size: (f64, f64),
+    /// Why no sheet has room for it, if so.
+    no_room: Option<NoRoom>,
 }
 
 /// A design one way round.
@@ -179,23 +232,18 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
     let area = setup.area(s, &first.entry, &designs, &facts)?;
     let gap = setup.gap(o.gap_mm, &designs);
     let pieces: Vec<Piece> = (designs.into_iter())
-        .map(|design| setup.piece(design, &facts, o.may_turn))
+        .map(|design| setup.piece(design, &facts, o.may_turn, area))
         .collect::<Result<_, _>>()?;
 
-    let fits_alone = |p: &Piece| {
-        let fits = |r: Rect| {
-            r.width() <= area.width() + FRAME_FIT_MM && r.height() <= area.height() + FRAME_FIT_MM
-        };
-        fits(p.lies.room) || p.turned.as_ref().is_some_and(|t| fits(t.room))
-    };
     let mut items = Vec::new();
     let mut too_large = Vec::new();
     for (i, (pick, piece)) in picks.iter().zip(&pieces).enumerate() {
-        if !fits_alone(piece) {
+        if let Some(why) = piece.no_room {
             too_large.push(TooLarge {
                 row: pick.row(),
                 size_mm: piece.size,
                 free_mm: (area.width(), area.height()),
+                why,
             });
             continue;
         }
@@ -413,8 +461,8 @@ fn rooms(doc: &Document, flip: Option<&CutFlip>, knife: Knife) -> BTreeMap<Objec
     visible.filter_map(|o| Some((o.id, room(o)?))).collect()
 }
 
-/// Whether a piece of `doc`, whose visible objects have the rooms `rooms`, is
-/// cut the same once it is turned. The mirror comes after the turn, so what
+/// Refuses a piece of `doc`, whose visible objects have the rooms `rooms`,
+/// that is not cut the same once it is turned, and says why. The mirror comes after the turn, so what
 /// it flips ends up turned the other way round than the places of the parts.
 /// That is the same design only when all of it flips as one.
 fn may_turn(
@@ -422,16 +470,25 @@ fn may_turn(
     rooms: &BTreeMap<ObjectId, Rect>,
     flip: Option<&CutFlip>,
     facts: &MirrorFacts,
-) -> bool {
+) -> Result<(), NoRoom> {
     let Some(flip) = flip else {
-        return true;
+        return Ok(());
     };
     if flip.mirror == Mirror::Layout {
-        return !parts_steps(&doc.job, facts);
+        return match parts_steps(&doc.job, facts) {
+            true => Err(NoRoom::StepsApart),
+            false => Ok(()),
+        };
     }
     let units = flip_units(doc);
     let of_all: BTreeSet<ObjectId> = rooms.keys().map(|id| units[id]).collect();
-    of_all.len() == 1 && rooms.keys().all(|id| flip.axes.contains_key(id))
+    if of_all.len() > 1 {
+        return Err(NoRoom::PartsInPlace);
+    }
+    match rooms.keys().all(|id| flip.axes.contains_key(id)) {
+        true => Ok(()),
+        false => Err(NoRoom::StepsApart),
+    }
 }
 
 impl Setup {
@@ -580,12 +637,14 @@ impl Setup {
         weed.chain(apart).fold(gap_mm, f64::max)
     }
 
-    /// `design` as it lies, and turned when `turning` and it can be.
+    /// `design` as it lies, and turned when `turning` and it can be, for a
+    /// sheet with the room `area`.
     fn piece(
         &self,
         design: Document,
         facts: &MirrorFacts,
         turning: bool,
+        area: Rect,
     ) -> Result<Piece, CommandError> {
         let size = cut_box(&design, self.knife).map_or((0.0, 0.0), |b| (b.width(), b.height()));
         let measured = |doc: &Document| {
@@ -604,10 +663,14 @@ impl Setup {
                 room,
             }
         };
+        let fits = |(w, h): (f64, f64)| {
+            w <= area.width() + FRAME_FIT_MM && h <= area.height() + FRAME_FIT_MM
+        };
         let (room, may) = measured(&design);
         let lies = laid(&design, room);
+        let here = fits((room.width(), room.height()));
         let mut turned = None;
-        if turning && may {
+        if may.is_ok() && (turning || !here) {
             let mut doc = design;
             let ids: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
             let centre = room.center();
@@ -615,6 +678,24 @@ impl Setup {
             crate::offset::follow::follow(&mut doc);
             turned = Some(laid(&doc, measured(&doc).0));
         }
-        Ok(Piece { lies, turned, size })
+        let there = match &turned {
+            Some(t) => fits((t.room.width(), t.room.height())),
+            None => fits((room.height(), room.width())),
+        };
+        let no_room = match (here, there, may) {
+            (true, ..) => None,
+            (_, true, Err(why)) => Some(why),
+            (_, true, Ok(())) if turning => None,
+            (_, true, Ok(())) => Some(NoRoom::TurningOff),
+            _ if fits(size) || fits((size.1, size.0)) => Some(NoRoom::NotCut),
+            _ => Some(NoRoom::Size),
+        };
+        let turned = turned.filter(|_| turning);
+        Ok(Piece {
+            lies,
+            turned,
+            size,
+            no_room,
+        })
     }
 }

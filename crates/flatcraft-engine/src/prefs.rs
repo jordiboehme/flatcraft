@@ -27,12 +27,16 @@ fn lenient_jobs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<JobsListL
 /// else the default: a value that is no number never resets every other
 /// preference.
 fn lenient_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    let gap = match toml::Value::deserialize(d)? {
+    Ok(held_gap(number(d)?))
+}
+
+/// The number in the file, NaN for anything else.
+fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(match toml::Value::deserialize(d)? {
         toml::Value::Float(v) => v,
         toml::Value::Integer(v) => v as f64,
         _ => f64::NAN,
-    };
-    Ok(held_gap(gap))
+    })
 }
 
 fn held_gap(mm: f64) -> f64 {
@@ -41,6 +45,26 @@ fn held_gap(mm: f64) -> f64 {
     } else {
         DEFAULT_ROLL_START_GAP_MM
     }
+}
+
+/// The distance between the pieces of the cut list as this version offers
+/// it, else 5 mm, as with [`lenient_gap`].
+fn lenient_cut_list_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(held_cut_list_gap(number(d)?))
+}
+
+fn held_cut_list_gap(mm: f64) -> f64 {
+    let range = crate::cut_list::sheet::GAP_MM;
+    match mm.is_finite() {
+        true => mm.clamp(*range.start(), *range.end()),
+        false => DEFAULT_CUT_LIST_GAP_MM,
+    }
+}
+
+/// On, unless the file says "false" plainly: a broken value never resets
+/// every other preference.
+fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(toml::Value::deserialize(d)? != toml::Value::Boolean(false))
 }
 
 /// The hand this version knows, else the built-in one: a broken value never
@@ -77,6 +101,9 @@ pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
 /// That distance on a new install: room for the warm-up cut and a lead-in.
 const DEFAULT_ROLL_START_GAP_MM: f64 = 5.0;
+
+/// The distance between two pieces of the cut list on a new install.
+const DEFAULT_CUT_LIST_GAP_MM: f64 = 5.0;
 
 /// The counts the limit of Recent in Jobs takes: jobs or days.
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
@@ -313,6 +340,18 @@ pub struct Preferences {
     /// [`Preferences::roll_start_gap`].
     #[serde(deserialize_with = "lenient_gap")]
     pub roll_start_gap_mm: f64,
+    /// The least distance in mm between two pieces of the cut list on one
+    /// sheet. The foot of the cut list in Jobs writes it; no registry
+    /// command changes it. A file without the key (up to 0.5.0) or with a
+    /// value that is no number gets 5. Read it with
+    /// [`Preferences::cut_list_gap`].
+    #[serde(deserialize_with = "lenient_cut_list_gap")]
+    pub cut_list_gap_mm: f64,
+    /// Whether FlatCraft may turn a piece of the cut list by 90 degrees to
+    /// save room. As [`Preferences::cut_list_gap_mm`]; on in a file without
+    /// the key.
+    #[serde(deserialize_with = "lenient_on")]
+    pub cut_list_turn: bool,
     /// Which hand FlatCraft writes with. Only the Settings window writes
     /// it; no registry command reads or changes it. A file without the key
     /// (0.1.0 to 0.4.0) or with a broken value gets the built-in one.
@@ -649,6 +688,8 @@ impl Default for Preferences {
             offer_save: true,
             last_save_folder: None,
             roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
+            cut_list_gap_mm: DEFAULT_CUT_LIST_GAP_MM,
+            cut_list_turn: true,
             handwriting: HandwritingPrefs::default(),
         }
     }
@@ -667,6 +708,12 @@ impl Preferences {
     /// [`Preferences::roll_start_gap_mm`], held inside [`ROLL_START_GAP_MM`].
     pub fn roll_start_gap(&self) -> f64 {
         held_gap(self.roll_start_gap_mm)
+    }
+
+    /// [`Preferences::cut_list_gap_mm`], held inside
+    /// [`crate::cut_list::sheet::GAP_MM`].
+    pub fn cut_list_gap(&self) -> f64 {
+        held_cut_list_gap(self.cut_list_gap_mm)
     }
 
     /// Loads the preferences. A missing file gives the defaults; a broken file

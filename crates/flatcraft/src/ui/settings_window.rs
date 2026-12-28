@@ -2421,7 +2421,8 @@ mod tests {
             // are what the cards last ran with, kept by the cards themselves;
             // the snapping switches are kept by the ribbon; the last save
             // folder is where a save went (history); the pins' version says
-            // which new buttons they have seen.
+            // which new buttons they have seen; the gap and the turning of
+            // the cut list stand at the foot of the Jobs panel.
             if matches!(
                 key.as_str(),
                 "recent_projects"
@@ -2430,6 +2431,8 @@ mod tests {
                     | "tool_cards"
                     | "last_save_folder"
                     | "ribbon_pins_version"
+                    | "cut_list_gap_mm"
+                    | "cut_list_turn"
             ) {
                 continue;
             }
@@ -2490,6 +2493,8 @@ mod tests {
             offer_save: false,
             last_save_folder: None,
             roll_start_gap_mm: 12.0,
+            cut_list_gap_mm: 12.0,
+            cut_list_turn: false,
             handwriting: flatcraft_engine::prefs::HandwritingPrefs {
                 own: true,
                 model: Some(own_model()),

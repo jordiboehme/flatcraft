@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flatcraft_core::document::{Document, JobSettings};
+use flatcraft_core::document::{Document, JobSettings, Mirror};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::steps::MAX_NOTE_CHARS;
@@ -91,6 +91,14 @@ impl Entry {
     /// may be newer than the entry.
     pub fn wanted(&self) -> u32 {
         wanted(self.count, self.left)
+    }
+
+    /// Answers the question how to mirror this design, as its card in
+    /// Prepare does ([`fits::asks_mirror`]).
+    pub fn answer_mirror(&mut self, mirror: Mirror) {
+        self.job.mirror = Some(mirror);
+        // It is asked only for material that is cut from the back.
+        self.job.mirror_for_plain = false;
     }
 
     /// Brings numbers, names and ids within their limits, on write and on

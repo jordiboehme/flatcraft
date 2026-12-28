@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flatcraft_core::document::{Document, ObjectId};
 use flatcraft_core::project;
 use flatcraft_device::PresetInfo;
-use flatcraft_engine::cut_list::sheet::{self, Options, Pick, Sheet};
+use flatcraft_engine::cut_list::sheet::{self, NoRoom, Options, Pick, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{Entry, fits, store, take};
 use flatcraft_engine::cutlog;
@@ -881,6 +881,8 @@ fn too_large_alone() {
         near(t.size_mm, (400.0, 50.0)) && near(t.free_mm, free),
         "{t:?}"
     );
+    // It fits turned, and turning is off.
+    assert_eq!(t.why, NoRoom::TurningOff);
 
     // Only an uncut front is too large: the size told is of what is cut.
     b.empty("mat-12x24");
@@ -891,6 +893,63 @@ fn too_large_alone() {
     let sheet = b.join(&[b.pick("covered", 1)], PLAIN);
     assert!(sheet.document.objects.is_empty() && sheet.pieces.is_empty());
     assert!(near(sheet.too_large[0].size_mm, (50.0, 50.0)));
+}
+
+/// Each reason has its own words, which say what to do. None is offered
+/// again as "left".
+#[test]
+fn why_a_design_is_too_large() {
+    let mut b = Shop::new("mat-12x24");
+    let area = b.area("mat-12x24");
+    let free = format!("{} x {} mm", area.width(), area.height());
+    let mut wrong = Vec::new();
+    let mut check = |sheet: Sheet, why: NoRoom, says: &str| {
+        let [t] = &sheet.too_large[..] else {
+            wrong.push(format!("{why:?}: {:?}", sheet.too_large));
+            return;
+        };
+        let says = says.replace("FREE", &free);
+        if t.why != why || t.text("Fox") != says || !sheet.left.is_empty() {
+            wrong.push(format!("{why:?}: {:?} {}", t.why, t.text("Fox")));
+        }
+    };
+
+    b.rect("r", [10.0, 10.0, 400.0, 320.5]);
+    let says = "Fox is too large: 400 x 320.5 mm, and there is room for FREE. Make it smaller in Layout, or pick a larger mat or a wider roll in Prepare, and put it on the cut list again.";
+    check(b.join(&[b.pick("a", 2)], TURNING), NoRoom::Size, says);
+    check(b.join(&[b.pick("a", 2)], PLAIN), NoRoom::Size, says);
+
+    b.empty("mat-12x24");
+    b.rect("r", [10.0, 10.0, 400.0, 50.0]);
+    let says = "Fox is 400 x 50 mm and there is room for FREE, so it fits only when it is turned. Turn on May turn the pieces.";
+    check(b.join(&[b.pick("a", 2)], PLAIN), NoRoom::TurningOff, says);
+
+    // Two loose parts, each mirrored where it is.
+    b.empty("mat-12x24");
+    b.rect("r", [10.0, 10.0, 200.0, 50.0]);
+    b.rect("s", [220.0, 10.0, 190.0, 50.0]);
+    b.mirror("each_group");
+    let says = "Fox is 400 x 50 mm and there is room for FREE, so it fits only when it is turned. FlatCraft can't turn it, because its parts are each mirrored in place. Make all of it one group or turn it by 90 degrees in Layout, and put it on the cut list again.";
+    for how in [TURNING, PLAIN] {
+        check(b.join(&[b.pick("a", 1)], how), NoRoom::PartsInPlace, says);
+    }
+
+    // Only the blade step is mirrored.
+    let says = "Fox is 320 x 50 mm and there is room for FREE, so it fits only when it is turned. FlatCraft can't turn it, because only some of its steps are mirrored. Turn it by 90 degrees in Layout, and put it on the cut list again.";
+    b.empty("mat-12x24");
+    pen_on_iron_on(&mut b, [10.0, 40.0, 320.0, 50.0]);
+    b.mirror("layout");
+    check(b.join(&[b.pick("a", 1)], TURNING), NoRoom::StepsApart, says);
+
+    // A skipped front that reaches too far, either way round.
+    b.empty("mat-12x24");
+    let back = b.rect("back", [10.0, 10.0, 50.0, 50.0]);
+    b.mode(back, "visible_outline");
+    let front = b.rect("front", [10.0, 30.0, 700.0, 10.0]);
+    b.skip(front);
+    let says = "Fox cuts 50 x 50 mm and there is room for FREE, but something in it that is not cut, or a bridge, reaches further. Make that smaller or delete it in Layout, and put it on the cut list again.";
+    check(b.join(&[b.pick("a", 1)], TURNING), NoRoom::NotCut, says);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

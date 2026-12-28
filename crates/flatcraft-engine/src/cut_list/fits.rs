@@ -196,6 +196,12 @@ pub fn apart(s: &Session) -> Session {
     s.scratch_with(s.new_doc_state())
 }
 
+/// Whether the question how to mirror is still open for `e`: a step of it
+/// is cut from the back, and nobody chose yet.
+pub fn asks_mirror(s: &Session, e: &Entry) -> bool {
+    MirrorFacts::of_cutting_steps(&e.job, s).asks()
+}
+
 /// Whether `a` and `b` have the same [`facts`] in the same session: they
 /// differ at most in their names, numbers and dates.
 pub fn same_facts(a: &Entry, b: &Entry) -> bool {

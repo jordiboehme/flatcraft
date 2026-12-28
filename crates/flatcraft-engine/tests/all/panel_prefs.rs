@@ -526,3 +526,62 @@ fn the_distance_on_a_roll_round_trips() {
         assert_eq!(Preferences::load(dir.path()).roll_start_gap(), gap);
     }
 }
+
+/// A file of 0.5.0 gets 5 mm between the pieces of the cut list and turning
+/// on, and a broken value resets nothing else.
+#[test]
+fn preferences_of_0_5_0_get_the_settings_of_the_cut_list() {
+    let v050 = "theme = \"Dark\"\nroll_start_gap_mm = 7.5\nkeyboard_start = true\noffer_save = false\nribbon_pins = [\"zoom.fit\"]\n\n[jobs_list]\ndays = 20\n";
+    let p = load(v050);
+    assert_eq!((p.cut_list_gap(), p.cut_list_turn), (5.0, true));
+    assert_eq!((p.theme, p.roll_start_gap()), (Theme::Dark, 7.5));
+    assert_eq!(p.jobs_list, JobsListLimit::Days(20));
+    let mut wrong = Vec::new();
+    for (value, gap) in [
+        ("\"x\"", 5.0),
+        ("-3", 0.0),
+        ("500", 100.0),
+        ("0", 0.0),
+        ("2.5", 2.5),
+        ("nan", 5.0),
+        ("inf", 5.0),
+        ("true", 5.0),
+        ("[1]", 5.0),
+    ] {
+        let with = load(&format!("cut_list_gap_mm = {value}\n{v050}"));
+        let is = with.cut_list_gap();
+        let rest = Preferences {
+            cut_list_gap_mm: p.cut_list_gap_mm,
+            ..with
+        };
+        if is != gap || rest != p {
+            wrong.push(format!("{value}: {is}"));
+        }
+    }
+    for (value, on) in [
+        ("false", false),
+        ("true", true),
+        ("\"x\"", true),
+        ("0", true),
+    ] {
+        let with = load(&format!("cut_list_turn = {value}\n{v050}"));
+        let is = with.cut_list_turn;
+        let rest = Preferences {
+            cut_list_turn: true,
+            ..with
+        };
+        if is != on || rest != p {
+            wrong.push(format!("{value}: {is}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let kept = Preferences {
+        cut_list_gap_mm: 12.5,
+        cut_list_turn: false,
+        ..p
+    };
+    kept.save(dir.path()).unwrap();
+    assert_eq!(Preferences::load(dir.path()), kept);
+}
