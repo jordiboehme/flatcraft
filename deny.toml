@@ -25,4 +25,9 @@ multiple-versions = "warn"
 # unmaintained crates (proc-macro-error, zbus_names, zvariant and others) come
 # from eframe and rfd and are not ours to replace. Vulnerabilities still fail.
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # zbus 5.19.0, Linux only, comes through accesskit_unix, which does not allow the fixed
+    # version yet. Another program on the same computer can cut off the connection for screen
+    # readers. Look again before each release.
+    { id = "RUSTSEC-2026-0724", reason = "zbus through accesskit_unix (Linux only), no version of it allows the fix yet" },
+]
