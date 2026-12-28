@@ -803,3 +803,235 @@ fn the_descriptions_say_what_matters() {
         }
     }
 }
+
+// ------------------------------------------------- while a call packs
+
+impl Desk {
+    /// Runs `then` once, when an agent's cut is at `step`: "cut_list.cut_together"
+    /// before the designs are read, "job.send" before the job is planned.
+    fn when(self: &Arc<Self>, step: &'static str, then: impl Fn(&Desk) + Send + Sync + 'static) {
+        let (at, times) = (Arc::downgrade(self), AtomicUsize::new(0));
+        self.lock().unlocked_hook = Some(UnlockedHook(Arc::new(move |id: &str| {
+            if id == step && times.fetch_add(1, Ordering::SeqCst) == 0 {
+                then(&at.upgrade().unwrap());
+            }
+        })));
+    }
+
+    fn cut(&self, id: &str, count: u32) -> Value {
+        json!({ "entries": [{ "id": id, "count": count }] })
+    }
+}
+
+const STEPS: [&str; 2] = ["cut_list.cut_together", "job.send"];
+
+/// The person takes a design off the list while an agent's call packs it.
+#[test]
+fn a_design_removed_meanwhile_is_not_cut() {
+    for step in STEPS {
+        let desk = Arc::new(Desk::new(MAT));
+        desk.lock().has_ui = true;
+        let rocket = desk.put("Rocket", 20.0, 20.0);
+        let fox = desk.put("Fox", 20.0, 20.0);
+        let gone = EntryId(fox.clone());
+        desk.when(step, move |desk| {
+            flatcraft_engine::cut_list::remove(&desk.s, &gone).unwrap();
+        });
+        let both = json!({ "entries": [{ "id": rocket, "count": 1 }, { "id": fox, "count": 1 }] });
+        let made = desk.try_agent("cut_list.cut_together", both);
+        assert_eq!(desk.jobs(), 0, "{step}: {made:?}");
+        let text = made.unwrap_err().to_string();
+        for part in ["Fox", &fox, "changed", "try again"] {
+            assert!(text.contains(part), "{step}, {part}: {text}");
+        }
+        assert!(!text.contains("Rocket"), "{step}: {text}");
+    }
+}
+
+/// The person cuts the same design from the window while an agent's call
+/// packs it: once is enough.
+#[test]
+fn a_design_the_person_cuts_meanwhile_is_not_cut_again() {
+    for step in STEPS {
+        let desk = Arc::new(Desk::new(MAT));
+        desk.lock().has_ui = true;
+        let id = desk.put("Rocket", 20.0, 20.0);
+        // An older job of the person does not count.
+        let cut = desk.cut(&id, 1);
+        let by_person = move |desk: &Desk| {
+            let r = unlocked::execute(&desk.s, STEPS[0], cut.clone(), Origin::User);
+            r.unwrap()
+        };
+        by_person(&desk);
+        desk.agent("cut_list.cut_together", desk.cut(&id, 1));
+        assert_eq!(desk.jobs(), 2, "{step}");
+
+        let again = by_person.clone();
+        desk.when(step, move |desk| drop(again(desk)));
+        let made = desk.try_agent("cut_list.cut_together", desk.cut(&id, 1));
+        assert_eq!(desk.jobs(), 3, "{step}: {made:?}");
+        let text = made.unwrap_err().to_string();
+        for part in ["Rocket", &id, "from the window", "jobs.list"] {
+            assert!(text.contains(part), "{step}, {part}: {text}");
+        }
+
+        // One the person cancelled again cuts nothing.
+        let again = by_person.clone();
+        desk.when(step, move |desk| {
+            let job = JobId(again(desk)["job_id"].as_u64().unwrap());
+            let jobs = Arc::clone(&desk.lock().jobs);
+            jobs.cancel(job);
+            jobs.wait_finished(job).unwrap();
+        });
+        desk.agent("cut_list.cut_together", desk.cut(&id, 1));
+        assert_eq!(desk.jobs(), 5, "{step}");
+    }
+}
+
+/// The machine or a value changes after the call looked at them.
+#[test]
+fn settings_that_change_meanwhile_are_refused() {
+    let desk = Arc::new(Desk::new(MAT));
+    desk.lock().has_ui = true;
+    let config = desk.d.config.path().to_path_buf();
+    let plotters = config.join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let preset = format!(
+        "id = \"stretched\"\nname = \"stretched\"\ninherits = \"{CAMEO}\"\nscale_y = 1.05\n"
+    );
+    std::fs::write(plotters.join("stretched.toml"), preset).unwrap();
+    let own = "own-sparkle-0001";
+    own_type(&config, VINYL, own, "Sparkle", |t| t);
+    {
+        let mut s = desk.lock();
+        s.profiles.reload().unwrap();
+        s.reload_materials();
+        run(&mut s, "job.set_material", json!({ "id": own }));
+        run(&mut s, "job.set_overrides", json!({ "clear": true }));
+    }
+    let id = desk.put("Rocket", 20.0, 20.0);
+    let refused = |what: &str| {
+        let made = desk.try_agent("cut_list.cut_together", desk.cut(&id, 1));
+        assert_eq!(desk.jobs(), 0, "{what}: {made:?}");
+        let text = made.unwrap_err().to_string();
+        assert!(text.contains("changed while"), "{what}: {text}");
+    };
+
+    let force = |more: u32| {
+        move |t: String| {
+            let lines = t.lines().map(|l| match l.strip_prefix("force = ") {
+                Some(n) => format!("force = {}", n.trim().parse::<u32>().unwrap() + more),
+                None => l.to_string(),
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        }
+    };
+    desk.when(STEPS[0], move |desk| {
+        own_type(desk.d.config.path(), VINYL, own, "Sparkle", force(3));
+        desk.lock().reload_materials();
+    });
+    refused("a value");
+
+    desk.when(STEPS[0], |desk| {
+        let mut s = desk.lock();
+        s.machines.put_profile(&desk.kitchen, "stretched");
+        s.machines.save(desk.d.config.path()).unwrap();
+    });
+    refused("the preset of the machine");
+
+    desk.when(STEPS[0], |desk| {
+        let mut s = desk.lock();
+        s.machines.list.retain(|m| m.id != desk.kitchen);
+        s.machines.save(desk.d.config.path()).unwrap();
+    });
+    let made = desk.try_agent("cut_list.cut_together", desk.cut(&id, 1));
+    assert_eq!(desk.jobs(), 0, "{made:?}");
+    let text = made.unwrap_err().to_string();
+    assert!(text.contains("machines.list"), "the machine: {text}");
+}
+
+/// The texts an agent gets name no folder of FlatCraft's own.
+#[test]
+fn no_error_names_the_config_folder() {
+    let desk = Desk::with(MAT, |_| {});
+    let id = desk.put("Rocket", 20.0, 20.0);
+    let config = desk.d.config.path().to_path_buf();
+    let whole = config.canonicalize().unwrap();
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, desk: &Desk, calls: &[(&str, Value)]| {
+        for (command, params) in calls {
+            for locked in [false, true] {
+                let r = match locked {
+                    false => desk.try_agent(command, params.clone()),
+                    true => desk.lock().execute(command, params.clone(), Origin::Agent),
+                };
+                let text = match r {
+                    Ok(v) => format!("worked: {v}"),
+                    Err(e) => e.to_string(),
+                };
+                let named = [&config, &whole].map(|p| text.contains(p.to_str().unwrap()));
+                if named.contains(&true) || text.starts_with("worked") {
+                    wrong.push(format!("{what}, {command} ({locked}): {text}"));
+                }
+            }
+        }
+    };
+
+    // An agent may not write into this folder.
+    let inside = config.join("out");
+    std::fs::create_dir_all(&inside).unwrap();
+    let file = {
+        let mut s = desk.lock();
+        s.machines = flatcraft_engine::machines::Machines::seeded(Some(inside.clone()));
+        s.machines.save(&config).unwrap();
+        let file = s.machines.file_output(&s.profiles).unwrap().clone();
+        run(&mut s, "job.set_plotter", json!({ "id": file.profile_id }));
+        file.id
+    };
+    let on_file = desk.put("File", 20.0, 20.0);
+    assert_eq!(desk.entry(&on_file).machine, Some(file));
+    let cut = desk.cut(&on_file, 1);
+    let calls = [("cut_list.cut_together", cut.clone())];
+    check("a machine's folder", &desk, &calls);
+    let text = desk.fails("cut_list.cut_together", cut);
+    assert!(text.contains("agents may not write"), "{text}");
+    assert_eq!(desk.jobs(), 0);
+    assert_eq!(std::fs::read_dir(&inside).unwrap().count(), 0);
+
+    // The folder of the list is something else.
+    let list = config.join("cut-list");
+    let away = config.join("away");
+    std::fs::rename(&list, &away).unwrap();
+    let calls = [
+        ("cut_list.add", json!({})),
+        ("cut_list.set", json!({ "id": id, "count": 2 })),
+        ("cut_list.remove", json!({ "id": id })),
+        ("cut_list.cut_together", desk.cut(&id, 1)),
+    ];
+    std::fs::write(&list, "no folder").unwrap();
+    check("a file", &desk, &calls);
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&list).unwrap();
+        std::os::unix::fs::symlink(&away, &list).unwrap();
+        check("a link", &desk, &calls[..2]);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // What went wrong is still said.
+    #[cfg(unix)]
+    {
+        let text = desk.fails("cut_list.add", json!({}));
+        let says = "the folder cut-list is a link to another place";
+        assert!(text.contains(says), "{text}");
+    }
+}
+
+#[test]
+fn a_call_without_an_answer_is_looked_up_first() {
+    let text = registry::get("cut_list.cut_together")
+        .unwrap()
+        .description();
+    let says =
+        "When you got no answer, look at jobs.list before you call again: the job may be there.";
+    assert!(text.contains(says), "{text}");
+}

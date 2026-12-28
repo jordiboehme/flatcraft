@@ -1316,6 +1316,28 @@ fn a_job_that_ends_while_closing_gives_its_pieces_back() {
     assert_eq!(w.on_disk("Rocket").left, None);
 }
 
+/// The window is minimised, so it runs no frame: an agent sets a number, a
+/// job of the person ends without a cut, and FlatCraft closes.
+#[test]
+fn an_agents_number_holds_while_closing() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    let id = w.jobs()[0].id;
+    let s = w.s.clone();
+    step_until(&mut w.h, "the start check", |_| {
+        matches!(common::held::job(&s, id).state, JobState::Waiting(_))
+    });
+    let set = json!({ "id": "rocket", "count": 5 });
+    flatcraft_engine::unlocked::execute(&s, "cut_list.set", set, Origin::Agent).unwrap();
+    let runner = common::held::runner(&s);
+    runner.cancel(id);
+    runner.wait_finished(id).unwrap();
+    eframe::App::on_exit(app_mut(&mut w.h), None);
+    let on_disk = w.on_disk("Rocket");
+    assert_eq!((on_disk.count, on_disk.left), (5, None));
+}
+
 #[test]
 fn edit_in_layout() {
     let mut w = window(ROLL, CARD, &THREE);

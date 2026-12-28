@@ -7,6 +7,7 @@
 //! [`Session::execute`] runs them under it ([`under_lock`]).
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use flatcraft_core::document::ObjectId;
@@ -20,6 +21,7 @@ use crate::cut_list::sheet::{self, MAX_PIECES, NoRoom, Options, Pick, Sheet};
 use crate::cut_list::ticks::Row;
 use crate::cut_list::{self as list, CutDesign, Entry, EntryId, fits, store, take};
 use crate::job::{DEFAULT_NAME, display_name};
+use crate::jobs::{JobId, JobState};
 use crate::machines::MachineId;
 use crate::session::{CommandError, Origin, Session};
 use crate::unlocked::{begin, compute};
@@ -49,13 +51,56 @@ pub(crate) fn execute(
         return Err(CommandError::InvalidParams(why));
     }
     match id {
-        GET => get(session, super::parse(params)?, origin),
-        ADD => add(session, super::parse(params)?, origin),
-        SET => set(session, super::parse(params)?, origin),
-        REMOVE => remove(session, super::parse(params)?, origin),
-        CUT => cut_together(session, super::parse(params)?, origin),
+        GET => told(session, super::parse(params)?, origin, get),
+        ADD => told(session, super::parse(params)?, origin, add),
+        SET => told(session, super::parse(params)?, origin, set),
+        REMOVE => told(session, super::parse(params)?, origin, remove),
+        CUT => told(session, super::parse(params)?, origin, cut_together),
         _ => Err(CommandError::UnknownCommand(id.into())),
     }
+}
+
+type Run<P> = fn(&Mutex<Session>, P, Origin) -> Result<Value, CommandError>;
+
+/// Runs `command`; an error an agent gets does not say where FlatCraft
+/// keeps its own files.
+fn told<P>(
+    session: &Mutex<Session>,
+    p: P,
+    origin: Origin,
+    command: Run<P>,
+) -> Result<Value, CommandError> {
+    let done = command(session, p, origin);
+    if origin != Origin::Agent {
+        return done;
+    }
+    done.map_err(|e| {
+        let config_dir = lock(session).config_dir.clone();
+        let less = |text: String| without_folder(&text, &config_dir);
+        match e {
+            CommandError::Failed(why) => CommandError::Failed(less(why)),
+            CommandError::Refused(why) => CommandError::Refused(less(why)),
+            CommandError::InvalidParams(why) => CommandError::InvalidParams(less(why)),
+            CommandError::NotFound(why) => CommandError::NotFound(less(why)),
+            CommandError::UnknownCommand(id) => CommandError::UnknownCommand(id),
+        }
+    })
+}
+
+/// `text` with the paths in `config_dir` told from there: "the folder
+/// cut-list".
+fn without_folder(text: &str, config_dir: &Path) -> String {
+    let mut text = text.to_string();
+    // The resolved one first: the other can be a part of it.
+    let resolved = config_dir.canonicalize().ok();
+    for dir in resolved.iter().map(PathBuf::as_path).chain([config_dir]) {
+        let dir = dir.display().to_string();
+        if !dir.is_empty() {
+            text = text.replace(&format!("{dir}{MAIN_SEPARATOR}"), "");
+            text = text.replace(&dir, "FlatCraft's own folder");
+        }
+    }
+    text
 }
 
 /// Runs `command` for a caller that holds the session lock. The list's own
@@ -65,7 +110,7 @@ fn under_lock<P>(
     s: &mut Session,
     p: P,
     origin: Origin,
-    command: fn(&Mutex<Session>, P, Origin) -> Result<Value, CommandError>,
+    command: Run<P>,
 ) -> Result<Value, CommandError> {
     let gate = s.cut_list.gate();
     let _one = match gate.try_lock() {
@@ -82,7 +127,7 @@ fn under_lock<P>(
     // The real one is held here for the whole command.
     own.cut_list.set_gate(Arc::default());
     let shared = Mutex::new(own);
-    let done = catch_unwind(AssertUnwindSafe(|| command(&shared, p, origin)));
+    let done = catch_unwind(AssertUnwindSafe(|| told(&shared, p, origin, command)));
     *s = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
     s.cut_list.set_gate(Arc::clone(&gate));
     done.unwrap_or_else(|panic| resume_unwind(panic))
@@ -468,17 +513,25 @@ fn cut_together(
     origin: Origin,
 ) -> Result<Value, CommandError> {
     p.check()?;
-    let (own, entries, hook) = {
+    let (own, entries, since, hook) = {
         let mut s = lock(session);
         begin(&mut s, origin);
         let entries: Vec<(Entry, u32)> = (p.entries.iter())
             .map(|e| Ok((find(&s, &e.id)?, e.count)))
             .collect::<Result<_, CommandError>>()?;
-        (fits::apart(&s), entries, s.unlocked_hook.clone())
+        let since = Since {
+            entries: entries.iter().map(|(e, _)| e.clone()).collect(),
+            last_job: s.jobs.jobs().iter().map(|job| job.id).max(),
+        };
+        (fits::apart(&s), entries, since, s.unlocked_hook.clone())
     };
     compute(CUT, hook, || {
         let machine = one_machine(&own, &entries, p.machine_id.as_deref())?;
-        let picks = picks(&own, entries)?;
+        // One that was taken off has no file any more, but says so.
+        let picks = picks(&own, entries).or_else(|e| {
+            since.check(&lock(session))?;
+            Err(e)
+        })?;
         let options = Options {
             gap_mm: p.gap_mm,
             may_turn: p.allow_turning,
@@ -511,13 +564,57 @@ fn cut_together(
             .chain((too_large.iter()).map(|(p, why)| left(&p.row(), p.count, Some(why))))
             .collect();
         let name = send::job_name(&designs);
-        let mut value = send::cut_now(session, &sheet, designs, &machine, origin)?;
+        let mut value = send::cut_now(session, &sheet, designs, &machine, origin, |s| {
+            since.check(s)
+        })?;
         value["name"] = json!(name);
         value["placed"] = json!(placed);
         value["left"] = json!(left);
         value["used_mm"] = json!([round3(sheet.used_mm.0), round3(sheet.used_mm.1)]);
         Ok(value)
     })
+}
+
+/// What a call that packs started from.
+struct Since {
+    entries: Vec<Entry>,
+    /// The newest job then.
+    last_job: Option<JobId>,
+}
+
+impl Since {
+    /// Refused when the person took one of the designs off the list
+    /// meanwhile, or sent it to be cut from the window. A job of theirs that
+    /// is cancelled or failed does not count.
+    fn check(&self, s: &Session) -> Result<(), CommandError> {
+        for e in &self.entries {
+            if !s.cut_list.entries().iter().any(|now| now.id == e.id) {
+                return Err(CommandError::Refused(format!(
+                    "The cut list changed while the designs were packed: {} is not on it any more. Nothing was sent. Read the list with cut_list.get and try again.",
+                    called(e)
+                )));
+            }
+        }
+        for job in s.jobs.jobs() {
+            let new = Some(job.id) > self.last_job && job.origin == Origin::User;
+            if !new || matches!(job.state, JobState::Cancelled | JobState::Failed(_)) {
+                continue;
+            }
+            let of = |e: &&Entry| {
+                let mut designs = job.designs.iter();
+                designs.any(|d| d.entry.as_deref() == Some(e.id.0.as_str()))
+            };
+            if let Some(e) = self.entries.iter().find(of) {
+                return Err(CommandError::Refused(format!(
+                    "{} was just cut from the window: job {} \"{}\" has it. Nothing was sent. Look at jobs.list, and ask the person before you cut it once more.",
+                    called(e),
+                    job.id.0,
+                    job.name
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The machine of `entries`, which `asked` must be when it is given, once it
@@ -621,7 +718,7 @@ command!(
     mutates: false,
     params: CutTogetherParams,
     run: run_cut_together,
-    description: "Packs designs of the cut list onto one sheet and sends them as one job to their machine, by the rules of job.send. A piece is a whole design with all its steps and is never taken apart. All entries must have the same machine, mat and settings as the first one; else it is refused and says which entry differs in what. A plotter or the test machine waits at its start check: read it with jobs.get, tell the person what it says, and confirm it with jobs.start only while the person turned on 'Allow agents to start jobs'. Without that the person starts the job at the FlatCraft window, and without a window the call is refused. While nobody has chosen how to mirror a design that is cut from the back it is refused: job.set_mirror in its project, then cut_list.add again, since an entry is a copy. gap_mm and allow_turning count for this job only and never change what the person has set in Jobs. The list does not change either: the entries, their numbers and what the person ticked stay, so tell the person what is in the job before they cut the same once more. What does not fit is not cut and never queued: call again with the numbers of left for the next sheet. When nothing fits, or the job cannot be planned, it is an error with the reason and nothing is queued. Returns what job.send returns for this machine (job_id, state, and check while it waits, or files, bytes_sent and cut_log_entry of a machine that writes files; warnings: [text] when there is something to watch out for, tell the person), with name (of the job), placed: [{id, name, count}] (the pieces in the job), left: [{id, name, count, too_large (null: it fits on another sheet, or why it fits on none and what to do)}] and used_mm: [width, height] (the size of what is cut).",
+    description: "Packs designs of the cut list onto one sheet and sends them as one job to their machine, by the rules of job.send. A piece is a whole design with all its steps and is never taken apart. All entries must have the same machine, mat and settings as the first one; else it is refused and says which entry differs in what. A plotter or the test machine waits at its start check: read it with jobs.get, tell the person what it says, and confirm it with jobs.start only while the person turned on 'Allow agents to start jobs'. Without that the person starts the job at the FlatCraft window, and without a window the call is refused. While nobody has chosen how to mirror a design that is cut from the back it is refused: job.set_mirror in its project, then cut_list.add again, since an entry is a copy. gap_mm and allow_turning count for this job only and never change what the person has set in Jobs. The list does not change either: the entries, their numbers and what the person ticked stay, so tell the person what is in the job before they cut the same once more. What does not fit is not cut and never queued: call again with the numbers of left for the next sheet. When nothing fits, or the job cannot be planned, or the person takes one of the designs off the list or cuts it meanwhile, it is an error with the reason and nothing is queued. When you got no answer, look at jobs.list before you call again: the job may be there. Returns what job.send returns for this machine (job_id, state, and check while it waits, or files, bytes_sent and cut_log_entry of a machine that writes files; warnings: [text] when there is something to watch out for, tell the person), with name (of the job), placed: [{id, name, count}] (the pieces in the job), left: [{id, name, count, too_large (null: it fits on another sheet, or why it fits on none and what to do)}] and used_mm: [width, height] (the size of what is cut).",
 );
 
 #[cfg(test)]

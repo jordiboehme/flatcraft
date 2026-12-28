@@ -570,6 +570,16 @@ impl Ready {
     /// waits for the person, answers at once with `job_id` and `state`
     /// (it would wait for as long as the person takes).
     pub fn send(self) -> Result<Sent, CommandError> {
+        self.send_after(|| Ok(()))
+    }
+
+    /// [`Self::send`] unless `check`, asked last of all, refuses: then
+    /// nothing is queued. What it returns is held until the job is in the
+    /// queue, so a lock keeps true what it checked.
+    pub(crate) fn send_after<T>(
+        self,
+        check: impl FnOnce() -> Result<T, CommandError>,
+    ) -> Result<Sent, CommandError> {
         let Ready {
             runner,
             job,
@@ -580,7 +590,9 @@ impl Ready {
         let numbers = numbers(&job);
         let tests = job.tests_alone.clone();
         let plotter_id = job.profile.id.clone();
+        let checked = check()?;
         let id = runner.submit(job);
+        drop(checked);
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
         let view = if instant {
             runner.wait_settled(id)

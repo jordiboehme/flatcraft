@@ -28,7 +28,7 @@ use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::fits::{self, Facts};
 use flatcraft_engine::cut_list::take::{self, Taken};
 use flatcraft_engine::cut_list::ticks::{Row, Ticks};
-use flatcraft_engine::cut_list::{Entry, EntryId, MAX_COUNT, Removed, store};
+use flatcraft_engine::cut_list::{CutList, Entry, EntryId, MAX_COUNT, Removed, store};
 use flatcraft_engine::jobs::stored::NoDesign;
 use flatcraft_mcp::SharedSession;
 
@@ -515,6 +515,17 @@ struct Fresh {
     counts_set: Vec<(EntryId, u32)>,
 }
 
+impl Fresh {
+    /// `None` when `list` is still the one of the revision `known`.
+    fn of(list: &mut CutList, known: Option<u64>) -> Option<Self> {
+        (known != Some(list.revision())).then(|| Self {
+            revision: list.revision(),
+            entries: list.entries().to_vec(),
+            counts_set: list.take_counts_set(),
+        })
+    }
+}
+
 /// Why a row cannot be cut with the ticked ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unfit {
@@ -940,18 +951,11 @@ impl FlatCraftApp {
         let done = st.cut.take_done();
         st.cut.pictures.take(ctx);
         st.cut.fitting.take();
-        let known = st.cut.revision;
         let (fresh, not_read) = {
-            let mut s = lock(&self.session);
-            let list = &mut s.cut_list;
-            let changed = known != Some(list.revision());
-            let fresh = changed.then(|| Fresh {
-                revision: list.revision(),
-                entries: list.entries().to_vec(),
-                counts_set: list.take_counts_set(),
-            });
+            let list = &mut lock(&self.session).cut_list;
             let tell = !st.cut.told_not_read && !list.not_read().is_empty();
-            (fresh, tell.then(|| not_read_note(list.not_read())))
+            let note = tell.then(|| not_read_note(list.not_read()));
+            (Fresh::of(list, st.cut.revision), note)
         };
         st.cut.learn(fresh, &st.rows);
         if shown {
@@ -991,7 +995,11 @@ impl FlatCraftApp {
     /// written yet is written now. Waits for that, but no longer than
     /// [`Writer::exit_wait`].
     pub(crate) fn close_cut_list(&mut self) {
-        // A minimised window ran no frame since these ended.
+        // A minimised window ran no frame since an agent changed the list,
+        // or since these ended.
+        let st = &mut self.ui.jobs;
+        let fresh = Fresh::of(&mut lock(&self.session).cut_list, st.cut.revision);
+        st.cut.learn(fresh, &st.rows);
         self.end_joined_jobs();
         self.end_saved_sheet();
         let cut = &mut self.ui.jobs.cut;

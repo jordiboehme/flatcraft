@@ -62,16 +62,23 @@ pub fn queue(
 /// [`queue`] as `job.send` does it: the job is planned first, so what the
 /// planning refuses is the error and nothing is queued. The reply is that of
 /// `job.send` ([`send::Ready::send`]), also for a job that fails on a machine
-/// that is waited for. Slow: call it without the session lock.
+/// that is waited for. `still` is asked last, under the session lock that is
+/// held until the job is queued. Slow: call it without the session lock.
 pub(crate) fn cut_now(
     session: &Mutex<Session>,
     sheet: &Sheet,
     designs: Vec<CutDesign>,
     machine: &MachineId,
     origin: Origin,
+    still: impl FnOnce(&Session) -> Result<(), CommandError>,
 ) -> Result<Value, CommandError> {
-    let (click, _) = click(session, sheet, designs, machine, origin, false)?;
-    Ok(click.freeze(None)?.send()?.value)
+    let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
+    let ready = unlocked::compute("job.send", hook, || click.freeze(None))?;
+    let sent = ready.send_after(|| {
+        let s = session.lock().unwrap_or_else(PoisonError::into_inner);
+        still(&s).map(|()| s)
+    })?;
+    Ok(sent.value)
 }
 
 /// The job of [`queue`] for [`crate::save_file::save`], planned but not
