@@ -102,7 +102,8 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// `debug.report_inline`), built off the lock, `journal.list`, which
 /// reads the whole journal off the lock, `journal.note`, which reads
 /// the archives off it, and `object.handwriting` and
-/// `object.set_handwriting`, which write off it. A caller that does not hold the
+/// `object.set_handwriting`, which write off it, and the commands of the
+/// cut list, which read, join, plan and write off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
@@ -112,6 +113,7 @@ pub fn may_run_unlocked(id: &str) -> bool {
         || crate::commands::debug::is_report(id)
         || crate::commands::journal::reads_off_the_lock(id)
         || crate::commands::handwriting::writes(id)
+        || crate::commands::cut_list::is_one(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -351,6 +353,9 @@ fn execute_on(
             )
         };
         return compute(id, hook, || prepared.finish());
+    }
+    if crate::commands::cut_list::is_one(id) {
+        return crate::commands::cut_list::execute(session, id, params, origin);
     }
     if crate::commands::handwriting::writes(id) {
         return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());

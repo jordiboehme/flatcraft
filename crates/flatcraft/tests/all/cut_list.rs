@@ -197,6 +197,112 @@ pub(crate) fn card_says(h: &mut AppHarness, at: egui::Pos2, text: &str) -> bool 
     h.query_all_by_label_contains(text).count() > before
 }
 
+// --------------------------------------------------------------- an agent
+
+fn agent(s: &SharedSession, id: &str, params: serde_json::Value) -> serde_json::Value {
+    flatcraft_engine::unlocked::execute(s, id, params, Origin::Agent)
+        .unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+fn ticked(h: &AppHarness, name: &str) -> bool {
+    tick_box(h, name).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// What an agent does with the list shows in Jobs without a restart, and the
+/// person's ticks and numbers stay.
+#[test]
+fn the_window_sees_it() {
+    let (dir, s, mut h) = window(&[put("Rocket", 8), put("Star", 3)]);
+    tick(&mut h, "Rocket");
+    type_into(&mut h, "Star", "4");
+    h.key_press(Key::Enter);
+    h.run_plan();
+
+    let added = agent(&s, "cut_list.add", json!({ "name": "Fox", "count": 2 }));
+    h.run_plan();
+    row(&h, "Fox");
+    assert_eq!(number(&h, "Fox"), "2");
+    assert!(ticked(&h, "Rocket") && !ticked(&h, "Fox"));
+
+    // A new name and a new number, also where the person set one before.
+    agent(
+        &s,
+        "cut_list.set",
+        json!({ "id": "star", "name": "Moon", "count": 7 }),
+    );
+    agent(&s, "cut_list.set", json!({ "id": "rocket", "count": 20 }));
+    h.run_plan();
+    assert_eq!((number(&h, "Moon"), saved(&dir, "Moon")), ("7".into(), 7));
+    let rocket = (number(&h, "Rocket"), saved(&dir, "Rocket"));
+    assert_eq!(rocket, ("20".into(), 20));
+    assert!(ticked(&h, "Rocket"));
+
+    // The person's next number counts again.
+    type_into(&mut h, "Moon", "9");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert_eq!((number(&h, "Moon"), saved(&dir, "Moon")), ("9".into(), 9));
+
+    agent(&s, "cut_list.remove", json!({ "id": added["id"] }));
+    h.run_plan();
+    assert!(h.query_by_role_and_label(Role::ListItem, "Fox").is_none());
+}
+
+/// A number the person typed is still on its way to the disk when an agent
+/// gives another one: the later one stays, in the window and on the disk.
+#[test]
+fn an_agents_number_is_not_lost_to_an_older_write() {
+    let (dir, s, mut h) = window(&[put("Rocket", 8)]);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    app_mut(&mut h).ui.jobs.cut.writer = list::Writer {
+        start: Arc::new(move |job| {
+            let wait = Arc::clone(&wait);
+            std::thread::spawn(move || {
+                let _ = wait.lock().unwrap().recv_timeout(common::WORKER_TIMEOUT);
+                job();
+            });
+            Ok(())
+        }),
+        ..Default::default()
+    };
+    type_into(&mut h, "Rocket", "6");
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    agent(&s, "cut_list.set", json!({ "id": "rocket", "count": 10 }));
+    steps(&mut h, 3);
+    assert_eq!(number(&h, "Rocket"), "10");
+    // The old write, then the one that puts it right.
+    drop(go);
+    h.run_plan();
+    assert_eq!(number(&h, "Rocket"), "10");
+    assert_eq!(saved(&dir, "Rocket"), 10);
+}
+
+/// An agent cuts what the person has ticked: tick and number stay, so the
+/// person can see and decide.
+#[test]
+fn a_cut_of_an_agent_leaves_the_ticks() {
+    let (dir, s, mut h) = window(&[put("Rocket", 8), put("Star", 3)]);
+    tick(&mut h, "Rocket");
+    let made = agent(
+        &s,
+        "cut_list.cut_together",
+        json!({ "entries": [{ "id": "rocket", "count": 2 }] }),
+    );
+    h.run_plan();
+    assert!(ticked(&h, "Rocket"));
+    assert_eq!(
+        (number(&h, "Rocket"), saved(&dir, "Rocket")),
+        ("8".into(), 8)
+    );
+    // Also when the job ends without a cut.
+    agent(&s, "jobs.cancel", json!({ "id": made["job_id"] }));
+    h.run_plan();
+    assert!(ticked(&h, "Rocket") && !ticked(&h, "Star"));
+    assert_eq!(number(&h, "Rocket"), "8");
+}
+
 // --------------------------------------------------------------- the number
 
 #[test]

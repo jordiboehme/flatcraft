@@ -292,7 +292,7 @@ fn shape_json(
 }
 
 /// `v` rounded to 0.001, never `-0`.
-fn round3(v: f64) -> f64 {
+pub(crate) fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0 + 0.0
 }
 

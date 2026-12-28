@@ -1016,3 +1016,51 @@ async fn a_cancelled_call_stops_the_writing() {
     let s = f.session.lock().unwrap();
     assert!(s.doc().document.objects.is_empty());
 }
+
+/// The cut list over the wire: put a design on it, read it, cut it twice in
+/// one job.
+#[tokio::test]
+async fn an_agent_uses_the_cut_list() {
+    let f = connect().await;
+    // The output folder of the fixture lies in the config folder.
+    let out = tempfile::tempdir().unwrap();
+    {
+        let mut s = f.session.lock().unwrap();
+        s.machines = flatcraft_engine::machines::Machines::seeded(Some(out.path().into()));
+        s.machines.save(f._dir.path()).unwrap();
+    }
+    let r = call(&f, "list_commands", json!({ "filter": "cut_list." })).await;
+    for id in ["get", "add", "set", "remove", "cut_together"] {
+        let id = format!("cut_list.{id}");
+        assert!(text(&r).contains(&id), "{id}: {}", text(&r));
+    }
+    let svg = json!({ "svg": SVG, "name": "box" });
+    exec(&f, "object.import_svg", svg).await;
+    let added = exec(&f, "cut_list.add", json!({ "name": "Fox" })).await;
+    let id = &added["id"];
+    let got = exec(&f, "cut_list.get", json!({})).await;
+    assert_eq!(got["entries"], json!([added]));
+    let made = exec(
+        &f,
+        "cut_list.cut_together",
+        json!({ "entries": [{ "id": id, "count": 2 }] }),
+    )
+    .await;
+    assert_eq!(made["placed"][0]["count"], 2, "{made}");
+    assert_eq!(made["state"], "done", "{made}");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "cut_list.set", "params": { "id": id, "count": 0 } }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(
+        text(&r).contains("count must be from 1 to 500"),
+        "{}",
+        text(&r)
+    );
+    exec(&f, "cut_list.remove", json!({ "id": id })).await;
+    let got = exec(&f, "cut_list.get", json!({})).await;
+    assert_eq!(got["entries"], json!([]));
+}

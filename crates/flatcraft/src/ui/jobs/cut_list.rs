@@ -475,18 +475,21 @@ impl CutListUi {
     }
 
     /// Learns the entries `list` has now and the ids of the rows of Recent.
-    fn learn(&mut self, entries: Option<(u64, Vec<Entry>)>, rows: &[JobRow]) {
+    fn learn(&mut self, fresh: Option<Fresh>, rows: &[JobRow]) {
         let recent = || {
             rows.iter().filter_map(|r| match &r.key {
                 RowKey::Entry(id) if r.group == Group::Recent => Some(id),
                 _ => None,
             })
         };
-        if entries.is_none() && recent().eq(&self.recent) {
+        if fresh.is_none() && recent().eq(&self.recent) {
             return;
         }
-        if let Some((revision, entries)) = entries {
-            self.revision = Some(revision);
+        let mut counts_set = Vec::new();
+        if let Some(fresh) = fresh {
+            let entries = fresh.entries;
+            counts_set = fresh.counts_set;
+            self.revision = Some(fresh.revision);
             let ids: HashSet<&str> = entries.iter().map(|e| e.id.0.as_str()).collect();
             self.pictures.retain(|id| ids.contains(id.as_str()));
             self.entries = Arc::new(entries);
@@ -494,9 +497,22 @@ impl CutListUi {
         }
         self.recent = recent().cloned().collect();
         self.ticks.rows(&self.entries, &self.recent);
+        // The last word counts: an older number may still be on its way to
+        // the disk, so this one is saved after it.
+        for (id, count) in counts_set {
+            self.ticks.set_count(Row::Entry(id), count);
+        }
         // One that came back may have a number that is not saved.
         self.due = true;
     }
+}
+
+/// What the engine's list has when it changed.
+struct Fresh {
+    revision: u64,
+    entries: Vec<Entry>,
+    /// Numbers an agent gave ([`flatcraft_engine::cut_list::set`]).
+    counts_set: Vec<(EntryId, u32)>,
 }
 
 /// Why a row cannot be cut with the ticked ones.
@@ -926,10 +942,14 @@ impl FlatCraftApp {
         st.cut.fitting.take();
         let known = st.cut.revision;
         let (fresh, not_read) = {
-            let s = lock(&self.session);
-            let list = &s.cut_list;
+            let mut s = lock(&self.session);
+            let list = &mut s.cut_list;
             let changed = known != Some(list.revision());
-            let fresh = changed.then(|| (list.revision(), list.entries().to_vec()));
+            let fresh = changed.then(|| Fresh {
+                revision: list.revision(),
+                entries: list.entries().to_vec(),
+                counts_set: list.take_counts_set(),
+            });
             let tell = !st.cut.told_not_read && !list.not_read().is_empty();
             (fresh, tell.then(|| not_read_note(list.not_read())))
         };

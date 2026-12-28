@@ -22,6 +22,7 @@ mod command_meta;
 mod commands;
 mod common;
 mod cut_list;
+mod cut_list_commands;
 mod cut_list_fits;
 mod cut_list_jobs;
 mod cut_list_sheet;

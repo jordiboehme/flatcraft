@@ -2721,6 +2721,10 @@ pub(crate) fn internal_error(id: &str) -> CommandError {
         }
         "job.send" => Some("the job may have been written or sent"),
         "job.save_file" => Some("the files may have been written"),
+        "cut_list.cut_together" => Some("the job may have been written or sent"),
+        "cut_list.add" | "cut_list.set" | "cut_list.remove" => {
+            Some("the cut list may have been changed")
+        }
         _ => None,
     };
     CommandError::Failed(match written {
@@ -2991,6 +2995,13 @@ mod tests {
                 "jobs.pause",
                 "jobs.stop",
                 "jobs.cancel",
+                // The cut list lies in files of its own and is no open
+                // document, and its jobs live in the runner.
+                "cut_list.get",
+                "cut_list.add",
+                "cut_list.set",
+                "cut_list.remove",
+                "cut_list.cut_together",
                 // Starts the single-line scan at most: a cache, never a
                 // document.
                 "fonts.list",

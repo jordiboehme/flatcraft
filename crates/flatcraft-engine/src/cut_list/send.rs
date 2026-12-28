@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Mirror};
+use serde_json::Value;
 
 use super::sheet::{CHANGED, Sheet};
 use super::ticks::Row;
@@ -56,6 +57,21 @@ pub fn queue(
 ) -> Result<JobId, CommandError> {
     let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
     Ok(click.queue_preparing_with(hook))
+}
+
+/// [`queue`] as `job.send` does it: the job is planned first, so what the
+/// planning refuses is the error and nothing is queued. The reply is that of
+/// `job.send` ([`send::Ready::send`]), also for a job that fails on a machine
+/// that is waited for. Slow: call it without the session lock.
+pub(crate) fn cut_now(
+    session: &Mutex<Session>,
+    sheet: &Sheet,
+    designs: Vec<CutDesign>,
+    machine: &MachineId,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let (click, _) = click(session, sheet, designs, machine, origin, false)?;
+    Ok(click.freeze(None)?.send()?.value)
 }
 
 /// The job of [`queue`] for [`crate::save_file::save`], planned but not

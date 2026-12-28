@@ -146,7 +146,22 @@ fn an_outline_waits(doc: &Document, keep: &BTreeSet<ObjectId>) -> bool {
 
 /// A design to [`put`] on the list, not yet worked out.
 #[derive(Clone)]
-pub struct Taken(From);
+pub struct Taken {
+    from: From,
+    /// The name its entry gets instead of its own.
+    called: Option<String>,
+    count: u32,
+}
+
+impl Taken {
+    fn of(from: From) -> Self {
+        Self {
+            from,
+            called: None,
+            count: 1,
+        }
+    }
+}
 
 #[derive(Clone)]
 enum From {
@@ -202,7 +217,7 @@ pub fn snapshot(
             .and_then(|id| s.machines.get(id)),
     };
     let planned = crate::jobs::send::plan_profile_id(&s.profiles, machine, plotter_id);
-    Ok(Taken(From::Open(Box::new(Open {
+    Ok(Taken::of(From::Open(Box::new(Open {
         plotter: s.profiles.plotter(planned).ok(),
         seed: st.cached_cut_geometry(),
         mat_light: s.prefs.mat_color_light,
@@ -257,16 +272,33 @@ fn name_of_one(doc: &Document, ids: &BTreeSet<ObjectId>) -> Option<String> {
 impl Taken {
     /// The name the window's tab shows, for a design without a file.
     pub fn in_tab(mut self, name: &str) -> Self {
-        if let From::Open(open) = &mut self.0 {
+        if let From::Open(open) = &mut self.from {
             open.tab = name.into();
         }
         self
     }
 
+    /// Its entry gets the name `name`, as [`crate::job::display_name`]
+    /// gives it.
+    pub fn named(self, name: String) -> Self {
+        Self {
+            called: Some(name),
+            ..self
+        }
+    }
+
+    /// Its entry asks for `count` copies, 1 to [`super::MAX_COUNT`].
+    pub fn times(self, count: u32) -> Self {
+        Self { count, ..self }
+    }
+
     /// The name its entry gets; `None` for a design a job kept, which is
     /// not read yet.
     pub fn name(&self) -> Option<String> {
-        match &self.0 {
+        if self.called.is_some() {
+            return self.called.clone();
+        }
+        match &self.from {
             From::Open(open) => Some(open.name()),
             From::Recent { .. } => None,
         }
@@ -275,13 +307,18 @@ impl Taken {
     /// The entry, its design and its picture (empty when none can be
     /// drawn). Slow: call it without the session lock.
     pub fn finish(self) -> Result<(Entry, Document, Vec<u8>), CommandError> {
-        match self.0 {
+        let (mut entry, design, picture) = match self.from {
             From::Open(open) => open.finish(),
             From::Recent {
                 config_dir,
                 entry_id,
             } => kept_by_the_job(&config_dir, &entry_id),
+        }?;
+        entry.count = self.count;
+        if let Some(name) = self.called {
+            entry.name = name;
         }
+        Ok((entry, design, picture))
     }
 }
 
@@ -568,7 +605,7 @@ fn drop_idle_bridges(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeome
 /// The design of the job `entry_id` under Recent, to [`put`] on the list.
 /// Reads nothing yet.
 pub fn recent(config_dir: &Path, entry_id: &str) -> Taken {
-    Taken(From::Recent {
+    Taken::of(From::Recent {
         config_dir: config_dir.to_path_buf(),
         entry_id: entry_id.into(),
     })

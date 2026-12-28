@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod check;
 pub mod clipboard;
 pub mod colours;
+pub mod cut_list;
 pub mod debug;
 pub mod edit;
 pub mod export;

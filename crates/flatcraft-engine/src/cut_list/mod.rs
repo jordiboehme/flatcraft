@@ -13,6 +13,7 @@ pub mod store;
 pub mod take;
 pub mod ticks;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -153,10 +154,10 @@ fn sort(entries: &mut [Entry]) {
 /// reaches memory only when that worked.
 ///
 /// A new entry comes with [`take::put`] or [`CutList::add`]. One that is on
-/// the list is changed only by [`change`] and taken off only by [`remove`]
-/// or, with an Undo, [`take_off`] and [`put_back`].
+/// the list is changed only by [`change`] and [`set`] and taken off only by
+/// [`remove`] or, with an Undo, [`take_off`] and [`put_back`].
 ///
-/// Lock order, for those four, [`take::put`] and [`ticks::save`]: first the
+/// Lock order, for those five, [`take::put`] and [`ticks::save`]: first the
 /// writers' gate, which is held for one whole change, then the session
 /// lock, held only to look at the list and to change it in memory. So
 /// changes of the list never overlap, each one sees the one before, and no
@@ -168,6 +169,8 @@ pub struct CutList {
     entries: Vec<Entry>,
     not_read: Vec<String>,
     revision: u64,
+    /// The numbers [`set`] gave since [`CutList::take_counts_set`].
+    counts_set: HashMap<EntryId, u32>,
     /// The writers' gate.
     gate: Arc<Mutex<()>>,
 }
@@ -180,6 +183,7 @@ impl CutList {
             entries: listed.entries,
             not_read: listed.not_read,
             revision: 0,
+            counts_set: HashMap::new(),
             gate: Arc::default(),
         }
     }
@@ -197,6 +201,21 @@ impl CutList {
     /// Grows with every change.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The numbers that [`set`] gave since the last call. The window has the
+    /// numbers in its own [`ticks::Ticks`], which may be newer than an entry:
+    /// one of these counts there as if the person had typed it.
+    pub fn take_counts_set(&mut self) -> Vec<(EntryId, u32)> {
+        self.counts_set.drain().collect()
+    }
+
+    pub(crate) fn gate(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.gate)
+    }
+
+    pub(crate) fn set_gate(&mut self, gate: Arc<Mutex<()>>) {
+        self.gate = gate;
     }
 
     /// How many calls hold or wait for the writers' gate; for tests.
@@ -243,9 +262,9 @@ impl CutList {
 /// is written.
 ///
 /// Call it without the session lock ([`CutList`]). Never call [`change`],
-/// [`remove`], [`take_off`], [`put_back`], [`ticks::save`] or [`take::put`]
-/// while holding the session lock or inside `f`: they wait for each other
-/// and nothing goes on.
+/// [`set`], [`remove`], [`take_off`], [`put_back`], [`ticks::save`] or
+/// [`take::put`] while holding the session lock or inside `f`: they wait for
+/// each other and nothing goes on.
 pub fn change(
     session: &Mutex<Session>,
     id: &EntryId,
@@ -262,12 +281,52 @@ pub fn change_writing(
     f: impl FnOnce(&mut Entry),
     write: impl FnOnce(&Path, &Entry) -> io::Result<()>,
 ) -> io::Result<bool> {
+    change_and(session, id, f, write, |_, _| ()).map(|entry| entry.is_some())
+}
+
+/// Gives the entry `id` a name, a number or both, for somebody who is not at
+/// the window; the entry then. A number ends "left", and the window takes it
+/// over ([`CutList::take_counts_set`]). `None` when the entry is not on the
+/// list (any more).
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn set(
+    session: &Mutex<Session>,
+    id: &EntryId,
+    name: Option<String>,
+    count: Option<u32>,
+) -> io::Result<Option<Entry>> {
+    let f = |entry: &mut Entry| {
+        if let Some(name) = name {
+            entry.name = name;
+        }
+        if let Some(count) = count {
+            entry.count = count;
+            entry.left = None;
+        }
+    };
+    change_and(session, id, f, store::write_head, |list, entry| {
+        if count.is_some() {
+            list.counts_set.insert(entry.id.clone(), entry.count);
+        }
+    })
+}
+
+/// [`change_writing`] that gives the entry it left, and does `also` to the
+/// list in the moment it takes that over.
+fn change_and(
+    session: &Mutex<Session>,
+    id: &EntryId,
+    f: impl FnOnce(&mut Entry),
+    write: impl FnOnce(&Path, &Entry) -> io::Result<()>,
+    also: impl FnOnce(&mut CutList, &Entry),
+) -> io::Result<Option<Entry>> {
     let gate = lock(session).cut_list.gate.clone();
     let _one = lock(&gate);
     let (config_dir, mut entry) = {
         let list = &lock(session).cut_list;
         let Some(entry) = list.get(id) else {
-            return Ok(false);
+            return Ok(None);
         };
         (list.config_dir.clone(), entry.clone())
     };
@@ -275,8 +334,10 @@ pub fn change_writing(
     entry.id = id.clone();
     entry.tidy();
     write(&config_dir, &entry)?;
-    lock(session).cut_list.hold(entry);
-    Ok(true)
+    let list = &mut lock(session).cut_list;
+    also(list, &entry);
+    list.hold(entry.clone());
+    Ok(Some(entry))
 }
 
 /// Takes the entry `id` off the list and deletes its file. An id that is
@@ -308,6 +369,7 @@ fn remove_after<T>(
     store::remove(&config_dir, id)?;
     let list = &mut lock(session).cut_list;
     list.entries.retain(|e| e.id != *id);
+    list.counts_set.remove(id);
     list.changed();
     Ok(Some(got))
 }
