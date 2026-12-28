@@ -1,6 +1,7 @@
 //! FlatCraft import crate.
 
 pub mod dpi;
+pub mod dxf;
 pub mod fonts;
 pub mod pdf;
 pub mod raster;
@@ -78,6 +79,12 @@ pub enum ImportError {
         "The file draws more than 5 million lines and curves, far too many to cut. Simplify its paths in your drawing app, or import it in parts."
     )]
     TooManySegments,
+    /// A DXF drawing whose SVG would be larger than an SVG may be, though it
+    /// has fewer lines than [`svg::MAX_SEGMENTS`].
+    #[error(
+        "The file draws too many lines to read (more than 50 MB of them, with every placed block). Simplify it in your drawing app, or import it in parts."
+    )]
+    DxfTooDetailed,
     /// More than [`svg::MAX_IMPORT_SEGMENTS`] lines and curves in all files
     /// and pages of one import.
     #[error(
@@ -100,6 +107,7 @@ impl ImportError {
             ImportError::CurveTooLarge => "The pasted data has a curve with a radius far too large to draw. Fix or delete that shape in the app it comes from, then copy it again.".into(),
             ImportError::SvgPictureTooLarge => "A picture in the pasted data is too large or too detailed to read. FlatCraft cuts only lines, so copy the drawing without the picture.".into(),
             ImportError::TooManySegments | ImportError::ImportDrawsTooMuch => "The pasted data draws more than 5 million lines and curves, far too many to cut. Simplify its paths in the app it comes from, or paste it in parts.".into(),
+            ImportError::DxfTooDetailed => "The pasted data draws too many lines to read (more than 50 MB of them, with every placed block). Simplify it in the app it comes from, or paste it in parts.".into(),
             ImportError::TooManyPages { .. } => "The pasted data has too many pages.".into(),
             ImportError::ImageTooLarge { .. }
             | ImportError::NoSuchPage { .. }
@@ -245,6 +253,7 @@ mod tests {
             ImportError::CurveTooLarge,
             ImportError::SvgPictureTooLarge,
             ImportError::TooManySegments,
+            ImportError::DxfTooDetailed,
             ImportError::ImportDrawsTooMuch,
         ];
         assert_eq!(
