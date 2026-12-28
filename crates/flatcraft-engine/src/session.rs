@@ -1227,7 +1227,7 @@ impl Session {
         }
     }
 
-    fn scratch_with(&self, doc: DocState) -> Session {
+    pub(crate) fn scratch_with(&self, doc: DocState) -> Session {
         Session {
             docs: vec![doc],
             active: 0,

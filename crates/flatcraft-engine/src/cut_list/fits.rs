@@ -6,13 +6,13 @@
 //! Values are compared as a job sent right now would get them, so facts are
 //! good only as long as the plotter presets, the materials, the cut log, the
 //! machines and the preferences (default material, distance from the edge on
-//! a roll) stay as they are.
+//! a roll) stay as they are: [`Basis`].
 
 use flatcraft_core::document::{JobSettings, Mirror, Step, Tool, WeedLines, WeedSettings};
 use flatcraft_device::{PlotterProfile, ProfileError, Protocol, TransportSpec};
 
 use super::Entry;
-use crate::machines::{Machine, MachineKind, kind};
+use crate::machines::{Machine, MachineKind, Machines, kind};
 use crate::materials::{invented_values, step_depth, values_of_cut};
 use crate::mirror::MirrorFacts;
 use crate::session::{CommandError, Session};
@@ -41,10 +41,45 @@ struct Fact {
 enum Says {
     /// "Other material: Copy paper."
     Name(String),
+    /// "Other tool: Deep blade." Two tools can have one name; then it says
+    /// what sets them apart: "Other tool: Deep blade, 45° instead of 60°."
+    Tool { called: String, like: Like },
     /// "Other speed: 8 instead of 5."
     Value,
     /// "Weed box is on instead of off."
     Switch,
+}
+
+/// What a tool is, as far as it is known.
+#[derive(Debug, Clone, PartialEq)]
+struct Like {
+    tool: Tool,
+    angle_deg: Option<f64>,
+    offset_mm: Option<f64>,
+}
+
+impl Like {
+    /// The first thing in which `other` differs from this one, in words.
+    fn against(&self, other: &Self) -> Option<String> {
+        let kind = |tool| match tool {
+            Tool::Blade => "a blade",
+            Tool::Pen => "a pen",
+        };
+        let short = |n: f64| (n * 1000.0).round() / 1000.0;
+        let differ = |was: Option<f64>, is: Option<f64>, unit: &str| {
+            let (was, is) = (short(was?), short(is?));
+            (was != is).then(|| format!("{is}{unit} instead of {was}{unit}"))
+        };
+        if self.tool != other.tool {
+            return Some(format!(
+                "{} instead of {}",
+                kind(other.tool),
+                kind(self.tool)
+            ));
+        }
+        differ(self.angle_deg, other.angle_deg, "°")
+            .or_else(|| differ(self.offset_mm, other.offset_mm, " mm offset"))
+    }
 }
 
 impl Fact {
@@ -89,6 +124,16 @@ impl Fact {
         let (name, is, was) = (other.name, &other.is, &self.is);
         (is != was).then(|| match &other.says {
             Says::Name(called) => format!("Other {name}: {called}."),
+            Says::Tool { called, like } => match &self.says {
+                Says::Tool {
+                    called: first,
+                    like: first_like,
+                } if first == called => match first_like.against(like) {
+                    Some(apart) => format!("Other {name}: {called}, {apart}."),
+                    None => format!("Other {name}: another one with the name {called}."),
+                },
+                _ => format!("Other {name}: {called}."),
+            },
             Says::Value => format!("Other {name}: {is} instead of {was}."),
             Says::Switch => format!("{name} is {is} instead of {was}."),
         })
@@ -107,6 +152,48 @@ struct StepFacts {
     /// Said in front of a difference, never compared.
     name: String,
     facts: Vec<Fact>,
+}
+
+/// What facts depend on besides the entry. While it [holds](Basis::holds),
+/// facts worked out before are still right.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Basis {
+    profiles: u64,
+    /// The materials and the cut log.
+    materials: u64,
+    machines: Machines,
+    default_material: String,
+    roll_start_gap: f64,
+    developer: bool,
+}
+
+impl Basis {
+    pub fn of(s: &Session) -> Self {
+        Self {
+            profiles: s.profiles.revision(),
+            materials: s.materials_revision(),
+            machines: s.machines.clone(),
+            default_material: s.prefs.default_material.clone(),
+            roll_start_gap: s.prefs.roll_start_gap(),
+            developer: s.prefs.developer,
+        }
+    }
+
+    /// Whether `s` still gives the same facts.
+    pub fn holds(&self, s: &Session) -> bool {
+        self.profiles == s.profiles.revision()
+            && self.materials == s.materials_revision()
+            && self.machines == s.machines
+            && self.default_material == s.prefs.default_material
+            && self.roll_start_gap == s.prefs.roll_start_gap()
+            && self.developer == s.prefs.developer
+    }
+}
+
+/// A private copy of `s` to work out [`facts`] of many entries away from the
+/// session lock.
+pub fn apart(s: &Session) -> Session {
+    s.scratch_with(s.new_doc_state())
 }
 
 /// What of `e` must be equal, with the values a job sent right now would
@@ -296,6 +383,9 @@ fn of_step(
         Some((id, name)) if !listed => (Some(id), Some(name)),
         _ => (tool.id.as_deref(), tool.name.as_deref()),
     };
+    // Two tools of one machine never share a name, so what the pick saved of
+    // its tool is enough.
+    let picked_like = step.tool_like.clone().unwrap_or_default();
     let found = crate::materials::find_material(&s.materials.data, step, &s.prefs.default_material);
     if found.missing.is_some() {
         return Err(format!(
@@ -315,11 +405,18 @@ fn of_step(
     };
     let depth = step_depth(step, &material).map_or("none".into(), |d| d.to_string());
     let mut out = vec![
-        Fact::named(
-            "tool",
-            format!("{:?}", (step.tool, id, called)),
-            called.unwrap_or(any),
-        ),
+        Fact {
+            name: "tool",
+            is: format!("{:?}", (step.tool, id, called)),
+            says: Says::Tool {
+                called: called.unwrap_or(any).into(),
+                like: Like {
+                    tool: step.tool,
+                    angle_deg: picked_like.angle_deg,
+                    offset_mm: picked_like.offset_mm,
+                },
+            },
+        },
         Fact::named("material", &material.id, &material.name),
         Fact::value("speed", speed),
         force,

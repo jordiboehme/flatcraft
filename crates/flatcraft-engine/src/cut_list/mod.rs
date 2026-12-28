@@ -145,10 +145,10 @@ fn sort(entries: &mut [Entry]) {
 /// reaches memory only when that worked.
 ///
 /// A new entry comes with [`take::put`] or [`CutList::add`]. One that is on
-/// the list is changed only by [`change`] and taken off only by
-/// [`remove`].
+/// the list is changed only by [`change`] and taken off only by [`remove`]
+/// or, with an Undo, [`take_off`] and [`put_back`].
 ///
-/// Lock order, for those two, [`take::put`] and [`ticks::save`]: first the
+/// Lock order, for those four, [`take::put`] and [`ticks::save`]: first the
 /// writers' gate, which is held for one whole change, then the session
 /// lock, held only to look at the list and to change it in memory. So
 /// changes of the list never overlap, each one sees the one before, and no
@@ -234,7 +234,10 @@ impl CutList {
 /// the id. False when the entry is not on the list (any more); then nothing
 /// is written.
 ///
-/// Call it without the session lock ([`CutList`]).
+/// Call it without the session lock ([`CutList`]). Never call [`change`],
+/// [`remove`], [`take_off`], [`put_back`], [`ticks::save`] or [`take::put`]
+/// while holding the session lock or inside `f`: they wait for each other
+/// and nothing goes on.
 pub fn change(
     session: &Mutex<Session>,
     id: &EntryId,
@@ -274,18 +277,81 @@ pub fn change_writing(
 ///
 /// Call it without the session lock ([`CutList`]).
 pub fn remove(session: &Mutex<Session>, id: &EntryId) -> io::Result<()> {
+    remove_after(session, id, |_, _| Ok(())).map(drop)
+}
+
+/// [`remove`], with `first` done to the entry before its file goes; an
+/// error of it stops the removal. `None` when the entry is not on the list.
+fn remove_after<T>(
+    session: &Mutex<Session>,
+    id: &EntryId,
+    first: impl FnOnce(&Path, &Entry) -> io::Result<T>,
+) -> io::Result<Option<T>> {
     let gate = lock(session).cut_list.gate.clone();
     let _one = lock(&gate);
-    let config_dir = {
+    let (config_dir, entry) = {
         let list = &lock(session).cut_list;
-        if list.get(id).is_none() {
-            return Ok(());
-        }
-        list.config_dir.clone()
+        let Some(entry) = list.get(id) else {
+            return Ok(None);
+        };
+        (list.config_dir.clone(), entry.clone())
     };
+    let got = first(&config_dir, &entry)?;
     store::remove(&config_dir, id)?;
     let list = &mut lock(session).cut_list;
     list.entries.retain(|e| e.id != *id);
     list.changed();
+    Ok(Some(got))
+}
+
+/// An entry taken off the list, with all of its file, so that Undo can put
+/// it back ([`put_back`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Removed {
+    entry: Entry,
+    file: Vec<u8>,
+}
+
+impl Removed {
+    /// The entry as it was saved last.
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+}
+
+/// [`remove`] for a person, who may want it back with [`put_back`]. `None`
+/// when there is nothing to put back: the entry was not on the list, or its
+/// file is gone already.
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn take_off(session: &Mutex<Session>, id: &EntryId) -> io::Result<Option<Removed>> {
+    let removed = remove_after(session, id, |config_dir, entry| {
+        let file = store::read_file(config_dir, id)?;
+        Ok(file.map(|file| Removed {
+            entry: entry.clone(),
+            file,
+        }))
+    });
+    removed.map(Option::flatten)
+}
+
+/// Undo of [`take_off`]: the entry is back under its old id, so at its old
+/// place, and its file is the one it had. Also when the list is full by
+/// now: this adds nothing the person did not have. One that is on the list
+/// again already stays as it is. After an error it can be tried again.
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn put_back(session: &Mutex<Session>, removed: &Removed) -> io::Result<()> {
+    let gate = lock(session).cut_list.gate.clone();
+    let _one = lock(&gate);
+    let config_dir = {
+        let list = &lock(session).cut_list;
+        if list.get(&removed.entry.id).is_some() {
+            return Ok(());
+        }
+        list.config_dir.clone()
+    };
+    store::write_file(&config_dir, &removed.entry.id, &removed.file)?;
+    lock(session).cut_list.hold(removed.entry.clone());
     Ok(())
 }

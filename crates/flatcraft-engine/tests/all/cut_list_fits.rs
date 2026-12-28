@@ -5,7 +5,7 @@ use crate::common;
 
 use common::{Dirs, dirs, own_type, run, session};
 use flatcraft_core::document::{
-    CutStrategy, JobSettings, Mirror, Step, StepColour, Tool, WeedLines, WeedSettings,
+    CutStrategy, JobSettings, Mirror, Step, StepColour, Tool, ToolLike, WeedLines, WeedSettings,
 };
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::Preferences;
@@ -577,6 +577,36 @@ fn picked_tools_count_on_a_machine_without_a_list() {
     assert_eq!(says(&s, &deep, &deep.clone()), None);
     assert_eq!(says(&s, &none, &none), None);
 
+    // Two tools of one name: the text says what sets them apart.
+    let like = |e: &Entry, angle: f64, offset: f64| {
+        step(e, |st| {
+            st.tool_like = Some(ToolLike {
+                angle_deg: Some(angle),
+                offset_mm: Some(offset),
+                ..ToolLike::default()
+            });
+        })
+    };
+    let same_name = picked("blade-c-3", "Deep blade 60°");
+    let (a, b) = (like(&deep, 60.0, 0.45), like(&same_name, 45.0, 0.45));
+    assert_eq!(
+        says(&s, &a, &b),
+        other("Deep blade 60°, 45° instead of 60°")
+    );
+    let b = like(&same_name, 60.0, 0.9);
+    assert_eq!(
+        says(&s, &a, &b),
+        other("Deep blade 60°, 0.9 mm offset instead of 0.45 mm offset")
+    );
+    let another = other("another one with the name Deep blade 60°");
+    assert_eq!(says(&s, &a, &like(&same_name, 60.0, 0.45)), another);
+    assert_eq!(says(&s, &deep, &same_name), another);
+    let pen_of_that_name = step(&deep, |st| st.tool = Tool::Pen);
+    assert_eq!(
+        says(&s, &deep, &pen_of_that_name),
+        other("Deep blade 60°, a pen instead of a blade")
+    );
+
     let pen = |e: &Entry| step(e, |st| st.tool = Tool::Pen);
     assert_eq!(says(&s, &pen(&deep), &pen(&fine)), other("Fine blade 45°"));
     assert_eq!(says(&s, &pen(&none), &pen(&none)), None);
@@ -666,4 +696,38 @@ fn an_entry_without_the_new_names_reads_and_a_nameless_material_gets_one() {
     let read = again.cut_list.entries()[0].clone();
     store::remove(d.config.path(), &e.id).unwrap();
     assert_eq!(says(&again, &e, &read), None);
+}
+
+/// Whatever facts depend on ends the basis, and a private copy of the
+/// session gives the same facts.
+#[test]
+fn a_basis_ends_with_what_facts_depend_on() {
+    let d = dirs();
+    let (mut s, kitchen) = ready(&d);
+    let e = entry(&s, &kitchen);
+    assert_eq!(fits::facts(&fits::apart(&s), &e), fits::facts(&s, &e));
+    let mut wrong = Vec::new();
+    type Change = fn(&mut Session, &MachineId);
+    let changes: [(&str, Change); 5] = [
+        ("default material", |s, _| {
+            s.prefs.default_material = IRON_ON.into();
+        }),
+        ("gap", |s, _| s.prefs.roll_start_gap_mm += 3.0),
+        ("developer", |s, _| s.prefs.developer = !s.prefs.developer),
+        ("tool", |s, m| {
+            blade(s, m, "Deep blade");
+        }),
+        ("machine", |s, m| s.machines.list.retain(|x| x.id != *m)),
+    ];
+    for (name, change) in changes {
+        let basis = fits::Basis::of(&s);
+        if !basis.holds(&s) {
+            wrong.push(format!("{name}: ends by itself"));
+        }
+        change(&mut s, &kitchen);
+        if basis.holds(&s) {
+            wrong.push(format!("{name}: stays"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

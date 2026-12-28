@@ -1269,3 +1269,83 @@ fn without_a_visible_outline_a_skipped_object_stays_behind() {
     let (_, design) = collect(&Mutex::new(s), None);
     assert_eq!(object_ids(&design), chosen(&[a, b]));
 }
+
+/// Undo of a removal: the same entry at its old place, its file byte for
+/// byte, also when it is asked for twice.
+#[test]
+fn an_entry_taken_off_comes_back_as_it_was() {
+    let d = dirs();
+    let all = [
+        put(&d, "c", "2026-12-27T12:00:00Z"),
+        put(&d, "b", "2026-12-27T11:00:00Z"),
+        put(&d, "a", "2026-12-27T10:00:00Z"),
+    ];
+    let before = std::fs::read(file(d.config.path(), "b")).unwrap();
+    let session = Mutex::new(session(&d));
+    let removed = cut_list::take_off(&session, &all[1].id).unwrap().unwrap();
+    assert_eq!(removed.entry(), &all[1]);
+    assert_eq!(ids(d.config.path()), ["c", "a"]);
+    assert_eq!(session.lock().unwrap().cut_list.entries().len(), 2);
+
+    for _ in 0..2 {
+        cut_list::put_back(&session, &removed).unwrap();
+        assert_eq!(session.lock().unwrap().cut_list.entries(), all);
+        assert_eq!(store::list(d.config.path()).entries, all);
+    }
+    assert_eq!(std::fs::read(file(d.config.path(), "b")).unwrap(), before);
+
+    // One that is not on the list, and one whose file is gone already.
+    let none = cut_list::take_off(&session, &EntryId("x".into()));
+    assert_eq!(none.unwrap(), None);
+    std::fs::remove_file(file(d.config.path(), "a")).unwrap();
+    assert_eq!(cut_list::take_off(&session, &all[2].id).unwrap(), None);
+    let s = session.into_inner().unwrap();
+    assert_eq!(s.cut_list.entries(), &all[..2], "gone from the list too");
+}
+
+/// Undo is not adding: nothing the person had is lost because the list
+/// filled up meanwhile.
+#[test]
+fn an_entry_comes_back_to_a_full_list() {
+    let d = dirs();
+    let session = Mutex::new(session_with_entries(&d, take::FULL_AT));
+    let id = EntryId("e7".into());
+    let removed = cut_list::take_off(&session, &id).unwrap().unwrap();
+    let taken = {
+        let s = session.lock().unwrap();
+        take::snapshot(&s, s.doc().id(), None, None).unwrap()
+    };
+    take::put(&session, taken).unwrap();
+    assert_eq!(files(&d), take::FULL_AT);
+    cut_list::put_back(&session, &removed).unwrap();
+    assert_eq!(files(&d), take::FULL_AT + 1);
+    let s = session.into_inner().unwrap();
+    assert!(s.cut_list.entries().iter().any(|e| e.id == id));
+}
+
+/// A folder that cannot be written: the entry stays away, and the next try
+/// brings it back.
+#[cfg(unix)]
+#[test]
+fn an_undo_that_cannot_write_can_be_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dirs();
+    let e = put(&d, "a", "2026-12-27T10:00:00Z");
+    let session = Mutex::new(session(&d));
+    let dir = d.config.path().join("cut-list");
+    let mode = |m| std::fs::set_permissions(&dir, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o555);
+    let kept = cut_list::take_off(&session, &e.id);
+    mode(0o755);
+    assert!(kept.is_err());
+    assert_eq!(session.lock().unwrap().cut_list.entries().len(), 1);
+
+    let removed = cut_list::take_off(&session, &e.id).unwrap().unwrap();
+    mode(0o555);
+    let failed = cut_list::put_back(&session, &removed);
+    mode(0o755);
+    assert!(failed.is_err());
+    assert!(session.lock().unwrap().cut_list.entries().is_empty());
+    cut_list::put_back(&session, &removed).unwrap();
+    assert_eq!(session.into_inner().unwrap().cut_list.entries(), [e]);
+}

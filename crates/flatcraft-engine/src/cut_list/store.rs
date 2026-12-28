@@ -67,7 +67,8 @@ fn id_of(name: &str) -> Option<&str> {
         .filter(|id| plain(id))
 }
 
-fn path(config_dir: &Path, id: &EntryId) -> Option<PathBuf> {
+/// The file of the entry `id`.
+pub fn path(config_dir: &Path, id: &EntryId) -> Option<PathBuf> {
     plain(&id.0).then(|| config_dir.join(DIR).join(format!("{}.{EXTENSION}", id.0)))
 }
 
@@ -196,7 +197,12 @@ fn put(path: &Path, entry: &Entry, design: &[u8], picture: &[u8]) -> io::Result<
         z.write_all(data)?;
     }
     z.finish()?;
+    write_whole(path, &bytes.into_inner())
+}
 
+/// Writes the file `path`, making its folder if there is none. Refused when
+/// the folder is a link.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) {
             return Err(invalid(format!(
@@ -212,7 +218,12 @@ fn put(path: &Path, entry: &Entry, design: &[u8], picture: &[u8]) -> io::Result<
         }
         std::fs::create_dir_all(dir)?;
     }
-    fsio::write_atomic(path, &bytes.into_inner())
+    fsio::write_atomic(path, bytes)
+}
+
+/// Writes the file of the entry `id` as [`read_file`] gave it.
+pub(super) fn write_file(config_dir: &Path, id: &EntryId, bytes: &[u8]) -> io::Result<()> {
+    write_whole(&path_to_write(config_dir, id)?, bytes)
 }
 
 /// Deletes the file of the entry `id`; one without a file is no error.
@@ -274,6 +285,22 @@ pub fn list(config_dir: &Path) -> Listed {
 
 pub fn design(config_dir: &Path, id: &EntryId) -> Result<Document, CommandError> {
     read_design_at(&path(config_dir, id).ok_or_else(gone)?)
+}
+
+/// All of the file of the entry `id`; `None` when it has none.
+pub(super) fn read_file(config_dir: &Path, id: &EntryId) -> io::Result<Option<Vec<u8>>> {
+    let path = path_to_write(config_dir, id)?;
+    let meta = match std::fs::metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        meta => meta?,
+    };
+    // Something else took its place: not opened, as in [`open`].
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Err(invalid("the saved entry is damaged"));
+    }
+    let mut bytes = Vec::new();
+    File::open(&path)?.take(MAX_FILE).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// The picture of the entry; `None` when it has none or cannot be read.
