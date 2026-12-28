@@ -121,12 +121,14 @@ const MM_PER_POINT: f64 = 25.4 / 72.0;
 /// errors for the whole file are those of [`page_svg`], and more than
 /// [`MAX_LISTED_PAGES`] give `ImportError::TooManyPages`.
 pub fn sheets(bytes: &[u8]) -> Result<Vec<Option<Sheet>>, ImportError> {
-    let pdf = open(bytes)?;
-    let pages = pages(&pdf)?;
-    if pages.len() > MAX_LISTED_PAGES {
-        return Err(ImportError::TooManyPages { pages: pages.len() });
-    }
-    Ok(pages.iter().map(|p| sheet(p, user_unit(p))).collect())
+    crate::on_a_large_stack("pdf-sheets", || {
+        let pdf = open(bytes)?;
+        let pages = pages(&pdf)?;
+        if pages.len() > MAX_LISTED_PAGES {
+            return Err(ImportError::TooManyPages { pages: pages.len() });
+        }
+        Ok(pages.iter().map(|p| sheet(p, user_unit(p))).collect())
+    })
 }
 
 /// The size of `page` when its unit is `unit` points.

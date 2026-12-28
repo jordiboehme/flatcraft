@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
 use flatcraft_core::document::{
-    CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StrokeMode, TraceSettings,
+    CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StepId, StrokeMode,
+    TraceSettings,
 };
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::{GroupNode, Tree};
@@ -488,25 +489,43 @@ pub(crate) fn add_raster(
     Ok((id, out))
 }
 
-/// A warning if the shapes of object `id` do not fit the cutting area in
-/// width or height, so no move can bring them inside.
-fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
-    let mw = knife_of(s);
+/// What a design of one step may be as large as.
+pub(crate) enum Room {
+    /// The cutting area.
+    Area(Rect),
+    /// On a roll where only the size counts
+    /// ([`crate::start::only_size_counts`]).
+    Roll(crate::start::Largest),
+}
+
+/// The room of the active document for what `step` cuts, `None` without a
+/// cutting area.
+pub(crate) fn room(s: &Session, step: StepId) -> Option<Room> {
     let area = cutting_area(s).ok()?;
     let doc = &s.doc().document;
-    let o = doc.get(id)?;
-    let b = placed_bounds(o, mw)?;
     let to = s.destination(s.doc().id()).ok()?;
-    let step = doc.job.step(o.step);
+    let step = doc.job.step(step);
     let plotter = step.map_or_else(
         || to.plotter.clone(),
         |step| s.plotter_of_step(step, &to.plotter, to.machine_id()),
     );
     let blade = step.is_some_and(|step| step.tool == flatcraft_core::document::Tool::Blade);
-    if let Some(largest) = crate::start::largest(&plotter, &doc.job, blade) {
-        let t = largest.too_large(b.size())?;
-        return Some(format!("{} {}", t.of_object("The design"), t.advice()));
-    }
+    let largest = crate::start::largest(&plotter, &doc.job, blade);
+    Some(largest.map_or(Room::Area(area), Room::Roll))
+}
+
+/// A warning if the shapes of object `id` do not fit the cutting area in
+/// width or height, so no move can bring them inside.
+fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
+    let o = s.doc().document.get(id)?;
+    let b = placed_bounds(o, knife_of(s))?;
+    let area = match room(s, o.step)? {
+        Room::Area(area) => area,
+        Room::Roll(largest) => {
+            let t = largest.too_large(b.size())?;
+            return Some(format!("{} {}", t.of_object("The design"), t.advice()));
+        }
+    };
     const EPS: f64 = 1e-6;
     (b.width() > area.width() + EPS || b.height() > area.height() + EPS).then(|| {
         format!(

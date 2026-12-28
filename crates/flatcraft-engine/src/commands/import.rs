@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use flatcraft_core::document::{ObjectId, Source, SourceLink};
 use flatcraft_core::units::LengthUnit;
 use flatcraft_import::pdf::MAX_LISTED_PAGES;
-use flatcraft_import::svg::MAX_IMPORT_SEGMENTS;
+use flatcraft_import::svg::{MAX_IMPORT_SEGMENTS, SvgImport};
 use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::Vec2;
 use serde::Deserialize;
@@ -284,11 +284,7 @@ fn import_pages(
         }
         let (import, paths) = &read.import;
         if paths.is_empty() {
-            let pictures = import
-                .warnings
-                .iter()
-                .any(|w| matches!(w, ImportWarning::ImagesSkipped { .. }));
-            match pictures {
+            match has_pictures(import) {
                 true => only_pictures.push(number),
                 false => empty.push(number),
             }
@@ -337,6 +333,12 @@ fn import_pages(
     }
     out.report = import_report_of(s, &out.ids, found);
     Ok(out)
+}
+
+/// Whether a page without lines has pictures instead of being empty.
+pub(crate) fn has_pictures(import: &SvgImport) -> bool {
+    let mut warnings = import.warnings.iter();
+    warnings.any(|w| matches!(w, ImportWarning::ImagesSkipped { .. }))
 }
 
 /// "Page 2 is empty, so it was left out." or "Pages 2, 4 and 6 are empty,
