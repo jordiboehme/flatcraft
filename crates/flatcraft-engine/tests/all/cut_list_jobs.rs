@@ -729,8 +729,14 @@ fn the_warnings_of_the_sheet_are_those_of_the_job() {
         sheet.warnings.push(line.into());
         let id = b.queue(&sheet).unwrap();
         let said = reply(&b, id).unwrap();
-        let state = if preset == CAMEO { "waiting" } else { "done" };
-        assert_eq!(said["state"], state);
+        // On a plotter the reply comes with the plan: the job may still be
+        // in line for its start check.
+        let states: &[&str] = match preset {
+            CAMEO => &["queued", "waiting"],
+            _ => &["done"],
+        };
+        let state = said["state"].as_str().unwrap();
+        assert!(states.contains(&state), "{preset}: {state}");
         assert_eq!(said["warnings"], json!([line]), "{preset}");
         assert_eq!(jobs_get(&b, id)["warnings"], json!([line]), "{preset}");
         assert_eq!(b.ends(id), JobState::Done);
