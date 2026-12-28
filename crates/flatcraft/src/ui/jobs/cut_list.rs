@@ -26,6 +26,7 @@ use std::sync::Arc;
 use egui::{Id, Rect, RichText, Ui, pos2, vec2};
 use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::fits::{self, Facts};
+use flatcraft_engine::cut_list::take::{self, Taken};
 use flatcraft_engine::cut_list::ticks::{Row, Ticks};
 use flatcraft_engine::cut_list::{Entry, EntryId, MAX_COUNT, Removed, store};
 use flatcraft_engine::jobs::stored::NoDesign;
@@ -41,6 +42,7 @@ use super::{FlatCraftApp, JobsState, picture};
 use crate::ui::groups::{card, keep_clicks};
 use crate::ui::icons::Icon;
 use crate::ui::job_picture::RowPictures;
+use crate::ui::put_on_list;
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
 use crate::ui::toasts::{Toast, ToastAction};
@@ -194,6 +196,8 @@ pub struct CutListUi {
     /// A failed write of numbers was told, and none worked since.
     told: bool,
     told_not_read: bool,
+    /// The next frame of the panel scrolls up to the list.
+    pub(crate) reveal: bool,
     pub(crate) pictures: EntryPictures,
     /// For the field that is typed into when FlatCraft closes.
     ctx: Option<egui::Context>,
@@ -256,6 +260,12 @@ impl CutListUi {
         self.fitting.busy()
             || self.pictures.busy()
             || (!self.writes.stuck() && (self.due || !self.writes.idle()))
+    }
+
+    /// Puts `taken`, the design `name`, on the list: worked out and written
+    /// on the thread of the writes, after those in line.
+    pub(crate) fn put(&mut self, taken: Taken, name: String) {
+        self.writes.push(Work::Put(Arc::new(taken), name));
     }
 
     /// Does what the rows asked for.
@@ -425,6 +435,11 @@ impl CutListUi {
                 self.removed.push(removed);
                 Some(Toast::error(text).with_action(undo))
             }
+            Done::Put(name, Ok(waiting)) => {
+                let text = put_on_list::note_text(&name, waiting);
+                Some(Toast::info(text).with_action(ToastAction::OpenJobs))
+            }
+            Done::Put(name, Err(e)) => Some(Toast::error(put_on_list::failed_text(&name, &e))),
         }
     }
 
@@ -500,6 +515,31 @@ impl Unfit {
 
 // ---------------------------------------------------------------- drawing
 
+/// The cut log entry of the job `row` when its design is kept, or why there
+/// is none to take.
+fn kept_by<'a>(st: &JobsState, row: &'a JobRow) -> Result<&'a str, &'static str> {
+    let RowKey::Entry(id) = &row.key else {
+        return Err(NoDesign::NotForThisKind.text());
+    };
+    match st.kept.designs.get(id) {
+        None => Err(LOOKING),
+        Some(Err(why)) => Err(why.text()),
+        Some(Ok(_)) => Ok(id),
+    }
+}
+
+/// "Put on the cut list" of the job `row` under Recent: its cut log entry,
+/// or why the item is dimmed; `None` for a row of another group.
+pub(super) fn to_put(st: &JobsState, row: &JobRow) -> Option<Result<String, &'static str>> {
+    (row.group == Group::Recent).then(|| {
+        let id = kept_by(st, row)?;
+        if st.cut.entries.len() >= take::FULL_AT {
+            return Err(take::FULL);
+        }
+        Ok(id.to_string())
+    })
+}
+
 /// The tick box and the number of a row.
 pub(super) struct Cell {
     /// `None` for a job that no list can take.
@@ -548,14 +588,14 @@ impl Cell {
             says: None,
             row,
         };
-        let RowKey::Entry(id) = &row.key else {
-            return Some(none(None, NoDesign::NotForThisKind.text()));
+        let key = match &row.key {
+            RowKey::Entry(id) => Some(Row::Recent(id.clone())),
+            RowKey::Job(_) => None,
         };
-        let key = Row::Recent(id.clone());
-        Some(match st.kept.designs.get(id) {
-            None => none(Some(key), LOOKING),
-            Some(Err(why)) => none(Some(key), why.text()),
-            Some(Ok(_)) => Self::of(&st.cut, key, UNFIT_CARD),
+        Some(match (kept_by(st, row), key) {
+            (Ok(_), Some(key)) => Self::of(&st.cut, key, UNFIT_CARD),
+            (Ok(_), None) => none(None, NoDesign::NotForThisKind.text()),
+            (Err(why), key) => none(key, why),
         })
     }
 
@@ -899,7 +939,7 @@ impl FlatCraftApp {
         }
         let stuck = st.cut.work(&self.session, ctx);
         for note in done.into_iter().chain(stuck) {
-            self.toast(note);
+            self.note_on_list(note);
         }
         // A design that no note can bring back any more is let go.
         let toasts = &self.ui.toasts;

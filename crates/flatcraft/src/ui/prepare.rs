@@ -1717,6 +1717,12 @@ pub struct Snapshot {
     /// `Preferences::roll_start_gap()` as bits: part of every key of a
     /// planned cut.
     pub roll_gap: u64,
+    /// The cut list's revision (`CutList::revision`): it says whether the
+    /// list is full.
+    pub cut_list_rev: u64,
+    /// Asks why something cannot go on the cut list
+    /// ([`super::put_on_list::why`]).
+    pub list_check: Arc<super::put_on_list::ListCheck>,
     /// What the canvas's cut geometry is for now (`CutView::is_current`).
     pub cut_key: cutview::GeomKey,
     pub objects: Vec<ObjView>,
@@ -3415,6 +3421,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             profiles_rev: s.profiles.revision(),
             materials_rev: s.materials_revision(),
             roll_gap,
+            cut_list_rev: s.cut_list.revision(),
+            list_check: Arc::clone(&app.list_check),
             cut_key,
             objects,
             tree,

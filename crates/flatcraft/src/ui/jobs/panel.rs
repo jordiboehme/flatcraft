@@ -401,7 +401,11 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         at_foot: st.foot.job,
         foot: None,
     };
-    let shown = egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::vertical();
+    if std::mem::take(&mut st.cut.reveal) {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let shown = area
         .id_salt("flatcraft-jobs-tree")
         .auto_shrink([false, true])
         .max_height((room.height() - foot_h - ticked_foot).max(0.0))
@@ -590,8 +594,12 @@ fn tree(
                 save: again::ask_to_save(st),
             });
             let cell = Cell::of_job(st, row);
+            let to_put = cut_list::to_put(st, row);
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
-                job_row(ui, t, row, cell.as_ref(), open, stays, job_picked, tz, out);
+                let r = job_row(ui, t, row, cell.as_ref(), open, stays, job_picked, tz, out);
+                if let Some(to_put) = to_put {
+                    r.context_menu(|ui| put_item(ui, &row.name, to_put, out));
+                }
                 // Also while one of its steps is picked.
                 if let Some(e) = &ended {
                     ended_actions(ui, t, row, e, out);
@@ -885,7 +893,7 @@ fn job_row(
     picked: bool,
     tz: &jiff::tz::TimeZone,
     out: &mut Out,
-) {
+) -> egui::Response {
     let (r, line, below) = row_area(ui, &row.name, picked);
     if r.clicked() {
         out.pick = Some(Pick::new(row.key.clone(), None));
@@ -974,6 +982,20 @@ fn job_row(
         &mut sub_ui,
         RichText::new(line).font(metrics::small()).color(dim),
     );
+    r
+}
+
+/// "Put on the cut list" in the menu of the row `name` under Recent.
+fn put_item(ui: &mut Ui, name: &str, to_put: Result<String, &'static str>, out: &mut Out) {
+    use crate::ui::put_on_list::{ITEM, JOB_CARD};
+    let r = ui.add_enabled(to_put.is_ok(), egui::Button::new(ITEM));
+    card(&r, ITEM, JOB_CARD, to_put.as_ref().err().copied(), true);
+    if let Ok(entry) = to_put
+        && r.clicked()
+    {
+        let name = name.to_string();
+        out.asks.push(Ask::PutOnList { entry, name });
+    }
 }
 
 /// What Pause or Resume, Stop and Cancel do on the live job `j`, each

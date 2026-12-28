@@ -137,7 +137,8 @@ fn the_menus_and_their_items_come_in_order() {
             "Auto bridges...",
             "Send to File Output",
             "Send Selected Only",
-            "Save as File..."
+            "Save as File...",
+            "Put on the Cut List"
         ]
     );
     assert_eq!(

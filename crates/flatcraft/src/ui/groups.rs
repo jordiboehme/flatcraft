@@ -75,7 +75,13 @@ pub fn card(resp: &Response, title: &str, description: &str, reason: Option<&str
             tip.popup = tip
                 .popup
                 .align(RectAlign::RIGHT_START)
-                .align_alternatives(&[RectAlign::LEFT_START, RectAlign::BOTTOM_START]);
+                .align_alternatives(&[
+                    RectAlign::LEFT_START,
+                    // Low in the window it grows up.
+                    RectAlign::RIGHT_END,
+                    RectAlign::LEFT_END,
+                    RectAlign::BOTTOM_START,
+                ]);
         }
         tip.show(|ui| card_ui(ui, title, description, reason));
     }

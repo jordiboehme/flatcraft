@@ -64,6 +64,7 @@ pub mod panel;
 pub mod picks;
 pub mod prepare;
 pub mod profiles_window;
+pub mod put_on_list;
 pub mod rails;
 pub mod rated_step;
 pub mod recall;
@@ -736,6 +737,12 @@ pub enum Action {
         doc_id: u64,
         plotter_id: Option<String>,
     },
+    /// "Put on the cut list": a copy of this document as it is now, or of
+    /// `only` these objects, goes on the cut list. Sends nothing.
+    PutOnCutList {
+        doc_id: u64,
+        only: Option<Vec<u64>>,
+    },
     /// "Use those": puts the values of the last good cut (`params`, a
     /// `steps.apply`) back on the document `doc_id` as one undo step, and
     /// with `job` (a job waiting at its start check) sends the document
@@ -986,6 +993,8 @@ pub struct FlatCraftApp {
     /// The save of a design before its job starts or its send is queued
     /// (the save offer), on a worker of its own, one at a time.
     pub saver: save_offer::Saver,
+    /// Why something cannot go on the cut list, for the menus.
+    pub(crate) list_check: std::sync::Arc<put_on_list::ListCheck>,
     /// "Save as file...": the job being made and written.
     pub file_save: save_file::FileSave,
     /// The sends the job runner still prepares, waiting for their reply.
@@ -1109,6 +1118,7 @@ impl FlatCraftApp {
         Self {
             sysclip: sysclip::ClipWorker::new(Box::new(sysclip::NoClipboard), ctx.clone())
                 .with_token(clip_token()),
+            list_check: std::sync::Arc::new(put_on_list::ListCheck::new(session.clone())),
             session,
             config_dir,
             ui,
@@ -1473,6 +1483,15 @@ impl FlatCraftApp {
                         doc_id: snap.doc_id,
                         plotter_id: Some(snap.job.plotter_id.clone()),
                     };
+                    self.apply_one(ctx, a);
+                }
+            }
+            Cmd::PutOnCutList => {
+                if text {
+                    return;
+                }
+                let snap = prepare::snapshot(self, ctx);
+                if let Some(a) = put_on_list::of_menu(self.ui.workspace, &snap) {
                     self.apply_one(ctx, a);
                 }
             }
@@ -4312,6 +4331,10 @@ impl FlatCraftApp {
             Action::SaveFile { doc_id, plotter_id } => {
                 self.save_as_file(ctx, doc_id, plotter_id);
             }
+            Action::PutOnCutList { doc_id, only } => {
+                self.put_on_cut_list(doc_id, only);
+                ctx.request_repaint();
+            }
             Action::UseLastGood {
                 job,
                 doc_id,
@@ -6643,6 +6666,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(toast, toasts::ToastAction::UndoRemove { id }) => {
                 app.undo_remove(toast, &id);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(toast, toasts::ToastAction::OpenJobs) => {
+                app.open_cut_list(toast);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {

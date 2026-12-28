@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 55] = [
+const ALL: [Item; 56] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -205,6 +205,7 @@ const ALL: [Item; 55] = [
     Item::RevealSource,
     Item::CopySourcePath,
     Item::UnlinkFile,
+    Item::PutOnCutList,
     Item::ExportSelected,
     Item::CutToClipboard,
     Item::CopyToClipboard,
@@ -431,6 +432,7 @@ fn the_menu_of_one_object() {
             PickKeep,
             LineStyle,
             Rename,
+            PutOnCutList,
             ExportSelected,
             CutToClipboard,
             CopyToClipboard,
@@ -527,6 +529,7 @@ fn the_menu_of_two_objects() {
             PickKeep,
             LineStyle,
             Rename,
+            PutOnCutList,
             ExportSelected,
             CutToClipboard,
             CopyToClipboard,
@@ -1533,4 +1536,32 @@ fn source_file_is_dimmed_with_a_reason_when_none_of_its_rows_applies() {
             .concat()
             .contains(&SourceFile)
     );
+}
+
+/// A drawing from a file has the longest menu of all: it still fits.
+#[test]
+fn the_menu_of_a_linked_drawing_fits_a_900_pt_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("square.svg");
+    write_square(&path, 50.0);
+    let id = import_file(&s, &path);
+    exec(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 120.0, "y_mm": 20.0 }),
+    );
+    let mut h = harness(&dir, s, false);
+    to_layout(&mut h);
+    let view = known_view(&mut h);
+    right_click(&mut h, at_mm(&view, 145.0, 45.0));
+    let items = shown(&h);
+    assert!(items.contains(&SourceFile), "{items:?}");
+    assert!(items.contains(&ConvertToPaths), "{items:?}");
+    let menu = h.get_by_role(Role::Menu);
+    let window = h.ctx.content_rect();
+    for item in [Duplicate, Delete] {
+        let row = menu.get_by_label(&name(item)).rect();
+        assert!(window.contains_rect(row), "{item:?} {row:?} in {window:?}");
+    }
 }

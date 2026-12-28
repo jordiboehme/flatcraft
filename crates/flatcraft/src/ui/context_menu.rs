@@ -91,6 +91,8 @@ pub enum Item {
     UnlinkFile,
     /// Export the objects' cut shapes (the Export dialog on the selection).
     ExportSelected,
+    /// A copy of the objects goes on the cut list in Jobs, as one design.
+    PutOnCutList,
     /// Cut to the clipboard; the menu says plain "Cut" next to Copy and
     /// Paste, as the Edit menu does.
     CutToClipboard,
@@ -216,6 +218,7 @@ impl Item {
             Item::UnlinkFile => "Unlink file",
             Item::SelectAll => "Select all",
             Item::ExportSelected => "Export selected...",
+            Item::PutOnCutList => super::put_on_list::ITEM,
             Item::PasteAs => super::sysclip::PASTE_AS,
             Item::PasteKind(k) => super::sysclip::kind_label(k),
             Item::PasteSpecial => PASTE_SPECIAL,
@@ -278,6 +281,7 @@ impl Item {
             }
             Item::SelectAll => "Select every visible object on the mat.",
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
+            Item::PutOnCutList => super::put_on_list::SELECTED_CARD,
             Item::PasteAs => super::sysclip::PASTE_AS_CARD,
             Item::PasteKind(k) => super::sysclip::kind_card(k),
             Item::PasteSpecial => PASTE_SPECIAL_CARD,
@@ -372,6 +376,7 @@ impl Item {
                 .is_empty()
                 .then_some(NO_FILE_TO_UNLINK),
             Item::ExportSelected => super::export_dialog::selected_why(snap, ids),
+            Item::PutOnCutList => super::put_on_list::why(snap, Some(ids)),
             Item::PickKeep => super::keep_pick::why_not(snap, ids),
             // With the point of a canvas right-click it waits for what
             // Paste waits for.
@@ -653,9 +658,11 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         // Listed for drawings too, dimmed: a text may be picked next.
         Item::ConvertToPaths,
     ];
-    // A picture never has colours to split: left out, so its menu, the
-    // longest one, still fits a small window.
-    if !objs.iter().all(|o| o.raster()) {
+    // A picture never has colours to split and is no text or basic shape:
+    // both left out, so its menu, the longest one, still fits a small window.
+    if objs.iter().all(|o| o.raster()) {
+        g.retain(|i| *i != Item::ConvertToPaths);
+    } else {
         g.insert(5, Item::SplitByColour);
     }
     let all_one_group =
@@ -716,7 +723,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     }
     groups.push(g);
 
-    groups.push(vec![Item::ExportSelected]);
+    groups.push(vec![Item::PutOnCutList, Item::ExportSelected]);
     groups.push(vec![
         Item::CutToClipboard,
         Item::CopyToClipboard,
@@ -1119,6 +1126,10 @@ pub fn run_item(
             ));
         }
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
+        Item::PutOnCutList => actions.push(Action::PutOnCutList {
+            doc_id,
+            only: Some(ids.to_vec()),
+        }),
         // As the keys: other apps get the objects too.
         Item::CutToClipboard | Item::CopyToClipboard => actions.push(Action::CopyOut {
             doc_id,

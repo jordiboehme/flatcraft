@@ -92,6 +92,9 @@ pub enum Cmd {
     SendSelected,
     /// File > Save as File...: the Send menu's file for a USB stick.
     SaveFile,
+    /// File > Put on the Cut List: the whole design in Prepare, the
+    /// selected objects in Layout.
+    PutOnCutList,
     Undo,
     Redo,
     /// Edit > Cut, Copy and Paste: the text of a focused text field, else
@@ -156,6 +159,7 @@ impl Cmd {
             Cmd::SendToFile => "send",
             Cmd::SendSelected => "send-selected",
             Cmd::SaveFile => "save-file",
+            Cmd::PutOnCutList => "put-on-cut-list",
             Cmd::Undo => "undo",
             Cmd::Redo => "redo",
             Cmd::Cut => "cut",
@@ -236,6 +240,7 @@ impl Cmd {
             Cmd::SendToFile,
             Cmd::SendSelected,
             Cmd::SaveFile,
+            Cmd::PutOnCutList,
             Cmd::Undo,
             Cmd::Redo,
             Cmd::Cut,
@@ -770,6 +775,15 @@ fn file_menu(inp: &MenuInput) -> Sub {
                     Cmd::SaveFile,
                     "Save as File...",
                     inp.workspace == Workspace::Prepare && inp.file_ready && !inp.text_focused,
+                    None,
+                ),
+                item(
+                    Cmd::PutOnCutList,
+                    "Put on the Cut List",
+                    !inp.text_focused
+                        && inp.snap.is_some_and(|s| {
+                            super::put_on_list::of_menu(inp.workspace, s).is_some()
+                        }),
                     None,
                 ),
             ],

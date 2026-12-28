@@ -378,6 +378,11 @@ pub(crate) enum Ask {
         step: Option<usize>,
     },
     Mark(MarkAsk),
+    /// "Put on the cut list" of a cut log entry, of the job `name`.
+    PutOnList {
+        entry: String,
+        name: String,
+    },
     /// The Jobs bar's Clear, Undo clear and "Open the journal".
     Clear,
     UndoClear,
@@ -802,6 +807,10 @@ impl FlatCraftApp {
                 Ask::SaveFile { entry, step } => self.save_old_job(ctx, entry, step),
                 Ask::Mark(MarkAsk::Reset(id)) => self.clear_reset_mark(&id),
                 Ask::Mark(MarkAsk::Eject(id)) => self.clear_eject_mark(&id),
+                Ask::PutOnList { entry, name } => {
+                    self.put_job_on_cut_list(&entry, name);
+                    ctx.request_repaint();
+                }
                 Ask::Clear => {
                     self.ui.jobs.clear();
                     self.pump_jobs();

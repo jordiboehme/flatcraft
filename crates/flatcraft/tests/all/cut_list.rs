@@ -12,6 +12,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs::cut_list::{self as list, EMPTY, NOTE, TITLE};
 use flatcraft::ui::jobs::tree::RowKey;
 use flatcraft::ui::jobs::{Pick, bar, kept, panel};
+use flatcraft::ui::put_on_list::{self, note_text};
 use flatcraft::ui::{FlatCraftApp, Workspace, number_box, toasts};
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::cut_list::ticks::Row;
@@ -1159,4 +1160,525 @@ fn a_narrow_panel() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ------------------------------------------------- put on the cut list
+
+/// Layout with three designs of 40 x 30 mm side by side, and an empty list.
+struct Mat {
+    dir: tempfile::TempDir,
+    s: SharedSession,
+    h: AppHarness,
+    ids: Vec<u64>,
+}
+
+const THREE: [&str; 3] = ["Rocket", "Star", "Moon"];
+
+fn run(s: &SharedSession, cmd: &str, params: serde_json::Value) -> serde_json::Value {
+    let mut s = s.lock().unwrap();
+    s.execute(cmd, params, Origin::User).unwrap()
+}
+
+fn mat() -> Mat {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    test_machine(&s);
+    let mut ids = Vec::new();
+    for (i, name) in THREE.iter().enumerate() {
+        let id = run(&s, "object.import_svg", json!({ "svg": SVG, "name": name }));
+        let id = id["id"].as_u64().unwrap();
+        let to = json!({ "ids": [id], "x_mm": 20.0 + 60.0 * i as f64, "y_mm": 20.0 });
+        run(&s, "object.move", to);
+        ids.push(id);
+    }
+    run(&s, "object.select", json!({ "ids": [] }));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    common::to_layout(&mut h);
+    let rect = app(&h).ui.prepare.canvas_rect;
+    let p = &mut app_mut(&mut h).ui.prepare;
+    p.view.px_per_mm = 2.0;
+    p.view.offset = rect.center().to_vec2() - egui::vec2(100.0, 35.0) * 2.0;
+    p.fit_pending = false;
+    h.run_plan();
+    Mat { dir, s, h, ids }
+}
+
+impl Mat {
+    fn select(&mut self, which: &[usize]) {
+        let ids: Vec<u64> = which.iter().map(|i| self.ids[*i]).collect();
+        run(&self.s, "object.select", json!({ "ids": ids }));
+        self.h.run_plan();
+    }
+
+    /// Right-clicks the design `i` on the mat.
+    fn menu_of(&mut self, i: usize) {
+        let at = kurbo::Point::new(40.0 + 60.0 * i as f64, 35.0);
+        let at = app(&self.h).ui.prepare.view.mm_to_screen(at);
+        self.h.hover_at(at);
+        self.h.run_plan();
+        for pressed in [true, false] {
+            self.h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        self.h.run_plan();
+        self.h.run_plan();
+    }
+
+    fn put(&mut self, i: usize) {
+        self.menu_of(i);
+        press_item(&mut self.h);
+        self.h.run_plan();
+    }
+}
+
+fn snapshot(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+fn item(h: &AppHarness) -> egui_kittest::Node<'_> {
+    h.get_by_role_and_label(Role::Button, put_on_list::ITEM)
+}
+
+/// Clicks the item without waiting for a thread.
+fn press_item(h: &mut AppHarness) {
+    item(h).click();
+    steps(h, 3);
+}
+
+/// The item is dimmed and its card says `why`; a click does nothing.
+fn item_says(h: &mut AppHarness, why: &str) {
+    assert!(item(h).accesskit_node().is_disabled(), "{why}");
+    let at = item(h).rect().center();
+    assert!(card_says(h, at, why), "{why}");
+    let before = names_of(h);
+    click_at(h, at);
+    h.run_plan();
+    assert_eq!(names_of(h), before);
+    h.key_press(Key::Escape);
+    h.run_plan();
+}
+
+fn names_of(h: &AppHarness) -> Vec<String> {
+    let s = app(h).session.lock().unwrap();
+    s.cut_list
+        .entries()
+        .iter()
+        .map(|e| e.name.clone())
+        .collect()
+}
+
+/// The names of the objects of the newest design on the list.
+fn newest(dir: &tempfile::TempDir) -> Vec<String> {
+    let id = CutList::load(dir.path()).entries()[0].id.clone();
+    let design = store::design(dir.path(), &id).unwrap();
+    design.objects.iter().map(|o| o.name.clone()).collect()
+}
+
+fn open_notes(h: &AppHarness) -> Vec<String> {
+    let toasts = app(h).ui.toasts.iter();
+    let ours = toasts.filter(|t| t.action == Some(toasts::ToastAction::OpenJobs));
+    ours.map(|t| t.text.clone()).collect()
+}
+
+fn send_menu(h: &mut AppHarness) {
+    button(h, flatcraft::ui::cut::SEND_MENU.into()).click();
+    h.run_plan();
+}
+
+fn row_menu(h: &mut AppHarness, name: &str) {
+    row(h, name).scroll_to_me();
+    h.run_plan();
+    let at = row(h, name).rect().left_bottom() + egui::vec2(80.0, -8.0);
+    h.hover_at(at);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.run_plan();
+}
+
+/// The list of `s` holds `n` designs.
+fn fill_up(s: &SharedSession, n: usize) {
+    let mut s = s.lock().unwrap();
+    let taken = take::snapshot(&s, s.doc().id(), None, None).unwrap();
+    let (entry, design, _) = taken.finish().unwrap();
+    for i in s.cut_list.entries().len()..n {
+        let entry = Entry {
+            id: EntryId(format!("full-{i}")),
+            ..entry.clone()
+        };
+        s.cut_list.add(entry, &design, b"").unwrap();
+    }
+}
+
+#[test]
+fn from_layout() {
+    let mut m = mat();
+    // Several selected objects are one design, named after the project.
+    m.select(&[0, 1]);
+    m.menu_of(1);
+    let at = item(&m.h).rect().center();
+    assert!(card_says(&mut m.h, at, put_on_list::SELECTED_CARD));
+    assert!(put_on_list::SELECTED_CARD.contains("It sends nothing"));
+    press_item(&mut m.h);
+    m.h.run_plan();
+    assert_eq!(names(&m.dir), ["Untitled 1"]);
+    assert_eq!(newest(&m.dir), ["Rocket", "Star"]);
+    // For the machine that Send would take, also when nobody picked one.
+    let on = CutList::load(m.dir.path()).entries()[0]
+        .machine_name
+        .clone();
+    assert_eq!(on, "Workbench test");
+    let one = "Untitled 1 is on the cut list in Jobs. 1 design waits there.";
+    assert_eq!(open_notes(&m.h), [one]);
+
+    // One that is not selected: the right-click selects it.
+    m.put(2);
+    assert_eq!(names(&m.dir), ["Moon", "Untitled 1"]);
+    assert_eq!(newest(&m.dir), ["Moon"]);
+    let two = "Moon is on the cut list in Jobs. 2 designs wait there.";
+    // The number of the note before is not right any more.
+    assert_eq!(open_notes(&m.h), [two]);
+    // Again: a new one on top, nothing is replaced.
+    m.put(2);
+    assert_eq!(names(&m.dir), ["Moon", "Moon", "Untitled 1"]);
+    let note = app(&m.h).ui.toasts.last().unwrap();
+    assert_eq!(note.lifetime(), Some(toasts::WARNING_LIFETIME));
+
+    app_mut(&mut m.h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(flatcraft::ui::rails::SidePanel::Jobs, true);
+    button(&m.h, put_on_list::OPEN_JOBS.into()).click();
+    m.h.run_plan();
+    assert_eq!(app(&m.h).ui.workspace, Workspace::Jobs);
+    row(&m.h, "Untitled 1");
+    assert!(open_notes(&m.h).is_empty());
+}
+
+/// "Open Jobs" shows the newest design also when the panel was scrolled.
+#[test]
+fn open_jobs_goes_to_the_top_of_the_list() {
+    let mut m = mat();
+    fill_up(&m.s, 40);
+    app_mut(&mut m.h).ui.workspace = Workspace::Jobs;
+    m.h.run_plan();
+    // The oldest one.
+    let rows = m.h.query_all_by_role(Role::ListItem);
+    let last = rows.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    last.unwrap().scroll_to_me();
+    m.h.run_plan();
+    common::to_layout(&mut m.h);
+    m.h.run_plan();
+    m.put(2);
+    button(&m.h, put_on_list::OPEN_JOBS.into()).click();
+    m.h.run_plan();
+    m.h.run_plan();
+    let screen = m.h.ctx.content_rect();
+    let newest = row(&m.h, "Moon").rect();
+    assert!(screen.contains_rect(newest), "{newest:?} in {screen:?}");
+}
+
+#[test]
+fn from_prepare() {
+    let mut m = mat();
+    m.select(&[0]);
+    app_mut(&mut m.h).ui.workspace = Workspace::Prepare;
+    m.h.run_plan();
+    send_menu(&mut m.h);
+    let at = item(&m.h).rect().center();
+    assert!(card_says(&mut m.h, at, put_on_list::WHOLE_CARD));
+    assert!(put_on_list::WHOLE_CARD.contains("It sends nothing"));
+    // The menu is low in the window: the card stands beside it all the same.
+    let card = m.h.get_by_label(put_on_list::WHOLE_CARD).rect();
+    let row = item(&m.h).rect();
+    assert!(!card.intersects(row), "{card:?} covers {row:?}");
+    press_item(&mut m.h);
+    m.h.run_plan();
+    // Not only what is selected.
+    assert_eq!(newest(&m.dir), THREE);
+
+    // Send waits for a material that is there; the list does not.
+    common::own_type(m.dir.path(), "cardstock-light", KRAFT, "Kraft", |t| t);
+    m.s.lock().unwrap().reload_materials();
+    run(&m.s, "job.set_material", json!({ "id": KRAFT }));
+    let own = m.dir.path().join(flatcraft_materials::own::OWN_DIR);
+    std::fs::remove_dir_all(own).unwrap();
+    m.s.lock().unwrap().reload_materials();
+    m.h.run_plan();
+    let snap = snapshot(&mut m.h);
+    assert!(flatcraft::ui::cut::send_gate(&app(&m.h).ui.cut, &snap).is_err());
+    send_menu(&mut m.h);
+    press_item(&mut m.h);
+    m.h.run_plan();
+    assert_eq!(names(&m.dir), ["Untitled 1", "Untitled 1"]);
+    assert_eq!(
+        open_notes(&m.h),
+        ["Untitled 1 is on the cut list in Jobs. 2 designs wait there."]
+    );
+}
+
+/// Keeps the newest design of the list as the one of the job "fine".
+fn keep_for_the_job(dir: &tempfile::TempDir) {
+    use flatcraft_engine::jobs::stored;
+    let head = CutList::load(dir.path()).entries()[0].clone();
+    let design = store::design(dir.path(), &head.id).unwrap();
+    let past = stored::design_path(dir.path(), "fine").unwrap();
+    std::fs::create_dir_all(past.parent().unwrap()).unwrap();
+    let head = Entry {
+        id: EntryId("fine".into()),
+        name: "Past Rocket".into(),
+        ..head
+    };
+    store::write_at(&past, &head, &design, b"").unwrap();
+}
+
+#[test]
+fn from_recent() {
+    let (dir, s, mut h) = with_recent();
+    keep_for_the_job(&dir);
+    let picked = app(&h).ui.jobs.picked.clone();
+    row_menu(&mut h, "Job fine");
+    let at = item(&h).rect().center();
+    assert!(card_says(&mut h, at, put_on_list::JOB_CARD));
+    assert!(put_on_list::JOB_CARD.contains("It sends nothing"));
+    press_item(&mut h);
+    h.run_plan();
+    assert_eq!(names(&dir), ["Past Rocket", "Tag", "Rocket"]);
+    assert_eq!(open_notes(&h), [note_text("Past Rocket", 3)]);
+    assert_eq!(app(&h).ui.jobs.picked, picked, "the menu picks no job");
+
+    for (id, why) in [
+        ("missing", NoDesign::Missing),
+        ("kind", NoDesign::NotForThisKind),
+        ("joined", NoDesign::Joined),
+        ("damaged", NoDesign::Damaged),
+    ] {
+        row_menu(&mut h, &format!("Job {id}"));
+        item_says(&mut h, why.text());
+    }
+    fill_up(&s, take::FULL_AT);
+    h.run_plan();
+    row_menu(&mut h, "Job fine");
+    item_says(&mut h, take::FULL);
+}
+
+#[test]
+fn dimmed_with_a_reason() {
+    let mut m = mat();
+    let test = run(
+        &m.s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    );
+    let test = test["id"].as_u64().unwrap();
+    // The whole design would cut the test too.
+    app_mut(&mut m.h).ui.workspace = Workspace::Prepare;
+    m.h.run_plan();
+    send_menu(&mut m.h);
+    item_says(&mut m.h, take::TESTS_STAY);
+    common::to_layout(&mut m.h);
+    let ids = [m.ids[0], test];
+    run(&m.s, "object.select", json!({ "ids": ids }));
+    m.h.run_plan();
+    m.menu_of(0);
+    item_says(&mut m.h, take::TESTS_STAY);
+
+    // Skipped: nothing of it is cut.
+    let skip = json!({ "ids": [m.ids[1]], "cut": false });
+    run(&m.s, "object.set_cut", skip);
+    m.select(&[]);
+    m.menu_of(1);
+    item_says(&mut m.h, take::NOTHING_CUT);
+
+    // The answer follows the list, not only the project.
+    m.menu_of(2);
+    assert!(!item(&m.h).accesskit_node().is_disabled());
+    m.h.key_press(Key::Escape);
+    m.h.run_plan();
+    run(&m.s, "object.delete", json!({ "ids": [test] }));
+    fill_up(&m.s, take::FULL_AT);
+    m.h.run_plan();
+    m.menu_of(2);
+    item_says(&mut m.h, take::FULL);
+    assert!(open_notes(&m.h).is_empty());
+}
+
+/// Counts what is opened for a machine, and opens nothing.
+#[derive(Clone, Default)]
+struct NoMachine(Arc<AtomicUsize>);
+
+impl flatcraft_engine::jobs::TransportFactory for NoMachine {
+    fn open(
+        &self,
+        _machine: &flatcraft_engine::machines::Machine,
+        _profile: &flatcraft_device::PlotterProfile,
+        _folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        self.0.fetch_add(1, SeqCst);
+        Err(flatcraft_device::TransportError::NotAvailable(String::new()))
+    }
+}
+
+#[test]
+fn nothing_runs() {
+    let mut m = mat();
+    let opened = NoMachine::default();
+    let transports = Box::new(opened.clone());
+    m.s.lock().unwrap().use_transports(transports);
+    let doc = |s: &SharedSession| {
+        let s = s.lock().unwrap();
+        (s.doc().revision(), s.doc().path.clone())
+    };
+    let before = doc(&m.s);
+    m.put(0);
+    app_mut(&mut m.h).ui.workspace = Workspace::Prepare;
+    m.h.run_plan();
+    send_menu(&mut m.h);
+    press_item(&mut m.h);
+    m.h.run_plan();
+    app_mut(&mut m.h).ui.workspace = Workspace::Jobs;
+    m.h.run_plan();
+    assert_eq!(names(&m.dir), ["Untitled 1", "Rocket"]);
+    assert!(common::held::runner(&m.s).jobs().is_empty());
+    assert_eq!(opened.0.load(SeqCst), 0);
+    // The project was never saved, and nobody asks about that.
+    assert!(m.h.query_by_role(Role::Dialog).is_none());
+    assert_eq!(doc(&m.s), before);
+}
+
+/// The design is the one of the click, whatever happens before it is
+/// written.
+#[test]
+fn a_change_after_the_click_is_not_in_the_design() {
+    let mut m = mat();
+    let held = Held::default();
+    let jobs = Arc::clone(&held.0);
+    app_mut(&mut m.h).ui.jobs.cut.writer = writer(move |job| {
+        jobs.lock().unwrap().push(job);
+        Ok(())
+    });
+    m.select(&[0, 1]);
+    m.menu_of(0);
+    press_item(&mut m.h);
+    run(&m.s, "object.delete", json!({ "ids": [m.ids[0]] }));
+    assert!(names(&m.dir).is_empty() && open_notes(&m.h).is_empty());
+    assert!(held.one(&mut m.h));
+    assert_eq!(newest(&m.dir), ["Rocket", "Star"]);
+}
+
+/// FlatCraft closes right after the click.
+#[test]
+fn closing_right_after_the_click_keeps_the_design() {
+    for trouble in [None, Some(Trouble::CannotStart), Some(Trouble::Crashes)] {
+        let mut m = mat();
+        m.menu_of(0);
+        let (left, w) = troubled(trouble.unwrap_or(Trouble::CannotStart));
+        left.store(trouble.is_some().into(), SeqCst);
+        app_mut(&mut m.h).ui.jobs.cut.writer = w;
+        item(&m.h).click();
+        m.h.step();
+        // The thread that crashes is the one of the design.
+        while trouble == Some(Trouble::Crashes) && left.load(SeqCst) > 0 {
+            m.h.step();
+        }
+        eframe::App::on_exit(app_mut(&mut m.h), None);
+        assert_eq!(names(&m.dir), ["Rocket"], "{trouble:?}");
+    }
+}
+
+#[test]
+fn a_design_that_cannot_be_written_is_said() {
+    // The disk.
+    let mut m = mat();
+    let folder = m.dir.path().join(store::DIR);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, b"in the way").unwrap();
+    m.put(0);
+    assert_eq!(notes(&m.h, "Rocket is not on the cut list."), 1);
+    assert_eq!(app(&m.h).ui.toasts.len(), 1);
+    assert_eq!(app(&m.h).ui.toasts[0].lifetime(), None);
+
+    // A thread that crashes is not tried again.
+    let mut m = mat();
+    let (left, w) = troubled(Trouble::Crashes);
+    left.store(1, SeqCst);
+    app_mut(&mut m.h).ui.jobs.cut.writer = w;
+    m.put(0);
+    assert_eq!(notes(&m.h, "Rocket is not on the cut list."), 1);
+    assert_eq!(app(&m.h).ui.toasts.len(), 1);
+    assert!(names(&m.dir).is_empty());
+
+    // Without a thread it is said once, and done later.
+    let mut m = mat();
+    let (left, w) = troubled(Trouble::CannotStart);
+    left.store(3, SeqCst);
+    app_mut(&mut m.h).ui.jobs.cut.writer = w;
+    m.menu_of(0);
+    press_item(&mut m.h);
+    step_until(&mut m.h, "it is on the list", |h| !open_notes(h).is_empty());
+    assert_eq!(notes(&m.h, "tries again"), 1);
+    assert_eq!(names(&m.dir), ["Rocket"]);
+}
+
+/// The list fills up between the click and the write: the last place goes
+/// to the first one.
+#[test]
+fn a_list_that_fills_up_meanwhile() {
+    let mut m = mat();
+    fill_up(&m.s, take::FULL_AT - 1);
+    m.h.run_plan();
+    m.menu_of(0);
+    let held = Held::default();
+    let jobs = Arc::clone(&held.0);
+    app_mut(&mut m.h).ui.jobs.cut.writer = writer(move |job| {
+        jobs.lock().unwrap().push(job);
+        Ok(())
+    });
+    press_item(&mut m.h);
+    fill_up(&m.s, take::FULL_AT);
+    assert!(held.one(&mut m.h));
+    assert_eq!(notes(&m.h, take::FULL), 1);
+    assert_eq!(names(&m.dir).len(), take::FULL_AT);
+}
+
+/// File > Put on the Cut List: the selected objects in Layout, the whole
+/// design in Prepare, nothing anywhere else.
+#[test]
+fn from_the_menu_bar() {
+    use flatcraft::ui::Action;
+    let mut m = mat();
+    let id = m.s.lock().unwrap().doc().id();
+    let asks = |m: &mut Mat, w: Workspace| {
+        app_mut(&mut m.h).ui.workspace = w;
+        m.h.run_plan();
+        let snap = snapshot(&mut m.h);
+        put_on_list::of_menu(w, &snap)
+    };
+    assert!(
+        asks(&mut m, Workspace::Layout).is_none(),
+        "nothing selected"
+    );
+    m.select(&[1]);
+    let only = |a: Option<Action>| match a {
+        Some(Action::PutOnCutList { doc_id, only }) if doc_id == id => only,
+        a => panic!("{a:?}"),
+    };
+    assert_eq!(only(asks(&mut m, Workspace::Layout)), Some(vec![m.ids[1]]));
+    assert_eq!(only(asks(&mut m, Workspace::Prepare)), None);
+    assert!(asks(&mut m, Workspace::Jobs).is_none());
 }

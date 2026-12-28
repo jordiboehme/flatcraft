@@ -3072,8 +3072,9 @@ impl SendGates {
 /// panel and the compact Send of a narrow window both use it.
 ///
 /// It is a split button: the main part sends, the chevron part on its right
-/// opens the Send menu ([`send_chevron`]) with Send selected only and Save as
-/// file... (`gates` says which of the three can run). The chevron is filled
+/// opens the Send menu ([`send_chevron`]) with Send selected only, Save as
+/// file... (`gates` says which of the three can run) and Put on the cut
+/// list. The chevron is filled
 /// like the main part while Send or Send selected only can be pressed, and it
 /// always opens, so a dimmed item still says why. Returns the main part.
 pub fn send_button(
@@ -3110,8 +3111,7 @@ pub fn send_button(
 /// The name of the Send button's chevron part, which opens the Send menu.
 pub const SEND_MENU: &str = "Send menu";
 /// Its card.
-pub const SEND_MENU_CARD: &str =
-    "More ways to send: only the selection, or as a file for a USB stick.";
+pub const SEND_MENU_CARD: &str = "More ways to send: only the selection, or as a file for a USB stick. Or keep the design on the cut list for later.";
 /// The Send menu's first item.
 pub const CUT_SELECTED: &str = "Send selected only";
 
@@ -3316,6 +3316,22 @@ fn save_file_item(
     }
 }
 
+/// "Put on the cut list" under it, for the whole design. It sends nothing,
+/// so no gate of Send holds it back.
+fn put_on_list_item(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use super::put_on_list::{ITEM, WHOLE_CARD, why};
+    let why = why(snap, None);
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(ITEM));
+    super::groups::card(&r, ITEM, WHOLE_CARD, why, true);
+    settings::set_name(ui, &r, ITEM);
+    if r.clicked() {
+        actions.push(Action::PutOnCutList {
+            doc_id: snap.doc_id,
+            only: None,
+        });
+    }
+}
+
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
 /// `height` tall (the main part's height), joined to the main part. In
 /// the cut magenta while Send (`gate`) or Send selected only (`selected`)
@@ -3368,6 +3384,7 @@ fn send_chevron(
         .show(|ui| {
             cut_selected_item(ui, snap, selected, actions);
             save_file_item(ui, snap, file, actions);
+            put_on_list_item(ui, snap, actions);
         });
 }
 

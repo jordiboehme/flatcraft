@@ -15,7 +15,8 @@
 //! closed, at the bottom of the stack, below newer toasts. The thanks
 //! note after a one-tap rating keeps its Change... and fades like a
 //! success toast. The note after the X of a hint and that of a design taken
-//! off the cut list keep their Undo and fade like a warning. A notice that must not be missed (shape changes a reload
+//! off the cut list keep their Undo and fade like a warning, and so does
+//! the note of a design put on it, with its Open Jobs. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -208,6 +209,9 @@ pub enum ToastAction {
     UndoRemove {
         id: flatcraft_engine::cut_list::EntryId,
     },
+    /// Goes to Jobs and shows the cut list, from the note about a design
+    /// that was put on it. Keeps a lifetime too.
+    OpenJobs,
     /// Shows `file` in the file manager; the toast stays. `card` is the
     /// button's hover card.
     ShowFile { file: PathBuf, card: String },
@@ -251,6 +255,7 @@ impl ToastAction {
             | Self::ShowTip { .. }
             | Self::ShowHint { .. }
             | Self::UndoRemove { .. } => UNDO,
+            Self::OpenJobs => super::put_on_list::OPEN_JOBS,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
@@ -270,6 +275,7 @@ impl ToastAction {
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
             Self::UndoRemove { .. } => super::jobs::cut_list::UNDO_CARD,
+            Self::OpenJobs => super::put_on_list::OPEN_JOBS_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
@@ -388,13 +394,14 @@ impl Toast {
     pub fn lifetime(&self) -> Option<Duration> {
         // The note after an X asks nothing; it stays as long as a warning,
         // to leave time for its Undo.
-        // So does the note of a removal from the cut list.
+        // So do the notes of a design put on the cut list or taken off.
         if matches!(
             self.action,
             Some(
                 ToastAction::ShowTip { .. }
                     | ToastAction::ShowHint { .. }
                     | ToastAction::UndoRemove { .. }
+                    | ToastAction::OpenJobs
             )
         ) && self.kind != ToastKind::Error
         {

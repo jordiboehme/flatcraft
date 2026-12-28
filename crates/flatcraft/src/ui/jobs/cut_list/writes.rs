@@ -5,7 +5,8 @@
 //! window knows what of. Without a thread for it, or after a crash of one,
 //! it stays first in line and is tried again ([`Writer::again_after`]). One
 //! that crashes [`TRIES`] times counts as failed, so the ones behind it go
-//! on.
+//! on. A new design that crashes counts as failed at once: it would crash
+//! again, and nothing of it is on the list.
 
 use std::collections::VecDeque;
 use std::io;
@@ -15,8 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use flatcraft_core::document::Mirror;
+use flatcraft_engine::cut_list::take::{self, Taken};
 use flatcraft_engine::cut_list::ticks::{self, Unsaved};
 use flatcraft_engine::cut_list::{self as engine, EntryId, Removed};
+use flatcraft_engine::session::CommandError;
 use flatcraft_mcp::SharedSession;
 
 /// How often a write is tried that crashes.
@@ -34,6 +37,8 @@ pub(super) enum Work {
     /// With the name the row has.
     TakeOff(EntryId, String),
     PutBack(Arc<Removed>),
+    /// A new design, with the name the note gives it.
+    Put(Arc<Taken>, String),
 }
 
 /// What a write came to.
@@ -44,6 +49,8 @@ pub(super) enum Done {
     Mirrored(Vec<(EntryId, String, io::Error)>, Vec<EntryId>),
     TakenOff(EntryId, String, io::Result<Option<Arc<Removed>>>),
     PutBack(Arc<Removed>, io::Result<()>),
+    /// The name, and how many are on the list now.
+    Put(String, Result<usize, CommandError>),
 }
 
 impl Work {
@@ -72,6 +79,13 @@ impl Work {
                 let done = engine::put_back(session, &removed);
                 Done::PutBack(removed, done)
             }
+            Self::Put(taken, name) => match take::put(session, Taken::clone(&taken)) {
+                Ok(entry) => {
+                    let waiting = crate::ui::lock(session).cut_list.entries().len();
+                    Done::Put(entry.name, Ok(waiting))
+                }
+                Err(e) => Done::Put(name, Err(e)),
+            },
         }
     }
 
@@ -87,6 +101,10 @@ impl Work {
             }
             Self::TakeOff(id, name) => Done::TakenOff(id, name, Err(e())),
             Self::PutBack(removed) => Done::PutBack(removed, Err(e())),
+            Self::Put(_, name) => {
+                let why = "Something went wrong in FlatCraft. Try it again.";
+                Done::Put(name, Err(CommandError::Refused(why.into())))
+            }
         }
     }
 }
@@ -159,7 +177,7 @@ impl Writes {
         let (work, _) = self.running.take()?;
         if answer.is_none() {
             self.crashes += 1;
-            if self.crashes < TRIES {
+            if self.crashes < TRIES && !matches!(work, Work::Put(..)) {
                 let e = io::Error::other("something went wrong in FlatCraft");
                 return self.back(work, writer, e).map(Err);
             }

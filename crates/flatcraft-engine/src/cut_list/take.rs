@@ -26,6 +26,8 @@ pub const FULL_AT: usize = 200;
 pub const NOTHING_CUT: &str =
     "Nothing here would be cut, so there is nothing to put on the cut list.";
 pub const TESTS_STAY: &str = "Test patterns belong to their project. Cut them from Prepare.";
+/// In front of what the disk says when [`put`] cannot write an entry.
+pub const NOT_WRITTEN: &str = "The design could not be put on the cut list. ";
 pub const FULL: &str = "The cut list is full. Remove designs you no longer need in Jobs.";
 pub const OUTLINE_WAITS: &str = "An object of an outline here doesn't fit its Auto-arrange group. Make the frame bigger, or take it out of the group.";
 
@@ -143,8 +145,10 @@ fn an_outline_waits(doc: &Document, keep: &BTreeSet<ObjectId>) -> bool {
 }
 
 /// A design to [`put`] on the list, not yet worked out.
+#[derive(Clone)]
 pub struct Taken(From);
 
+#[derive(Clone)]
 enum From {
     Open(Box<Open>),
     /// The design a job under Recent kept.
@@ -155,6 +159,7 @@ enum From {
 }
 
 /// An open design as it was at the click, not yet narrowed.
+#[derive(Clone)]
 struct Open {
     document: Document,
     only: Option<BTreeSet<ObjectId>>,
@@ -258,6 +263,15 @@ impl Taken {
         self
     }
 
+    /// The name its entry gets; `None` for a design a job kept, which is
+    /// not read yet.
+    pub fn name(&self) -> Option<String> {
+        match &self.0 {
+            From::Open(open) => Some(open.name()),
+            From::Recent { .. } => None,
+        }
+    }
+
     /// The entry, its design and its picture (empty when none can be
     /// drawn). Slow: call it without the session lock.
     pub fn finish(self) -> Result<(Entry, Document, Vec<u8>), CommandError> {
@@ -272,7 +286,17 @@ impl Taken {
 }
 
 impl Open {
+    fn name(&self) -> String {
+        let name = [&self.selected, &self.file]
+            .into_iter()
+            .flatten()
+            .find(|n| !n.trim().is_empty())
+            .unwrap_or(&self.tab);
+        crate::job::display_name(name)
+    }
+
     fn finish(self) -> Result<(Entry, Document, Vec<u8>), CommandError> {
+        let name = self.name();
         let knife = self
             .plotter
             .as_ref()
@@ -294,15 +318,10 @@ impl Open {
             .map_err(|e| eprintln!("warning: cannot draw the cut list picture: {e}"))
             .ok()
         });
-        let name = [self.selected, self.file]
-            .into_iter()
-            .flatten()
-            .find(|n| !n.trim().is_empty())
-            .unwrap_or(self.tab);
         let (machine, machine_name) = self.machine.unzip();
         let entry = Entry {
             id: EntryId::generate(),
-            name: crate::job::display_name(&name),
+            name,
             date: crate::cutlog::now(),
             machine,
             machine_name: machine_name.unwrap_or_default(),
@@ -570,9 +589,8 @@ pub fn put(session: &Mutex<Session>, taken: Taken) -> Result<Entry, CommandError
     if lock(session).cut_list.entries().len() >= FULL_AT {
         return Err(CommandError::Refused(FULL.into()));
     }
-    let entry = super::written(&config_dir, entry, &design, &picture).map_err(|e| {
-        CommandError::Failed(format!("The design could not be put on the cut list. {e}"))
-    })?;
+    let entry = super::written(&config_dir, entry, &design, &picture)
+        .map_err(|e| CommandError::Failed(format!("{NOT_WRITTEN}{e}")))?;
     lock(session).cut_list.hold(entry.clone());
     Ok(entry)
 }
