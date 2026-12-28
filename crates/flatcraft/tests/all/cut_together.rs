@@ -11,8 +11,8 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs::again;
 use flatcraft::ui::jobs::cut_list as list;
 use flatcraft::ui::jobs::together::{
-    CUT, CUT_MENU, GAP, LAYOUT, MIRROR_CHANGED, PACKING, PAUSE, PLANNING, Packer, SHOW_SHEET, TURN,
-    back_note, sum_text,
+    CUT, CUT_MENU, GAP, LAYOUT, MIRROR_CHANGED, PACKING, PAUSE, PLAN_CRASHED, PLANNING, Packer,
+    SHOW_SHEET, TURN, back_note, no_plan_text, sum_text,
 };
 use flatcraft::ui::jobs::tree::RowKey;
 use flatcraft::ui::rails::SidePanel;
@@ -621,8 +621,16 @@ fn only_the_newest_sheet_is_planned() {
     w.pause();
     assert_eq!(waiting(&held), 1);
 
-    // Another sheet while that one is planned: it waits for its end.
-    tick(&mut w.h, "Moon");
+    // Another sheet while that one is planned: it is told to stop, and the
+    // new one waits for its end.
+    app_mut(&mut w.h).ui.jobs.together.packer = Packer(Arc::new(|job| {
+        job();
+        Ok(())
+    }));
+    assert!(app(&w.h).ui.jobs.together.busy(), "it goes on");
+    button_tick(&mut w.h, "Moon");
+    steps(&mut w.h, 4);
+    assert!(!app(&w.h).ui.jobs.together.busy(), "nobody told it to stop");
     w.pause();
     assert_eq!(waiting(&held), 1, "two at once");
     let old = held.lock().unwrap().pop().unwrap();
@@ -831,7 +839,8 @@ fn packing_that_fails_is_said() {
     );
     assert!(dimmed(&w.h, CUT));
 
-    // The same for the planning, once for each sheet.
+    // Without a thread for the planning nothing refused the sheet: that is
+    // said once for each sheet, and it can be cut.
     let tries = Arc::new(Mutex::new(0));
     let count = Arc::clone(&tries);
     let together = &mut app_mut(&mut w.h).ui.jobs.together;
@@ -841,12 +850,31 @@ fn packing_that_fails_is_said() {
         Err(std::io::Error::other("no thread is free"))
     }));
     tick(&mut w.h, "Moon");
-    assert!(!dimmed(&w.h, CUT));
     w.pause();
     w.pause();
-    assert!(dimmed(&w.h, CUT) && says(&w.h, "265 mm"));
-    let why = "FlatCraft can't plan this cut right now: no thread is free.";
-    assert!(says(&w.h, why) && *tries.lock().unwrap() == 1);
+    assert!(says(&w.h, &no_plan_text(&"no thread is free")) && *tries.lock().unwrap() == 1);
+    assert!(says(&w.h, "265 mm") && !says(&w.h, PLANNING));
+    assert!(!dimmed(&w.h, CUT) && !dimmed(&w.h, LAYOUT));
+    w.press(CUT);
+    assert_eq!(made_of(&w.jobs()[0]).len(), 3);
+}
+
+/// A planning that crashes speaks of the planning, not of the packing.
+#[test]
+fn a_planning_that_crashes_is_said() {
+    let mut w = window(ROLL, CARD, &THREE);
+    app_mut(&mut w.h).ui.jobs.together.planner = Packer(Arc::new(|job| {
+        drop(job);
+        Ok(())
+    }));
+    w.tick_all(&THREE);
+    w.pause();
+    assert!(
+        says(&w.h, PLAN_CRASHED),
+        "{:?}",
+        common::painted_texts(&w.h)
+    );
+    assert!(dimmed(&w.h, CUT) && !dimmed(&w.h, LAYOUT));
 }
 
 #[test]
@@ -1172,6 +1200,45 @@ fn save_as_file() {
     );
 }
 
+/// The file of a click that did not wait for the plan is the same.
+#[test]
+fn save_as_file_before_the_plan_is_there() {
+    let file_of = |early: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let machine = common::held::add_machine(&s, "silhouette-cameo-2", "Kitchen", None);
+        run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+        fill(&s, &machine, MAT, CARD, &LARGE);
+        let file = dir.path().join("sheet.gpgl");
+        let picker = FakePicker::answering([file.clone()]);
+        let mut h = harness_with(&dir, s, move |a| a.with_file_picker(picker));
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        let held = hold_plans(&mut h);
+        tick(&mut h, "Rocket");
+        step_until(&mut h, "the planning", |_| !held.lock().unwrap().is_empty());
+        if !early {
+            run_held(&held);
+            steps(&mut h, 4);
+        }
+        assert_eq!(says(&h, PLANNING), early);
+        // No waiting for the workers: one is held.
+        button(&h, CUT_MENU.into()).click();
+        steps(&mut h, 3);
+        button(&h, ITEM.into()).click();
+        step_until(&mut h, "the file", |h| {
+            file.exists() && !app(h).file_save.busy()
+        });
+        steps(&mut h, 4);
+        run_held(&held);
+        steps(&mut h, 4);
+        assert!(says(&h, "1 design, 2 pieces"), "it counts once");
+        std::fs::read(&file).unwrap()
+    };
+    let early = file_of(true);
+    assert!(!early.is_empty() && early == file_of(false));
+}
+
 /// The file is written while the window is minimised, where no frame runs,
 /// and FlatCraft closes: the sheet counts as cut all the same.
 #[test]
@@ -1281,6 +1348,34 @@ fn edit_in_layout() {
         .unwrap()
         .count();
     assert_eq!(before, after);
+}
+
+/// The sheet of a click that did not wait for the plan is the same.
+#[test]
+fn edit_in_layout_before_the_plan_is_there() {
+    let sheet_of = |early: bool| {
+        let mut w = window(ROLL, CARD, &THREE);
+        let held = hold_plans(&mut w.h);
+        w.tick_all(&THREE);
+        w.pause();
+        if !early {
+            run_held(&held);
+            steps(&mut w.h, 4);
+        }
+        assert_eq!(says(&w.h, PLANNING), early);
+        button(&w.h, LAYOUT.into()).click();
+        steps(&mut w.h, 4);
+        assert_eq!(app(&w.h).ui.workspace, Workspace::Layout);
+        // The plan that comes now changes nothing.
+        run_held(&held);
+        steps(&mut w.h, 4);
+        assert_eq!((w.ticked(), w.jobs().len()), (3, 0));
+        let s = w.s.lock().unwrap();
+        let objects = s.doc().document.objects.iter();
+        let places = objects.map(|o| (o.name.clone(), o.transform));
+        format!("{:?}", places.collect::<Vec<_>>())
+    };
+    assert_eq!(sheet_of(true), sheet_of(false));
 }
 
 // ------------------------------------------------------------- the room

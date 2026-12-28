@@ -86,6 +86,9 @@ pub(in crate::ui::jobs) struct Look {
     pub job: Result<Arc<FrozenJob>, String>,
     /// Its fills by step.
     pub fills: Vec<Vec<MaterialFill>>,
+    /// `job` says only why there is no plan to look at. Nothing refused the
+    /// sheet, so it can be cut.
+    pub skipped: bool,
 }
 
 impl Look {
@@ -93,6 +96,15 @@ impl Look {
         Self {
             job: Err(why),
             fills: Vec::new(),
+            skipped: false,
+        }
+    }
+
+    /// The planning never ran.
+    pub fn skipped(why: String) -> Self {
+        Self {
+            skipped: true,
+            ..Self::refused(why)
         }
     }
 }
@@ -105,6 +117,7 @@ pub(super) fn plan(s: &Session, sheet: &Sheet, stop: &Arc<AtomicBool>) -> Option
         Ok(job) => Look {
             fills: preview::fills_by_step(&job),
             job: Ok(Arc::new(job)),
+            skipped: false,
         },
     })
 }

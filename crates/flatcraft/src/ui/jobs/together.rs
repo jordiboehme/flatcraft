@@ -86,6 +86,17 @@ pub const MIRROR_CHANGED: &str = "With this mirror not the same pieces fit, so n
 pub const IN_LAYOUT: &str = "The sheet is a new project now. The cut list stays as it is.";
 const CRASHED: &str = "Something went wrong in FlatCraft while it packed these designs. Untick one of them, or put it on the cut list again.";
 
+/// A crash while the cut of the packed sheet is planned.
+pub const PLAN_CRASHED: &str = "Something went wrong in FlatCraft while it planned this cut. Untick one of the designs, or put it on the cut list again.";
+
+/// The line of the foot when the cut cannot be planned for the preview,
+/// because of `e`. The job of a click is planned on its own.
+pub fn no_plan_text(e: &dyn std::fmt::Display) -> String {
+    format!(
+        "FlatCraft can't show the plan of this cut right now: {e}. You can cut the sheet all the same."
+    )
+}
+
 /// The card of [`CUT`] for the machine it goes to.
 pub fn cut_card(machine: &str) -> String {
     format!(
@@ -386,7 +397,7 @@ impl Together {
         let look = match looking.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(look) => look,
-            Err(TryRecvError::Disconnected) => Some(Look::refused(CRASHED.into())),
+            Err(TryRecvError::Disconnected) => Some(Look::refused(PLAN_CRASHED.into())),
         };
         if let Some(look) = look.filter(|_| !looking.stopped()) {
             self.look = Some((looking.number, look));
@@ -470,7 +481,7 @@ impl Together {
             let look = catch_unwind(AssertUnwindSafe(|| {
                 plan(&apart, &packed.made.as_ref().ok()?.sheet, &stop)
             }));
-            let _ = tx.send(look.unwrap_or_else(|_| Some(Look::refused(CRASHED.into()))));
+            let _ = tx.send(look.unwrap_or_else(|_| Some(Look::refused(PLAN_CRASHED.into()))));
             ctx.request_repaint();
         }))
     }
@@ -599,9 +610,8 @@ impl FlatCraftApp {
         if let Some(look) = look
             && let Err(e) = (tg.planner.0)(look)
         {
-            let why = format!("FlatCraft can't plan this cut right now: {e}.");
             tg.looking = None;
-            tg.look = Some((tg.asked, Look::refused(why)));
+            tg.look = Some((tg.asked, Look::skipped(no_plan_text(&e))));
         }
     }
 
@@ -739,7 +749,9 @@ impl FlatCraftApp {
             Ok(draft) => &draft.profile,
         };
         // What only the planning finds, once it did.
-        if let Some(Err(why)) = st.together.look().map(|look| &look.job) {
+        if let Some(look) = st.together.look().filter(|look| !look.skipped)
+            && let Err(why) = &look.job
+        {
             return Some(why.clone());
         }
         if st.file_busy {
