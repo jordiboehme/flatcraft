@@ -199,9 +199,6 @@ fn to_jobs(h: &mut AppHarness) {
     h.run_plan();
 }
 
-/// A window with a 40 x 30 mm rectangle on the test machine: the person
-/// sent it, its start check waits as a card, and Jobs shows. Hover cards
-/// show at once.
 /// Clicks the `nth` row called `name`, scrolled into view first: the cut
 /// list stands above the jobs.
 fn click_row(h: &mut AppHarness, name: &str, nth: usize) {
@@ -215,6 +212,9 @@ fn click_row(h: &mut AppHarness, name: &str, nth: usize) {
     rows.nth(nth).unwrap().click();
 }
 
+/// A window with a 40 x 30 mm rectangle on the test machine: the person
+/// sent it, its start check waits as a card, and Jobs shows. Hover cards
+/// show at once.
 fn waiting_window() -> (
     tempfile::TempDir,
     SharedSession,

@@ -1,26 +1,34 @@
 //! The cut list in Jobs: its rows, the number box, a new name, a removal
 //! with its Undo, and the tick boxes of Recent.
 
-use std::sync::Arc;
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, pos2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs::cut_list::{self as list, EMPTY, NOTE, TITLE};
-use flatcraft::ui::jobs::{kept, panel};
+use flatcraft::ui::jobs::tree::RowKey;
+use flatcraft::ui::jobs::{Pick, bar, kept, panel};
 use flatcraft::ui::{FlatCraftApp, Workspace, number_box, toasts};
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, Target};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::jobs::stored::NoDesign;
+use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
 use crate::common::{
     self, AppHarness, RunPlan as _, app, app_mut, click_at, double_click_at, harness_with,
-    jobs::test_machine, session,
+    jobs::{past_quiet, step_until, test_machine},
+    session,
 };
 
 const KRAFT: &str = "own-kraft-0001";
@@ -52,6 +60,20 @@ fn kraft(name: &'static str) -> Put {
 /// their names in lower case with `-` for a space.
 fn listed(dir: &tempfile::TempDir, designs: &[Put]) -> SharedSession {
     let s = session(dir);
+    let machine = test_machine(&s);
+    let rect = json!({ "svg": SVG, "name": "rect" });
+    let done = s
+        .lock()
+        .unwrap()
+        .execute("object.import_svg", rect, Origin::User);
+    done.unwrap();
+    fill(dir, &s, &machine, designs);
+    s
+}
+
+/// Puts `designs` on the list of `s`, each a copy of the open project for
+/// `machine`.
+fn fill(dir: &tempfile::TempDir, s: &SharedSession, machine: &MachineId, designs: &[Put]) {
     common::own_type(
         dir.path(),
         "cardstock-light",
@@ -60,15 +82,13 @@ fn listed(dir: &tempfile::TempDir, designs: &[Put]) -> SharedSession {
         |t| t,
     );
     s.lock().unwrap().reload_materials();
-    let machine = test_machine(&s);
-    let run = |cmd: &str, params| {
+    let material = |id: &str| {
         let mut s = s.lock().unwrap();
-        s.execute(cmd, params, Origin::User).unwrap()
+        let to = json!({ "id": id });
+        s.execute("job.set_material", to, Origin::User).unwrap()
     };
-    run("object.import_svg", json!({ "svg": SVG, "name": "rect" }));
     for (i, p) in designs.iter().enumerate() {
-        let material = if p.kraft { KRAFT } else { "cardstock-light" };
-        run("job.set_material", json!({ "id": material }));
+        material(if p.kraft { KRAFT } else { "cardstock-light" });
         let taken = {
             let s = s.lock().unwrap();
             take::snapshot(&s, s.doc().id(), None, Some(&machine.0)).unwrap()
@@ -84,8 +104,7 @@ fn listed(dir: &tempfile::TempDir, designs: &[Put]) -> SharedSession {
         let list = &mut s.lock().unwrap().cut_list;
         list.add(entry, &design, &picture).unwrap();
     }
-    run("job.set_material", json!({ "id": "cardstock-light" }));
-    s
+    material("cardstock-light");
 }
 
 /// Jobs on the session `s`, with hover cards that show at once.
@@ -406,7 +425,7 @@ fn the_list_when_empty() {
     let (_d, _s, h) = window(&[put("Rocket", 8)]);
     assert!(h.query_by_label(EMPTY).is_none());
     h.get_by_label(NOTE);
-    h.get_by_label("Cardstock (light) · 40 x 30 mm");
+    h.get_by_label("40 x 30 mm · Cardstock (light)");
 }
 
 // ---------------------------------------------------- the name, the removal
@@ -544,16 +563,13 @@ fn logged(id: &str, name: &str) -> CutEntry {
     serde_json::from_value(line).unwrap()
 }
 
-/// A window with an entry "Tag" on Kraft cardstock, and under Recent a job
-/// for each answer about its design.
-fn with_recent() -> (tempfile::TempDir, SharedSession, AppHarness) {
-    let dir = tempfile::tempdir().unwrap();
-    let s = listed(&dir, &[kraft("Tag"), put("Rocket", 8)]);
+/// Puts a job for each answer about its design into the log, and gives what
+/// reads those designs: "Job fine" has that of `head`.
+fn past_jobs(dir: &tempfile::TempDir, head: Entry) -> kept::Files {
     for id in ["fine", "missing", "kind", "joined", "damaged"] {
         cutlog::append(dir.path(), &logged(id, &format!("Job {id}"))).unwrap();
     }
-    let head = s.lock().unwrap().cut_list.entries()[1].clone();
-    let files = kept::Files {
+    kept::Files {
         look: Arc::new(|_, _| Ok(())),
         design: Arc::new(move |_, e: &CutEntry| match e.id.as_str() {
             "missing" => Err(NoDesign::Missing),
@@ -566,7 +582,16 @@ fn with_recent() -> (tempfile::TempDir, SharedSession, AppHarness) {
             }),
         }),
         ..kept::Files::default()
-    };
+    }
+}
+
+/// A window with an entry "Tag" on Kraft cardstock and "Rocket", and under
+/// Recent the [`past_jobs`].
+fn with_recent() -> (tempfile::TempDir, SharedSession, AppHarness) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = listed(&dir, &[kraft("Tag"), put("Rocket", 8)]);
+    let head = s.lock().unwrap().cut_list.entries()[1].clone();
+    let files = past_jobs(&dir, head);
     let h = window_on(&dir, &s, |mut a| {
         a.ui.jobs.kept.files = files;
         a
@@ -640,22 +665,386 @@ fn a_job_that_did_not_end_has_no_tick_box() {
     assert_eq!(boxes, 2 + 5, "the list and Recent");
 }
 
+/// Clicks everything of the cut list and of Recent that is no row, dimmed
+/// or not.
+fn click_around(h: &mut AppHarness) {
+    tick(h, "Job fine");
+    tick(h, "Rocket");
+    row(h, "Rocket").click();
+    h.run_plan();
+    type_into(h, "Rocket", "4");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    for at in dimmed_spots(h) {
+        click_at(h, at.1);
+        h.run_plan();
+    }
+}
+
+/// The dimmed tick boxes, numbers and buttons of Recent, with a name each.
+fn dimmed_spots(h: &AppHarness) -> Vec<(&'static str, egui::Pos2)> {
+    let count = |name: &str| list::count_name(name);
+    let at = |n: egui_kittest::Node<'_>| {
+        assert!(n.accesskit_node().is_disabled());
+        n.rect().center()
+    };
+    vec![
+        (
+            "minus at 1",
+            at(button(h, number_box::fewer_name(&count("Job fine")))),
+        ),
+        ("a tick box", at(tick_box(h, "Job missing"))),
+        ("a number", at(field(h, "Job missing"))),
+        (
+            "a dimmed plus",
+            at(button(h, number_box::more_name(&count("Job missing")))),
+        ),
+    ]
+}
+
 #[test]
-fn start_and_pause_still_follow_the_picked_job() {
+fn a_dimmed_control_keeps_the_click_from_its_row() {
     let (_d, _s, mut h) = with_recent();
     row(&h, "Job joined").click();
     h.run_plan();
     let picked = app(&h).ui.jobs.picked.clone();
     assert!(picked.is_some());
-    tick(&mut h, "Job fine");
-    tick(&mut h, "Rocket");
-    row(&h, "Rocket").click();
+    let mut wrong = Vec::new();
+    for (what, at) in dimmed_spots(&h) {
+        click_at(&mut h, at);
+        h.run_plan();
+        if app(&h).ui.jobs.picked != picked {
+            wrong.push(what);
+            row(&h, "Job joined").click();
+            h.run_plan();
+        }
+    }
+    assert!(wrong.is_empty(), "picked by {wrong:?}");
+    // The row itself still picks.
+    let name = h.get_by_role_and_label(Role::Label, "Job missing").rect();
+    click_at(&mut h, name.center());
     h.run_plan();
-    type_into(&mut h, "Rocket", "4");
+    assert_ne!(app(&h).ui.jobs.picked, picked);
+}
+
+#[test]
+fn a_double_click_on_minus_opens_no_rename() {
+    let (dir, _s, mut h) = window(&[put("Rocket", 2)]);
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    let less = number_box::fewer_name(&list::count_name("Rocket"));
+    let at = button(&h, less).rect().center();
+    double_click_at(&mut h, at);
+    h.run_plan();
+    assert_eq!(saved(&dir, "Rocket"), 1);
+    let field = h.query_by_role_and_label(Role::TextInput, list::NAME_FIELD);
+    assert!(field.is_none());
+}
+
+#[test]
+fn start_and_pause_still_follow_the_picked_job() {
+    let mut w = common::held::held_window();
+    fill(&w.dir, &w.s, &w.machine, &[put("Rocket", 8)]);
+    let head = w.s.lock().unwrap().cut_list.entries()[0].clone();
+    app_mut(&mut w.h).ui.jobs.kept.files = past_jobs(&w.dir, head);
+    let job = common::held::send(&w.s, &w.machine);
+    let s = w.s.clone();
+    let state = move || common::held::job(&s, job).state;
+    app_mut(&mut w.h).ui.workspace = Workspace::Jobs;
+    step_until(&mut w.h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    past_quiet(&mut w.h, &w.clock);
+    app_mut(&mut w.h).ui.jobs.picked = Some(Pick::new(RowKey::Job(job), Some(0)));
+    w.h.run_plan();
+
+    click_around(&mut w.h);
+    past_quiet(&mut w.h, &w.clock);
+    button(&w.h, bar::START.into()).click();
+    step_until(&mut w.h, "Start starts it", |_| {
+        matches!(state(), JobState::Running { .. })
+    });
+    w.h.run_plan();
+    // Untick again, so the same clicks tick.
+    tick(&mut w.h, "Job fine");
+    tick(&mut w.h, "Rocket");
+    click_around(&mut w.h);
+    button(&w.h, panel::PAUSE.into()).click();
+    step_until(&mut w.h, "Pause pauses it", |_| {
+        matches!(state(), JobState::Paused { .. })
+    });
+    common::held::runner(&w.s).stop(job);
+}
+
+/// A tick stays in sight when the design of its job goes away: it can be
+/// taken back.
+#[test]
+fn a_tick_without_its_design_can_be_taken_back() {
+    let (dir, _s, mut h) = with_recent();
+    tick(&mut h, "Job fine");
+    let files = &mut app_mut(&mut h).ui.jobs.kept.files;
+    files.design = Arc::new(|_, _| Err(NoDesign::Damaged));
+    // A new line in the log: every design is looked at again.
+    cutlog::append(dir.path(), &logged("new", "Job new")).unwrap();
+    step_until(&mut h, "the new job", |h| {
+        h.query_by_role_and_label(Role::ListItem, "Job new")
+            .is_some()
+    });
+    h.run_plan();
+    let node = |h: &AppHarness| {
+        let n = tick_box(h, "Job fine");
+        let n = n.accesskit_node();
+        (n.toggled(), n.is_disabled())
+    };
+    assert_eq!(node(&h), (Some(Toggled::True), false));
+    tick(&mut h, "Job fine");
+    assert_eq!(node(&h), (Some(Toggled::False), true));
+    assert!(app(&h).ui.jobs.cut.ticks.ticked().is_empty());
+}
+
+// ------------------------------------------------------- the writes
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// A writer that does with each write what `start` says.
+fn writer(start: impl Fn(Job) -> io::Result<()> + Send + Sync + 'static) -> list::Writer {
+    list::Writer {
+        start: Arc::new(start),
+        again_after: Duration::from_millis(1),
+    }
+}
+
+/// How the thread for a write fails.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trouble {
+    CannotStart,
+    Crashes,
+}
+
+/// A writer that fails while the number is above 0, which counts down.
+fn troubled(trouble: Trouble) -> (Arc<AtomicUsize>, list::Writer) {
+    let left = Arc::new(AtomicUsize::new(0));
+    let fails = Arc::clone(&left);
+    let start = move |job: Job| {
+        let less = |n: usize| n.checked_sub(1);
+        if fails.try_update(SeqCst, SeqCst, less).is_err() {
+            std::thread::spawn(job);
+            return Ok(());
+        }
+        match trouble {
+            Trouble::CannotStart => Err(io::Error::other("no thread is free")),
+            // As a crash of it shows: the answer never comes.
+            Trouble::Crashes => Ok(()),
+        }
+    };
+    (left, writer(start))
+}
+
+fn steps(h: &mut AppHarness, n: usize) {
+    for _ in 0..n {
+        h.step();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+fn notes(h: &AppHarness, text: &str) -> usize {
+    let toasts = app(h).ui.toasts.iter();
+    toasts.filter(|t| t.text.contains(text)).count()
+}
+
+/// A number, a removal and its Undo are done once a thread works again.
+/// Meanwhile the row shows, and one note says that it is not done yet.
+#[test]
+fn a_write_that_cannot_be_done_is_done_later() {
+    for trouble in [Trouble::CannotStart, Trouble::Crashes] {
+        let (dir, _s, mut h) = window(&[put("Rocket", 8), put("Star", 2)]);
+        let (left, w) = troubled(trouble);
+        app_mut(&mut h).ui.jobs.cut.writer = w;
+        left.store(2, SeqCst);
+        type_into(&mut h, "Rocket", "9");
+        h.key_press(Key::Enter);
+        steps(&mut h, 3);
+        assert_eq!(notes(&h, "tries again"), 1, "{trouble:?}");
+        step_until(&mut h, "the number", |_| saved(&dir, "Rocket") == 9);
+        h.run_plan();
+
+        if trouble == Trouble::CannotStart {
+            left.store(usize::MAX, SeqCst);
+            button(&h, list::remove_name("Star")).click();
+            steps(&mut h, 6);
+            row(&h, "Star");
+            assert_eq!(names(&dir), ["Rocket", "Star"]);
+        }
+        left.store(1, SeqCst);
+        if trouble == Trouble::Crashes {
+            button(&h, list::remove_name("Star")).click();
+        }
+        step_until(&mut h, "the removal", |_| names(&dir) == ["Rocket"]);
+        step_until(&mut h, "its note", |h| notes(h, "Star is off") == 1);
+
+        left.store(2, SeqCst);
+        h.step();
+        let all = h.query_all_by_role_and_label(Role::Button, toasts::UNDO);
+        let low = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        low.unwrap().click();
+        step_until(&mut h, "the Undo", |_| names(&dir) == ["Rocket", "Star"]);
+    }
+}
+
+/// A write that crashes again and again is given back to the person.
+#[test]
+fn a_write_that_always_crashes_comes_back() {
+    let (dir, _s, mut h) = window(&[put("Rocket", 8), put("Star", 2)]);
+    let (left, w) = troubled(Trouble::Crashes);
+    app_mut(&mut h).ui.jobs.cut.writer = w;
+    left.store(usize::MAX, SeqCst);
+    button(&h, list::remove_name("Star")).click();
+    step_until(&mut h, "it is said", |h| {
+        notes(h, "Star is still on the cut list") == 1
+    });
+    h.run_plan();
+    row(&h, "Star");
+
+    left.store(0, SeqCst);
+    button(&h, list::remove_name("Star")).click();
+    h.run_plan();
+    left.store(usize::MAX, SeqCst);
+    undo(&mut h);
+    step_until(&mut h, "it is said", |h| notes(h, "Star is not back") == 1);
+    left.store(0, SeqCst);
+    undo(&mut h);
+    assert_eq!(names(&dir), ["Rocket", "Star"]);
+}
+
+/// FlatCraft closes while no thread can be started.
+#[test]
+fn closing_without_a_thread_still_writes() {
+    let (dir, _s, mut h) = window(&[put("Rocket", 8), put("Star", 2)]);
+    let (left, w) = troubled(Trouble::CannotStart);
+    app_mut(&mut h).ui.jobs.cut.writer = w;
+    left.store(usize::MAX, SeqCst);
+    button(&h, list::remove_name("Star")).click();
+    steps(&mut h, 3);
+    type_into(&mut h, "Rocket", "30");
+    eframe::App::on_exit(app_mut(&mut h), None);
+    assert_eq!(names(&dir), ["Rocket"]);
+    assert_eq!(saved(&dir, "Rocket"), 30);
+}
+
+/// A window whose writes wait until the test does them.
+fn with_held_writes() -> (tempfile::TempDir, SharedSession, AppHarness, Held) {
+    let (dir, s, mut h) = window(&[put("Rocket", 8), put("Star", 2)]);
+    let held = Held::default();
+    let jobs = Arc::clone(&held.0);
+    app_mut(&mut h).ui.jobs.cut.writer = writer(move |job| {
+        jobs.lock().unwrap().push(job);
+        Ok(())
+    });
+    (dir, s, h, held)
+}
+
+#[derive(Default)]
+struct Held(Arc<Mutex<Vec<Job>>>);
+
+impl Held {
+    /// Does the write that waits; false without one.
+    fn one(&self, h: &mut AppHarness) -> bool {
+        let job = self.0.lock().unwrap().pop();
+        let any = job.is_some();
+        if let Some(job) = job {
+            job();
+        }
+        steps(h, 2);
+        any
+    }
+}
+
+fn plus(h: &mut AppHarness, name: &str) {
+    button(h, number_box::more_name(&list::count_name(name))).click();
+    steps(h, 2);
+}
+
+/// Number, name, removal and Undo while the write before still runs.
+#[test]
+fn writes_in_a_row_land_in_their_order() {
+    let (dir, _s, mut h, held) = with_held_writes();
+    plus(&mut h, "Rocket");
+    row(&h, "Rocket").focus();
+    steps(&mut h, 2);
+    h.key_press(Key::F2);
+    steps(&mut h, 2);
+    h.event(egui::Event::Text("Moon rocket".into()));
+    steps(&mut h, 1);
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    plus(&mut h, "Moon rocket");
+    button(&h, list::remove_name("Moon rocket")).click();
+    steps(&mut h, 2);
+    assert!(
+        h.query_by_role_and_label(Role::ListItem, "Moon rocket")
+            .is_none()
+    );
+    assert_eq!(saved(&dir, "Rocket"), 8, "nothing is written yet");
+    while held.one(&mut h) {}
+    assert_eq!(names(&dir), ["Star"]);
+    assert_eq!(notes(&h, "Moon rocket is off"), 1);
+
+    let all = h.query_all_by_role_and_label(Role::Button, toasts::UNDO);
+    let low = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    low.unwrap().click();
+    steps(&mut h, 2);
+    plus(&mut h, "Star");
+    held.one(&mut h);
+    // The file came back with the last number and name.
+    assert_eq!(names(&dir), ["Moon rocket", "Star"]);
+    assert_eq!(saved(&dir, "Moon rocket"), 10);
+    while held.one(&mut h) {}
+    assert_eq!(saved(&dir, "Moon rocket"), 10);
+    assert_eq!(saved(&dir, "Star"), 3);
+    assert_eq!(number(&h, "Moon rocket"), "10");
+}
+
+/// The note has the name the design had when it went.
+#[test]
+fn the_note_of_a_removal_has_the_name_from_the_file() {
+    let (_d, s, mut h, held) = with_held_writes();
+    button(&h, list::remove_name("Star")).click();
+    steps(&mut h, 2);
+    let id = EntryId("star".into());
+    flatcraft_engine::cut_list::change(&s, &id, |e| e.name = "Comet".into()).unwrap();
+    held.one(&mut h);
+    assert_eq!(notes(&h, "Comet is off the cut list."), 1);
+}
+
+/// A number or a name changes nothing about what fits together.
+#[test]
+fn numbers_and_names_check_nothing_again() {
+    let (dir, s, mut h) = window(&[put("Rocket", 8), put("Star", 2)]);
+    let runs = |h: &AppHarness| app(h).ui.jobs.cut.fit_runs();
+    let before = runs(&h);
+    assert!(before > 0);
+    type_into(&mut h, "Rocket", "9");
     h.key_press(Key::Enter);
     h.run_plan();
-    assert_eq!(app(&h).ui.jobs.picked, picked);
-    assert_eq!(app(&h).ui.jobs.cut.ticks.ticked().len(), 2);
+    let id = EntryId("star".into());
+    let edit = |f: fn(&mut Entry)| flatcraft_engine::cut_list::change(&s, &id, f).unwrap();
+    edit(|e| e.name = "Comet".into());
+    h.run_plan();
+    // A job took one of the two.
+    tick(&mut h, "Comet");
+    let cut = &mut app_mut(&mut h).ui.jobs.cut;
+    let one = [(Row::Entry(id.clone()), 1)];
+    cut.ticks.sent(JobId(99), &one, &one);
+    cut.numbers_changed();
+    h.run_plan();
+    assert_eq!(saved(&dir, "Rocket"), 9);
+    let left = CutList::load(dir.path()).entries()[1].left;
+    assert_eq!(left, Some(1));
+    h.get_by_label("1 of 2 left · 40 x 30 mm · Cardstock (light)");
+    assert_eq!(runs(&h), before);
+    edit(|e| e.job.steps[0].force = Some(31));
+    h.run_plan();
+    assert_eq!(runs(&h), before + 1);
 }
 
 // --------------------------------------------------------------- the width

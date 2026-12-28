@@ -9,32 +9,35 @@
 //! (`fits::facts`, `fits::differs`). A tick never picks a job, so Start,
 //! Pause and the keys go on following the picked one.
 //!
-//! Every write goes to one thread, one after the other: the numbers once no
-//! button of the mouse is down, a new name, a removal and its Undo. What
-//! each row fits with is worked out on a thread too, with a private copy of
-//! the session, and again only when something it depends on changed
-//! ([`fits::Basis`]). When FlatCraft closes, what is typed and not written
-//! yet is written first ([`FlatCraftApp::close_cut_list`]).
+//! Every write is done on a thread, one after the other ([`writes`]): the
+//! numbers once no button of the mouse is down, a new name, a removal and
+//! its Undo. What each row fits with is worked out on a thread too
+//! ([`fitting`]). When FlatCraft closes, what is typed and not written yet
+//! is written first ([`FlatCraftApp::close_cut_list`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+mod fitting;
+mod writes;
+
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
 
 use egui::{Id, Rect, RichText, Ui, pos2, vec2};
-use flatcraft_engine::cut_list::fits::{self, Basis, Facts};
-use flatcraft_engine::cut_list::ticks::{self, Row, Ticks, Unsaved};
-use flatcraft_engine::cut_list::{self as engine, Entry, EntryId, MAX_COUNT, Removed, store};
+use flatcraft_engine::cut_list::fits::{self, Facts};
+use flatcraft_engine::cut_list::ticks::{Row, Ticks};
+use flatcraft_engine::cut_list::{Entry, EntryId, MAX_COUNT, Removed, store};
 use flatcraft_engine::jobs::stored::NoDesign;
 use flatcraft_mcp::SharedSession;
+
+use fitting::Fitting;
+use writes::{Done, Work, Writes};
+pub use writes::{Job, Writer};
 
 use super::panel::{MAX_SWATCHES, child, heading_with, swatch, text};
 use super::tree::{Group, JobRow, LOOKING, RowKey, Swatch};
 use super::{FlatCraftApp, JobsState, picture};
-use crate::ui::groups::card;
+use crate::ui::groups::{card, keep_clicks};
 use crate::ui::icons::Icon;
 use crate::ui::job_picture::RowPictures;
 use crate::ui::settings::set_name;
@@ -55,9 +58,6 @@ pub const TICK_CARD: &str = "Ticked designs are cut together. The first one you 
 pub const UNFIT_CARD: &str =
     "The first ticked design sets what fits together. Untick it to go on with this one.";
 pub const UNFIT_ENTRY_CARD: &str = "The first ticked design sets what fits together. Untick it to go on with this one. Or change the settings in the project of this design and put it on the cut list again.";
-/// Why a design is dimmed that FlatCraft could not check.
-const CANNOT_CHECK: &str =
-    "FlatCraft can't check this design. Remove it and put it on the cut list again.";
 /// The end of the card of a design's row.
 pub const ROW_CARD: &str = "Double-click the name to change it.";
 pub const REMOVE: &str = "Remove";
@@ -96,6 +96,12 @@ fn not_saved(e: &io::Error) -> String {
     )
 }
 
+fn stuck_note(e: &io::Error) -> String {
+    format!(
+        "Your cut list can't be saved right now: {e}. FlatCraft keeps your changes and tries again."
+    )
+}
+
 fn not_read_note(files: &[String]) -> String {
     let (what, their) = match files.len() {
         1 => ("One design", "Its file stays where it is"),
@@ -109,9 +115,6 @@ fn not_read_note(files: &[String]) -> String {
 
 /// Narrower than this the rows have no picture, so the name keeps room.
 const PICTURE_FROM: f32 = 240.0;
-/// How long closing FlatCraft waits for the last writes.
-const EXIT_WAIT: Duration = Duration::from_secs(5);
-
 // ---------------------------------------------------------------- state
 
 /// What the person asked for in the rows of a frame, done after drawing.
@@ -132,48 +135,6 @@ struct Rename {
     fresh: bool,
     /// The pass it was drawn in last.
     pass: u64,
-}
-
-/// One change of the list on disk.
-enum Work {
-    Save(Vec<Unsaved>),
-    Rename(EntryId, String),
-    TakeOff(EntryId),
-    PutBack(Box<Removed>),
-}
-
-enum Done {
-    Saved(Vec<(Unsaved, io::Error)>),
-    Renamed(EntryId, io::Result<bool>),
-    TakenOff(EntryId, io::Result<Option<Box<Removed>>>),
-    PutBack(Box<Removed>, io::Result<()>),
-}
-
-/// Does `work`, on a thread.
-fn run(session: &SharedSession, work: Work) -> Done {
-    match work {
-        Work::Save(unsaved) => Done::Saved(ticks::save(session, &unsaved)),
-        Work::Rename(id, name) => {
-            let done = engine::change(session, &id, |e| e.name = name);
-            Done::Renamed(id, done)
-        }
-        Work::TakeOff(id) => {
-            let done = engine::take_off(session, &id);
-            Done::TakenOff(id, done.map(|r| r.map(Box::new)))
-        }
-        Work::PutBack(removed) => {
-            let done = engine::put_back(session, &removed);
-            Done::PutBack(removed, done)
-        }
-    }
-}
-
-/// What every row fits with, and what that was worked out from.
-struct Fit {
-    basis: Basis,
-    revision: u64,
-    heads: u64,
-    facts: HashMap<Row, Result<Facts, String>>,
 }
 
 /// The pictures of the rows. They lie inside the files of the entries.
@@ -206,13 +167,14 @@ pub struct CutListUi {
     /// After a change here that is not the person's own typing or ticking
     /// (a job was sent or ended) call [`CutListUi::numbers_changed`].
     pub ticks: Ticks,
+    /// What gives the writes their threads.
+    pub writer: Writer,
     /// The entries as the engine has them, newest first.
     entries: Arc<Vec<Entry>>,
     revision: Option<u64>,
     /// The rows of Recent by the ids of their log entries.
     recent: Vec<String>,
-    fit: Option<Fit>,
-    fitting: Option<Receiver<Fit>>,
+    fitting: Fitting,
     /// The number box that is typed into.
     typing: Option<(Row, Id)>,
     rename: Option<Rename>,
@@ -221,9 +183,8 @@ pub struct CutListUi {
     /// Rows on their way off the list.
     leaving: HashSet<EntryId>,
     /// What Undo can bring back.
-    removed: Vec<Removed>,
-    queue: VecDeque<Work>,
-    running: Option<Receiver<Done>>,
+    removed: Vec<Arc<Removed>>,
+    writes: Writes,
     /// Numbers changed since the last write of them.
     due: bool,
     /// A failed write of numbers was told, and none worked since.
@@ -235,6 +196,11 @@ pub struct CutListUi {
 }
 
 impl CutListUi {
+    /// How often it was worked out what fits together.
+    pub fn fit_runs(&self) -> u64 {
+        self.fitting.runs
+    }
+
     /// How many rows have their picture.
     pub fn pictures(&self) -> usize {
         self.pictures.count()
@@ -258,18 +224,17 @@ impl CutListUi {
     /// The design that sets what fits together: the first ticked row that
     /// can be cut at all.
     pub fn leader(&self) -> Option<(&Row, &Facts)> {
-        let facts = &self.fit.as_ref()?.facts;
-        self.ticks
-            .ticked()
-            .iter()
-            .find_map(|row| Some((row, facts.get(row)?.as_ref().ok()?)))
+        let ticked = self.ticks.ticked().iter();
+        let mut known =
+            ticked.filter_map(|row| Some((row, self.fitting.facts(row)?.as_ref().ok()?)));
+        known.next()
     }
 
     /// Why `row` cannot be cut with the ticked ones: something it needs is
     /// gone, or it differs from [`CutListUi::leader`]. `None` also while
     /// that is still being worked out.
     pub fn why_not(&self, row: &Row) -> Option<Unfit> {
-        match self.fit.as_ref()?.facts.get(row)? {
+        match self.fitting.facts(row)? {
             Err(why) => Some(Unfit::Gone(why.clone())),
             Ok(facts) => {
                 let (first, set) = self.leader()?;
@@ -281,13 +246,12 @@ impl CutListUi {
         }
     }
 
-    /// A thread is at work for the list or its rows.
+    /// A thread is at work for the list or its rows, or will be in a
+    /// moment. Not while the writes wait for a thread that works.
     pub fn busy(&self) -> bool {
-        self.fitting.is_some()
-            || self.running.is_some()
-            || !self.queue.is_empty()
-            || self.due
+        self.fitting.busy()
             || self.pictures.busy()
+            || (!self.writes.stuck() && (self.due || !self.writes.idle()))
     }
 
     /// Does what the rows asked for.
@@ -315,8 +279,14 @@ impl CutListUi {
                     if self.rename.as_ref().is_some_and(|r| r.id == id) {
                         self.rename = None;
                     }
+                    let entry = self.entries.iter().find(|e| e.id == id);
+                    let name = entry.map_or(id.0.as_str(), |e| self.name_of(e)).to_string();
                     if self.leaving.insert(id.clone()) {
-                        self.queue.push_back(Work::TakeOff(id));
+                        // Undo brings back what the file has: the last
+                        // number goes into it first.
+                        self.take_typed(Some(&id));
+                        self.queue_numbers();
+                        self.writes.push(Work::TakeOff(id, name));
                     }
                 }
             }
@@ -334,19 +304,30 @@ impl CutListUi {
             return;
         }
         self.names.insert(r.id.clone(), name.to_string());
-        self.queue.push_back(Work::Rename(r.id, name.to_string()));
+        self.writes.push(Work::Rename(r.id, name.to_string()));
+    }
+
+    /// Takes the number that is being typed, for the row `of` or for any.
+    fn take_typed(&mut self, of: Option<&EntryId>) {
+        let here = |row: &Row| of.is_none_or(|of| matches!(row, Row::Entry(id) if id == of));
+        let Some((row, id)) = self.typing.take_if(|(row, _)| here(row)) else {
+            return;
+        };
+        let Some(ctx) = &self.ctx else {
+            return;
+        };
+        if let Some(n) = number_box::finish(ctx, id, 1..=MAX_COUNT) {
+            self.ticks.set_count(row, n);
+            self.due = true;
+        }
     }
 
     /// Takes what is typed in a field that is not drawn any more, or in any
     /// field when FlatCraft closes (`all`).
     fn leave_fields(&mut self, ctx: &egui::Context, all: bool) {
-        if let Some((row, id)) = self.typing.clone()
-            && (all || !number_box::drawn(ctx, id))
-        {
-            self.typing = None;
-            if let Some(n) = number_box::finish(ctx, id, 1..=MAX_COUNT) {
-                self.apply(vec![CutAsk::Count(row, n)]);
-            }
+        let gone = |(_, id): &(Row, Id)| !number_box::drawn(ctx, *id);
+        if all || self.typing.as_ref().is_some_and(gone) {
+            self.take_typed(None);
         }
         let now = ctx.cumulative_pass_nr();
         let left = |r: &Rename| r.pass != u64::MAX && r.pass + 1 < now;
@@ -355,50 +336,32 @@ impl CutListUi {
         }
     }
 
-    /// Starts the next write, if none runs.
-    fn work(&mut self, session: &SharedSession, ctx: &egui::Context) {
-        if self.running.is_some() {
-            return;
+    /// The numbers that changed go in line.
+    fn queue_numbers(&mut self) {
+        self.due = false;
+        let unsaved = self.ticks.take_unsaved();
+        if !unsaved.is_empty() {
+            self.writes.push(Work::Save(unsaved));
         }
+    }
+
+    /// Starts the next write, if none runs; the note when that is not
+    /// possible.
+    fn work(&mut self, session: &SharedSession, ctx: &egui::Context) -> Option<Toast> {
         // A button of the mouse that is held may still count.
-        if self.queue.is_empty() && self.due && !ctx.input(|i| i.pointer.any_down()) {
-            self.due = false;
-            let unsaved = self.ticks.take_unsaved();
-            if !unsaved.is_empty() {
-                self.queue.push_back(Work::Save(unsaved));
-            }
+        if self.due && self.writes.idle() && !ctx.input(|i| i.pointer.any_down()) {
+            self.queue_numbers();
         }
-        let Some(work) = self.queue.pop_front() else {
-            return;
-        };
-        let (tx, rx) = mpsc::channel();
-        let (session, ctx) = (Arc::clone(session), ctx.clone());
-        let started = std::thread::Builder::new()
-            .name("flatcraft-cut-list".into())
-            .spawn(move || {
-                let _ = tx.send(run(&session, work));
-                ctx.request_repaint();
-            });
-        match started {
-            Ok(_) => self.running = Some(rx),
-            Err(e) => eprintln!("warning: the cut list is not written: {e}"),
-        }
+        let e = self.writes.next(&self.writer, session, ctx)?;
+        Some(Toast::error(stuck_note(&e)))
     }
 
     /// Takes what a write came to; the note about it.
     fn take_done(&mut self) -> Option<Toast> {
-        let done = match self.running.as_ref()?.try_recv() {
-            Err(TryRecvError::Empty) => return None,
+        let done = match self.writes.take(&self.writer)? {
             Ok(done) => done,
-            Err(TryRecvError::Disconnected) => {
-                // It crashed: the rows show what the engine has.
-                self.running = None;
-                self.names.clear();
-                self.leaving.clear();
-                return None;
-            }
+            Err(e) => return Some(Toast::error(stuck_note(&e))),
         };
-        self.running = None;
         match done {
             Done::Saved(failed) => {
                 self.ticks.put_back(&failed);
@@ -407,24 +370,23 @@ impl CutListUi {
                 self.told = first.is_some();
                 news.map(Toast::error)
             }
-            Done::Renamed(id, done) => {
+            Done::Renamed(id, name, done) => {
                 // A newer name may be on its way.
-                let more = |w: &Work| matches!(w, Work::Rename(i, _) if *i == id);
-                if !self.queue.iter().any(more) {
+                let newer = |w: &Work| matches!(w, Work::Rename(i, _) if *i == id);
+                if !self.writes.any(newer) {
                     self.names.remove(&id);
                 }
-                done.err()
-                    .map(|e| Toast::error(format!("The new name is not saved: {e}")))
+                let e = done.err()?;
+                let text = format!("The new name \"{name}\" is not saved: {e}");
+                Some(Toast::error(text))
             }
-            Done::TakenOff(id, done) => {
+            Done::TakenOff(id, name, done) => {
                 self.leaving.remove(&id);
-                let entry = self.entries.iter().find(|e| e.id == id);
-                let name = entry.map_or("The design", |e| self.name_of(e)).to_string();
                 match done {
                     Ok(Some(removed)) => {
-                        self.removed.push(*removed);
-                        let undo = ToastAction::UndoRemove { id };
-                        Some(Toast::info(removed_note(&name)).with_action(undo))
+                        let note = Toast::info(removed_note(&removed.entry().name));
+                        self.removed.push(removed);
+                        Some(note.with_action(ToastAction::UndoRemove { id }))
                     }
                     Ok(None) => Some(Toast::info(removed_note(&name))),
                     Err(e) => Some(Toast::error(format!(
@@ -439,7 +401,7 @@ impl CutListUi {
                 let undo = ToastAction::UndoRemove {
                     id: entry.id.clone(),
                 };
-                self.removed.push(*removed);
+                self.removed.push(removed);
                 Some(Toast::error(text).with_action(undo))
             }
         }
@@ -528,7 +490,7 @@ impl Cell {
             return None;
         }
         let none = |row: Option<Row>, why: &str| Self {
-            on: false,
+            on: (row.as_ref()).is_some_and(|r| st.cut.ticks.ticked().contains(r)),
             count: row.as_ref().map_or(1, |r| st.cut.ticks.count(r)),
             left: None,
             why: Some(why.to_string()),
@@ -564,6 +526,9 @@ impl Cell {
         let name = tick_name(name);
         set_name(ui, &r, &name);
         card(&r, &name, self.how, self.why.as_deref(), false);
+        if !free {
+            keep_clicks(ui, r.rect, r.id);
+        }
         if let Some(row) = self.row.clone().filter(|_| r.changed()) {
             asks.push(CutAsk::Tick(row, on));
         }
@@ -615,7 +580,8 @@ pub(super) fn rows(
         ui.add(egui::Label::new(line).wrap());
     }
     for e in entries.iter() {
-        if st.cut.leaving.contains(&e.id) {
+        // It shows again while its removal waits for a thread.
+        if st.cut.leaving.contains(&e.id) && !st.cut.writes.stuck() {
             continue;
         }
         ui.push_id(("flatcraft-cut-row", &e.id.0), |ui| {
@@ -749,7 +715,7 @@ fn entry_row(
     let second = match &cell.why {
         Some(why) => why.clone(),
         None => {
-            let parts = [materials(e), size(e)];
+            let parts = [size(e), materials(e)];
             let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
             cell.line(&parts.join(" · "))
         }
@@ -862,17 +828,9 @@ impl FlatCraftApp {
             st.cut.typing = Some(typing);
         }
         st.cut.leave_fields(ctx, false);
-        let note = st.cut.take_done();
+        let done = st.cut.take_done();
         st.cut.pictures.take(ctx);
-        if let Some(rx) = &st.cut.fitting {
-            match rx.try_recv() {
-                Err(TryRecvError::Empty) => {}
-                done => {
-                    st.cut.fitting = None;
-                    st.cut.fit = done.ok().or(st.cut.fit.take());
-                }
-            }
-        }
+        st.cut.fitting.take();
         let known = st.cut.revision;
         let (fresh, not_read) = {
             let s = lock(&self.session);
@@ -884,74 +842,26 @@ impl FlatCraftApp {
         };
         st.cut.learn(fresh, &st.rows);
         if shown {
-            self.pump_fits(ctx);
+            let entries = Arc::clone(&st.cut.entries);
+            st.cut
+                .fitting
+                .update(&entries, &st.kept, &self.session, ctx);
         }
-        let toasts = &self.ui.toasts;
-        let cut = &mut self.ui.jobs.cut;
-        // A design that no note can bring back any more is let go.
-        if !cut.removed.is_empty() && note.is_none() {
-            cut.removed.retain(|r| {
-                toasts.iter().any(|t| {
-                    matches!(&t.action, Some(ToastAction::UndoRemove { id }) if *id == r.entry().id)
-                })
-            });
-        }
-        cut.work(&self.session, ctx);
-        if let Some(note) = note {
+        let stuck = st.cut.work(&self.session, ctx);
+        for note in done.into_iter().chain(stuck) {
             self.toast(note);
         }
+        // A design that no note can bring back any more is let go.
+        let toasts = &self.ui.toasts;
+        self.ui.jobs.cut.removed.retain(|r| {
+            toasts.iter().any(|t| {
+                matches!(&t.action, Some(ToastAction::UndoRemove { id }) if *id == r.entry().id)
+            })
+        });
         if let Some(text) = not_read.filter(|_| shown) {
             self.ui.jobs.cut.told_not_read = true;
             self.toast(Toast::warning(text));
         }
-    }
-
-    /// Works out again what every row fits with, when that may have
-    /// changed.
-    fn pump_fits(&mut self, ctx: &egui::Context) {
-        let st = &mut self.ui.jobs;
-        if st.cut.fitting.is_some() {
-            return;
-        }
-        let revision = st.cut.revision.unwrap_or_default();
-        let heads = st.kept.heads;
-        let s = lock(&self.session);
-        let same = st
-            .cut
-            .fit
-            .as_ref()
-            .is_some_and(|f| f.revision == revision && f.heads == heads && f.basis.holds(&s));
-        if same {
-            return;
-        }
-        let basis = Basis::of(&s);
-        let apart = fits::apart(&s);
-        drop(s);
-        let entries = Arc::clone(&st.cut.entries);
-        let jobs: Vec<(String, Arc<Entry>)> = (st.kept.designs.iter())
-            .filter_map(|(id, head)| Some((id.clone(), Arc::clone(head.as_ref().ok()?))))
-            .collect();
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        let started = std::thread::Builder::new()
-            .name("flatcraft-cut-list-fits".into())
-            .spawn(move || {
-                // A design that crashes the check cannot be cut either.
-                let of = |e: &Entry| {
-                    catch_unwind(AssertUnwindSafe(|| fits::facts(&apart, e)))
-                        .unwrap_or_else(|_| Err(CANNOT_CHECK.into()))
-                };
-                let listed = entries.iter().map(|e| (Row::Entry(e.id.clone()), of(e)));
-                let recent = jobs.iter().map(|(id, e)| (Row::Recent(id.clone()), of(e)));
-                let _ = tx.send(Fit {
-                    basis,
-                    revision,
-                    heads,
-                    facts: listed.chain(recent).collect(),
-                });
-                ctx.request_repaint();
-            });
-        st.cut.fitting = started.is_ok().then_some(rx);
     }
 
     /// Undo of a removal, on the note `toast`.
@@ -960,7 +870,7 @@ impl FlatCraftApp {
         let cut = &mut self.ui.jobs.cut;
         if let Some(i) = cut.removed.iter().position(|r| r.entry().id == *id) {
             let removed = cut.removed.remove(i);
-            cut.queue.push_back(Work::PutBack(Box::new(removed)));
+            cut.writes.push(Work::PutBack(removed));
         }
     }
 
@@ -972,27 +882,7 @@ impl FlatCraftApp {
         if let Some(ctx) = cut.ctx.clone() {
             cut.leave_fields(&ctx, true);
         }
-        let running = cut.running.take();
-        let mut work = std::mem::take(&mut cut.queue);
-        work.push_back(Work::Save(cut.ticks.take_unsaved()));
-        let (tx, rx) = mpsc::channel();
-        let session = Arc::clone(&self.session);
-        let started = std::thread::Builder::new()
-            .name("flatcraft-cut-list".into())
-            .spawn(move || {
-                // What failed a moment ago gets one more try, before the
-                // newer numbers.
-                if let Some(Ok(Done::Saved(failed))) = running.map(|r| r.recv()) {
-                    let again: Vec<Unsaved> = failed.into_iter().map(|(row, _)| row).collect();
-                    ticks::save(&session, &again);
-                }
-                for work in work {
-                    run(&session, work);
-                }
-                let _ = tx.send(());
-            });
-        if started.is_ok() {
-            let _ = rx.recv_timeout(EXIT_WAIT);
-        }
+        let last = cut.ticks.take_unsaved();
+        cut.writes.finish(last, &cut.writer, &self.session);
     }
 }

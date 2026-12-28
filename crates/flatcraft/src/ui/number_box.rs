@@ -16,7 +16,7 @@ use std::ops::RangeInclusive;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Id, Rect, Response, Role, Ui, vec2};
 
-use super::groups::card;
+use super::groups::{card, keep_clicks};
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::{calc, metrics};
@@ -110,6 +110,8 @@ pub fn show(
 ) -> bool {
     let t = Tokens::of(ui.visuals());
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, metrics::CONTROL), egui::Sense::hover());
+    // Also between two clicks on a button that gets dimmed by the first.
+    keep_clicks(ui, rect, id);
     let mut set = None;
     let field = rect.shrink2(vec2(metrics::ICON_BUTTON, 0.0));
     let fades = if why.is_some() {

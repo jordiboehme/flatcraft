@@ -81,6 +81,14 @@ pub fn card(resp: &Response, title: &str, description: &str, reason: Option<&str
     }
 }
 
+/// Keeps clicks in `rect` from what lies under it, a row for example. egui
+/// lets a click go through a dimmed control to the widget below. Call it
+/// before the controls in `rect` are drawn, or after a dimmed one. It takes
+/// no focus and has no name.
+pub fn keep_clicks(ui: &egui::Ui, rect: egui::Rect, id: egui::Id) {
+    ui.interact(rect, id.with("flatcraft-keeps-clicks"), egui::Sense::CLICK);
+}
+
 /// A card laid over the widget's own top-left corner, for a large tile in
 /// a grid (Home's samples): a card above or below it would cover its
 /// neighbours.

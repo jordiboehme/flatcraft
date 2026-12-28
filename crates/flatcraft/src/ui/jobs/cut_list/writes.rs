@@ -1,0 +1,249 @@
+//! The writes of the cut list: numbers, a new name, a removal and its Undo,
+//! one after the other, each on a thread.
+//!
+//! A write leaves the queue only when it is done, or when it failed and the
+//! window knows what of. Without a thread for it, or after a crash of one,
+//! it stays first in line and is tried again ([`Writer::again_after`]). One
+//! that crashes [`TRIES`] times counts as failed, so the ones behind it go
+//! on.
+
+use std::collections::VecDeque;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use flatcraft_engine::cut_list::ticks::{self, Unsaved};
+use flatcraft_engine::cut_list::{self as engine, EntryId, Removed};
+use flatcraft_mcp::SharedSession;
+
+/// How often a write is tried that crashes.
+const TRIES: u32 = 3;
+/// How long closing FlatCraft waits for the last writes.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+
+/// One change of the list on disk.
+#[derive(Clone)]
+pub(super) enum Work {
+    Save(Vec<Unsaved>),
+    Rename(EntryId, String),
+    /// With the name the row has.
+    TakeOff(EntryId, String),
+    PutBack(Arc<Removed>),
+}
+
+/// What a write came to.
+pub(super) enum Done {
+    Saved(Vec<(Unsaved, io::Error)>),
+    Renamed(EntryId, String, io::Result<bool>),
+    TakenOff(EntryId, String, io::Result<Option<Arc<Removed>>>),
+    PutBack(Arc<Removed>, io::Result<()>),
+}
+
+impl Work {
+    fn run(self, session: &SharedSession) -> Done {
+        match self {
+            Self::Save(unsaved) => Done::Saved(ticks::save(session, &unsaved)),
+            Self::Rename(id, name) => {
+                let done = engine::change(session, &id, |e| e.name.clone_from(&name));
+                Done::Renamed(id, name, done)
+            }
+            Self::TakeOff(id, name) => {
+                let done = engine::take_off(session, &id);
+                Done::TakenOff(id, name, done.map(|r| r.map(Arc::new)))
+            }
+            Self::PutBack(removed) => {
+                let done = engine::put_back(session, &removed);
+                Done::PutBack(removed, done)
+            }
+        }
+    }
+
+    /// The answer for a write that is given up.
+    fn failed(self) -> Done {
+        let e = || io::Error::other("something went wrong in FlatCraft");
+        match self {
+            Self::Save(unsaved) => Done::Saved(unsaved.into_iter().map(|u| (u, e())).collect()),
+            Self::Rename(id, name) => Done::Renamed(id, name, Err(e())),
+            Self::TakeOff(id, name) => Done::TakenOff(id, name, Err(e())),
+            Self::PutBack(removed) => Done::PutBack(removed, Err(e())),
+        }
+    }
+}
+
+/// What a thread does.
+pub type Job = Box<dyn FnOnce() + Send>;
+
+/// Gives each write its thread. Tests put a failing or a slow one in.
+pub struct Writer {
+    pub start: Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>,
+    /// How long a write waits that no thread could do.
+    pub again_after: Duration,
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self {
+            start: Arc::new(|job| {
+                let name = "flatcraft-cut-list".to_string();
+                std::thread::Builder::new().name(name).spawn(job).map(drop)
+            }),
+            again_after: Duration::from_secs(2),
+        }
+    }
+}
+
+/// The writes in line and the one that runs.
+#[derive(Default)]
+pub(super) struct Writes {
+    queue: VecDeque<Work>,
+    running: Option<(Work, Receiver<Done>)>,
+    /// When the first in line is tried again.
+    again: Option<Instant>,
+    crashes: u32,
+    /// No thread did the first in line yet, and that was told.
+    stuck: bool,
+}
+
+impl Writes {
+    pub fn push(&mut self, work: Work) {
+        self.queue.push_back(work);
+    }
+
+    /// Whether `is` holds for a write in line.
+    pub fn any(&self, is: impl Fn(&Work) -> bool) -> bool {
+        self.queue.iter().any(is)
+    }
+
+    /// Nothing runs and nothing is in line.
+    pub fn idle(&self) -> bool {
+        self.queue.is_empty() && self.running.is_none()
+    }
+
+    /// The writes wait for a thread that works.
+    pub fn stuck(&self) -> bool {
+        self.stuck
+    }
+
+    /// What the write that ran came to; the error the first time it did
+    /// not even get that far.
+    pub fn take(&mut self, writer: &Writer) -> Option<Result<Done, io::Error>> {
+        let (_, rx) = self.running.as_ref()?;
+        let answer = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            answer => answer.ok(),
+        };
+        let (work, _) = self.running.take()?;
+        if answer.is_none() {
+            self.crashes += 1;
+            if self.crashes < TRIES {
+                let e = io::Error::other("something went wrong in FlatCraft");
+                return self.back(work, writer, e).map(Err);
+            }
+        }
+        self.crashes = 0;
+        self.stuck = false;
+        Some(Ok(answer.unwrap_or_else(|| work.failed())))
+    }
+
+    /// `work` goes back to the front of the line.
+    fn back(&mut self, work: Work, writer: &Writer, e: io::Error) -> Option<io::Error> {
+        self.queue.push_front(work);
+        self.again = Some(Instant::now() + writer.again_after);
+        (!std::mem::replace(&mut self.stuck, true)).then_some(e)
+    }
+
+    /// Starts the next write, if none runs; the error the first time that
+    /// is not possible.
+    pub fn next(
+        &mut self,
+        writer: &Writer,
+        session: &SharedSession,
+        ctx: &egui::Context,
+    ) -> Option<io::Error> {
+        if self.running.is_some() || self.queue.is_empty() {
+            return None;
+        }
+        if let Some(wait) = (self.again).and_then(|at| at.checked_duration_since(Instant::now())) {
+            ctx.request_repaint_after(wait);
+            return None;
+        }
+        self.again = None;
+        let work = self.queue.pop_front()?;
+        let (tx, rx) = mpsc::channel();
+        let (mine, session, repaint) = (work.clone(), Arc::clone(session), ctx.clone());
+        let started = (writer.start)(Box::new(move || {
+            // Wakes the window also after a crash, once `tx` is gone.
+            let _wake = Wake(repaint);
+            let tx = tx;
+            let _ = tx.send(mine.run(&session));
+        }));
+        match started {
+            Ok(()) => {
+                self.running = Some((work, rx));
+                None
+            }
+            Err(e) => {
+                ctx.request_repaint_after(writer.again_after);
+                self.back(work, writer, e)
+            }
+        }
+    }
+
+    /// FlatCraft closes: does everything in line and `last`, and waits for
+    /// that, but not for a disk that hangs.
+    pub fn finish(&mut self, last: Vec<Unsaved>, writer: &Writer, session: &SharedSession) {
+        let running = self.running.take();
+        let mut work = std::mem::take(&mut self.queue);
+        work.push_back(Work::Save(last));
+        let (tx, rx) = mpsc::channel();
+        let session = Arc::clone(session);
+        let job: Job = Box::new(move || {
+            // What failed or crashed a moment ago gets one more try, before
+            // the newer changes.
+            let again = running.and_then(|(work, rx)| match rx.recv() {
+                Ok(Done::Saved(failed)) => {
+                    Some(Work::Save(failed.into_iter().map(|(row, _)| row).collect()))
+                }
+                Ok(_) => None,
+                Err(_) => Some(work),
+            });
+            for work in again.into_iter().chain(work) {
+                // One that crashes takes none of the others with it.
+                let once =
+                    |work: Work| catch_unwind(AssertUnwindSafe(|| work.run(&session))).is_ok();
+                let _ = once(work.clone()) || once(work);
+            }
+            let _ = tx.send(());
+        });
+        // Without a thread it is done right here.
+        let job = Arc::new(Mutex::new(Some(job)));
+        let take =
+            |job: &Mutex<Option<Job>>| job.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let theirs = Arc::clone(&job);
+        let started = (writer.start)(Box::new(move || {
+            if let Some(job) = take(&theirs) {
+                job();
+            }
+        }));
+        match started {
+            Ok(()) => {
+                let _ = rx.recv_timeout(EXIT_WAIT);
+            }
+            Err(_) => {
+                if let Some(job) = take(&job) {
+                    job();
+                }
+            }
+        }
+    }
+}
+
+struct Wake(egui::Context);
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
+}

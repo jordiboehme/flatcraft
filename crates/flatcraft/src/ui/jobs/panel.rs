@@ -357,58 +357,56 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     };
     let now = (cx.app.clock)();
     let mut out = Out::default();
-    {
-        // Looked up once a frame, for the dates in the cards.
-        let tz = jiff::tz::TimeZone::system();
-        let state = &mut cx.app.ui;
-        let st = &mut state.jobs;
-        let sc = &mut state.start_check;
-        let room = ui.available_rect_before_wrap();
-        st.foot.job = foot_job(st, sc, room.height());
-        // The buttons' height as they were drawn last.
-        let foot_h = match st.foot.job {
-            Some(_) => st.foot.height.max(metrics::CONTROL) + metrics::SPACE_8,
-            None => 0.0,
-        };
-        let mut cards = Cards {
-            sc,
-            keyboard,
-            now,
-            at_foot: st.foot.job,
-            foot: None,
-        };
-        let shown = egui::ScrollArea::vertical()
-            .id_salt("flatcraft-jobs-tree")
-            .auto_shrink([false, true])
-            .max_height((room.height() - foot_h).max(0.0))
-            .show(ui, |ui| {
-                let spacing = ui.spacing().item_spacing.y;
-                ui.spacing_mut().item_spacing.y = 0.0;
-                cut_list::rows(ui, &t, st, &config_dir, &tz, &mut out.cut);
-                ui.spacing_mut().item_spacing.y = spacing;
-                if st.rows.is_empty() && marked.is_empty() {
-                    let line = RichText::new(EMPTY)
-                        .font(metrics::secondary())
-                        .color(t.text_dim);
-                    ui.add(egui::Label::new(line).wrap());
-                }
-                tree(ui, &t, st, &mut cards, &marked, &tz, &mut out)
-            });
-        st.cut.pictures.ask(ui.ctx());
-        st.foot.all = shown.content_size.y + foot_h;
-        if let Some(foot) = cards.foot {
-            let at = egui::pos2(room.left(), room.bottom() - foot_h + metrics::SPACE_8);
-            let rect = egui::Rect::from_min_max(at, room.max);
-            let layout = egui::Layout::top_down(egui::Align::Min);
-            let mut buttons = child(ui, rect, layout);
-            start_check::foot_ui(&mut buttons, sc, foot, &t);
-            let height = buttons.min_rect().height();
-            if (height - st.foot.height).abs() > 0.5 {
-                st.foot.height = height;
-                ui.ctx().request_repaint();
+    // Looked up once a frame, for the dates in the cards.
+    let tz = jiff::tz::TimeZone::system();
+    let state = &mut cx.app.ui;
+    let st = &mut state.jobs;
+    let sc = &mut state.start_check;
+    let room = ui.available_rect_before_wrap();
+    st.foot.job = foot_job(st, sc, room.height());
+    // The buttons' height as they were drawn last.
+    let foot_h = match st.foot.job {
+        Some(_) => st.foot.height.max(metrics::CONTROL) + metrics::SPACE_8,
+        None => 0.0,
+    };
+    let mut cards = Cards {
+        sc,
+        keyboard,
+        now,
+        at_foot: st.foot.job,
+        foot: None,
+    };
+    let shown = egui::ScrollArea::vertical()
+        .id_salt("flatcraft-jobs-tree")
+        .auto_shrink([false, true])
+        .max_height((room.height() - foot_h).max(0.0))
+        .show(ui, |ui| {
+            let spacing = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            cut_list::rows(ui, &t, st, &config_dir, &tz, &mut out.cut);
+            ui.spacing_mut().item_spacing.y = spacing;
+            if st.rows.is_empty() && marked.is_empty() {
+                let line = RichText::new(EMPTY)
+                    .font(metrics::secondary())
+                    .color(t.text_dim);
+                ui.add(egui::Label::new(line).wrap());
             }
-            ui.advance_cursor_after_rect(rect);
+            tree(ui, &t, st, &mut cards, &marked, &tz, &mut out)
+        });
+    st.cut.pictures.ask(ui.ctx());
+    st.foot.all = shown.content_size.y + foot_h;
+    if let Some(foot) = cards.foot {
+        let at = egui::pos2(room.left(), room.bottom() - foot_h + metrics::SPACE_8);
+        let rect = egui::Rect::from_min_max(at, room.max);
+        let layout = egui::Layout::top_down(egui::Align::Min);
+        let mut buttons = child(ui, rect, layout);
+        start_check::foot_ui(&mut buttons, sc, foot, &t);
+        let height = buttons.min_rect().height();
+        if (height - st.foot.height).abs() > 0.5 {
+            st.foot.height = height;
+            ui.ctx().request_repaint();
         }
+        ui.advance_cursor_after_rect(rect);
     }
     let st = &mut cx.app.ui.jobs;
     st.asked.extend(out.asks);
