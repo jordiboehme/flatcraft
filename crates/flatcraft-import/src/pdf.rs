@@ -1,8 +1,9 @@
-//! PDF import: page 1 as SVG, sized in points.
+//! PDF import: any page as SVG, sized in points, and the size of every page.
 
 use hayro_svg::hayro_interpret::InterpreterSettings;
-use hayro_svg::hayro_syntax::object::dict::keys::{H, HEIGHT, IMAGE, SUBTYPE, W, WIDTH};
-use hayro_svg::hayro_syntax::object::{Dict, Name, Object};
+use hayro_svg::hayro_syntax::object::Dict;
+use hayro_svg::hayro_syntax::object::dict::keys::{H, HEIGHT, W, WIDTH};
+use hayro_svg::hayro_syntax::page::Page;
 use hayro_svg::hayro_syntax::{LoadPdfError, Pdf};
 use hayro_svg::{RenderCache, SvgRenderSettings, convert};
 
@@ -24,7 +25,7 @@ pub const NO_PAGE_SIZE: &str = "the size of its page cannot be read";
 /// can drop it, and an allocation that fails ends the app.
 pub const MAX_IMAGE_BYTES: u64 = crate::raster::MAX_ALLOC_BYTES;
 
-/// The most the content of page 1 may unpack to (its lines and curves, and
+/// The most the content of a page may unpack to (its lines and curves, and
 /// those of the parts it draws, each counted once), and the most of it
 /// that may be followed, each part as often as it is drawn. The SVG of a
 /// page is usually as large as its content or larger, and an SVG over
@@ -33,10 +34,10 @@ pub const MAX_IMAGE_BYTES: u64 = crate::raster::MAX_ALLOC_BYTES;
 pub const MAX_CONTENT_BYTES: usize = MAX_INPUT_BYTES;
 
 /// The most parts (forms, patterns, masks, letters that are drawings, and
-/// pictures) page 1 may draw.
+/// pictures) a page may draw.
 pub const MAX_DRAWS: u64 = 1_000_000;
 
-/// The most all pictures drawn on page 1 may unpack to, one after the
+/// The most all pictures drawn on a page may unpack to, one after the
 /// other: 16 of the largest one allowed.
 pub const MAX_PICTURE_BYTES: u64 = 16 * MAX_IMAGE_BYTES;
 
@@ -44,7 +45,7 @@ pub const MAX_PICTURE_BYTES: u64 = 16 * MAX_IMAGE_BYTES;
 /// in the page and the parts it draws. hayro keeps no more either.
 pub const MAX_OPEN_SAVES: usize = 65_536;
 
-/// What page 1 may take, see the constants.
+/// What a page may take, see the constants.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     image: u64,
@@ -68,7 +69,7 @@ impl Default for Limits {
     }
 }
 
-/// Page 1 of a PDF as SVG.
+/// A page of a PDF as SVG.
 #[derive(Debug, Clone)]
 pub struct PdfPage {
     /// The page as an SVG document. Its width and height are in points
@@ -80,34 +81,62 @@ pub struct PdfPage {
     pub pages: usize,
 }
 
-/// Converts page 1 of a PDF to SVG. Files over 50 MB give
-/// `ImportError::TooLarge`; a locked, broken or empty PDF gives
-/// `ImportError::Parse` with `LOCKED`, `NOT_A_PDF` or `NO_PAGES`; a
-/// picture that unpacks to more than [`MAX_IMAGE_BYTES`] gives
-/// `ImportError::PdfImageTooLarge`, before any picture is unpacked; a
-/// page past [`MAX_CONTENT_BYTES`] gives `ImportError::PdfUnpacksTooLarge`,
-/// and one that draws its parts too often `ImportError::PdfDrawsTooMuch`,
-/// both before the conversion.
-pub fn first_page_svg(bytes: &[u8]) -> Result<PdfPage, ImportError> {
-    first_page_svg_within(bytes, &Limits::default())
+/// The size of a page as it is shown: its crop box where that lies on the
+/// media box, turned by its `/Rotate`. The SVG of [`page_svg`] has the same
+/// size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sheet {
+    pub width_mm: f64,
+    pub height_mm: f64,
 }
 
-/// [`first_page_svg`] with other limits.
-fn first_page_svg_within(bytes: &[u8], limits: &Limits) -> Result<PdfPage, ImportError> {
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(ImportError::TooLarge);
-    }
-    let pdf = Pdf::new(bytes.to_vec()).map_err(|e| ImportError::Parse(load_error(&e).into()))?;
-    let pages = pdf.pages();
-    let page = pages
-        .first()
-        .ok_or_else(|| ImportError::Parse(NO_PAGES.into()))?;
-    // hayro has no setting to leave pictures out (0.9: InterpreterSettings
-    // and SvgRenderSettings), so their size is checked first.
-    if largest_image(&pdf) > limits.image {
-        return Err(ImportError::PdfImageTooLarge);
-    }
-    // It has no limit for the content either.
+const MM_PER_POINT: f64 = 25.4 / 72.0;
+
+/// The size of every page, in order. No page is converted, so a page that
+/// [`page_svg`] refuses is in the list too. The errors for the whole file
+/// are those of [`page_svg`].
+pub fn sheets(bytes: &[u8]) -> Result<Vec<Sheet>, ImportError> {
+    let pdf = open(bytes)?;
+    let sheet = |page: &Page<'_>| {
+        let (w, h) = page.render_dimensions();
+        Sheet {
+            width_mm: f64::from(w) * MM_PER_POINT,
+            height_mm: f64::from(h) * MM_PER_POINT,
+        }
+    };
+    Ok(pages(&pdf)?.iter().map(sheet).collect())
+}
+
+/// Page 1 of a PDF as SVG, see [`page_svg`].
+pub fn first_page_svg(bytes: &[u8]) -> Result<PdfPage, ImportError> {
+    page_svg(bytes, 0)
+}
+
+/// Converts a page of a PDF to SVG; `page` 0 is the first one. Files over
+/// 50 MB give `ImportError::TooLarge`; a locked, broken or empty PDF gives
+/// `ImportError::Parse` with `LOCKED`, `NOT_A_PDF` or `NO_PAGES`; a page
+/// past the last one gives `ImportError::NoSuchPage`.
+///
+/// The limits count for this page only, and before it is converted: a
+/// picture that unpacks to more than [`MAX_IMAGE_BYTES`] gives
+/// `ImportError::PdfImageTooLarge`; content past [`MAX_CONTENT_BYTES`]
+/// gives `ImportError::PdfUnpacksTooLarge`; and a page that draws its parts
+/// too often `ImportError::PdfDrawsTooMuch`.
+pub fn page_svg(bytes: &[u8], page: usize) -> Result<PdfPage, ImportError> {
+    page_svg_within(bytes, page, &Limits::default())
+}
+
+/// [`page_svg`] with other limits.
+fn page_svg_within(bytes: &[u8], page: usize, limits: &Limits) -> Result<PdfPage, ImportError> {
+    let pdf = open(bytes)?;
+    let all = pages(&pdf)?;
+    let pages = all.len();
+    let page = all
+        .get(page)
+        .ok_or(ImportError::NoSuchPage { page, pages })?;
+    // hayro has no setting to leave pictures out and no limit for the
+    // content (0.10: InterpreterSettings and SvgRenderSettings), so both
+    // are checked first.
     drawn::check(page, limits)?;
     let (w, h) = page.render_dimensions();
     let cache = RenderCache::new();
@@ -119,8 +148,24 @@ fn first_page_svg_within(bytes: &[u8], limits: &Limits) -> Result<PdfPage, Impor
     );
     Ok(PdfPage {
         svg: without_pictures(&in_points(svg, w, h)?),
-        pages: pages.len(),
+        pages,
     })
+}
+
+fn open(bytes: &[u8]) -> Result<Pdf, ImportError> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(ImportError::TooLarge);
+    }
+    Pdf::new(bytes.to_vec()).map_err(|e| ImportError::Parse(load_error(&e).into()))
+}
+
+/// The pages of `pdf`, at least one.
+fn pages(pdf: &Pdf) -> Result<&[Page<'_>], ImportError> {
+    let pages: &[Page<'_>] = pdf.pages();
+    if pages.is_empty() {
+        return Err(ImportError::Parse(NO_PAGES.into()));
+    }
+    Ok(pages)
 }
 
 fn load_error(e: &LoadPdfError) -> &'static str {
@@ -140,20 +185,6 @@ fn image_bytes(dict: &Dict<'_>) -> u64 {
             .unwrap_or(0)
     };
     u64::from(side(W, WIDTH)) * u64::from(side(H, HEIGHT)) * 4
-}
-
-/// The largest picture object in the whole PDF, in bytes, also those in
-/// forms, patterns, masks and on other pages. Nothing is unpacked for it.
-/// Pictures written inside the content are checked in [`drawn`].
-fn largest_image(pdf: &Pdf) -> u64 {
-    let mut largest = 0;
-    for o in pdf.objects() {
-        let Object::Stream(s) = o else { continue };
-        if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(IMAGE) {
-            largest = largest.max(image_bytes(s.dict()));
-        }
-    }
-    largest
 }
 
 /// hayro writes the root's size as plain numbers (user units, which usvg
@@ -217,6 +248,37 @@ pub mod testing {
         for (dict, data) in objects {
             bodies.push(stream(dict, data));
         }
+        file(&bodies)
+    }
+
+    /// A PDF of several pages. Each page is `(entries, content)`: the
+    /// entries of its dictionary, `/MediaBox` too, go in as they are.
+    /// `objects` follow the pages, the first one has the number
+    /// `3 + 2 * pages.len()`.
+    pub fn pages_pdf(pages: &[(&str, &[u8])], objects: &[(&str, &[u8])]) -> Vec<u8> {
+        let kids: String = (0..pages.len())
+            .map(|i| format!("{} 0 R ", 3 + 2 * i))
+            .collect();
+        let mut bodies: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
+        ];
+        for (i, (entries, content)) in pages.iter().enumerate() {
+            bodies.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R {entries} /Contents {} 0 R >>",
+                    4 + 2 * i
+                )
+                .into_bytes(),
+            );
+            bodies.push(stream("<<", content));
+        }
+        bodies.extend(objects.iter().map(|(dict, data)| stream(dict, data)));
+        file(&bodies)
+    }
+
+    /// The file with `bodies` as its objects 1, 2, ...
+    fn file(bodies: &[Vec<u8>]) -> Vec<u8> {
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (i, body) in bodies.iter().enumerate() {
@@ -272,6 +334,10 @@ mod tests {
     const SQUARE: &[u8] = include_bytes!("../tests/fixtures/square_20mm.pdf");
     const TWO: &[u8] = include_bytes!("../tests/fixtures/two_pages.pdf");
     const NOT_PDF: &[u8] = include_bytes!("../tests/fixtures/not_a_pdf.pdf");
+
+    fn first_page_svg_within(bytes: &[u8], limits: &Limits) -> Result<PdfPage, ImportError> {
+        page_svg_within(bytes, 0, limits)
+    }
 
     /// The value of the root's `name="..."` attribute.
     fn attr<'a>(svg: &'a str, name: &str) -> &'a str {

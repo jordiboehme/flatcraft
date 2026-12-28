@@ -1,4 +1,4 @@
-//! What page 1 of a PDF really draws, counted before the conversion.
+//! What a page of a PDF really draws, counted before the conversion.
 //!
 //! A part of a page (a form) can draw other parts, and those draw more:
 //! ten forms that each draw the next one ten times are a tiny file and
@@ -44,7 +44,7 @@ use crate::ImportError;
 /// hayro follows forms, patterns, masks and glyphs this deep.
 const DEPTH: u32 = 50;
 
-/// `Ok` when page 1 stays within `limits`. Nothing is unpacked past them,
+/// `Ok` when `page` stays within `limits`. Nothing is unpacked past them,
 /// and the page's own content only after it was measured.
 pub(super) fn check(page: &Page<'_>, limits: &Limits) -> Result<(), ImportError> {
     let mut d = Drawn {

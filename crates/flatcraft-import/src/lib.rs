@@ -20,28 +20,32 @@ pub enum ImportError {
     UnpacksTooLarge,
     #[error("{}", image_too_large_text(*width, *height))]
     ImageTooLarge { width: u32, height: u32 },
+    /// A page past the last one of a PDF. `page` counts from 0, the text
+    /// from 1.
+    #[error("{}", no_such_page_text(*page, *pages))]
+    NoSuchPage { page: usize, pages: usize },
     /// A picture in a PDF that unpacks to more than
     /// [`pdf::MAX_IMAGE_BYTES`].
     #[error(
         "A picture in this PDF is too large to read (more than 512 MB unpacked). FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
     )]
     PdfImageTooLarge,
-    /// The content of page 1 of a PDF unpacks to more than
+    /// The content of a page of a PDF unpacks to more than
     /// [`pdf::MAX_CONTENT_BYTES`].
     #[error(
-        "The first page of this PDF is too detailed to read (its drawing unpacks to more than 50 MB). Simplify it in your drawing app, or save only the part you want to cut, then try again."
+        "This page of the PDF is too detailed to read (its drawing unpacks to more than 50 MB). Simplify it in your drawing app, or save only the part you want to cut, then try again."
     )]
     PdfUnpacksTooLarge,
-    /// The pictures drawn on page 1 of a PDF unpack to more than
+    /// The pictures drawn on a page of a PDF unpack to more than
     /// [`pdf::MAX_PICTURE_BYTES`], each counted as often as it is drawn.
     #[error(
-        "The pictures on the first page of this PDF are too large all together. FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
+        "The pictures on this page of the PDF are too large all together. FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
     )]
     PdfPicturesTooLarge,
-    /// Page 1 of a PDF draws its parts (forms, patterns) more often than
+    /// A page of a PDF draws its parts (forms, patterns) more often than
     /// [`pdf::MAX_DRAWS`], or its content too often.
     #[error(
-        "The first page of this PDF repeats its parts far too often to read. Save only the part you want to cut in your drawing app, or save it as SVG, then try again."
+        "This page of the PDF repeats its parts far too often to read. Save only the part you want to cut in your drawing app, or save it as SVG, then try again."
     )]
     PdfDrawsTooMuch,
     /// An arc, circle or rounded corner that would become more than
@@ -78,6 +82,7 @@ impl ImportError {
             ImportError::SvgPictureTooLarge => "A picture in the pasted data is too large or too detailed to read. FlatCraft cuts only lines, so copy the drawing without the picture.".into(),
             ImportError::TooManySegments => "The pasted data draws more than 5 million lines and curves, far too many to cut. Simplify its paths in the app it comes from, or paste it in parts.".into(),
             ImportError::ImageTooLarge { .. }
+            | ImportError::NoSuchPage { .. }
             | ImportError::PdfImageTooLarge
             | ImportError::PdfUnpacksTooLarge
             | ImportError::PdfPicturesTooLarge
@@ -111,6 +116,12 @@ fn parse_text(detail: &str) -> String {
         "The file could not be parsed: {}.",
         detail.trim_end().trim_end_matches('.')
     )
+}
+
+fn no_such_page_text(page: usize, pages: usize) -> String {
+    let s = if pages == 1 { "" } else { "s" };
+    let page = page.saturating_add(1);
+    format!("The PDF has no page {page}, it has only {pages} page{s}.")
 }
 
 fn image_too_large_text(width: u32, height: u32) -> String {
@@ -169,6 +180,7 @@ mod tests {
                 width: 20000,
                 height: 10,
             },
+            ImportError::NoSuchPage { page: 1, pages: 1 },
             ImportError::PdfImageTooLarge,
             ImportError::PdfUnpacksTooLarge,
             ImportError::PdfPicturesTooLarge,
