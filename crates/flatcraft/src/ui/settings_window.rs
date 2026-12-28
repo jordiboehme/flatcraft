@@ -755,18 +755,22 @@ pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
             for id in base.hidden_tips.difference(&draft.hidden_tips) {
                 into.hidden_tips.remove(id);
             }
+        } else if f == "handwriting" {
+            // Hand by hand: one that another window added is no less there.
+            into.handwriting
+                .merge(&draft.handwriting, &base.handwriting);
         } else {
             copy_field(f, draft, into);
         }
     }
 }
 
-/// What Restore page defaults gives in place of `d`. The model the person
-/// picked stays, only the built-in one writes again: they may not have the
+/// What Restore page defaults gives in place of `d`. The hands the person
+/// added stay, only the built-in one writes again: they may not have the
 /// original file any more.
 fn defaults_for(d: &Preferences) -> Preferences {
     let mut def = Preferences::default();
-    def.handwriting.model.clone_from(&d.handwriting.model);
+    def.handwriting.hands.clone_from(&d.handwriting.hands);
     // Ids of hidden tips this version does not know stay.
     def.hidden_tips = d.hidden_tips.clone();
     show_all(&mut def.hidden_tips);
@@ -1067,7 +1071,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
         // needed any more.
         st.handwriting.follow(&app.config_dir, &fresh);
         if differs("handwriting", &draft, &base) {
-            hand::sweep(app.config_dir.clone(), Vec::new());
+            hand::sweep(app.config_dir.clone());
         }
     }
     st.draft = Some(fresh.clone());
@@ -2391,22 +2395,33 @@ fn results(ui: &mut Ui, st: &mut SettingsState, now: Instant, t: &Tokens) {
 
 #[cfg(test)]
 mod tests {
+    use flatcraft_engine::handwriting::hands;
+
     use super::*;
 
-    fn own_model() -> flatcraft_engine::prefs::OwnModel {
-        flatcraft_engine::prefs::OwnModel {
-            file: "0123456789ab.fchw".into(),
+    fn own_hand() -> flatcraft_engine::prefs::HandwritingPrefs {
+        let id = hands::HandId::parse("0123456789ab");
+        let hand = hands::Hand {
+            id: id.clone().unwrap(),
             name: "mine".into(),
             passed: 37,
             tries: 40,
+            sample: None,
+            letters_from: "mine".into(),
+        };
+        flatcraft_engine::prefs::HandwritingPrefs {
+            last: id,
+            hands: vec![hand],
         }
     }
 
     /// Every key of the preferences file, from the defaults with every
     /// optional field set.
     fn pref_keys() -> Vec<String> {
-        let mut p = Preferences::default();
-        p.handwriting.model = Some(own_model());
+        let p = Preferences {
+            handwriting: own_hand(),
+            ..Preferences::default()
+        };
         let table: toml::Table = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         table.keys().cloned().collect()
     }
@@ -2495,10 +2510,7 @@ mod tests {
             roll_start_gap_mm: 12.0,
             cut_list_gap_mm: 12.0,
             cut_list_turn: false,
-            handwriting: flatcraft_engine::prefs::HandwritingPrefs {
-                own: true,
-                model: Some(own_model()),
-            },
+            handwriting: own_hand(),
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");
@@ -2521,6 +2533,30 @@ mod tests {
         for p in Page::ALL {
             assert!(p.purpose().ends_with('.'));
         }
+    }
+
+    /// Another window added a hand while this one was open.
+    #[test]
+    fn merge_keeps_the_hand_of_another_window() {
+        let base = Preferences::default();
+        let mut draft = base.clone();
+        draft.handwriting = own_hand();
+        let mut stored = base.clone();
+        let theirs = hands::Hand {
+            id: hands::HandId::parse("ba9876543210").unwrap(),
+            ..own_hand().hands[0].clone()
+        };
+        stored.handwriting.add(theirs);
+        merge(&draft, &base, &mut stored);
+        let names: Vec<&str> = (stored.handwriting.hands.iter())
+            .map(|h| &*h.name)
+            .collect();
+        assert_eq!(names, ["mine", "mine 2"]);
+        assert_eq!(stored.handwriting.last, draft.handwriting.last);
+        // Restore page defaults only goes back to the built-in one.
+        restore_page(Page::Handwriting, &mut stored);
+        assert_eq!(stored.handwriting.hands.len(), 2);
+        assert_eq!(stored.handwriting.last, None);
     }
 
     #[test]

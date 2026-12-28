@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_device::{ProfileStore, TransportSpec};
 use flatcraft_engine::gate::{GateDecision, check_send};
+use flatcraft_engine::handwriting::hands::{Hand, HandId};
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::{Machines, SaveTo};
-use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
+use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
@@ -836,13 +837,15 @@ fn no_command_changes_preferences() {
         for ui in [false, true] {
             let before = Preferences {
                 handwriting: HandwritingPrefs {
-                    own: true,
-                    model: Some(OwnModel {
-                        file: "0123456789ab.fchw".into(),
+                    last: HandId::parse("0123456789ab"),
+                    hands: vec![Hand {
+                        id: HandId::parse("0123456789ab").unwrap(),
                         name: "mine".into(),
                         passed: 1,
                         tries: 2,
-                    }),
+                        sample: None,
+                        letters_from: "mine".into(),
+                    }],
                 },
                 ..prefs(&d)
             };

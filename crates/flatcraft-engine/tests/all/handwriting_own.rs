@@ -14,12 +14,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{Dirs, dirs, run, session};
 use flatcraft_core::document::ObjectId;
+use flatcraft_engine::handwriting::hands::{Hand, HandId};
 use flatcraft_engine::handwriting::own::{
     self, Control, Imported, MeasureError, Model, NotImported, Pick, Readable, import,
     import_measured,
 };
 use flatcraft_engine::handwriting::{self as hand, Handwriter, OWN_BROKEN, Ready, sample};
-use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
+use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
 
@@ -40,15 +41,39 @@ fn readable(model: Model, _: &Control) -> Result<(Model, Readable), MeasureError
     Ok((model, readable))
 }
 
+/// The fixture as a file of its own for `name`: the same networks, with the
+/// name as the comment at the end of the zip. Another file is another hand.
+fn file_for(fixture_name: &str, name: &str) -> Vec<u8> {
+    let mut bytes = fs::read(fixture(fixture_name)).unwrap();
+    let end = bytes.len() - 2;
+    assert_eq!(bytes[end..], [0, 0], "it has a comment already");
+    bytes.truncate(end);
+    bytes.extend((name.len() as u16).to_le_bytes());
+    bytes.extend(name.as_bytes());
+    bytes
+}
+
 fn copied(d: &Dirs, fixture_name: &str, name: &str) -> PathBuf {
     let to = d.out.path().join(name);
-    fs::copy(fixture(fixture_name), &to).unwrap();
+    fs::write(&to, file_for(fixture_name, name)).unwrap();
     to
 }
 
 fn take(config: &Path, pick: &Pick) -> Result<Imported, NotImported> {
     let tiny = fixture("tiny.fchw");
-    import_measured(config, Some(&tiny), pick, &Control::new(), &readable)
+    import_measured(
+        config,
+        Some(&tiny),
+        pick,
+        &empty(),
+        &Control::new(),
+        &readable,
+    )
+}
+
+/// The list of somebody who added nothing yet.
+fn empty() -> HandwritingPrefs {
+    HandwritingPrefs::default()
 }
 
 fn writer_as(d: &Dirs, name: &str) -> Imported {
@@ -84,10 +109,11 @@ fn everything(config: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     all
 }
 
-fn chosen(model: &OwnModel) -> HandwritingPrefs {
+/// A list of only this one, which writes.
+fn chosen(hand: &Hand) -> HandwritingPrefs {
     HandwritingPrefs {
-        own: true,
-        model: Some(model.clone()),
+        last: Some(hand.id.clone()),
+        hands: vec![hand.clone()],
     }
 }
 
@@ -127,13 +153,10 @@ fn a_writer_file_becomes_a_model() {
     let d = dirs();
     let config = d.config.path();
     let picked = writer_as(&d, "My hand.pth");
-    let m = &picked.model;
+    let m = &picked.hand;
     assert_eq!((&*m.name, m.passed, m.tries), ("My hand", 37, 40));
-    assert_eq!(models(config), std::slice::from_ref(&m.file));
-    let (stem, end) = m.file.split_once('.').unwrap();
-    assert!(stem.len() == 12 && stem.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(end, "fchw");
-    let bytes = fs::read(config.join("handwriting").join(&m.file)).unwrap();
+    assert_eq!(models(config), [m.id.file()]);
+    let bytes = fs::read(own::path(config, &m.id)).unwrap();
     assert_eq!(Model::from_bytes(&bytes).unwrap().name(), "My hand");
     assert!(Preferences::load(config).handwriting == HandwritingPrefs::default());
 }
@@ -146,11 +169,19 @@ fn a_pair_works_without_the_built_in_one() {
         reader: fixture(reader),
     };
     let import = |pick: &Pick| {
-        import_measured(d.config.path(), None, pick, &Control::new(), &readable).map(|i| i.model)
+        import_measured(
+            d.config.path(),
+            None,
+            pick,
+            &empty(),
+            &Control::new(),
+            &readable,
+        )
+        .map(|i| i.hand)
     };
     let m = import(&pair("writer.pth", "reader.pth")).unwrap();
     assert_eq!(m.name, "writer");
-    assert_eq!(models(d.config.path()), [m.file]);
+    assert_eq!(models(d.config.path()), [m.id.file()]);
     // The wrong way round, and the same one twice.
     assert_eq!(
         import(&pair("reader.pth", "writer.pth")).err(),
@@ -194,6 +225,7 @@ fn a_damaged_built_in_model_asks_for_the_pair() {
         d.config.path(),
         Some(&bad),
         &pick,
+        &empty(),
         &Control::new(),
         &readable,
     );
@@ -207,7 +239,7 @@ fn refused_files_change_nothing() {
     let config = d.config.path();
     let before = Preferences {
         developer: true,
-        handwriting: chosen(&writer_as(&d, "old.pth").model),
+        handwriting: chosen(&writer_as(&d, "old.pth").hand),
         ..Preferences::default()
     };
     before.save(config).unwrap();
@@ -218,12 +250,16 @@ fn refused_files_change_nothing() {
         path
     };
     let writer = fs::read(fixture("writer.pth")).unwrap();
-    let not_ductus = "This is not a model file from Ductus.";
+    let not_ductus = "This is not a model file from Ductus or Notedown.";
+    let tiny = fs::read(fixture("tiny.fchw")).unwrap();
     let cases = [
         (file("text.pth", b"Dear Ductus"), not_ductus),
         (file("cut.pth", &writer[..writer.len() / 2]), not_ductus),
         (file("empty.pth", b""), not_ductus),
-        (fixture("tiny.fchw"), not_ductus),
+        (
+            file("cut.fchw", &tiny[..tiny.len() / 2]),
+            "This file is damaged or not complete.",
+        ),
         (
             fixture("reader.pth"),
             "This file reads writing, it does not write. Pick the other one.",
@@ -245,7 +281,7 @@ fn refused_files_change_nothing() {
     // The real measuring: nobody can read what random numbers write.
     let tiny = fixture("tiny.fchw");
     let pick = Pick::Writer(fixture("writer.pth"));
-    let r = import(config, Some(&tiny), &pick, &Control::new());
+    let r = import(config, Some(&tiny), &pick, &empty(), &Control::new());
     assert_eq!(
         r.err(),
         refused("What this model writes cannot be read, so it is not used.")
@@ -279,6 +315,7 @@ fn a_model_that_breaks_the_engine_is_refused() {
         d.config.path(),
         Some(&tiny),
         &pick,
+        &empty(),
         &Control::new(),
         &breaks,
     );
@@ -311,7 +348,7 @@ fn stop_leaves_nothing() {
     // Before it starts, while it measures, and right at the end.
     let before = Control::new();
     before.cancel();
-    let r = import(config, Some(&tiny), &pick, &before);
+    let r = import(config, Some(&tiny), &pick, &empty(), &before);
     assert_eq!(r.err(), Some(NotImported::Stopped));
     let during = |m: Model, c: &Control| {
         c.cancel();
@@ -322,7 +359,14 @@ fn stop_leaves_nothing() {
         readable(m, c)
     };
     for measure in [&during as &own::Measure, &late] {
-        let r = import_measured(config, Some(&tiny), &pick, &Control::new(), measure);
+        let r = import_measured(
+            config,
+            Some(&tiny),
+            &pick,
+            &empty(),
+            &Control::new(),
+            measure,
+        );
         assert_eq!(r.err(), Some(NotImported::Stopped));
     }
     assert!(everything(config).is_empty());
@@ -347,16 +391,14 @@ fn the_name_is_that_of_the_file() {
 fn the_same_file_twice_is_one_model() {
     let d = dirs();
     let (one, two) = (writer_as(&d, "hand.pth"), writer_as(&d, "hand.pth"));
-    assert_eq!(one.model, two.model);
+    assert_eq!(one.hand, two.hand);
     assert_eq!(models(d.config.path()).len(), 1);
     // One of them is dropped, the other one still counts on it.
-    assert!(one.new && !two.new);
-    let file = [one.model.file.clone()];
     drop(two);
-    own::sweep(d.config.path(), &file);
+    own::sweep(d.config.path());
     assert_eq!(models(d.config.path()).len(), 1);
     drop(one);
-    own::sweep(d.config.path(), &file);
+    own::sweep(d.config.path());
     assert!(models(d.config.path()).is_empty());
 }
 
@@ -366,12 +408,12 @@ fn the_same_file_twice_is_one_model() {
 fn sweep_keeps_what_somebody_uses() {
     let d = dirs();
     let config = d.config.path();
-    let named = writer_as(&d, "named.pth").model;
+    let named = writer_as(&d, "named.pth").hand;
     Preferences {
         // Also while Built-in is chosen: the person may switch back.
         handwriting: HandwritingPrefs {
-            own: false,
-            model: Some(named.clone()),
+            last: None,
+            hands: vec![named.clone()],
         },
         ..Preferences::default()
     }
@@ -379,13 +421,13 @@ fn sweep_keeps_what_somebody_uses() {
     .unwrap();
     // Another window has just picked one, and one nobody wants.
     let picked = writer_as(&d, "picked.pth");
-    let left = writer_as(&d, "left.pth").model;
+    let left = writer_as(&d, "left.pth").hand;
     let folder = config.join("handwriting");
     // What FlatCraft did not write stays.
     fs::write(folder.join("notes.txt"), b"mine").unwrap();
     fs::write(folder.join("ductus-base-1.fchw"), b"mine").unwrap();
     // A write that a crash cut off, and one that runs.
-    let temp = |n: u32| folder.join(format!(".{}.4294967295.{n}.tmp", left.file));
+    let temp = |n: u32| folder.join(format!(".{}.4294967295.{n}.tmp", left.id.file()));
     fs::write(temp(1), b"half").unwrap();
     let old = SystemTime::now() - Duration::from_secs(2 * 3600);
     let f = File::options().write(true).open(temp(1)).unwrap();
@@ -393,10 +435,10 @@ fn sweep_keeps_what_somebody_uses() {
     drop(f);
     fs::write(temp(2), b"half").unwrap();
 
-    own::sweep(config, &[]);
+    own::sweep(config);
     let mut kept = vec![
-        named.file.clone(),
-        picked.model.file.clone(),
+        named.id.file(),
+        picked.hand.id.file(),
         "ductus-base-1.fchw".into(),
     ];
     kept.sort();
@@ -410,15 +452,15 @@ fn sweep_keeps_what_somebody_uses() {
 fn sweep_waits_while_the_preferences_cannot_be_read() {
     let d = dirs();
     let config = d.config.path();
-    let file = writer_as(&d, "hand.pth").model.file;
+    let file = writer_as(&d, "hand.pth").hand.id.file();
     fs::write(config.join("preferences.toml"), "theme = ").unwrap();
-    own::sweep(config, &[]);
+    own::sweep(config);
     assert_eq!(models(config), [file]);
 }
 
 /// The person's model, chosen and stored, as the only copy.
-fn stored_choice(d: &Dirs) -> OwnModel {
-    let model = writer_as(d, "mine.pth").model;
+fn stored_choice(d: &Dirs) -> Hand {
+    let model = writer_as(d, "mine.pth").hand;
     choose(&mut with_tiny(d), chosen(&model));
     model
 }
@@ -438,9 +480,9 @@ fn start(d: &Dirs) -> Preferences {
     let config = d.config.path();
     let mut s = with_tiny(d);
     s.prefs = Preferences::load(config);
-    own::sweep(config, &[]);
+    own::sweep(config);
     s.update_prefs(|p| p.auto_reload = !p.auto_reload).unwrap();
-    own::sweep(config, &[]);
+    own::sweep(config);
     s.prefs.clone()
 }
 
@@ -450,7 +492,7 @@ fn a_broken_line_in_the_preferences_keeps_the_only_copy() {
     let model = stored_choice(&d);
     rewrite_prefs(d.config.path(), |t| format!("theme = \n{t}"));
     assert_eq!(start(&d).handwriting, HandwritingPrefs::default());
-    assert_eq!(models(d.config.path()), [model.file]);
+    assert_eq!(models(d.config.path()), [model.id.file()]);
 }
 
 #[test]
@@ -462,13 +504,16 @@ fn a_missing_number_loses_only_the_number() {
         lines.map(|l| format!("{l}\n")).collect()
     };
     rewrite_prefs(d.config.path(), |t| without(t, "passed"));
-    let left = OwnModel { passed: 0, ..model };
+    let left = Hand { passed: 0, ..model };
     assert_eq!(start(&d).handwriting, chosen(&left));
-    assert_eq!(models(d.config.path()), std::slice::from_ref(&left.file));
-    // Without the file nobody knows which model it was.
-    rewrite_prefs(d.config.path(), |t| without(t, "file"));
+    assert_eq!(
+        models(d.config.path()),
+        std::slice::from_ref(&left.id.file())
+    );
+    // Without the id nobody knows which model it was.
+    rewrite_prefs(d.config.path(), |t| without(t, "id"));
     assert_eq!(start(&d).handwriting, HandwritingPrefs::default());
-    assert_eq!(models(d.config.path()), [left.file]);
+    assert_eq!(models(d.config.path()), [left.id.file()]);
 }
 
 /// An older FlatCraft drops the table when it stores.
@@ -477,10 +522,10 @@ fn a_table_that_is_gone_keeps_the_only_copy() {
     let d = dirs();
     let model = stored_choice(&d);
     rewrite_prefs(d.config.path(), |t| {
-        t[..t.find("[handwriting]").unwrap()].to_owned()
+        t[..t.find("[handwriting]").or(t.find("[[handwriting")).unwrap()].to_owned()
     });
     start(&d);
-    assert_eq!(models(d.config.path()), [model.file]);
+    assert_eq!(models(d.config.path()), [model.id.file()]);
 }
 
 #[test]
@@ -489,22 +534,24 @@ fn missing_preferences_keep_the_only_copy() {
     let model = stored_choice(&d);
     fs::remove_file(d.config.path().join("preferences.toml")).unwrap();
     start(&d);
-    assert_eq!(models(d.config.path()), std::slice::from_ref(&model.file));
+    assert_eq!(models(d.config.path()), [model.id.file()]);
     // A pick that was given up goes, and only that.
-    let left = writer_as(&d, "left.pth").model;
-    own::sweep(d.config.path(), &[left.file]);
-    assert_eq!(models(d.config.path()), std::slice::from_ref(&model.file));
-    // Once a model is chosen again, the others go.
-    let new = writer_as(&d, "new.pth").model;
+    drop(writer_as(&d, "left.pth"));
+    own::sweep(d.config.path());
+    assert_eq!(models(d.config.path()), [model.id.file()]);
+    // Also with another one in the list it stays: nobody gave it up.
+    let new = writer_as(&d, "new.pth").hand;
     choose(&mut with_tiny(&d), chosen(&new));
-    own::sweep(d.config.path(), &[]);
-    assert_eq!(models(d.config.path()), [new.file]);
+    own::sweep(d.config.path());
+    let mut both = [model.id.file(), new.id.file()];
+    both.sort();
+    assert_eq!(models(d.config.path()), both);
 }
 
 #[test]
 fn sweep_makes_no_folder() {
     let d = dirs();
-    own::sweep(d.config.path(), &[]);
+    own::sweep(d.config.path());
     assert!(everything(d.config.path()).is_empty());
     assert!(!d.config.path().join("handwriting").exists());
 }
@@ -515,7 +562,7 @@ fn sweep_makes_no_folder() {
 fn a_model_another_window_writes_with_stays() {
     let d = dirs();
     let config = d.config.path();
-    let old = writer_as(&d, "old.pth").model;
+    let old = writer_as(&d, "old.pth").hand;
     let mut mine = with_tiny(&d);
     choose(&mut mine, chosen(&old));
     let mut other = with_tiny(&d);
@@ -527,9 +574,9 @@ fn a_model_another_window_writes_with_stays() {
     other.refresh_prefs(Instant::now() + hour);
 
     let new = writer_as(&d, "new.pth");
-    choose(&mut mine, chosen(&new.model));
+    choose(&mut mine, chosen(&new.hand));
     drop(new);
-    own::sweep(config, &[]);
+    own::sweep(config);
     assert_eq!(models(config).len(), 2, "the other one reads it first now");
     let r = write(&mut other, "abc").unwrap();
     assert_eq!(hand_of(&other, &r), "old");
@@ -537,8 +584,8 @@ fn a_model_another_window_writes_with_stays() {
     // Once it follows, the old one goes.
     let later = Instant::now() + 2 * hour;
     assert!(other.refresh_prefs(later));
-    own::sweep(config, &[]);
-    let file = mine.prefs.handwriting.model.clone().unwrap().file;
+    own::sweep(config);
+    let file = mine.prefs.handwriting.chosen().unwrap().id.file();
     assert_eq!(models(config), [file]);
     let r = write(&mut other, "abc").unwrap();
     assert_eq!(hand_of(&other, &r), "new");
@@ -560,7 +607,7 @@ fn old_preferences_load() {
     for text in [v010, v040] {
         let p = load(text);
         assert_eq!(p.handwriting, HandwritingPrefs::default());
-        assert!(!p.handwriting.own && p.handwriting.model.is_none());
+        assert!(p.handwriting.last.is_none() && p.handwriting.hands.is_empty());
         let dir = tempfile::tempdir().unwrap();
         p.save(dir.path()).unwrap();
         let saved = fs::read_to_string(dir.path().join("preferences.toml")).unwrap();
@@ -568,12 +615,7 @@ fn old_preferences_load() {
         assert_eq!(Preferences::load(dir.path()), p);
     }
     let p = Preferences {
-        handwriting: chosen(&OwnModel {
-            file: "0123456789ab.fchw".into(),
-            name: "Marta \"M\" ß".into(),
-            passed: 37,
-            tries: 40,
-        }),
+        handwriting: chosen(&hand("0123456789ab", "Marta \"M\" ß")),
         ..Preferences::default()
     };
     let dir = tempfile::tempdir().unwrap();
@@ -604,7 +646,7 @@ fn a_broken_field_reads_as_built_in() {
         assert_eq!(p.theme, flatcraft_engine::prefs::Theme::Light);
     }
     let good = load(&format!("[handwriting]\n{}\n", model("0123456789ab.fchw")));
-    assert!(good.handwriting.own);
+    assert!(good.handwriting.chosen().is_some());
 }
 
 // ------------------------------------------------- the choice counts
@@ -618,7 +660,7 @@ fn the_next_line_has_the_new_hand() {
     let was = s.doc().document.objects[0].clone();
 
     let picked = writer_as(&d, "mine.pth");
-    choose(&mut s, chosen(&picked.model));
+    choose(&mut s, chosen(&picked.hand));
     assert_eq!(s.handwriter.ready(), Ready::NotLoaded);
     let second = write(&mut s, "abc").unwrap();
     assert_eq!(hand_of(&s, &second), "mine");
@@ -632,7 +674,7 @@ fn the_next_line_has_the_new_hand() {
     s.update_prefs(|p| p.auto_reload = true).unwrap();
     assert_eq!(s.handwriter.ready(), loaded);
     // Back to the built-in one, which keeps the own model for later.
-    s.update_prefs(|p| p.handwriting.own = false).unwrap();
+    s.update_prefs(|p| p.handwriting.last = None).unwrap();
     let r = write(&mut s, "abc").unwrap();
     assert_eq!(hand_of(&s, &r), "tiny");
 }
@@ -642,7 +684,7 @@ fn a_new_session_starts_with_the_choice() {
     let d = dirs();
     let mut s = with_tiny(&d);
     let picked = writer_as(&d, "mine.pth");
-    choose(&mut s, chosen(&picked.model));
+    choose(&mut s, chosen(&picked.hand));
     let prefs = Preferences::load(d.config.path());
     let profiles = flatcraft_device::ProfileStore::load(d.config.path()).unwrap();
     let mut s = Session::new(profiles, prefs, false, d.config.path().to_path_buf());
@@ -655,11 +697,15 @@ fn a_new_session_starts_with_the_choice() {
 fn a_lost_own_model_is_never_replaced_silently() {
     let d = dirs();
     let picked = writer_as(&d, "mine.pth");
-    let path = d.config.path().join("handwriting").join(&picked.model.file);
+    let path = d
+        .config
+        .path()
+        .join("handwriting")
+        .join(picked.hand.id.file());
     let bytes = fs::read(&path).unwrap();
     let mut s = with_tiny(&d);
     fs::remove_file(&path).unwrap();
-    choose(&mut s, chosen(&picked.model));
+    choose(&mut s, chosen(&picked.hand));
     assert!(matches!(s.handwriter.ready(), Ready::OwnBroken(_)));
     let why = CommandError::Refused(OWN_BROKEN.into());
     assert_eq!(write(&mut s, "abc"), Err(why.clone()));
@@ -685,10 +731,10 @@ fn a_lost_model_picked_again_counts_in_every_window() {
     let d = dirs();
     let config = d.config.path();
     let picked = writer_as(&d, "mine.pth");
-    let path = own::path(config, &picked.model);
+    let path = own::path(config, &picked.hand.id);
     let mut other = with_tiny(&d);
     other.watch_prefs_file();
-    choose(&mut other, chosen(&picked.model));
+    choose(&mut other, chosen(&picked.hand));
     drop(picked);
     let hour = Duration::from_secs(3600);
     // Lost, and then damaged.
@@ -716,12 +762,18 @@ fn a_lost_model_picked_again_counts_in_every_window() {
 
 /// The choice of the model in the file `path`.
 fn other_choice(path: &Path) -> HandwritingPrefs {
-    chosen(&OwnModel {
-        file: path.file_name().unwrap().to_str().unwrap().into(),
-        name: "mine".into(),
+    chosen(&hand(path.file_stem().unwrap().to_str().unwrap(), "mine"))
+}
+
+fn hand(id: &str, name: &str) -> Hand {
+    Hand {
+        id: HandId::parse(id).unwrap(),
+        name: name.into(),
         passed: 37,
         tries: 40,
-    })
+        sample: None,
+        letters_from: name.into(),
+    }
 }
 
 /// The one who writes goes on with the hand it began with, and the next
@@ -733,7 +785,7 @@ fn a_switch_while_it_writes_counts_for_the_next_one() {
     let picked = writer_as(&d, "mine.pth");
     let turn = s.handwriter.take(Origin::User).unwrap();
     let (before, _) = turn.load().unwrap();
-    choose(&mut s, chosen(&picked.model));
+    choose(&mut s, chosen(&picked.hand));
     assert_eq!(before, "tiny");
     drop(turn);
     let turn = s.handwriter.take(Origin::User).unwrap();
@@ -747,7 +799,7 @@ fn a_sample_shows_a_hand_nobody_chose_yet() {
     let d = dirs();
     let s = with_tiny(&d);
     let picked = writer_as(&d, "mine.pth");
-    let path = own::path(d.config.path(), &picked.model);
+    let path = own::path(d.config.path(), &picked.hand.id);
     let turn = s.handwriter.take(Origin::User).unwrap();
     let built_in = sample(&turn, None, "abc").unwrap();
     let mine = sample(&turn, Some(&path), "abc").unwrap();
@@ -822,7 +874,7 @@ fn a_made_up_hand_comes_back_too() {
         }),
     ));
     let picked = writer_as(&d, "mine.pth");
-    choose(&mut s, chosen(&picked.model));
+    choose(&mut s, chosen(&picked.hand));
     let r = write(&mut s, "abc").unwrap();
     assert_eq!(hand_of(&s, &r), "mine");
     assert!(!used.load(Ordering::SeqCst));

@@ -7,6 +7,7 @@
 //! [`store`]), so nobody waits for the network with the session lock.
 
 mod build;
+pub mod hands;
 mod layout;
 pub mod own;
 pub(crate) mod write;

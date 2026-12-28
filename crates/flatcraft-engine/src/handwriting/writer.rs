@@ -13,9 +13,9 @@ use std::time::SystemTime;
 
 use gargot::{Control, Model, Options, WriteError};
 
+use super::hands::Hand;
 use super::own::{self, Hold};
 use super::{BROKEN, BUSY_AGENT, BUSY_WINDOW, MISSING, OWN_BROKEN, Pace, Strokes};
-use crate::prefs::OwnModel;
 use crate::session::{CommandError, Origin};
 
 /// Writes one line: its words, the neatness from 0 (wild) to 1 (neat), a
@@ -154,8 +154,8 @@ impl Handwriter {
     /// `None` for the built-in one. Who writes now goes on with the hand it
     /// began with. Nothing happens when that model is loaded already; one
     /// that could not be used is looked at again.
-    pub fn use_own(&self, config_dir: &Path, own: Option<&OwnModel>) {
-        let file = own.map(|m| own::path(config_dir, m));
+    pub fn use_own(&self, config_dir: &Path, own: Option<&Hand>) {
+        let file = own.map(|h| own::path(config_dir, &h.id));
         {
             let now = lock(&self.in_use);
             let same = now.own.as_ref().map(|o| &o.file) == file.as_ref();
@@ -172,7 +172,7 @@ impl Handwriter {
                 }),
                 own: Some(Arc::new(Own {
                     file,
-                    _hold: own::hold(config_dir, &own.file),
+                    _hold: own::hold(config_dir, &own.id),
                 })),
             },
             _ => InUse {
@@ -413,7 +413,7 @@ fn read(path: &Path) -> Result<Model, Option<String>> {
     Model::from_bytes(&bytes).map_err(|e| Some(e.to_string()))
 }
 
-fn writer_of(model: Model) -> LineWriter {
+pub(super) fn writer_of(model: Model) -> LineWriter {
     Arc::new(move |words, neatness, seed, control| {
         let options = Options::default().neatness(neatness).seed(seed);
         let line = model.write(words, &options, control)?;

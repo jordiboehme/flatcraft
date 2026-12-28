@@ -11,11 +11,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use egui::{Rect, RichText, Sense, Ui, pos2, vec2};
+use flatcraft_engine::handwriting::hands::{BUILT_IN_NAME, Hand, HandId};
 use flatcraft_engine::handwriting::own::{
     self, Control, Hold, Imported, Measure, Model, NotImported, Pick,
 };
 use flatcraft_engine::handwriting::{Handwriter, MISSING, Pace, Strokes, sample};
-use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
+use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 
 use super::settings::set_name;
 use super::settings_window::{Cx, row, row_ui, section, segmented_with};
@@ -25,7 +26,7 @@ use super::{Action, FlatCraftApp, files, groups, help, lock, metrics};
 pub const PURPOSE: &str = "Which hand FlatCraft writes with.";
 pub const MODEL: &str = "Model";
 pub const MODEL_CARD: &str = "The hand that writes for the Handwriting tool, in every project. Handwriting you already have keeps its look. Lines you change get the new hand, and Write it again gives it to all lines.";
-pub const BUILT_IN: &str = "Built-in";
+pub const BUILT_IN: &str = BUILT_IN_NAME;
 pub const OWN: &str = "My own model";
 /// Why the own model is dimmed.
 pub const PICK_FIRST: &str = "Pick a file below first.";
@@ -50,8 +51,7 @@ pub const STOPPED: &str = "Stopped. The model in use stays.";
 pub const NO_BUILT_IN: &str = "The built-in model is not here. Pick the two files from Ductus: first the one that writes (pretrained_model.pth), then the one that reads (recognizer.pth).";
 pub const SAMPLE: &str = "Sample";
 pub const SAMPLE_CARD: &str = "One line written with the model picked above, so you see the hand before you press Apply. It is only a picture and goes into no project.";
-/// The line the sample shows.
-pub const SAMPLE_WORDS: &str = "Made by hand, sort of.";
+pub use flatcraft_engine::handwriting::hands::SAMPLE_WORDS;
 pub const SAMPLE_WRITES: &str = "Writing the sample...";
 pub const SAMPLE_WAITS: &str = "The sample comes when FlatCraft has finished writing.";
 /// There is no model at all.
@@ -66,8 +66,13 @@ const SAMPLER: &str = "flatcraft-handwriting-sample";
 /// How often the page looks how far they are.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// The own hand of this page: the one in use, else the newest of the list.
+fn own_hand(list: &HandwritingPrefs) -> Option<&Hand> {
+    list.chosen().or(list.hands.last())
+}
+
 /// What the check said.
-pub fn result(m: &OwnModel) -> String {
+pub fn result(m: &Hand) -> String {
     format!(
         "{} of {} test words could be read. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal.",
         m.passed, m.tries
@@ -99,40 +104,17 @@ impl Drop for Check {
         let config_dir = std::mem::take(&mut self.config_dir);
         beside(move || {
             if let Ok(Ok(end)) = rx.recv() {
-                let given_up = Picked::new(end).give_up();
-                own::sweep(&config_dir, &given_up);
+                drop(end);
+                own::sweep(&config_dir);
             }
         });
     }
 }
 
-/// The model in the draft that is not stored yet.
-struct Picked {
-    file: String,
-    /// The file was not there before.
-    new: bool,
-    _hold: Option<Hold>,
-}
-
-impl Picked {
-    fn new(end: Imported) -> Self {
-        Self {
-            file: end.model.file,
-            new: end.new,
-            _hold: end.hold,
-        }
-    }
-
-    /// Lets go of it: what [`own::sweep`] may delete now.
-    fn give_up(self) -> Vec<String> {
-        self.new.then_some(self.file).into_iter().collect()
-    }
-}
-
 /// The line that shows a hand.
 struct Sample {
-    /// The file of the own model, `None` for the built-in one.
-    of: Option<String>,
+    /// The own hand, `None` for the built-in one.
+    of: Option<HandId>,
     state: Line,
 }
 
@@ -163,10 +145,10 @@ pub struct HandwritingPage {
     check: Option<Check>,
     /// Why the last check gave no model.
     refused: Option<NotImported>,
-    /// Keeps the model of the stored preferences and the one in the draft,
-    /// whatever another window does.
-    stored: Option<Hold>,
-    picked: Option<Picked>,
+    /// Keeps the models of the stored preferences and the one in the draft
+    /// that is not stored yet, whatever another window does.
+    stored: Vec<Hold>,
+    picked: Option<Imported>,
     sample: Option<Sample>,
     /// The page showed its sample in this frame.
     seen: bool,
@@ -210,8 +192,8 @@ impl HandwritingPage {
 
     /// The preferences `p` are the stored ones now.
     pub(super) fn follow(&mut self, config_dir: &Path, p: &Preferences) {
-        let model = p.handwriting.model.as_ref();
-        self.stored = model.and_then(|m| own::hold(config_dir, &m.file));
+        let hands = p.handwriting.hands.iter();
+        self.stored = hands.filter_map(|h| own::hold(config_dir, &h.id)).collect();
         self.picked = None;
     }
 
@@ -223,8 +205,9 @@ impl HandwritingPage {
             measure,
             ..Self::default()
         };
-        if let Some(picked) = picked {
-            sweep(config_dir.to_path_buf(), picked.give_up());
+        if picked.is_some() {
+            drop(picked);
+            sweep(config_dir.to_path_buf());
         }
     }
 
@@ -234,6 +217,7 @@ impl HandwritingPage {
         config_dir: PathBuf,
         built_in: Option<PathBuf>,
         pick: Pick,
+        known: HandwritingPrefs,
     ) {
         self.refused = None;
         self.writer = None;
@@ -246,7 +230,14 @@ impl HandwritingPage {
         let spawned = std::thread::Builder::new()
             .name(CHECKER.into())
             .spawn(move || {
-                let r = own::import_measured(&folder, built_in.as_deref(), &work, &stop, &*measure);
+                let r = own::import_measured(
+                    &folder,
+                    built_in.as_deref(),
+                    &work,
+                    &known,
+                    &stop,
+                    &*measure,
+                );
                 let _ = tx.send(r);
                 ctx.request_repaint();
             });
@@ -309,20 +300,23 @@ impl HandwritingPage {
         }
         match end {
             Ok(new) => {
-                draft.handwriting = HandwritingPrefs {
-                    own: true,
-                    model: Some(new.model.clone()),
-                };
-                let mut new = Picked::new(new);
-                if let Some(old) = self.picked.take() {
-                    if old.file == new.file {
-                        new.new |= old.new;
-                    } else {
-                        // It was never stored.
-                        sweep(config_dir.to_path_buf(), old.give_up());
+                // This page shows one own hand: the new one takes its place.
+                let list = &mut draft.handwriting;
+                let mut hand = new.hand.clone();
+                if let Some(old) = own_hand(list).map(|h| h.id.clone())
+                    && old != hand.id
+                {
+                    list.remove(&old);
+                    if list.find(&hand.id).is_none() {
+                        hand.name = list.unique_name(&hand.letters_from);
                     }
                 }
-                self.picked = Some(new);
+                list.last = Some(hand.id.clone());
+                list.add(hand);
+                if self.picked.replace(new).is_some() {
+                    // The one before was never stored, or is the same.
+                    sweep(config_dir.to_path_buf());
+                }
                 // Also when the same one was picked again.
                 self.sample = None;
                 true
@@ -347,10 +341,10 @@ impl HandwritingPage {
         ctx: &egui::Context,
         config_dir: &Path,
         handwriter: &Arc<Handwriter>,
-        choice: Option<&OwnModel>,
+        choice: Option<&Hand>,
     ) {
         self.seen = true;
-        let of = choice.map(|m| m.file.clone());
+        let of = choice.map(|h| h.id.clone());
         if self.sample.as_ref().is_none_or(|s| s.of != of) {
             // The old one stops here, and its turn is free in a moment.
             self.sample = Some(Sample {
@@ -366,7 +360,7 @@ impl HandwritingPage {
                 if let Ok(turn) = handwriter.take_for_sample() {
                     let pace = turn.pace();
                     let (tx, rx) = mpsc::channel();
-                    let own = choice.map(|m| own::path(config_dir, m));
+                    let own = choice.map(|h| own::path(config_dir, &h.id));
                     let frame = ctx.clone();
                     let spawned =
                         std::thread::Builder::new()
@@ -400,9 +394,9 @@ impl HandwritingPage {
 }
 
 /// Deletes the models nobody needs any more, on a thread of its own.
-/// See [`own::sweep`] for `given_up`.
-pub(crate) fn sweep(config_dir: PathBuf, given_up: Vec<String>) {
-    beside(move || own::sweep(&config_dir, &given_up));
+/// See [`own::sweep`].
+pub(crate) fn sweep(config_dir: PathBuf) {
+    beside(move || own::sweep(&config_dir));
 }
 
 fn beside(work: impl FnOnce() + Send + 'static) {
@@ -440,6 +434,8 @@ pub(crate) fn pick(app: &mut FlatCraftApp, ctx: &egui::Context) {
         return;
     };
     let config_dir = app.config_dir.clone();
+    let draft = app.ui.settings.draft.as_ref();
+    let known = draft.map(|d| d.handwriting.clone()).unwrap_or_default();
     let page = &mut app.ui.settings.handwriting;
     let pick = match (&built_in, first) {
         (Some(_), _) => Pick::Writer(file),
@@ -453,7 +449,7 @@ pub(crate) fn pick(app: &mut FlatCraftApp, ctx: &egui::Context) {
             reader: file,
         },
     };
-    page.start(ctx, config_dir, built_in, pick);
+    page.start(ctx, config_dir, built_in, pick, known);
 }
 
 /// What the page needs of the app.
@@ -473,20 +469,25 @@ pub(super) fn page(
     section(ui, cx, MODEL, |ui, cx| {
         let t = *cx.t;
         row_ui(ui, cx, "handwriting", |ui| {
-            let none = d.handwriting.model.is_none();
+            let mine = own_hand(&d.handwriting).map(|h| h.id.clone());
+            let was = d.handwriting.last.is_some();
+            let mut own = was;
             segmented_with(
                 ui,
                 &t,
                 row("handwriting"),
-                &mut d.handwriting.own,
+                &mut own,
                 &[(false, BUILT_IN, ""), (true, OWN, "")],
                 false,
-                none.then_some((true, PICK_FIRST)),
+                mine.is_none().then_some((true, PICK_FIRST)),
             );
+            if own != was {
+                d.handwriting.last = mine.filter(|_| own);
+            }
             None
         });
         row_ui(ui, cx, "handwriting_file", |ui| {
-            file_row(ui, page, d.handwriting.model.as_ref(), env, &t, actions);
+            file_row(ui, page, own_hand(&d.handwriting), env, &t, actions);
             None
         });
         row_ui(ui, cx, "handwriting_sample", |ui| {
@@ -504,7 +505,7 @@ fn note(ui: &mut Ui, text: &str, ink: egui::Color32) {
 fn file_row(
     ui: &mut Ui,
     page: &mut HandwritingPage,
-    model: Option<&OwnModel>,
+    model: Option<&Hand>,
     env: &Env<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,

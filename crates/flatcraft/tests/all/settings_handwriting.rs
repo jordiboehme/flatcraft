@@ -31,6 +31,18 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The fixture as a file of its own for `name`: the same networks, with the
+/// name as the comment at the end of the zip. Another file is another hand.
+fn file_for(fixture_name: &str, name: &str) -> Vec<u8> {
+    let mut bytes = std::fs::read(fixture(fixture_name)).unwrap();
+    let end = bytes.len() - 2;
+    assert_eq!(bytes[end..], [0, 0], "it has a comment already");
+    bytes.truncate(end);
+    bytes.extend((name.len() as u16).to_le_bytes());
+    bytes.extend(name.as_bytes());
+    bytes
+}
+
 /// The measuring. While it is `held` it says that it began, and waits until
 /// the test lets it go on or somebody stops it.
 struct Meter {
@@ -168,7 +180,7 @@ impl Desk {
         let folder = self.dir.path().join("downloads");
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(name);
-        std::fs::copy(fixture(from), &file).unwrap();
+        std::fs::write(&file, file_for(from, name)).unwrap();
         self.pick_this(&file);
         file
     }
@@ -269,8 +281,8 @@ fn ok_switches_the_hand() {
     d.click("Model: Built-in");
     d.click("OK");
     assert_eq!(d.hand(), "tiny");
-    assert_eq!(d.choice().model, choice.model);
-    own::sweep(d.dir.path(), &[]);
+    assert_eq!(d.choice().hands, choice.hands);
+    own::sweep(d.dir.path());
     assert_eq!(d.models().len(), 1, "for the way back");
 }
 
@@ -322,7 +334,7 @@ fn a_second_pick_forgets_the_first() {
     // A new one takes its place, and the old one goes after Apply only.
     d.pick("writer.pth", "three.pth");
     d.checked();
-    own::sweep(d.dir.path(), &[]);
+    own::sweep(d.dir.path());
     assert_eq!(d.models().len(), 2);
     d.click("OK");
     d.until("the sweep", |d| d.models().len() == 1);
@@ -337,7 +349,7 @@ fn another_window_leaves_a_picked_model_alone() {
     d.open();
     d.pick("writer.pth", "mine.pth");
     d.checked();
-    own::sweep(d.dir.path(), &[]);
+    own::sweep(d.dir.path());
     d.click("OK");
     assert_eq!(d.models().len(), 1);
     assert_eq!(d.hand(), "mine");
@@ -353,10 +365,8 @@ fn a_cancelled_pick_leaves_the_lost_choice_alone() {
     d.checked();
     d.click("OK");
     let mine = d.models();
-    d.s.lock()
-        .unwrap()
-        .update_prefs(|p| p.handwriting = HandwritingPrefs::default())
-        .unwrap();
+    std::fs::remove_file(d.dir.path().join("preferences.toml")).unwrap();
+    d.s.lock().unwrap().prefs = Preferences::load(d.dir.path());
     d.open();
     // The same file again, and another one: only that one goes.
     d.pick("writer.pth", "mine.pth");
@@ -483,7 +493,7 @@ fn a_refused_file_says_why_and_can_be_reported() {
     std::fs::write(&file, b"Dear diary").unwrap();
     d.pick_this(&file);
     d.checked();
-    let why = "This is not a model file from Ductus. The model in use stays.";
+    let why = "This is not a model file from Ductus or Notedown. The model in use stays.";
     assert!(d.has(why));
     assert!(!d.on("Apply") && !d.on("Model: My own model"));
     let urls = capture(&mut d.h, |h| {
@@ -655,10 +665,19 @@ fn the_sample_shows_the_picked_hand() {
             Ok((m, readable))
         };
         let tiny = fixture("tiny.fchw");
-        own::import_measured(d.dir.path(), Some(&tiny), &pick, &Control::new(), &measure).unwrap()
+        let none = HandwritingPrefs::default();
+        own::import_measured(
+            d.dir.path(),
+            Some(&tiny),
+            &pick,
+            &none,
+            &Control::new(),
+            &measure,
+        )
+        .unwrap()
     };
     let draft = app_mut(&mut d.h).ui.settings.draft.as_mut().unwrap();
-    draft.handwriting.model = Some(choice.model.clone());
+    draft.handwriting.hands = vec![choice.hand.clone()];
     d.settle();
     d.click("Model: My own model");
     d.sample_done();
@@ -768,7 +787,7 @@ fn restore_page_defaults_keeps_the_picked_model() {
     assert!(!d.on("Restore page defaults"));
     d.click("OK");
     let choice = d.choice();
-    assert!(!choice.own && choice.model.is_some());
+    assert!(choice.last.is_none() && choice.hands.len() == 1);
     assert_eq!(d.hand(), "tiny");
 }
 

@@ -1,11 +1,18 @@
-//! A model of one's own: the file of a network a person trained on their
-//! writing with Ductus becomes a model file in `<config dir>/handwriting`.
-//! The files come from strangers, so whatever is in them, they are refused
-//! with a plain reason or become a model that writes. [`import`] changes
-//! nothing in use: the preferences decide which model counts.
+//! The model files of the hands a person added ([`super::hands`]), in
+//! `<config dir>/handwriting`: a model from Notedown (.fchw), or a network
+//! trained with Ductus (.pth), which becomes a model file. The files come
+//! from strangers, so whatever is in them, they are refused with a plain
+//! reason or become a model that writes. [`import`] changes nothing in use:
+//! the preferences have the list.
 //!
 //! Several FlatCrafts share that folder. Who needs a model has a [`Hold`]
 //! on it, a lock other processes see, and [`sweep`] leaves it alone then.
+//!
+//! A model may be the person's only copy. So the sweep never deletes one
+//! just because the list does not name it: the list may be lost or broken.
+//! It deletes what has a mark beside it (`<id>.gone`). A file gets the mark
+//! before it is written the first time and loses it when a list with it is
+//! stored ([`settle`]), and gets it again when a list without it is.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -13,48 +20,54 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flatcraft_core::fsio::{self, STALE_TEMP};
 use gargot::ModelError;
-use sha2::{Digest as _, Sha256};
 
 pub use gargot::{Control, MeasureError, Model, Readable};
 
-use crate::prefs::{OwnModel, Preferences};
+use super::hands::{self, Hand, HandId, HandwritingPrefs, MAX_HANDS, SAMPLE_WORDS};
+use super::write::{SAMPLE_NEATNESS, SAMPLE_SEED};
+use super::{Strokes, writer};
+use crate::prefs::Preferences;
 
 /// The folder of the models in the config dir.
 const FOLDER: &str = "handwriting";
-const ENDING: &str = "fchw";
+pub(super) const ENDING: &str = "fchw";
+/// The ending of the sample of a hand, beside its model.
+pub(super) const SAMPLE: &str = "sample";
+/// The ending of the mark beside a model nobody wants ([`sweep`]).
+const GONE: &str = "gone";
 /// The ending of the file a [`Hold`] locks, beside the model.
 const LOCK: &str = "lock";
 /// Locked for a moment by who takes a hold or sweeps.
 const GATE: &str = "folder.lock";
 /// Larger files are not read. A real one has about 15 MB.
 const MAX_BYTES: u64 = 512 << 20;
-/// The first letters of the sha256 that name a file.
-const NAME_LETTERS: usize = 12;
 /// The name of a model whose file has none.
 pub(crate) const NO_NAME: &str = "My own model";
-const MAX_NAME_CHARS: usize = 60;
+/// No model has a longer name in its file. Every line it writes keeps it.
+const MAX_MODEL_NAME_CHARS: usize = 200;
+/// What a model file starts with.
+const MAGIC: &[u8] = b"FCHW";
 
 /// What the person picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// The network that writes. The one that reads is that of the built-in
-    /// model.
+    /// A whole model (.fchw), or the network that writes (.pth). The one
+    /// that reads is that of the built-in model then.
     Writer(PathBuf),
     /// Both, when there is no built-in model.
     Pair { writer: PathBuf, reader: PathBuf },
 }
 
-/// A model that is in the folder now, and stays there while `hold` lives.
+/// A hand whose model is in the folder now, and stays there while `hold`
+/// lives. Only a list that is stored with it keeps it for longer: who gives
+/// it up drops this and calls [`sweep`].
 #[derive(Debug)]
 pub struct Imported {
-    pub model: OwnModel,
-    /// Its file was not there before. Who gives the model up names the file
-    /// to [`sweep`] then.
-    pub new: bool,
+    pub hand: Hand,
     pub hold: Option<Hold>,
 }
 
@@ -77,8 +90,9 @@ fn refused(why: &str) -> NotImported {
     NotImported::Refused(format!("{why} The model in use stays."))
 }
 
-/// Makes a model of the files in `pick` and keeps it in the config dir. It
-/// takes about a minute: call it on a thread of its own, without the
+/// Makes a hand of the files in `pick` for the list `known`, and keeps its
+/// model in the config dir. A file of the list gives the hand it is there.
+/// It takes about a minute: call it on a thread of its own, without the
 /// session lock. `control` tells how far it is and stops it.
 ///
 /// # Errors
@@ -88,9 +102,10 @@ pub fn import(
     config_dir: &Path,
     built_in: Option<&Path>,
     pick: &Pick,
+    known: &HandwritingPrefs,
     control: &Control,
 ) -> Result<Imported, NotImported> {
-    import_measured(config_dir, built_in, pick, control, &Model::measured)
+    import_measured(config_dir, built_in, pick, known, control, &Model::measured)
 }
 
 /// [`import`] with another way to measure: nobody can read what the tiny
@@ -104,42 +119,153 @@ pub fn import_measured(
     config_dir: &Path,
     built_in: Option<&Path>,
     pick: &Pick,
+    known: &HandwritingPrefs,
     control: &Control,
     measure: &Measure,
 ) -> Result<Imported, NotImported> {
     let made = catch_unwind(AssertUnwindSafe(|| {
-        let model = network(built_in, pick, control)?;
-        goes_on(control)?;
-        let (model, readable) = measure(model, control).map_err(|e| match e {
-            MeasureError::Cancelled => NotImported::Stopped,
-            _ => refused("What this model writes cannot be read, so it is not used."),
-        })?;
-        Ok((model.to_bytes(), model.name().to_owned(), readable))
+        make(config_dir, built_in, pick, known, control, measure)
     }));
     // The engine met numbers it does not know how to handle.
     let made = made.unwrap_or_else(|_| Err(refused(why(&ModelError::Damaged))));
-    let (bytes, name, readable) = made?;
+    match made? {
+        Made::Known(hand) => {
+            goes_on(control)?;
+            let hold = hold(config_dir, &hand.id);
+            Ok(Imported { hand, hold })
+        }
+        Made::New(hand, bytes) => keep(config_dir, &bytes, hand, control, &fsio::write_atomic),
+    }
+}
+
+enum Made {
+    /// It is in the list, and its model is fine.
+    Known(Hand),
+    /// A hand, and the bytes of its model file.
+    New(Hand, Vec<u8>),
+}
+
+fn make(
+    config_dir: &Path,
+    built_in: Option<&Path>,
+    pick: &Pick,
+    known: &HandwritingPrefs,
+    control: &Control,
+    measure: &Measure,
+) -> Result<Made, NotImported> {
+    let (name, mut files) = match pick {
+        Pick::Writer(writer) => (name_of(writer), vec![read(writer, control)?]),
+        Pick::Pair { writer, reader } => (
+            name_of(writer),
+            vec![read(writer, control)?, read(reader, control)?],
+        ),
+    };
+    let all: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let mut id = HandId::of(&all);
+    let mut old = known.find(&id);
+    if let Some(hand) = old.filter(|h| is_fine(config_dir, &h.id)) {
+        return Ok(Made::Known(with_sample(config_dir, hand)));
+    }
+    let full = || {
+        refused(&format!(
+            "The list is full: FlatCraft keeps at most {MAX_HANDS} handwritings. Remove one first."
+        ))
+    };
+    let no_room = known.hands.len() >= MAX_HANDS;
+    // A file of Notedown is whole as it is.
+    let whole = files.len() == 1 && files[0].starts_with(MAGIC);
+    if old.is_none() && no_room && whole {
+        return Err(full());
+    }
+    // Made anew, a lost copy is what it was.
+    let letters = old.map_or(&*name, |h| &*h.letters_from);
+    let model = network(built_in, letters, &files)?;
+    if model.name().chars().count() > MAX_MODEL_NAME_CHARS {
+        return Err(refused(why(&ModelError::Damaged)));
+    }
+    if !model.alphabet().iter().any(char::is_ascii_alphabetic) {
+        return Err(refused(
+            "This model knows no letters, so FlatCraft cannot write with it.",
+        ));
+    }
+    let (cap, x) = model.heights();
+    let as_it_is = whole && cap > 0.0 && x > 0.0;
     goes_on(control)?;
-    keep(
-        config_dir,
-        &bytes,
-        name,
-        readable,
-        control,
-        &fsio::write_atomic,
-    )
+    let (model, readable) = measure(model, control).map_err(|e| match e {
+        MeasureError::Cancelled => NotImported::Stopped,
+        _ => refused("What this model writes cannot be read, so it is not used."),
+    })?;
+    let bytes = match as_it_is {
+        true => files.swap_remove(0),
+        false => model.to_bytes(),
+    };
+    if old.is_none() && !whole {
+        // 0.5.0 named its copy after the finished model.
+        let earlier = HandId::of(&[&bytes]);
+        old = known.find(&earlier);
+        if let Some(hand) = old {
+            if is_fine(config_dir, &earlier) {
+                return Ok(Made::Known(with_sample(config_dir, hand)));
+            }
+            id = earlier;
+        } else if no_room {
+            return Err(full());
+        }
+    }
+    let hand = Hand {
+        id,
+        name: old.map_or_else(|| known.unique_name(&name), |h| h.name.clone()),
+        passed: u32::try_from(readable.passed).unwrap_or(u32::MAX),
+        tries: u32::try_from(readable.tries).unwrap_or(u32::MAX),
+        letters_from: model.name().to_owned(),
+        sample: sample_of(model, control)?,
+    };
+    Ok(Made::New(hand, bytes))
+}
+
+/// Whether the model of the hand `id` is there and whole.
+fn is_fine(config_dir: &Path, id: &HandId) -> bool {
+    let bytes = fs::read(path(config_dir, id));
+    bytes.is_ok_and(|b| Model::from_bytes(&b).is_ok())
+}
+
+fn with_sample(config_dir: &Path, hand: &Hand) -> Hand {
+    Hand {
+        sample: hands::load_sample(config_dir, &hand.id),
+        ..hand.clone()
+    }
+}
+
+/// The sample `model` writes, `None` when it cannot write these words.
+fn sample_of(model: Model, control: &Control) -> Result<Option<Strokes>, NotImported> {
+    let write = writer::writer_of(model);
+    // A control counts one work only, and `control` has counted the check.
+    let own = Control::new();
+    let line = std::thread::scope(|s| {
+        let work = s.spawn(|| write(SAMPLE_WORDS, SAMPLE_NEATNESS, SAMPLE_SEED, &own));
+        while !work.is_finished() {
+            if control.is_cancelled() {
+                own.cancel();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        work.join()
+    });
+    goes_on(control)?;
+    let line = line.map_err(|_| refused(why(&ModelError::Damaged)))?;
+    let finite = |s: &Strokes| s.paths.iter().flatten().flatten().all(|v| v.is_finite());
+    Ok(line.ok().filter(finite))
 }
 
 /// Writes a file ([`fsio::write_atomic`]).
-type Write<'a> = dyn Fn(&Path, &[u8]) -> io::Result<()> + 'a;
+pub(super) type Write<'a> = dyn Fn(&Path, &[u8]) -> io::Result<()> + 'a;
 
-/// Keeps the finished model file `bytes` in the folder, once they can be
-/// read back.
+/// Keeps the finished model file `bytes` of `hand` and its sample in the
+/// folder, once the model can be read back. All of it or nothing.
 fn keep(
     config_dir: &Path,
     bytes: &[u8],
-    name: String,
-    readable: Readable,
+    hand: Hand,
     control: &Control,
     write: &Write<'_>,
 ) -> Result<Imported, NotImported> {
@@ -147,22 +273,21 @@ fn keep(
     catch_unwind(|| Model::from_bytes(bytes).map(drop))
         .unwrap_or(Err(ModelError::Damaged))
         .map_err(|e| refused(why(&e)))?;
-    let sum = Sha256::digest(bytes);
-    let mut stem: String = sum.iter().map(|b| format!("{b:02x}")).collect();
-    stem.truncate(NAME_LETTERS);
-    let model = OwnModel {
-        file: format!("{stem}.{ENDING}"),
-        name,
-        passed: u32::try_from(readable.passed).unwrap_or(u32::MAX),
-        tries: u32::try_from(readable.tries).unwrap_or(u32::MAX),
-    };
-    let folder = config_dir.join(FOLDER);
-    let path = folder.join(&model.file);
-    let new = !path.exists();
-    // The hold comes first, so no sweep sees the file without it.
-    let kept = fs::create_dir_all(&folder).and_then(|()| {
-        let hold = hold(config_dir, &model.file);
-        write(&path, bytes).map(|()| hold)
+    goes_on(control)?;
+    let path = path(config_dir, &hand.id);
+    let kept = fs::create_dir_all(config_dir.join(FOLDER)).and_then(|()| {
+        // The hold comes first, so no sweep sees the file without it. Then
+        // the mark: until a list has the hand, nobody wants the file. One
+        // that was there before may be the only copy, and gets none.
+        let hold = hold(config_dir, &hand.id);
+        if !path.exists() {
+            mark(config_dir, &hand.id)?;
+        }
+        write(&path, bytes)?;
+        if let Some(sample) = &hand.sample {
+            hands::write_sample(config_dir, &hand.id, sample, write)?;
+        }
+        Ok(hold)
     });
     let result = match kept {
         Err(e) => Err(refused(&format!(
@@ -171,13 +296,11 @@ fn keep(
         ))),
         Ok(hold) => match control.is_cancelled() {
             true => Err(NotImported::Stopped),
-            false => return Ok(Imported { model, new, hold }),
+            false => return Ok(Imported { hand, hold }),
         },
     };
     // The hold is gone by now.
-    if new {
-        sweep(config_dir, &[model.file]);
-    }
+    sweep(config_dir);
     result
 }
 
@@ -188,26 +311,24 @@ fn goes_on(control: &Control) -> Result<(), NotImported> {
     }
 }
 
-/// The networks in the files of `pick`, checked but not measured.
-fn network(built_in: Option<&Path>, pick: &Pick, control: &Control) -> Result<Model, NotImported> {
-    match pick {
-        Pick::Writer(writer) => {
+/// The networks in `files`, checked but not measured. One made here gets
+/// the name `name`.
+fn network(built_in: Option<&Path>, name: &str, files: &[Vec<u8>]) -> Result<Model, NotImported> {
+    match files {
+        [file] if file.starts_with(MAGIC) => Model::from_bytes(file),
+        [writer] => {
             let built_in = built_in.ok_or(NotImported::BuiltIn)?;
-            let bytes = read(writer, control)?;
             let built_in = fs::read(built_in).map_err(|_| NotImported::BuiltIn)?;
             let built_in = Model::from_bytes(&built_in).map_err(|_| NotImported::BuiltIn)?;
-            built_in.with_writer(&name_of(writer), &bytes)
+            built_in.with_writer(name, writer)
         }
-        Pick::Pair { writer, reader } => {
-            let name = name_of(writer);
-            let (writer, reader) = (read(writer, control)?, read(reader, control)?);
-            if writer == reader {
-                return Err(refused(
-                    "This is the same file twice. Pick the one that writes first, then the one that reads.",
-                ));
-            }
-            Model::from_checkpoints(&name, &writer, &reader)
+        [writer, reader] if writer == reader => {
+            return Err(refused(
+                "This is the same file twice. Pick the one that writes first, then the one that reads.",
+            ));
         }
+        [writer, reader, ..] => Model::from_checkpoints(name, writer, reader),
+        [] => Err(ModelError::NotAModel),
     }
     .map_err(|e| refused(why(&e)))
 }
@@ -216,7 +337,7 @@ fn network(built_in: Option<&Path>, pick: &Pick, control: &Control) -> Result<Mo
 fn why(e: &ModelError) -> &'static str {
     match e {
         ModelError::NotAModel | ModelError::NotACheckpoint => {
-            "This is not a model file from Ductus."
+            "This is not a model file from Ductus or Notedown."
         }
         ModelError::ReadsOnly => "This file reads writing, it does not write. Pick the other one.",
         ModelError::WritesOnly => {
@@ -283,41 +404,25 @@ fn reason(e: &io::Error, denied: &str) -> String {
 /// The name of the model in the file `path`: the file's name without its
 /// ending, on one line and without signs nobody can see.
 pub fn name_of(path: &Path) -> String {
-    let unseen = |c: char| {
-        matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
     let stem = path.file_stem().map(OsStr::to_string_lossy);
-    let seen: String = stem
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !unseen(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let words: Vec<&str> = seen.split_whitespace().collect();
-    let name: String = words.join(" ").chars().take(MAX_NAME_CHARS).collect();
-    match name.trim_end() {
-        "" => NO_NAME.into(),
-        name => name.into(),
-    }
+    hands::clean_name(&stem.unwrap_or_default())
 }
 
-/// The first part of `name` when it is a file of this folder with `ending`.
-fn stem<'a>(name: &'a str, ending: &str) -> Option<&'a str> {
+/// The id in `name` when it is a file of this folder with `ending`. Nothing
+/// else is ever read or deleted for the preferences.
+pub(super) fn stem<'a>(name: &'a str, ending: &str) -> Option<&'a str> {
     let stem = name.strip_suffix(ending)?.strip_suffix('.')?;
-    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-    (stem.len() == NAME_LETTERS && stem.bytes().all(hex)).then_some(stem)
+    HandId::parse(stem).map(|_| stem)
 }
 
-/// Whether `name` is the name of a model file FlatCraft made. Nothing else
-/// is ever read or deleted for the preferences.
-pub fn is_model_file(name: &str) -> bool {
-    stem(name, ENDING).is_some()
+/// Where the model of the hand `id` is.
+pub fn path(config_dir: &Path, id: &HandId) -> PathBuf {
+    beside(config_dir, id, ENDING)
 }
 
-/// Where `model` is.
-pub fn path(config_dir: &Path, model: &OwnModel) -> PathBuf {
-    config_dir.join(FOLDER).join(&model.file)
+/// The file of the hand `id` with this ending.
+pub(super) fn beside(config_dir: &Path, id: &HandId, ending: &str) -> PathBuf {
+    config_dir.join(FOLDER).join(format!("{id}.{ending}"))
 }
 
 /// Keeps a model file in the folder while it lives, whatever the
@@ -337,38 +442,79 @@ fn lock_file(folder: &Path, name: &str) -> io::Result<File> {
 }
 
 /// The gate of the folder. The others need it for a moment only, so this
-/// does not wait long, and gives `None` when it cannot be had.
-fn gate(folder: &Path) -> Option<File> {
+/// waits no longer than `wait`, and gives `None` when it cannot be had.
+fn gate(folder: &Path, wait: Duration) -> Option<File> {
     let gate = lock_file(folder, GATE).ok()?;
-    for _ in 0..100 {
+    let start = Instant::now();
+    loop {
         match gate.try_lock() {
             Ok(()) => return Some(gate),
-            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
-            Err(fs::TryLockError::Error(_)) => return None,
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return None,
         }
     }
-    None
 }
 
-/// A hold on the model file `file`. `None` when the folder is not there, or
-/// where files cannot be locked: [`sweep`] deletes nothing then.
-pub fn hold(config_dir: &Path, file: &str) -> Option<Hold> {
+const SHORT: Duration = Duration::from_millis(200);
+
+/// Keeps other FlatCrafts from storing their list while this one changes
+/// it, and from sweeping. `None` when there are no models, or it cannot be
+/// had: then it goes on without.
+pub(crate) fn gate_to_store(config_dir: &Path) -> Option<File> {
     let folder = config_dir.join(FOLDER);
-    let stem = stem(file, ENDING).filter(|_| folder.is_dir())?;
-    let _gate = gate(&folder);
-    let lock = lock_file(&folder, &format!("{stem}.{LOCK}")).ok()?;
+    // Somebody else writes a small file at most.
+    let wait = Duration::from_secs(2);
+    folder.is_dir().then(|| gate(&folder, wait)).flatten()
+}
+
+/// The preferences changed from the list `before` to `now`, and are stored.
+/// The hands that were taken out get a mark for [`sweep`], those of the
+/// list lose it. The caller has the gate.
+pub(crate) fn settle(config_dir: &Path, before: &HandwritingPrefs, now: &HandwritingPrefs) {
+    for hand in &now.hands {
+        delete(&beside(config_dir, &hand.id, GONE));
+    }
+    for hand in &before.hands {
+        if now.find(&hand.id).is_none()
+            && path(config_dir, &hand.id).exists()
+            && let Err(e) = mark(config_dir, &hand.id)
+        {
+            eprintln!("warning: cannot give up a handwriting model: {e}");
+        }
+    }
+}
+
+fn mark(config_dir: &Path, id: &HandId) -> io::Result<()> {
+    let mark = beside(config_dir, id, GONE);
+    File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(mark)
+        .map(drop)
+}
+
+/// A hold on the model of the hand `id`. `None` when the folder is not
+/// there, or where files cannot be locked: [`sweep`] deletes nothing then.
+pub fn hold(config_dir: &Path, id: &HandId) -> Option<Hold> {
+    let folder = config_dir.join(FOLDER);
+    if !folder.is_dir() {
+        return None;
+    }
+    let _gate = gate(&folder, SHORT);
+    let lock = lock_file(&folder, &format!("{id}.{LOCK}")).ok()?;
     lock.try_lock_shared().ok()?;
     Some(Hold { _lock: lock })
 }
 
-/// Deletes the models nobody needs any more: neither the preferences name
-/// them nor has anybody a [`Hold`] on them. Whatever is not from FlatCraft
-/// stays. What cannot be deleted now goes another time.
-///
-/// When the preferences name no model, the choice may only be lost, and
-/// one of the files is the person's only copy. Then only the files in
-/// `given_up` go: new ones that nobody wanted in the end.
-pub fn sweep(config_dir: &Path, given_up: &[String]) {
+/// Deletes the models nobody wants any more, with all that is beside them:
+/// they have the mark, the list does not name them and nobody has a
+/// [`Hold`] on them. Whatever else is in the folder stays, also a model the
+/// list does not name: the list may be lost. What cannot be deleted now
+/// goes another time.
+pub fn sweep(config_dir: &Path) {
     let folder = config_dir.join(FOLDER);
     let Ok(all) = fs::read_dir(&folder) else {
         return;
@@ -376,42 +522,44 @@ pub fn sweep(config_dir: &Path, given_up: &[String]) {
     let names: Vec<String> = all
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
-    let models = names.iter().filter_map(|n| stem(n, ENDING));
-    let locks = names.iter().filter_map(|n| stem(n, LOCK));
-    let models: BTreeSet<&str> = models.chain(locks).collect();
+    let ids: BTreeSet<HandId> = names
+        .iter()
+        .filter_map(|n| BESIDE.iter().find_map(|end| stem(n, end)))
+        .filter_map(HandId::parse)
+        .collect();
     let temps: Vec<&String> = names.iter().filter(|n| is_temp(n)).collect();
-    if models.is_empty() && temps.is_empty() {
+    if ids.is_empty() && temps.is_empty() {
         return;
     }
-    let Some(_gate) = gate(&folder) else {
+    let Some(_gate) = gate(&folder, SHORT) else {
         return;
     };
     let mut free = Vec::new();
-    for stem in models {
-        if let Ok(lock) = lock_file(&folder, &format!("{stem}.{LOCK}"))
+    for id in ids {
+        if let Ok(lock) = lock_file(&folder, &format!("{id}.{LOCK}"))
             && lock.try_lock().is_ok()
         {
-            free.push((stem, lock));
+            free.push((id, lock));
         }
     }
     // Read only now: who gave up a hold has stored its choice before.
     let Ok(prefs) = Preferences::read(config_dir) else {
         return;
     };
-    let named = prefs.handwriting.model.map(|m| m.file);
-    for (stem, lock) in free {
-        let file = format!("{stem}.{ENDING}");
-        let goes = match &named {
-            Some(named) => *named != file,
-            None => given_up.contains(&file),
-        };
-        if !goes {
+    for (id, lock) in free {
+        let file = |ending| beside(config_dir, &id, ending);
+        if prefs.handwriting.find(&id).is_some() {
+            delete(&file(GONE));
+            continue;
+        }
+        let there = fs::symlink_metadata(file(ENDING)).is_ok();
+        if there && !file(GONE).exists() {
             continue;
         }
         // Windows keeps a file that is open.
         drop(lock);
-        delete(&folder.join(file));
-        delete(&folder.join(format!("{stem}.{LOCK}")));
+        // The mark goes last: until then the next sweep knows.
+        BESIDE.iter().for_each(|ending| delete(&file(ending)));
     }
     for temp in temps {
         let path = folder.join(temp);
@@ -422,7 +570,11 @@ pub fn sweep(config_dir: &Path, given_up: &[String]) {
     }
 }
 
-/// Whether `name` is a temp file of [`fsio::write_atomic`] for a model:
+/// The endings of all files of a hand, in the order they are deleted.
+const BESIDE: [&str; 4] = [ENDING, SAMPLE, LOCK, GONE];
+
+/// Whether `name` is a temp file of [`fsio::write_atomic`] for a model
+/// or a sample:
 /// `.<name>.<process>.<n>.tmp`.
 fn is_temp(name: &str) -> bool {
     let parts = || {
@@ -432,7 +584,9 @@ fn is_temp(name: &str) -> bool {
         Some((file, process, n))
     };
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    parts().is_some_and(|(file, process, n)| is_model_file(file) && digits(process) && digits(n))
+    parts().is_some_and(|(file, process, n)| {
+        [ENDING, SAMPLE].iter().any(|end| stem(file, end).is_some()) && digits(process) && digits(n)
+    })
 }
 
 fn delete(path: &Path) {
@@ -448,10 +602,16 @@ mod tests {
 
     /// A model file, whole.
     const TINY: &[u8] = include_bytes!("../../tests/fixtures/tiny.fchw");
-    const READABLE: Readable = Readable {
-        passed: 37,
-        tries: 40,
-    };
+    fn hand() -> Hand {
+        Hand {
+            id: HandId::of(&[TINY]),
+            name: "x".into(),
+            passed: 37,
+            tries: 40,
+            sample: Some(Strokes::default()),
+            letters_from: "tiny".into(),
+        }
+    }
 
     fn files(config: &Path) -> usize {
         let Ok(all) = fs::read_dir(config.join(FOLDER)) else {
@@ -487,28 +647,57 @@ mod tests {
             control.cancel();
             Ok(())
         };
-        let r = keep(dir.path(), TINY, "x".into(), READABLE, &control, &written);
+        let r = keep(dir.path(), TINY, hand(), &control, &written);
         assert_eq!(r.err(), Some(NotImported::Stopped));
         assert_eq!(files(dir.path()), 0);
     }
 
-    /// The choice was lost, and the person picks the same file again.
+    /// The list was lost, and the person picks the same file again.
     #[test]
     fn a_stop_keeps_a_copy_that_was_there_before() {
         let dir = tempfile::tempdir().unwrap();
-        let go = Control::new();
-        let write = &fsio::write_atomic;
-        let first = keep(dir.path(), TINY, "x".into(), READABLE, &go, write).unwrap();
-        assert!(first.new);
-        drop(first);
-        let again = keep(dir.path(), TINY, "x".into(), READABLE, &go, write).unwrap();
-        assert!(!again.new);
-        drop(again);
-        let stopped = Control::new();
-        stopped.cancel();
-        let r = keep(dir.path(), TINY, "x".into(), READABLE, &stopped, write);
+        let first = keep(
+            dir.path(),
+            TINY,
+            hand(),
+            &Control::new(),
+            &fsio::write_atomic,
+        );
+        let mut p = Preferences::default();
+        p.handwriting.add(first.unwrap().hand);
+        let (_, stored) = Preferences::update(dir.path(), &p, |_| ());
+        stored.unwrap();
+        fs::remove_file(dir.path().join(crate::prefs::FILE_NAME)).unwrap();
+        let control = Control::new();
+        let stopped = |path: &Path, bytes: &[u8]| {
+            control.cancel();
+            fsio::write_atomic(path, bytes)
+        };
+        let r = keep(dir.path(), TINY, hand(), &control, &stopped);
         assert_eq!(r.err(), Some(NotImported::Stopped));
         assert_eq!(files(dir.path()), 1);
+    }
+
+    /// Whichever of the files does not fit.
+    #[test]
+    fn a_full_disk_leaves_no_half_hand() {
+        for fits in 0..2 {
+            let dir = tempfile::tempdir().unwrap();
+            let written = std::cell::Cell::new(0);
+            let full = |path: &Path, bytes: &[u8]| {
+                if written.replace(written.get() + 1) == fits {
+                    return Err(ErrorKind::StorageFull.into());
+                }
+                fsio::write_atomic(path, bytes)
+            };
+            let r = keep(dir.path(), TINY, hand(), &Control::new(), &full);
+            let why = "FlatCraft cannot keep a copy of the file: the disk is full.";
+            assert_eq!(r.err(), Some(refused(why)));
+            assert_eq!(written.get(), fits + 1);
+            let left = fs::read_dir(dir.path().join(FOLDER)).unwrap();
+            let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(left, [GATE]);
+        }
     }
 
     #[test]
@@ -516,14 +705,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bytes = &TINY[..TINY.len() - 1];
         let write = &fsio::write_atomic;
-        let r = keep(
-            dir.path(),
-            bytes,
-            "x".into(),
-            READABLE,
-            &Control::new(),
-            write,
-        );
+        let r = keep(dir.path(), bytes, hand(), &Control::new(), write);
         assert_eq!(r.err(), Some(refused(why(&ModelError::Damaged))));
         assert_eq!(files(dir.path()), 0);
     }
@@ -534,19 +716,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let swept = |path: &Path, bytes: &[u8]| {
             fsio::write_atomic(path, bytes)?;
-            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            sweep(dir.path(), &[name]);
+            sweep(dir.path());
             Ok(())
         };
-        let kept = keep(
-            dir.path(),
-            TINY,
-            "x".into(),
-            READABLE,
-            &Control::new(),
-            &swept,
-        )
-        .unwrap();
-        assert!(path(dir.path(), &kept.model).exists());
+        let kept = keep(dir.path(), TINY, hand(), &Control::new(), &swept).unwrap();
+        assert!(path(dir.path(), &kept.hand.id).exists());
     }
 }

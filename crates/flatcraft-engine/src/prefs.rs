@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use flatcraft_core::document::CutStrategy;
 use serde::{Deserialize, Serialize};
 
+pub use crate::handwriting::hands::HandwritingPrefs;
+use crate::handwriting::own;
+
 /// A strategy this version knows, else the default: one unknown value
 /// never resets every other preference.
 fn lenient_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CutStrategy, D::Error> {
@@ -67,33 +70,14 @@ fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> 
     Ok(toml::Value::deserialize(d)? != toml::Value::Boolean(false))
 }
 
-/// The hand this version knows, else the built-in one: a broken value never
-/// resets every other preference, and never names a file outside the
-/// folder of the models. The file is all it needs to know a model: what
-/// else is missing or broken loses only itself.
+/// The list of hands as far as it can be read: a broken value never resets
+/// every other preference, and never names a file outside the folder of the
+/// models.
 fn lenient_handwriting<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<HandwritingPrefs, D::Error> {
-    use crate::handwriting::own::{NO_NAME, is_model_file};
     let value = toml::Value::deserialize(d)?;
-    let model = value.get("model").and_then(|m| {
-        let text = |key| m.get(key).and_then(toml::Value::as_str);
-        let number = |key| {
-            let n = m.get(key).and_then(toml::Value::as_integer);
-            n.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
-        };
-        Some(OwnModel {
-            file: text("file").filter(|f| is_model_file(f))?.into(),
-            name: text("name").unwrap_or(NO_NAME).into(),
-            passed: number("passed"),
-            tries: number("tries"),
-        })
-    });
-    let own = value.get("own").and_then(toml::Value::as_bool);
-    Ok(HandwritingPrefs {
-        own: own.unwrap_or(false) && model.is_some(),
-        model,
-    })
+    Ok(HandwritingPrefs::from_toml(&value))
 }
 
 /// The range of the distance from the edge on a roll, mm.
@@ -352,50 +336,15 @@ pub struct Preferences {
     /// the key.
     #[serde(deserialize_with = "lenient_on")]
     pub cut_list_turn: bool,
-    /// Which hand FlatCraft writes with. Only the Settings window writes
-    /// it; no registry command reads or changes it. A file without the key
-    /// (0.1.0 to 0.4.0) or with a broken value gets the built-in one.
+    /// The handwriting models the person added, and the one used last. Only
+    /// the window writes it; no registry command changes it. A file without
+    /// the key (0.1.0 to 0.4.0) or with a broken value gets only the
+    /// built-in one, and the one model of 0.5.0 is a list of one.
     #[serde(
         deserialize_with = "lenient_handwriting",
         skip_serializing_if = "HandwritingPrefs::is_default"
     )]
     pub handwriting: HandwritingPrefs,
-}
-
-/// The choice between the built-in handwriting model and the person's own.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HandwritingPrefs {
-    /// Their own model writes, not the built-in one.
-    pub own: bool,
-    /// The model they picked. It stays while the built-in one writes, so
-    /// they can switch back.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<OwnModel>,
-}
-
-impl HandwritingPrefs {
-    /// The own model that writes; `None` for the built-in one.
-    pub fn chosen(&self) -> Option<&OwnModel> {
-        self.model.as_ref().filter(|_| self.own)
-    }
-
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-/// A model the person picked ([`crate::handwriting::own`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwnModel {
-    /// Its file in `<config dir>/handwriting`.
-    pub file: String,
-    /// The name of the file it was made from, without the ending.
-    pub name: String,
-    /// How many of the test words could be read, of how many. 0 when it is
-    /// not known.
-    pub passed: u32,
-    pub tries: u32,
 }
 
 /// The range of the snap distance, in screen pixels.
@@ -800,6 +749,8 @@ impl Preferences {
         current: &Preferences,
         change: impl FnOnce(&mut Preferences),
     ) -> (Preferences, io::Result<Option<String>>) {
+        // Two that change the list of hands at once would lose one.
+        let _gate = own::gate_to_store(config_dir);
         let stored = config_dir
             .join(FILE_NAME)
             .try_exists()
@@ -807,8 +758,12 @@ impl Preferences {
             .then(|| Self::read(config_dir).ok())
             .flatten();
         let mut fresh = stored.unwrap_or_else(|| current.clone());
+        let before = fresh.handwriting.clone();
         change(&mut fresh);
         let written = fresh.save(config_dir);
+        if written.is_ok() {
+            own::settle(config_dir, &before, &fresh.handwriting);
+        }
         (fresh, written)
     }
 }

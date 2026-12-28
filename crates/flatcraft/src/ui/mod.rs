@@ -1099,7 +1099,7 @@ impl FlatCraftApp {
             )
         };
         sweep_recent_jobs(config_dir.clone());
-        settings_handwriting::sweep(config_dir.clone(), Vec::new());
+        settings_handwriting::sweep(config_dir.clone());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips.clone());
         let tokens = Tokens::for_theme(theme, ctx.system_theme());

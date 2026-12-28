@@ -38,6 +38,7 @@ mod debug_report;
 mod destination;
 mod export;
 mod groups;
+mod hands;
 mod handwriting;
 mod handwriting_layout;
 mod handwriting_own;
