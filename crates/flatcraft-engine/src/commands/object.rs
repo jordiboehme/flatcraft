@@ -188,7 +188,7 @@ pub(crate) fn add_pdf(
     bytes: std::sync::Arc<[u8]>,
     from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let page = crate::memo::pdf(&bytes).map_err(|e| from.error(e))?;
+    let page = crate::memo::pdf(&bytes, 0, false).map_err(|e| from.error(e))?;
     let import = crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::System)
         .map_err(|e| from.error(e))?;
     let extra = pages_warning(page.pages).into_iter().collect();
@@ -198,6 +198,8 @@ pub(crate) fn add_pdf(
         Source::Pdf {
             name: source_name,
             bytes,
+            page: 0,
+            real_size: false,
         },
         import,
         extra,
@@ -469,6 +471,7 @@ fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandE
         FileKind::Raster => add_raster(s, name.clone(), name, file.bytes, Bytes::File),
         FileKind::Svg => add_svg(s, name.clone(), name, file.bytes, Bytes::File),
         FileKind::Pdf => add_pdf(s, name.clone(), name, file.bytes, Bytes::File),
+        FileKind::Dxf => Err(Bytes::File.error(ImportError::DxfNotYet)),
     }
     .map_err(|e| with_path(e, path))?;
     object_mut(&mut s.doc_mut().document, id)?.link = link;
@@ -1958,12 +1961,13 @@ command!(
 
 // ---------------------------------------------------------------- link copies
 
-/// The embedded file of a source and whether it is a picture, whatever
-/// its settings.
-fn source_bytes(source: &Source) -> (bool, &[u8]) {
+/// Which design a source is: whether it is a picture, the page of a PDF
+/// and the embedded file, whatever its settings.
+fn design_of(source: &Source) -> (bool, u32, &[u8]) {
     match source {
-        Source::Svg { bytes, .. } | Source::Pdf { bytes, .. } => (false, bytes),
-        Source::Raster { bytes, .. } => (true, bytes),
+        Source::Svg { bytes, .. } | Source::Dxf { bytes, .. } => (false, 0, bytes),
+        Source::Pdf { bytes, page, .. } => (false, *page, bytes),
+        Source::Raster { bytes, .. } => (true, 0, bytes),
     }
 }
 
@@ -2000,7 +2004,7 @@ fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandEr
     for id in &all {
         let o = doc.get(*id).expect("resolved above");
         // By value: two imports of one file hold equal bytes in two Arcs.
-        if source_bytes(&o.source) != source_bytes(&lead.source) {
+        if design_of(&o.source) != design_of(&lead.source) {
             return Err(CommandError::InvalidParams(format!(
                 "object {} does not have the same source as object {}; only copies of the same file or image can be linked",
                 id.0, lead_id.0
@@ -2026,7 +2030,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_link,
-    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}. With an object of an Auto-copy group (see group.auto_copy) first in ids, the other objects join its set: they become its linked copies (the same shapes, scale and cut options) and stay where they are, outside the group. With an object of an Auto-copy group later in ids it would leave its own set, and that is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\"",
+    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content or the same page of a PDF, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}. With an object of an Auto-copy group (see group.auto_copy) first in ids, the other objects join its set: they become its linked copies (the same shapes, scale and cut options) and stay where they are, outside the group. With an object of an Auto-copy group later in ids it would leave its own set, and that is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\"",
 );
 
 fn run_unlink_copies(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {

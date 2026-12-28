@@ -1519,3 +1519,34 @@ fn a_mark_with_a_strange_name_is_a_run_that_is_gone() {
     assert_eq!(cut_list::give_back(&s).names.len(), 1);
     assert_eq!(held(&s, "a-0").unwrap().left, None);
 }
+
+/// A design that needs format version 2: a later page of a PDF, and a DXF
+/// drawing.
+#[test]
+fn a_design_of_format_version_2_loads() {
+    use flatcraft_core::document::Source;
+    let d = dirs();
+    let mut doc = session(&d).doc().document.clone();
+    let pdf: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
+    for page in [1, 2] {
+        let source = Source::Pdf {
+            name: "s.pdf".into(),
+            bytes: pdf.clone(),
+            page,
+            real_size: true,
+        };
+        doc.add(format!("page {page}"), source, vec![]);
+    }
+    let dxf = Source::Dxf {
+        name: "d.dxf".into(),
+        bytes: Arc::from(&b"0\nEOF\n"[..]),
+        unit: Some(flatcraft_core::units::LengthUnit::In),
+    };
+    doc.add("drawing".into(), dxf, vec![]);
+    let e = entry("a-0", "2026-12-28T10:00:00.000000000Z");
+    store::write(d.config.path(), &e, &doc, PICTURE).unwrap();
+    assert_eq!(ids(d.config.path()), ["a-0"]);
+    let read = store::design(d.config.path(), &e.id).unwrap();
+    assert_eq!(read.format_version, 2);
+    assert_eq!(saved(&read), saved(&doc));
+}

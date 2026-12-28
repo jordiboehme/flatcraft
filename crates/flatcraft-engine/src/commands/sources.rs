@@ -122,8 +122,10 @@ pub(crate) fn clip(text: String) -> String {
 pub enum FileKind {
     Svg,
     Raster,
-    /// A PDF, read through its first page.
+    /// One page of a PDF.
     Pdf,
+    /// A DXF drawing.
+    Dxf,
 }
 
 /// One file type `object.import` takes.
@@ -177,6 +179,7 @@ pub fn source_kind(source: &Source) -> FileKind {
         Source::Svg { .. } => FileKind::Svg,
         Source::Raster { .. } => FileKind::Raster,
         Source::Pdf { .. } => FileKind::Pdf,
+        Source::Dxf { .. } => FileKind::Dxf,
     }
 }
 
@@ -452,8 +455,8 @@ pub(crate) struct Rebuilt {
     pub pages: Option<usize>,
 }
 
-/// Builds the geometry of `source`'s kind from `bytes`: an SVG import, a
-/// PDF's first page as SVG, or a trace with the source's stored trace
+/// Builds the geometry of `source`'s kind from `bytes`: an SVG import, the
+/// source's page of a PDF as SVG, or a trace with the source's stored trace
 /// settings.
 pub(crate) fn rebuild(
     source: &Source,
@@ -471,11 +474,13 @@ pub(crate) fn rebuild(
                 pages: None,
             })
         }
-        Source::Pdf { .. } => {
+        Source::Pdf {
+            page, real_size, ..
+        } => {
             // hayro writes glyphs as paths: no fonts are needed, and
             // `ForDocument` loads none for an SVG without text (no load of
             // every system font on open or reload).
-            let page = crate::memo::pdf(bytes)?;
+            let page = crate::memo::pdf(bytes, *page, *real_size)?;
             let (import, paths) =
                 crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::ForDocument)?;
             Ok(Rebuilt {
@@ -486,6 +491,7 @@ pub(crate) fn rebuild(
                 pages: Some(page.pages),
             })
         }
+        Source::Dxf { .. } => Err(ImportError::DxfNotYet),
         Source::Raster { trace, .. } => {
             let (t, paths) = crate::memo::trace(bytes, trace, limit_offset_mm)?;
             let (warnings, _) = trace_report(&t, trace.invert);
@@ -503,9 +509,10 @@ pub(crate) fn rebuild(
 
 fn embedded_bytes(source: &Source) -> &[u8] {
     match source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            bytes
-        }
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => bytes,
     }
 }
 
@@ -545,6 +552,9 @@ fn reload_one(
         return Outcome::NoLink;
     };
     let kind = source_kind(&o.source);
+    // "FlatCraft took the first one" is not true of an object of a later
+    // page.
+    let later_page = matches!(o.source, Source::Pdf { page: 1.., .. });
     let Some(path) = path
         .or_else(|| locate(link, project.as_deref(), kind))
         .or_else(|| locate_other(link, project.as_deref(), kind))
@@ -598,7 +608,8 @@ fn reload_one(
     for w in rebuilt.warnings {
         warnings.push(format!("{who}: {w}"));
     }
-    if let Some(w) = rebuilt.pages.and_then(super::object::pages_warning) {
+    let pages = rebuilt.pages.filter(|_| !later_page);
+    if let Some(w) = pages.and_then(super::object::pages_warning) {
         warnings.push(format!("{who}: {w}"));
     }
     let members = s.doc().document.members(id);
@@ -613,9 +624,10 @@ fn reload_one(
         return Outcome::Failed;
     };
     match &mut o.source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            *bytes = file.bytes
-        }
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => *bytes = file.bytes,
     }
     let local_bounds = flatcraft_core::geometry::bounds(&rebuilt.paths).unwrap_or(Rect::ZERO);
     o.share_geometry_anchored(rebuilt.paths, local_bounds, rebuilt.frame);
@@ -796,7 +808,7 @@ command!(
     mutates: true,
     params: ReloadParams,
     run: run_reload,
-    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, a PDF's first page, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A PDF is read through its first page; with more pages warnings has the page line of object.import. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Handwriting (see object.handwriting) is made from its words too: refused the same way with \"Handwriting has no file to reload.\", or passed by. A basic shape (see object.add_basic_shape) is drawn from its settings, never from a file: one in ids is refused (the whole call) with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, the object's page of a PDF, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A PDF is read through its first page; with more pages warnings has the page line of object.import. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Handwriting (see object.handwriting) is made from its words too: refused the same way with \"Handwriting has no file to reload.\", or passed by. A basic shape (see object.add_basic_shape) is drawn from its settings, never from a file: one in ids is refused (the whole call) with \"{name} is a shape drawn in FlatCraft. It has no file to reload or relink.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- relink
@@ -848,6 +860,7 @@ fn relink_one(
             FileKind::Svg => "an SVG; pick an .svg or .svgz file",
             FileKind::Raster => "a traced image; pick a .png, .jpg, .jpeg, .webp or .gif file",
             FileKind::Pdf => "a PDF; pick a .pdf file",
+            FileKind::Dxf => "a DXF drawing; pick a .dxf file",
         };
         return Err(CommandError::InvalidParams(format!(
             "object {} is {what}",

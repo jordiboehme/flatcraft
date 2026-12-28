@@ -1505,6 +1505,8 @@ pub struct ObjView {
     pub parent: Option<u64>,
     /// The source bytes, shared with the document. See [`ObjView::same_source`].
     pub source: Arc<[u8]>,
+    /// The page of a PDF source, from 0; 0 for every other source.
+    pub source_page: u32,
     pub shape: Arc<Shape>,
     /// The object's geometry, shared with the document: the canvas tells
     /// by it whether its cut geometry still fits (`cutview`).
@@ -1623,10 +1625,12 @@ impl ObjView {
             .collect()
     }
 
-    /// Same source, as `object.link` compares: the same allocation, else
-    /// the same length and bytes (copies, and two imports of one file).
+    /// Same source, as `object.link` compares: the same page of the same
+    /// allocation, else of the same length and bytes (copies, and two
+    /// imports of one file).
     pub fn same_source(&self, other: &ObjView) -> bool {
-        Arc::ptr_eq(&self.source, &other.source) || *self.source == *other.source
+        self.source_page == other.source_page
+            && (Arc::ptr_eq(&self.source, &other.source) || *self.source == *other.source)
     }
 
     /// The engine's bounds in mat mm, as `document.state` reports them.
@@ -3008,7 +3012,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 source: match &o.source {
                     Source::Svg { bytes, .. }
                     | Source::Raster { bytes, .. }
-                    | Source::Pdf { bytes, .. } => bytes.clone(),
+                    | Source::Pdf { bytes, .. }
+                    | Source::Dxf { bytes, .. } => bytes.clone(),
+                },
+                source_page: match o.source {
+                    Source::Pdf { page, .. } => page,
+                    Source::Svg { .. } | Source::Raster { .. } | Source::Dxf { .. } => 0,
                 },
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,

@@ -298,8 +298,10 @@ fn size_mm(v: &Value) -> [f64; 2] {
 }
 
 fn stored_bytes(s: &Session, id: u64) -> Vec<u8> {
-    let (Source::Raster { bytes, .. } | Source::Svg { bytes, .. } | Source::Pdf { bytes, .. }) =
-        source(s, id);
+    let (Source::Raster { bytes, .. }
+    | Source::Svg { bytes, .. }
+    | Source::Pdf { bytes, .. }
+    | Source::Dxf { bytes, .. }) = source(s, id);
     bytes.to_vec()
 }
 

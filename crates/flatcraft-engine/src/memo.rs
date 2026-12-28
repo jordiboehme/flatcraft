@@ -44,8 +44,9 @@ pub(crate) type Traced = (Arc<TraceResult>, Arc<Vec<CutPath>>);
 /// A recorded SVG import: its bytes, fonts and result.
 type SvgStep = (Arc<[u8]>, Fonts, Result<Svg, ImportError>);
 
-/// A recorded PDF read: its bytes and page 1 as SVG.
-type PdfStep = (Arc<[u8]>, Result<Arc<PdfPage>, ImportError>);
+/// A recorded PDF read: its bytes, the page, whether its unit counts, and
+/// that page as SVG.
+type PdfStep = (Arc<[u8]>, u32, bool, Result<Arc<PdfPage>, ImportError>);
 
 /// A pasted picture as the PNG FlatCraft stores, and its dpi, shared.
 pub(crate) type Png = Arc<(Arc<[u8]>, f64)>;
@@ -210,19 +211,33 @@ pub(crate) fn svg(bytes: &[u8], which: Fonts) -> Result<Svg, ImportError> {
     )
 }
 
-/// Page 1 of the PDF `bytes` as SVG
-/// ([`flatcraft_import::pdf::first_page_svg`]).
-pub(crate) fn pdf(bytes: &[u8]) -> Result<Arc<PdfPage>, ImportError> {
+/// The page `page` (from 0) of the PDF `bytes` as SVG, in the size of its
+/// unit if `real_size` ([`flatcraft_import::pdf::page_svg`]), else as
+/// objects saved before the unit counted have it
+/// ([`flatcraft_import::pdf::page_svg_without_unit`]).
+pub(crate) fn pdf(bytes: &[u8], page: u32, real_size: bool) -> Result<Arc<PdfPage>, ImportError> {
     step(
         |m| {
             m.pdfs
                 .iter()
-                .find(|(b, _)| same(b, bytes))
-                .map(|(_, r)| r.clone())
+                .find(|(b, p, r, _)| *p == page && *r == real_size && same(b, bytes))
+                .map(|(_, _, _, r)| r.clone())
         },
-        || flatcraft_import::pdf::first_page_svg(bytes).map(Arc::new),
+        || {
+            let convert = if real_size {
+                flatcraft_import::pdf::page_svg
+            } else {
+                flatcraft_import::pdf::page_svg_without_unit
+            };
+            convert(bytes, page as usize).map(Arc::new)
+        },
         || Err(missing_import()),
-        |m, r| m.pdfs.push((Arc::from(bytes), r)),
+        |m, r| {
+            // The pages of one file share the record's copy of it.
+            let known = m.pdfs.iter().find(|(b, ..)| same(b, bytes));
+            let bytes = known.map_or_else(|| Arc::from(bytes), |(b, ..)| b.clone());
+            m.pdfs.push((bytes, page, real_size, r))
+        },
     )
 }
 
@@ -272,4 +287,33 @@ pub(crate) fn trace(
                 .push((Arc::from(bytes), settings.clone(), blade, r))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two pages of one file, and two size rules of one page, are recorded
+    /// and replayed apart.
+    #[test]
+    fn a_pdf_is_found_by_its_page_and_its_size_rule() {
+        let bytes = flatcraft_import::pdf::testing::pages_pdf(
+            &[
+                ("/MediaBox [0 0 200 200] /UserUnit 2", b"20 20 50 30 re S"),
+                ("/MediaBox [0 0 200 200]", b"20 20 80 30 re S"),
+            ],
+            &[],
+        );
+        let asked = [(0, false), (1, false), (0, true)];
+        let read = || asked.map(|(page, real)| pdf(&bytes, page, real).expect("reads").svg.clone());
+        let (recorded, memo) = record(read);
+        let (replayed, missed) = replay(memo, read);
+        assert!(!missed);
+        assert_eq!(recorded, replayed);
+        let [a, b, c] = recorded;
+        assert!(a != b && a != c && b != c);
+        // A page that was not recorded is missed, not taken from another.
+        let ((), memo) = record(|| drop(pdf(&bytes, 0, false)));
+        assert!(replay(memo, || pdf(&bytes, 1, false).is_err()).1);
+    }
 }

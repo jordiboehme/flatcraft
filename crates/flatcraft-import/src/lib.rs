@@ -13,6 +13,9 @@ pub mod trace;
 pub enum ImportError {
     #[error("{}", parse_text(.0))]
     Parse(String),
+    /// A DXF drawing, which nothing can convert yet.
+    #[error("DXF drawings cannot be read yet.")]
+    DxfNotYet,
     #[error("The file is larger than 50 MB.")]
     TooLarge,
     /// A compressed file (.svgz) that is small itself but unpacks to more.
@@ -93,6 +96,7 @@ impl ImportError {
             ImportError::TooManySegments => "The pasted data draws more than 5 million lines and curves, far too many to cut. Simplify its paths in the app it comes from, or paste it in parts.".into(),
             ImportError::ImageTooLarge { .. }
             | ImportError::NoSuchPage { .. }
+            | ImportError::DxfNotYet
             | ImportError::PdfImageTooLarge
             | ImportError::TooManyPages { .. }
             | ImportError::PdfUnpacksTooLarge { .. }

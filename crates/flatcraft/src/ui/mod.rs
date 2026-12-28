@@ -4056,6 +4056,7 @@ impl FlatCraftApp {
                     FileKind::Raster => "Image",
                     FileKind::Svg => "SVG",
                     FileKind::Pdf => "PDF",
+                    FileKind::Dxf => "DXF",
                 };
                 let filters = import_dialog::import_filters(name, Some(kind));
                 let req = files::FileRequest {

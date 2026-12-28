@@ -1,0 +1,112 @@
+{
+  "format_version": 1,
+  "job": {
+    "media_id": "a4",
+    "plotter_id": "cameo2",
+    "steps": [
+      {
+        "force": null,
+        "id": 1,
+        "material_id": "cardstock-light",
+        "name": "Step 1",
+        "passes": null,
+        "speed": null,
+        "strategy": "quality",
+        "tool": "blade"
+      }
+    ]
+  },
+  "next_id": 4,
+  "objects": [
+    {
+      "cut": {
+        "auto_threshold_mm": null,
+        "mode": "object_outlines",
+        "overcut_mm": null,
+        "strokes": "auto"
+      },
+      "id": 1,
+      "name": "a",
+      "source": {
+        "Svg": {
+          "file": "sources/d4dc56669143034f31aa309635d4113d9ad76a02b1739da22c965ed2049be9e6.svg",
+          "name": "a.svg"
+        }
+      },
+      "transform": {
+        "center_mm": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "mirror": false,
+        "rotation_deg": 0.0,
+        "scale_x": 1.0,
+        "scale_y": 1.0
+      },
+      "visible": true
+    },
+    {
+      "cut": {
+        "auto_threshold_mm": null,
+        "mode": "object_outlines",
+        "overcut_mm": null,
+        "strokes": "auto"
+      },
+      "id": 2,
+      "name": "b",
+      "source": {
+        "Raster": {
+          "file": "sources/d5f5a65b4ad3db8fa5879e4848e63bb585e33be1d3f3d587768b775e51148a60.bin",
+          "name": "b.png",
+          "trace": {
+            "corner_threshold_deg": 60.0,
+            "despeckle_mm2": 0.5,
+            "dpi_override": null,
+            "invert": false,
+            "min_feature_mm": null,
+            "smoothing": 5,
+            "threshold": null
+          }
+        }
+      },
+      "transform": {
+        "center_mm": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "mirror": false,
+        "rotation_deg": 0.0,
+        "scale_x": 1.0,
+        "scale_y": 1.0
+      },
+      "visible": true
+    },
+    {
+      "cut": {
+        "auto_threshold_mm": null,
+        "mode": "object_outlines",
+        "overcut_mm": null,
+        "strokes": "auto"
+      },
+      "id": 3,
+      "name": "c",
+      "source": {
+        "Pdf": {
+          "file": "sources/315d429b7714cedb6ad04ac31240145257692630457f3c88253c5beceac76027.pdf",
+          "name": "c.pdf"
+        }
+      },
+      "transform": {
+        "center_mm": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "mirror": false,
+        "rotation_deg": 0.0,
+        "scale_x": 1.0,
+        "scale_y": 1.0
+      },
+      "visible": true
+    }
+  ]
+}

@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::auto_arrange::AutoArrange;
 use crate::geometry::{CutPath, bounds};
 use crate::nodes::{GroupNode, Tree};
-use crate::project::FORMAT_VERSION;
+use crate::project::BASE_FORMAT_VERSION;
 use crate::transform::Transform;
+use crate::units::LengthUnit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ObjectId(pub u64);
@@ -68,11 +69,30 @@ pub enum Source {
         bytes: Arc<[u8]>,
         trace: TraceSettings,
     },
-    /// A PDF file, read through its first page (turned into SVG).
+    /// One page of a PDF file (turned into SVG).
     Pdf {
         name: String,
         #[serde(skip)]
         bytes: Arc<[u8]>,
+        /// The page, from 0. Not written for the first one, which is all
+        /// that files from before pages hold.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        page: u32,
+        /// The page's unit (`/UserUnit`) counts: the size is the real one.
+        /// Without it the object keeps the size it was saved with, so it is
+        /// set only for an import of a page with a unit other than 1.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        real_size: bool,
+    },
+    /// A DXF drawing.
+    Dxf {
+        name: String,
+        #[serde(skip)]
+        bytes: Arc<[u8]>,
+        /// What the person said the drawing is made in; `None` when the
+        /// file names its unit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<LengthUnit>,
     },
 }
 
@@ -101,6 +121,10 @@ pub struct SourceLink {
     /// to that file, so opening a project sets it to the project's folder.
     #[serde(skip)]
     pub anchor_dir: Option<PathBuf>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A broken link loads as no link, so it never stops a project from opening.
@@ -477,7 +501,8 @@ impl Object {
         let bytes = |o: &Object| match &o.source {
             Source::Svg { bytes, .. }
             | Source::Raster { bytes, .. }
-            | Source::Pdf { bytes, .. } => bytes.clone(),
+            | Source::Pdf { bytes, .. }
+            | Source::Dxf { bytes, .. } => bytes.clone(),
         };
         Arc::ptr_eq(&self.geometry, &other.geometry)
             && Arc::ptr_eq(&bytes(self), &bytes(other))
@@ -1058,6 +1083,8 @@ impl WeedSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
+    /// What the file it was read from said. A save writes what the document
+    /// needs then ([`crate::project::format_version_of`]), not this.
     pub format_version: u32,
     /// One line that says what the project is, for the Start page and the
     /// tab's hover card. Not written when empty; builds from before notes
@@ -1143,7 +1170,7 @@ impl Document {
             hidden: Default::default(),
         };
         Self {
-            format_version: FORMAT_VERSION,
+            format_version: BASE_FORMAT_VERSION,
             description: String::new(),
             notes: String::new(),
             objects: Vec::new(),

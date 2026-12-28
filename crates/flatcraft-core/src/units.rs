@@ -1,5 +1,15 @@
 //! Unit constants and conversions. The internal unit is millimetres (`f64`).
 
+use serde::{Deserialize, Serialize};
+
+/// The unit a drawing was made in, for a file that does not name one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LengthUnit {
+    Mm,
+    In,
+}
+
 /// Millimetres per inch.
 pub const MM_PER_INCH: f64 = 25.4;
 

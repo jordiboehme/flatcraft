@@ -116,10 +116,10 @@ fn the_cross_object_cut_modes_round_trip_in_version_1() {
 fn newer_format_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("p.flatcraft");
-    write_project(&path, r#"{"format_version": 2, "objects": []}"#);
+    write_project(&path, r#"{"format_version": 3, "objects": []}"#);
     match project::load(&path) {
         Err(e @ ProjectError::NewerFormat { found, supported }) => {
-            assert_eq!((found, supported), (2, 1));
+            assert_eq!((found, supported), (3, 2));
             assert!(e.to_string().contains("newer FlatCraft"), "{e}");
         }
         other => panic!("unexpected {other:?}"),
@@ -217,7 +217,7 @@ fn load_clamps_next_id() {
     let path = dir.path().join("p.flatcraft");
     project::save(&doc, &path).unwrap();
     let mut loaded = project::load(&path).unwrap();
-    assert_eq!(loaded.format_version, project::FORMAT_VERSION);
+    assert_eq!(loaded.format_version, project::BASE_FORMAT_VERSION);
     assert_eq!(
         loaded.add("c".into(), svg(), vec![]),
         flatcraft_core::document::ObjectId(8)
@@ -407,9 +407,10 @@ fn undo_snapshots_share_the_source_bytes() {
     undo.record(doc.clone());
     let snapshot = undo.undo(doc.clone()).unwrap();
     let bytes = |d: &Document| match &d.objects[0].source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            bytes.clone()
-        }
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => bytes.clone(),
     };
     assert!(std::sync::Arc::ptr_eq(&bytes(&doc), &bytes(&snapshot)));
 }
@@ -485,7 +486,7 @@ fn description_and_notes_round_trip_in_the_project_file() {
     let loaded = project::load(&path).unwrap();
     assert_eq!(loaded.description, doc.description);
     assert_eq!(loaded.notes, doc.notes);
-    assert_eq!(loaded.format_version, project::FORMAT_VERSION);
+    assert_eq!(loaded.format_version, project::BASE_FORMAT_VERSION);
 }
 
 #[test]
