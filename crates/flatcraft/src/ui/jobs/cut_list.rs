@@ -835,9 +835,9 @@ fn entry_row(
     let second = match &cell.why {
         Some(why) => why.clone(),
         None => {
-            let parts = [size(e), materials(e)];
-            let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-            cell.line(&parts.join(" · "))
+            let left = cell.left.map(|left| left_text(left, cell.count));
+            let parts: Vec<String> = left.into_iter().chain([size(e)]).collect();
+            second_line(&sub, &parts, &materials(e))
         }
     };
     text(
@@ -880,6 +880,33 @@ fn entry_row(
             ui.close();
         }
     });
+}
+
+/// The `parts` that have room, each of them whole, and then `last`, which is
+/// cut short: a size without its "mm" would say something else.
+fn second_line(ui: &Ui, parts: &[String], last: &str) -> String {
+    let room = ui.available_width();
+    let fits = |text: String| {
+        let ink = egui::Color32::PLACEHOLDER;
+        let line = ui.painter().layout_no_wrap(text, metrics::small(), ink);
+        line.size().x <= room
+    };
+    let mut shown = String::new();
+    for part in parts {
+        let next = match shown.is_empty() {
+            true => part.clone(),
+            false => format!("{shown} · {part}"),
+        };
+        // The first one always shows.
+        if !shown.is_empty() && !fits(next.clone()) {
+            return shown;
+        }
+        shown = next;
+    }
+    match last.is_empty() || !fits(format!("{shown} · …")) {
+        true => shown,
+        false => format!("{shown} · {last}"),
+    }
 }
 
 /// The material colours of `e`, each once.

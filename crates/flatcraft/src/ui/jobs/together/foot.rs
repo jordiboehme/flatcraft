@@ -250,7 +250,8 @@ fn buttons(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
         });
     } else {
         split(ui, t, all, made, (&cut_why, &save_why), &mut asks);
-        if layout(ui, all) {
+        // In a row a button has its words in the middle, like the one above.
+        if ui.horizontal_top(|ui| layout(ui, all)).inner {
             asks.push(Ask::Layout);
         }
     }

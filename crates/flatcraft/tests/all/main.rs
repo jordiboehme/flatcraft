@@ -22,6 +22,7 @@ mod context_menu;
 mod cut;
 mod cut_bar;
 mod cut_list;
+mod cut_list_whole_way;
 mod cut_log;
 mod cut_mirror;
 mod cut_together;

@@ -1254,6 +1254,56 @@ pub fn narrowest(h: &mut AppHarness) {
     h.run_plan();
 }
 
+/// A size without its end would be another one: in a narrow panel it is
+/// left out whole.
+#[test]
+fn no_size_is_cut_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = listed(&dir, &[put("Rocket", 500), put("Star", 8), put("Moon", 2)]);
+    for (name, left) in [("rocket", 137), ("star", 2)] {
+        let id = EntryId(name.into());
+        flatcraft_engine::cut_list::change(&s, &id, |e| e.left = Some(left)).unwrap();
+    }
+    let mut h = window_on(&dir, &s, |a| a);
+    let lines = |h: &AppHarness| -> Vec<String> {
+        let all = h.query_all_by_role(Role::Label);
+        let all = all.filter_map(|n| n.accesskit_node().label().or(n.value()));
+        all.filter(|t| t.contains(" left") || t.contains(" mm"))
+            .collect()
+    };
+    let wide = lines(&h);
+    assert!(
+        wide[0].starts_with("137 of 500 left · 40 x 30 mm · "),
+        "{wide:?}"
+    );
+    narrowest(&mut h);
+    let narrow = lines(&h);
+    assert_eq!(narrow[0], "137 of 500 left", "{narrow:?}");
+    assert!(
+        narrow[1].starts_with("2 of 8 left · 40 x 30 mm"),
+        "{narrow:?}"
+    );
+    assert!(narrow[2].starts_with("40 x 30 mm · "), "{narrow:?}");
+}
+
+/// Under each other the two buttons of the foot are as wide, with their
+/// words in the middle.
+#[test]
+fn the_buttons_under_each_other_look_alike() {
+    use flatcraft::ui::jobs::together::LAYOUT;
+    let (_d, _s, mut h) = window(&[put("Rocket", 2)]);
+    tick(&mut h, "Rocket");
+    narrowest(&mut h);
+    let whole = button(&h, LAYOUT.into()).rect();
+    let shapes = &h.output().shapes;
+    let words = shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == LAYOUT => Some(t.visual_bounding_rect()),
+        _ => None,
+    });
+    let off = words.unwrap().center().x - whole.center().x;
+    assert!(off.abs() < 2.0, "{off} beside the middle of {whole:?}");
+}
+
 #[test]
 fn a_narrow_panel() {
     const LONG: &str = "A very long name of a road sign for the big parking place";
