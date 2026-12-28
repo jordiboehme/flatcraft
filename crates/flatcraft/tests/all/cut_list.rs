@@ -1295,7 +1295,7 @@ fn the_buttons_under_each_other_look_alike() {
     tick(&mut h, "Rocket");
     narrowest(&mut h);
     let whole = button(&h, LAYOUT.into()).rect();
-    let shapes = &h.output().shapes;
+    let shapes = &h.output().shapes; // output: painted
     let words = shapes.iter().find_map(|c| match &c.shape {
         egui::Shape::Text(t) if t.galley.text() == LAYOUT => Some(t.visual_bounding_rect()),
         _ => None,
