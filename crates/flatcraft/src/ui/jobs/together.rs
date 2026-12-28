@@ -13,43 +13,39 @@
 //! is cancelled or fails, also while it is still planned, the ticks come back
 //! with a note.
 
-use std::collections::HashMap;
-use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+mod foot;
+mod packing;
 
-use egui::{RichText, Ui, vec2};
-use flatcraft_core::document::{Document, Mirror};
-use flatcraft_core::numexpr::Field;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, PoisonError};
+
+use flatcraft_core::document::Mirror;
 use flatcraft_engine::CommandError;
+use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::cut_list::fits::{self, Basis};
 use flatcraft_engine::cut_list::send::{self, NOTHING_FITS};
-use flatcraft_engine::cut_list::sheet::{self, GAP_MM, Options, Pick as Piece, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
-use flatcraft_engine::cut_list::{CutDesign, Entry, store};
+use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::JobState;
-use flatcraft_engine::jobs::{FrozenJob, JobId, stored};
-use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::mirror;
 use flatcraft_engine::save_file;
 use flatcraft_engine::session::{Origin, Session};
 
+pub(super) use foot::{foot_height, foot_ui};
+pub use packing::Packer;
+use packing::{Designs, Key, Made, Packed, Want, pack};
+
 use super::again::JUST_RUN;
-use super::cut_list::Job;
-use super::panel::child;
-use super::{FlatCraftApp, JobsState, preview};
-use crate::ui::canvas::MaterialFill;
+use super::{FlatCraftApp, JobsState};
 use crate::ui::cut::{self, SEND_REST};
 use crate::ui::dialog::{Answer, Dialog, Kind};
-use crate::ui::groups::{self, card};
-use crate::ui::save_file::{CARD as SAVE_CARD, ITEM as SAVE_ITEM, SAVING_FILE, card_of};
+use crate::ui::groups::card;
+use crate::ui::save_file::SAVING_FILE;
 use crate::ui::sends::Pending;
-use crate::ui::settings::set_name;
-use crate::ui::theme::{self, Tokens};
 use crate::ui::toasts::Toast;
-use crate::ui::{Workspace, calc, fonts, lock, metrics, person_text};
+use crate::ui::{Workspace, lock, person_text};
 
 // ---------------------------------------------------------------- texts
 
@@ -134,48 +130,7 @@ pub fn back_note(name: &str, state: Option<&JobState>) -> String {
     format!("{name} {what}. Its designs are ticked again.")
 }
 
-// ---------------------------------------------------------------- packing
-
-/// Gives each packing its thread. Tests put their own in.
-pub struct Packer(pub Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>);
-
-impl Default for Packer {
-    fn default() -> Self {
-        Self(Arc::new(|job| {
-            let name = "flatcraft-cut-together".to_string();
-            std::thread::Builder::new().name(name).spawn(job).map(drop)
-        }))
-    }
-}
-
-/// One ticked row as it is to be packed.
-#[derive(Debug, Clone)]
-struct Want {
-    row: Row,
-    name: String,
-    count: u32,
-    entry: Entry,
-}
-
-/// What a sheet is packed from.
-#[derive(Debug, Clone)]
-struct Key {
-    wants: Vec<Want>,
-    gap_mm: f64,
-    turn: bool,
-}
-
-impl PartialEq for Key {
-    fn eq(&self, other: &Self) -> bool {
-        let same = |a: &Want, b: &Want| {
-            (&a.row, &a.name, a.count) == (&b.row, &b.name, b.count)
-                && fits::same_facts(&a.entry, &b.entry)
-        };
-        (self.gap_mm, self.turn) == (other.gap_mm, other.turn)
-            && self.wants.len() == other.wants.len()
-            && self.wants.iter().zip(&other.wants).all(|(a, b)| same(a, b))
-    }
-}
+// ---------------------------------------------------------------- state
 
 /// What the preview shows instead of a job.
 pub(super) struct SheetView<'a> {
@@ -186,100 +141,6 @@ pub(super) struct SheetView<'a> {
     /// Another one for every sheet.
     pub number: u64,
 }
-
-/// A sheet that was packed.
-pub(super) struct Made {
-    sheet: Sheet,
-    /// For Edit in Layout.
-    layout: Document,
-    /// The job as it would be planned now, for the preview, with its fills,
-    /// or why there is none.
-    pub job: Result<Arc<FrozenJob>, String>,
-    pub fills: Vec<Vec<MaterialFill>>,
-    roll: bool,
-    /// The rows nobody said yet of how to mirror them.
-    asks: Vec<Row>,
-    machine: MachineId,
-    pub machine_name: String,
-}
-
-/// The answer to one request.
-struct Packed {
-    number: u64,
-    wants: Vec<Want>,
-    made: Result<Made, String>,
-}
-
-/// The designs of the ticked rows once they are read. They never change.
-type Designs = Arc<Mutex<HashMap<Row, Arc<Document>>>>;
-
-/// Packs `key` with the private session `s`.
-fn pack(s: &Session, config_dir: &Path, key: &Key, known: &Designs) -> Result<Made, String> {
-    let held = |row: &Row| {
-        let known = known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(row).cloned()
-    };
-    let mut picks = Vec::new();
-    for want in &key.wants {
-        let design = match held(&want.row) {
-            Some(design) => design,
-            None => {
-                let read = match &want.row {
-                    Row::Entry(id) => store::design(config_dir, id).map_err(|e| e.to_string()),
-                    Row::Recent(id) => {
-                        stored::design(config_dir, id).map_err(|e| e.text().to_string())
-                    }
-                };
-                let design = Arc::new(read.map_err(|why| format!("{}: {why}", want.name))?);
-                let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
-                known.insert(want.row.clone(), Arc::clone(&design));
-                design
-            }
-        };
-        let name = want.name.clone();
-        picks.push(Piece {
-            entry: Entry {
-                name,
-                ..want.entry.clone()
-            },
-            design,
-            count: want.count,
-            recent: matches!(want.row, Row::Recent(_)),
-        });
-    }
-    let options = Options {
-        gap_mm: key.gap_mm,
-        may_turn: key.turn,
-    };
-    let sheet = sheet::join(s, &picks, options).map_err(|e| person_text(&e))?;
-    let first = &key.wants[0].entry;
-    let machine = first.machine.clone().unwrap_or(MachineId(String::new()));
-    let machine_name = s.machines.get(&machine).map(|m| m.name.clone());
-    let settings = &sheet.document.job;
-    let roll = s.profiles.plotter(&settings.plotter_id).is_ok_and(|p| {
-        let media = p.media.iter().find(|m| m.id == settings.media_id);
-        media.is_some_and(|m| m.is_roll())
-    });
-    let job = send::look(s, &sheet).map(Arc::new);
-    let job = job.map_err(|e| person_text(&e));
-    Ok(Made {
-        layout: sheet.clone().for_layout(),
-        fills: job
-            .as_ref()
-            .map_or_else(|_| Vec::new(), |job| preview::fills_by_step(job)),
-        job,
-        roll,
-        asks: (key.wants.iter())
-            .filter(|w| fits::asks_mirror(s, &w.entry))
-            .map(|w| w.row.clone())
-            .collect(),
-        machine_name: machine_name.unwrap_or_else(|| first.machine_name.clone()),
-        machine,
-        sheet,
-    })
-}
-
-// ---------------------------------------------------------------- state
 
 /// What a click does with the sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -933,278 +794,4 @@ impl FlatCraftApp {
             self.toast(Toast::warning(MIRROR_CHANGED));
         }
     }
-}
-
-// ---------------------------------------------------------------- drawing
-
-/// The most lines of messages the foot shows at once; the rest scrolls.
-const MESSAGE_LINES: f32 = 4.0;
-
-/// How high the foot is, with the room above it; 0 without a tick.
-pub(super) fn foot_height(st: &JobsState) -> f32 {
-    match st.cut.ticks.ticked().is_empty() {
-        true => 0.0,
-        false => st.together.height.max(metrics::CONTROL) + metrics::SPACE_8,
-    }
-}
-
-/// Draws the foot into `rect`, [`foot_height`] high.
-pub(super) fn foot_ui(ui: &mut Ui, t: &Tokens, st: &mut JobsState, rect: egui::Rect) {
-    let mut ui = child(ui, rect, egui::Layout::top_down(egui::Align::Min));
-    let line = egui::Stroke::new(metrics::HAIRLINE, t.border);
-    ui.painter().hline(rect.x_range(), rect.top(), line);
-    ui.add_space(metrics::SPACE_8);
-    ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-    let top = ui.cursor().top();
-    sum(&mut ui, t, st);
-    messages(&mut ui, t, st);
-    settings(&mut ui, st);
-    buttons(&mut ui, t, st);
-    let height = ui.min_rect().bottom() - top;
-    if (height - st.together.height).abs() > 0.5 {
-        st.together.height = height;
-        ui.ctx().request_repaint();
-    }
-}
-
-/// How much is ticked and how much room it takes.
-fn sum(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
-    let ticks = &st.cut.ticks;
-    let pieces = ticks.ticked().iter().map(|row| ticks.wanted(row)).sum();
-    let sum = sum_text(ticks.ticked().len(), pieces);
-    let tg = &st.together;
-    let size = (tg
-        .made()
-        .filter(|m| tg.error().is_none() && !m.sheet.placed.is_empty()))
-    .map(|m| size_text(m.sheet.used_mm, m.roll));
-    let fresh = tg.fresh();
-    let r = ui
-        .horizontal_wrapped(|ui| {
-            let label = egui::Label::new(
-                RichText::new(sum)
-                    .font(fonts::semibold(metrics::TEXT_BODY))
-                    .color(t.text),
-            );
-            ui.add(label.selectable(false).extend());
-            let Some(size) = size else {
-                return;
-            };
-            let font = metrics::small();
-            let w = ui
-                .painter()
-                .layout_no_wrap(size.clone(), font.clone(), t.text_dim)
-                .size()
-                .x;
-            let rest = ui.available_size_before_wrap().x - w - metrics::SPACE_8;
-            if rest > 0.0 {
-                ui.add_space(rest);
-            }
-            if !fresh {
-                ui.multiply_opacity(ui.visuals().disabled_alpha());
-            }
-            let size = RichText::new(size).font(font).color(t.text_dim);
-            ui.add(egui::Label::new(size).selectable(false).extend());
-        })
-        .response;
-    let id = ui.scope_id().with("flatcraft-together-sum");
-    let r = ui.interact(r.rect, id, egui::Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, SHOW_SHEET));
-    card(&r, "The packed sheet", SUM_CARD, None, false);
-    if r.clicked() {
-        st.together.view = true;
-        ui.ctx().request_repaint();
-    }
-}
-
-/// What does not fit, what is wrong and what to watch out for.
-fn lines(tg: &Together) -> Vec<String> {
-    if let Some(why) = tg.error() {
-        return vec![why.to_string()];
-    }
-    let (Some(packed), Some(made)) = (&tg.shown, tg.made()) else {
-        return Vec::new();
-    };
-    let sheet = &made.sheet;
-    let sum = |all: &Counts| all.iter().map(|(_, n)| n).sum::<u32>();
-    let wanted = packed.wants.iter().map(|w| w.count).sum();
-    let mut lines = Vec::new();
-    let some = !sheet.placed.is_empty() && !sheet.too_large.is_empty();
-    if !sheet.left.is_empty() || some {
-        lines.push(fit_text(
-            sum(&sheet.placed),
-            wanted,
-            sum(&sheet.left),
-            made.roll,
-        ));
-    }
-    for large in &sheet.too_large {
-        let want = packed.wants.iter().find(|w| w.row == large.row);
-        lines.push(large.text(want.map_or("One design", |w| &w.name)));
-    }
-    match &made.job {
-        Ok(job) => {
-            for warning in job.warnings() {
-                if !lines.contains(&warning) {
-                    lines.push(warning);
-                }
-            }
-        }
-        // The sentences above say it already.
-        Err(_) if sheet.placed.is_empty() => {}
-        Err(why) => lines.push(why.clone()),
-    }
-    lines
-}
-
-fn messages(ui: &mut Ui, t: &Tokens, st: &JobsState) {
-    let lines = lines(&st.together);
-    if lines.is_empty() {
-        return;
-    }
-    let font = metrics::small();
-    let most = MESSAGE_LINES * metrics::line_height(ui, &font);
-    egui::ScrollArea::vertical()
-        .id_salt("flatcraft-together-lines")
-        .auto_shrink([false, true])
-        .max_height(most)
-        .show(ui, |ui| {
-            // They speak of the sheet before.
-            if !st.together.fresh() && st.together.blocked.is_none() {
-                ui.multiply_opacity(ui.visuals().disabled_alpha());
-            }
-            for line in lines {
-                let line = RichText::new(line).font(font.clone()).color(t.warn_text);
-                ui.add(egui::Label::new(line).wrap());
-            }
-        });
-}
-
-fn settings(ui: &mut Ui, st: &mut JobsState) {
-    let Some((mut gap_mm, mut turn)) = st.together.settings else {
-        return;
-    };
-    let asks = &mut st.together.asks;
-    ui.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(GAP).selectable(false).extend());
-        let field = Field::length().range(*GAP_MM.start(), *GAP_MM.end());
-        let spec = calc::Number::new(field).unit("mm");
-        let (r, changed) = calc::number(ui, "flatcraft-cut-gap", true, &mut gap_mm, &spec);
-        set_name(ui, &r, GAP);
-        card(&r, GAP, GAP_CARD, None, false);
-        if changed {
-            asks.push(Ask::Gap(gap_mm));
-        }
-        let r = ui.checkbox(&mut turn, TURN);
-        card(&r, TURN, TURN_CARD, None, false);
-        if r.changed() {
-            asks.push(Ask::Turn(turn));
-        }
-    });
-}
-
-/// "Edit in Layout" and the split button "Cut together", beside each other
-/// where both have room.
-fn buttons(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
-    let why = FlatCraftApp::together_why(st);
-    let cut_why = FlatCraftApp::go_why(st, Go::Cut);
-    let save_why = FlatCraftApp::go_why(st, Go::Save);
-    let gap = ui.spacing().item_spacing.x;
-    let width = |ui: &Ui, text: &str| {
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let ink = egui::Color32::PLACEHOLDER;
-        let galley = ui.painter().layout_no_wrap(text.into(), font, ink);
-        galley.size().x + 2.0 * ui.spacing().button_padding.x
-    };
-    let all = ui.available_width() - metrics::SPACE_8;
-    let edit = width(ui, LAYOUT);
-    let beside = all - edit - gap;
-    let fits = beside >= width(ui, CUT) + metrics::SPLIT_CHEVRON;
-    let mut asks = Vec::new();
-    let layout = |ui: &mut Ui, w: f32| {
-        let button = egui::Button::new(LAYOUT).min_size(vec2(w, metrics::CONTROL));
-        let r = ui.add_enabled(why.is_none(), button);
-        card(&r, LAYOUT, LAYOUT_CARD, why.as_deref(), false);
-        r.clicked()
-    };
-    let made = st.together.made();
-    if fits {
-        ui.horizontal_top(|ui| {
-            if layout(ui, edit) {
-                asks.push(Ask::Layout);
-            }
-            split(ui, t, beside, made, (&cut_why, &save_why), &mut asks);
-        });
-    } else {
-        split(ui, t, all, made, (&cut_why, &save_why), &mut asks);
-        if layout(ui, all) {
-            asks.push(Ask::Layout);
-        }
-    }
-    st.together.asks.extend(asks);
-}
-
-/// "Cut together" with the chevron of its menu, `w` wide.
-fn split(
-    ui: &mut Ui,
-    t: &Tokens,
-    w: f32,
-    made: Option<&Made>,
-    (why, save_why): (&Option<String>, &Option<String>),
-    asks: &mut Vec<Ask>,
-) {
-    let machine = made.map_or("your machine", |m| m.machine_name.as_str());
-    let ready = why.is_none();
-    let (fill, ink) = t.prepare_button();
-    let plain = ui.visuals().widgets.inactive;
-    ui.horizontal_top(|ui| {
-        // The two parts touch: one button to the eye.
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let size = vec2(w - metrics::SPLIT_CHEVRON, metrics::CONTROL);
-        let mut text = RichText::new(CUT);
-        if ready {
-            text = text.color(ink).strong();
-        }
-        let mut button = egui::Button::new(text)
-            .min_size(size)
-            .corner_radius(groups::main_part_corners(ui));
-        if ready {
-            button = button.fill(fill).stroke(egui::Stroke::NONE);
-        }
-        let r = ui.add_enabled(ready, button);
-        card(&r, CUT, &cut_card(machine), why.as_deref(), false);
-        if r.clicked() {
-            asks.push(Ask::Go(Go::Cut));
-        }
-        let frame = match ready {
-            true => groups::ChevronFrame {
-                fill,
-                stroke: egui::Stroke::NONE,
-                ink: Some(ink),
-                faded: false,
-            },
-            false => groups::ChevronFrame {
-                fill: plain.weak_bg_fill,
-                stroke: plain.bg_stroke,
-                ink: None,
-                faded: true,
-            },
-        };
-        let more = groups::joined_chevron(ui, CUT_MENU, r.rect.height(), frame);
-        let line = more.rect.shrink2(vec2(0.0, metrics::SPACE_4));
-        let colour = if ready { ink } else { t.border };
-        let at = egui::Stroke::new(metrics::HAIRLINE, colour.gamma_multiply(0.5));
-        ui.painter().vline(line.left(), line.y_range(), at);
-        card(&more, CUT_MENU, CUT_MENU_CARD, None, false);
-        egui::Popup::menu(&more)
-            .style(theme::tight_menu)
-            .show(|ui| {
-                let r = ui.add_enabled(save_why.is_none(), egui::Button::new(SAVE_ITEM));
-                let plotter = made.and_then(|m| Some(&m.job.as_ref().ok()?.profile));
-                let what = card_of(SAVE_CARD, plotter);
-                card(&r, SAVE_ITEM, &what, save_why.as_deref(), true);
-                if r.clicked() {
-                    asks.push(Ask::Go(Go::Save));
-                }
-            });
-    });
 }
