@@ -2,8 +2,9 @@
 
 use crate::commands::{
     arrange, auto_group, basic_shape, bridge, check, clipboard, colours, cut_list, debug, edit,
-    export, group, handwriting, job, jobs, journal, line_styles, machines, materials, notes,
-    object, offset, paste, profiles, project, selection, shapes, sources, steps, text, tools,
+    export, group, handwriting, import, job, jobs, journal, line_styles, machines, materials,
+    notes, object, offset, paste, profiles, project, selection, shapes, sources, steps, text,
+    tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -49,8 +50,8 @@ static ALL: &[&dyn Command] = &[
     &check::DocumentIgnoreIssue,
     &check::DocumentIgnoreGroupHint,
     &check::DocumentShowHiddenIssues,
-    &object::ObjectImport,
-    &object::ObjectImportSvg,
+    &import::ObjectImport,
+    &import::ObjectImportSvg,
     &object::ObjectRetrace,
     &sources::ObjectReload,
     &sources::ObjectRelink,

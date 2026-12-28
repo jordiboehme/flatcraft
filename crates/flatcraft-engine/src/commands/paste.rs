@@ -14,10 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::clipboard::TOO_FAR;
-use super::object::{
-    Anchor, Bytes, ImportPlace, add_colours, add_pdf, add_raster, add_svg, bounds_json,
-    import_beside, import_only_issues, report_of,
-};
+use super::import::{ImportPlace, add_colours, import_beside, import_only_issues};
+use super::object::{Anchor, Bytes, add_pdf, add_raster, add_svg, bounds_json, report_of};
 use super::text::{chars_json, check_text, empty_object, find_face};
 use super::{arrange_bounds, check_node, command, knife_of, object_mut, translate, used_area};
 use crate::auto_group::copies::ONLY_OWN;
