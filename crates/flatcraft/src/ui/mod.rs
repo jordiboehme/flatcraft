@@ -7151,12 +7151,16 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop it! SVGs, PDFs and images are imported, projects open.",
+            DROP_HINT,
             fonts::medium(metrics::TEXT_DISPLAY),
             t.text,
         );
     }
 }
+
+/// What the window says while files are held over it.
+const DROP_HINT: &str =
+    "Drop it! SVG, PDF, Illustrator, DXF and picture files\nare imported, projects open.";
 
 /// Layout's keys, unless a text field (or another widget) has the
 /// keyboard or a menu is open (Escape closes that first): Cmd+A (Ctrl+A)
@@ -7529,4 +7533,32 @@ fn active_material(doc: &flatcraft_core::document::Document) -> String {
         .unwrap_or_else(|| doc.job.primary())
         .material_id
         .clone()
+}
+
+#[cfg(test)]
+mod import_texts {
+    use super::{DROP_HINT, sysclip, tools};
+
+    /// Every text that lists what can be imported names all kinds of files.
+    #[test]
+    fn they_name_every_kind_of_file() {
+        let files = tools::GROUPS.iter().find(|g| g.title == "Files").unwrap();
+        let import = tools::TOOLS.iter().find(|t| t.id == "import").unwrap();
+        let link = sysclip::kind_card(flatcraft_engine::paste::offer::Kind::Files);
+        for text in [
+            DROP_HINT,
+            files.description,
+            import.description,
+            sysclip::FILE_LINK_CARD,
+            link,
+        ] {
+            for kind in ["SVG", "PDF", "Illustrator", "DXF"] {
+                assert!(text.contains(kind), "{kind}: {text}");
+            }
+        }
+        // The hover cards explain the term.
+        for card in [files.description, import.description, link] {
+            assert!(card.contains("CAD"), "{card}");
+        }
+    }
 }

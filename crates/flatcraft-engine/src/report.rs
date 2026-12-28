@@ -61,7 +61,7 @@ pub enum Code {
     /// whole lines.
     DashesUnusable,
     /// Parts of a DXF drawing that are not cut: texts, dimensions, points,
-    /// what is on hidden layers and more. One issue for each kind.
+    /// what the drawing hides and more. One issue for each kind.
     PartsLeftOut,
     /// The object has no visible paths.
     NoPaths,

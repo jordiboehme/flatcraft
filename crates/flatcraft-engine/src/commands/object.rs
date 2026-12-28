@@ -75,7 +75,7 @@ fn left_out_names(what: LeftOut) -> (&'static str, &'static str) {
         LeftOut::Picture => ("picture", "pictures"),
         LeftOut::Solid3d => ("3D part", "3D parts"),
         LeftOut::Point => ("point", "points"),
-        LeftOut::Hidden => ("part on a hidden layer", "parts on hidden layers"),
+        LeftOut::Hidden => ("hidden part", "hidden parts"),
         LeftOut::Other => ("other part", "other parts"),
     }
 }

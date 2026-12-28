@@ -697,11 +697,18 @@ fn reload_one(
     let rebuilt = match rebuild(&source, &file.bytes, blade) {
         Ok(r) if r.without_drawing => Err(super::object::NO_PDF_INSIDE.into()),
         Ok(r) => Ok(r),
-        Err(e @ ImportError::DxfWithoutUnit { .. }) => Err(match unit_before(&o.source) {
-            // Neither mm nor inches, which is all an object can keep.
-            Some(before) => format!("{NO_UNIT_NOW}; before it was {}", unit_name(before)),
-            None => e.to_string(),
-        }),
+        Err(ImportError::DxfWithoutUnit { .. }) => {
+            let why = match unit_before(&o.source) {
+                // Neither mm nor inches, which is all an object can keep.
+                Some(before) => format!("{NO_UNIT_NOW}, before it was {}", unit_name(before)),
+                // Nothing was drawn before, so nobody was asked.
+                None => "the file does not say what it is drawn in".into(),
+            };
+            warnings.push(format!(
+                "{who}: {why}, so the object was kept as it was. Save the file again with its unit, or import it again."
+            ));
+            return Outcome::Failed;
+        }
         Err(e) => Err(pdf_error(&path, e)),
     };
     let rebuilt = match rebuilt {

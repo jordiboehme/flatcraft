@@ -625,7 +625,7 @@ pub const NO_CUT_LINES_CARD: &str = "The clipboard holds shapes (SVG or PDF) wit
 
 /// The card's detail when the clipboard links only to files FlatCraft
 /// cannot import, or to files that are gone.
-pub const FILE_LINK_CARD: &str = "The clipboard holds a file link to a file FlatCraft cannot import, or to one that is gone. Paste takes links to SVG, PDF and picture files, and copied shapes, pictures and text. To bring in a file, use Import or drop it on the mat.";
+pub const FILE_LINK_CARD: &str = "The clipboard holds a file link to a file FlatCraft cannot import, or to one that is gone. Paste takes links to SVG, PDF, Illustrator, DXF and picture files, and copied shapes, pictures and text. To bring in a file, use Import or drop it on the mat.";
 
 /// The title of the "Paste as..." submenu.
 pub const PASTE_AS: &str = "Paste as...";
@@ -679,7 +679,7 @@ pub fn kind_card(k: Kind) -> &'static str {
             "Pastes just the words, in IBM Plex Sans at the default size. Handy when the copied font is too fancy for a blade."
         }
         Kind::Files => {
-            "Imports the copied files, just like dropping them on the mat: SVG, PDF and picture files at their true size. The clipboard holds links to the files, not their content."
+            "Imports the copied files, just like dropping them on the mat: SVG, PDF, Illustrator, DXF (the drawing format CAD programs save) and picture files at their true size. The clipboard holds links to the files, not their content."
         }
     }
 }

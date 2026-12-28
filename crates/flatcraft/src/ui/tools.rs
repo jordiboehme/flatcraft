@@ -63,7 +63,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Files",
         icon: Icon::FolderOpen,
-        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF files, pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
+        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF and Illustrator files, DXF files (the drawing format CAD programs save), pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
         fold: fold(6, Some(11)),
     },
     GroupDef {
@@ -455,7 +455,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Import,
         G::Files,
         Big,
-        "Bring a design or a picture onto the mat. A design is an SVG file, the drawing format most design apps save, or a PDF. A picture gets traced into cut lines. You can pick several files at once.",
+        "Bring a design or a picture onto the mat. A design is an SVG file (the drawing format most design apps save), a PDF, an Illustrator file or a DXF file (the drawing format CAD programs save). A picture gets traced into cut lines. You can pick several files at once.",
     ),
     tool(
         "trace",

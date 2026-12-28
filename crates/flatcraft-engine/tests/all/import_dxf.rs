@@ -363,11 +363,29 @@ fn reload_when_the_file_names_a_unit_now() {
     // Neither mm nor inches: no guess, the object stays.
     let (size, warning, unit) = reload(NONE, 9.0);
     assert_eq!((size, unit), (80.0, Value::Null));
-    assert!(
-        warning.contains("does not say any more what it is drawn in")
-            && warning.contains("cm")
-            && warning.contains("the object was kept as it was"),
-        "{warning}"
+    assert_eq!(
+        warning,
+        format!(
+            "a (id {id}): the file does not say any more what it is drawn in, before it was cm, so the object was kept as it was. Save the file again with its unit, or import it again."
+        )
+    );
+}
+
+/// Nothing was drawn, so there never was a unit.
+#[test]
+fn reload_of_an_empty_drawing_without_a_unit() {
+    let d = dirs();
+    let mut s = session(&d);
+    let path = write(&d, "a.dxf", drawing(NONE, "", "0 TEXT, 8 0, 1 a"));
+    let id = run(&mut s, "object.import", json!({ "path": path }))["id"].clone();
+    write(&d, "a.dxf", file(NONE, 3.0, 1.0));
+    let r = run(&mut s, "object.reload", json!({}));
+    assert_eq!(r["failed"], json!([id]), "{r}");
+    assert_eq!(
+        texts(&r["warnings"]),
+        [format!(
+            "a (id {id}): the file does not say what it is drawn in, so the object was kept as it was. Save the file again with its unit, or import it again."
+        )]
     );
 }
 
@@ -405,7 +423,7 @@ fn left_out_parts_are_in_the_report() {
         [
             "'a': 3 texts were left out, so they are not cut.",
             "'a': 1 point was left out, so it is not cut.",
-            "'a': 2 parts on hidden layers were left out, so they are not cut.",
+            "'a': 2 hidden parts were left out, so they are not cut.",
         ],
         "{r}"
     );
@@ -424,7 +442,7 @@ fn left_out_parts_are_in_the_report() {
         "1 picture was left out, so it is not cut",
         "1 3D part was left out, so it is not cut",
         "2 points were left out, so they are not cut",
-        "1 part on a hidden layer was left out, so it is not cut",
+        "1 hidden part was left out, so it is not cut",
         "2 other parts were left out, so they are not cut",
     ];
     assert_eq!(left_out(&r), want.map(|w| format!("'a': {w}.")), "{r}");
@@ -486,6 +504,41 @@ fn open_ends_join() {
     assert_eq!(cut.len(), 1, "{cut:?}");
     let around: f64 = cut[0].windows(2).map(|p| (p[1] - p[0]).hypot()).sum();
     assert!(around > 159.0, "{around}");
+}
+
+/// A line that goes out from a corner does not keep the outline open,
+/// wherever it is in the file.
+#[test]
+fn an_outline_with_a_line_at_its_corner_is_closed() {
+    let d = dirs();
+    let mut s = session(&d);
+    let mut parts = [
+        line(40.0, 40.0, 60.0, 60.0, ""),
+        line(0.0, 0.0, 40.0, 0.0, ""),
+        line(40.0, 40.0, 40.0, 0.0, ""),
+        line(40.0, 40.0, 0.0, 40.0, ""),
+        line(0.0, 0.0, 0.0, 40.0, ""),
+    ];
+    for _ in 0..parts.len() {
+        let path = write(&d, "a.dxf", drawing(MM, "", &parts.concat()));
+        run(&mut s, "object.import", json!({ "path": path }));
+        let plan = flatcraft_engine::job::build(&s).unwrap().plan;
+        let length = |points: &[kurbo::Point]| -> f64 {
+            points.windows(2).map(|p| p[0].distance(p[1])).sum()
+        };
+        let mut cuts: Vec<(bool, f64)> = plan
+            .toolpaths
+            .iter()
+            .map(|t| (t.closed, length(&t.points)))
+            .collect();
+        cuts.sort_by_key(|c| c.0);
+        assert!(!cuts[0].0 && cuts[1].0 && cuts.len() == 2, "{cuts:?}");
+        assert!((cuts[0].1 - 20.0 * 2f64.sqrt()).abs() < 0.01, "{cuts:?}");
+        // All four sides and the overcut.
+        assert!((cuts[1].1 - 160.5).abs() < 0.01, "{cuts:?}");
+        run(&mut s, "edit.undo", json!({}));
+        parts.rotate_left(1);
+    }
 }
 
 /// Opening a project never asks. A drawing that is damaged, or has lost its
