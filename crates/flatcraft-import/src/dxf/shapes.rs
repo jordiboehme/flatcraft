@@ -27,6 +27,12 @@ const TOLERANCE: f64 = 0.1;
 /// kilometres.
 const FAR: f64 = 1e15;
 
+/// How far a side of a polyline may bulge and still be drawn straight, when
+/// its radius is over [`FAR`], in tolerances: 0.005 mm for a drawing without
+/// a unit that is read in mm. With a unit such a side is far less off, or
+/// longer than a drawing may be.
+const NEARLY_STRAIGHT: f64 = 64.0;
+
 /// The most the points of a spline may lie apart, in tolerances: 20 km, or
 /// 790 m for a drawing without a unit that is read in mm. That is more than
 /// a drawing may measure and few enough steps to cut any curve in pieces.
@@ -88,6 +94,14 @@ impl Arc {
             start: 0.0,
             sweep: 4.0 * bulge.atan(),
         })
+    }
+
+    /// [`close_enough`] for its centre and radius: its places are as exact
+    /// as these.
+    fn close_enough(&self, tolerance: f64) -> Done {
+        close_enough(self.centre, tolerance)?;
+        let radius = self.u.hypot() + self.v.hypot();
+        close_enough(Point::new(radius, 0.0), tolerance)
     }
 
     /// The half axes and the angle of the longer one.
@@ -258,9 +272,18 @@ impl Shape {
             Shape::Polyline { corners, closed } => {
                 let [a, b, c, d, ..] = to.as_coeffs();
                 let flat = tolerance / 2.0 / (a.hypot(b) + c.hypot(d));
-                let side = |a: Point, b: Point, bulge| match Arc::bulged(a, b, bulge, flat) {
-                    Some(arc) => Piece::Arc(arc.placed(to), to * b),
-                    None => Piece::Line(to * b),
+                let side = |a: Point, b: Point, bulge: f64| {
+                    let arc = Arc::bulged(a, b, bulge, flat).map(|arc| arc.placed(to));
+                    let off = (to * b - to * a).hypot() * bulge.abs() / 2.0;
+                    match arc {
+                        Some(arc)
+                            if off > NEARLY_STRAIGHT * tolerance
+                                || arc.close_enough(tolerance).is_ok() =>
+                        {
+                            Piece::Arc(arc, to * b)
+                        }
+                        _ => Piece::Line(to * b),
+                    }
                 };
                 let (Some(&(first, _)), Some(&(last, bulge))) = (corners.first(), corners.last())
                 else {
@@ -476,10 +499,7 @@ impl Extent {
                     at = d;
                 }
                 Piece::Arc(arc, end) => {
-                    // Its places are as exact as its centre and radius.
-                    let radius = arc.u.hypot() + arc.v.hypot();
-                    close_enough(arc.centre, tolerance)?;
-                    close_enough(Point::new(radius, 0.0), tolerance)?;
+                    arc.close_enough(tolerance)?;
                     arc.reach().chain([end]).try_for_each(reach)?;
                     at = end;
                 }
@@ -813,10 +833,29 @@ mod tests {
         assert!(matches!(e, ImportError::TooManySegments));
     }
 
-    /// The largest distance from a spline of one span, taken at many
-    /// places, to the curves it is drawn with.
-    fn off(degree: usize, weights: &[f64], tolerance: f64) -> f64 {
+    /// The largest distance from `span`, taken at many places, to `curves`.
+    fn farthest(span: &[Weighted], curves: &[CubicBez]) -> f64 {
         use kurbo::ParamCurveNearest;
+        // Close together at both ends, where uneven weights move fast.
+        let places = (0..=400).flat_map(|i| {
+            let t = 10f64.powf(-f64::from(i) / 50.0) / 2.0;
+            [t, 1.0 - t]
+        });
+        places
+            .map(|t| {
+                let p = point(on_span(span, t));
+                curves
+                    .iter()
+                    .map(|c| c.nearest(p, 1e-9).distance_sq)
+                    .fold(f64::INFINITY, f64::min)
+                    .sqrt()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The largest distance from a spline of one span to the curves it is
+    /// drawn with.
+    fn off(degree: usize, weights: &[f64], tolerance: f64) -> f64 {
         let mut knots = vec![0.0; degree + 1];
         knots.resize(2 * degree + 2, 1.0);
         let points: Vec<Point> = (0..=degree)
@@ -849,21 +888,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        // Close together at both ends, where uneven weights move fast.
-        let places = (0..=400).flat_map(|i| {
-            let t = 10f64.powf(-f64::from(i) / 50.0) / 2.0;
-            [t, 1.0 - t]
-        });
-        places
-            .map(|t| {
-                let p = point(on_span(&span, t));
-                curves
-                    .iter()
-                    .map(|c| c.nearest(p, 1e-9).distance_sq)
-                    .fold(f64::INFINITY, f64::min)
-                    .sqrt()
-            })
-            .fold(0.0, f64::max)
+        farthest(&span, &curves)
     }
 
     #[test]
@@ -878,5 +903,32 @@ mod tests {
             let off = off(weights.len() - 1, &weights, 0.002);
             assert!(off <= 0.002, "{weights:?}: {off}");
         }
+    }
+
+    /// One weight far above the others pulls the curve to its point so fast
+    /// that a few places in between do not show how far off one piece is.
+    #[test]
+    fn far_apart_weights_are_cut_before_they_are_compared() {
+        let points = (0..7).map(|i| match i {
+            2 => Point::new(5000.0, 5000.0),
+            _ => Point::ZERO,
+        });
+        let span: Vec<Weighted> = points
+            .enumerate()
+            .map(|(i, p)| (p, if i == 3 { 1.0 } else { 1e-6 }))
+            .map(|(p, w)| [p.x * w, p.y * w, w])
+            .collect();
+        let mut at = point(span[0]);
+        let mut curves = Vec::new();
+        draw_span(&span, TOLERANCE, MAX_HALVINGS, &mut |piece| {
+            if let Piece::Cubic(b, c, d) = piece {
+                curves.push(CubicBez::new(at, b, c, d));
+                at = d;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let off = farthest(&span, &curves);
+        assert!(off <= TOLERANCE, "{off} with {} curves", curves.len());
     }
 }

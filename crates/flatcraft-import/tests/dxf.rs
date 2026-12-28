@@ -196,6 +196,23 @@ fn curves_of_every_size_are_exact() {
         "0 LWPOLYLINE, 8 0, 90 2, 70 0, 10 0, 20 0, 42 {bulge}, 10 100, 20 0"
     ))[0];
     assert_ends(flat, (0.0, 0.0), (100.0, 0.0));
+    // So flat on so long a side that its radius is too large to be exact.
+    for (side, bulge) in [
+        (4_000, "1.1e-8"),
+        (20_000, "5e-8"),
+        (50_000, "1e-8"),
+        (50_000, "-1e-7"),
+    ] {
+        let line =
+            format!("0 LWPOLYLINE, 8 0, 90 2, 70 0, 10 0, 20 0, 42 {bulge}, 10 {side}, 20 0");
+        for header in ["", MM] {
+            let paths = on_mat(&read(&file(header, "", "", &line)));
+            assert_ends(&paths[0], (0.0, 0.0), (f64::from(side), 0.0));
+        }
+    }
+    // A side that is not flat stays refused.
+    let line = "0 LWPOLYLINE, 8 0, 90 2, 70 0, 10 0, 20 0, 42 1e-6, 10 1e7, 20 0";
+    assert!(error(&file("", "", "", line)).contains("too large"));
     // A thin ellipse, turned.
     let thin = &mat("0 ELLIPSE, 8 0, 10 0, 20 0, 11 80, 21 60, 40 0.0005")[0];
     assert_box(thin, 0.0, 0.0, 160.0, 120.0);
@@ -831,6 +848,11 @@ fn what_is_left_out_is_counted() {
     let one = [(LeftOut::Text, 1)];
     assert_eq!(texts(0, ", 66 1, 0 ATTRIB, 8 0, 1 hi, 0 SEQEND"), one);
     assert_eq!(texts(2, ""), one);
+    // One that is marked invisible is hidden by the drawing.
+    let hidden = [(LeftOut::Hidden, 1)];
+    let invisible = ", 66 1, 0 ATTRIB, 8 0, 1 hi, 70 1, 0 SEQEND";
+    assert_eq!(texts(1, invisible), hidden);
+    assert_eq!(texts(3, ""), hidden);
     assert_eq!(texts(0, ""), []);
     assert_eq!(drawing("0 ATTDEF, 8 0, 2 T, 70 0").left_out, one);
     // Other files, only named here.
@@ -1129,6 +1151,18 @@ fn angles_are_whole_turns_at_most() {
     assert!((length - 40_000.0 * 0.00005f64.to_radians()).abs() < 1e-6);
     let d = ellipse(40_000.0, 1.0, 1.0 + 1e-6);
     assert!(d.size[0].hypot(d.size[1]) < 0.05, "{:?}", d.size);
+    // Also when it goes over 0 degrees, where the end is the smaller number.
+    for (off, a, b) in [
+        (0.00001, 359.99999, 0.00001),
+        (0.00002, 359.99998, 0.00002),
+        (1e-7, 359.9999999, 1e-7),
+    ] {
+        let d = drawing(&format!("0 ARC, 8 0, 10 0, 20 0, 40 40000, 50 {a}, 51 {b}"));
+        let length = 40_000.0 * f64::to_radians(2.0 * off);
+        assert!((d.size[1] - length).abs() < 1e-6, "{a}: {:?}", d.size);
+    }
+    let d = drawing("0 ARC, 8 0, 10 0, 20 0, 40 10, 50 360, 51 0");
+    assert_eq!(d.size, [20.0, 20.0]);
     // And all but a very short part is not a short arc.
     let d = drawing("0 ARC, 8 0, 10 0, 20 0, 40 10, 50 10, 51 9.9999");
     assert_eq!(d.size, [20.0, 20.0]);

@@ -621,11 +621,13 @@ impl<'a> Reader<'a> {
             // with each placed block. One that is always the same (2) does
             // not.
             let place_for_text = pair.is(0, b"ATTDEF") && end == b"ENDBLK";
+            let of_block = place_for_text || pair.is(0, b"ATTRIB");
             let f = self.fields(at, false, |_, _| Ok(()))?;
+            let hidden = f.hidden || (of_block && f.flags() & 1 != 0);
             match left_out {
                 None => {}
                 Some(_) if place_for_text && f.flags() & 2 == 0 => {}
-                Some(_) if f.hidden => parts.leave_out(f.layer, LeftOut::Hidden),
+                Some(_) if hidden => parts.leave_out(f.layer, LeftOut::Hidden),
                 Some(left_out) => parts.leave_out(f.layer, left_out),
             }
         }
@@ -833,12 +835,14 @@ fn line(f: &Fields) -> Result<Drawable, ImportError> {
 /// The way in radians from one angle to another, always to the left, for
 /// angles that are `more` apart and `whole` for a turn. Exactly the same
 /// angle is a whole turn, and so is any number of turns but for rounding. A
-/// difference near zero is a short way.
+/// difference near zero is a short way, also over the start of the circle,
+/// where the end is the smaller number: there only the same angle is a turn.
 fn sweep(more: f64, whole: f64) -> f64 {
     use std::f64::consts::TAU;
     let turns = (more / whole).round();
     let rest = (more - turns * whole) / whole * TAU;
-    if more == 0.0 || (turns != 0.0 && rest.abs() < 5e-7) {
+    let rounding = if more < 0.0 { 1e-9 } else { 5e-7 };
+    if more == 0.0 || (turns != 0.0 && rest.abs() < rounding) {
         TAU
     } else {
         rest.rem_euclid(TAU)
