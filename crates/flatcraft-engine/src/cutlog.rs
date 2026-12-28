@@ -45,11 +45,13 @@
 //! restore lines of entries and the result lines `read` counts never leave
 //! the log, since the material tips read only the log.
 //!
-//! Two more folders stand beside the log, both named by entry id: the
-//! pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), and
-//! what the jobs in Recent need to run again (`recent-jobs/`,
-//! [`crate::jobs::stored`]). The second is deleted as soon as Recent does
-//! not show the job any more or the person removes it; its log line stays.
+//! Three more folders stand beside the log, with files named by entry id:
+//! the pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), what
+//! the jobs in Recent need to run again (`recent-jobs/`,
+//! [`crate::jobs::stored`]) and where the jobs of a plotter cut
+//! (`cut-outlines/`, [`crate::outlines`]). The second is deleted as soon as
+//! Recent does not show the job any more or the person removes it; its log
+//! line stays. The third stays longer, but goes with a removal too.
 //!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log

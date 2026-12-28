@@ -34,6 +34,7 @@ use super::stored;
 use crate::cutlog::{self, JobEnd, Target};
 use crate::machine_tools::{ToolIn, setup_is_in};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
+use crate::outlines;
 use crate::session::{CommandError, Origin};
 
 /// Refusal of a start, a next step or a resume by an agent while "Allow
@@ -2130,6 +2131,9 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // Something of the job may have reached the machine: from then on the
+        // job takes room on its sheet.
+        let mut reached = false;
         // The step the job ran last (0-based), for its end marker.
         let mut last = 0;
         // The connection to a USB plotter, held across the job's steps. On
@@ -2258,7 +2262,7 @@ impl JobRunner {
                 ran = true;
                 last = i;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
-                    self.send_step(id, job, i, machine.as_ref(), &mut held.link)
+                    self.send_step(id, job, i, machine.as_ref(), &mut held.link, &mut reached)
                 }))
                 .unwrap_or_else(|_| {
                     Err(StepEnd::Failed(
@@ -2337,12 +2341,14 @@ impl JobRunner {
         if recorded {
             self.record(id, job, kind, &end);
         }
+        let mut logged = None;
         {
             let mut g = self.lock();
             if let Some(e) = g.entry(id) {
-                e.state = match end {
+                logged = e.cut_log_entry.clone();
+                e.state = match &end {
                     JobEnd::Done => JobState::Done,
-                    JobEnd::Failed { reason } => JobState::Failed(reason),
+                    JobEnd::Failed { reason } => JobState::Failed(reason.clone()),
                     JobEnd::Stopped => JobState::Stopped,
                     JobEnd::CancelledAtPlotter => JobState::CancelledAtPlotter,
                 };
@@ -2352,8 +2358,17 @@ impl JobRunner {
             }
         }
         self.changed();
-        // The job is over and shown so; cleaning up can change neither.
+        // The job is over and shown so; nothing from here on can change
+        // either.
         if recorded && let Some(dir) = &self.config_dir {
+            // A job the cut log does not have leaves no outline: nothing would
+            // name it.
+            if let Some(entry) = logged
+                && reached
+                && kind == MachineKind::Usb
+            {
+                outlines::keep(dir, job, &entry, &end);
+            }
             let swept = catch_unwind(|| stored::sweep(dir, SystemTime::now()));
             if swept.is_err() {
                 eprintln!("warning: internal: cleaning up the recent jobs crashed");
@@ -2363,7 +2378,8 @@ impl JobRunner {
 
     /// Sends step `i` of job `id`, outside the state lock. Returns the
     /// files written and whether the plotter said it was done
-    /// (`SendReport::end_confirmed`).
+    /// (`SendReport::end_confirmed`). `reached` turns true once something of
+    /// the step may be in the plotter, also when the transport crashes.
     fn send_step(
         &self,
         id: JobId,
@@ -2371,6 +2387,7 @@ impl JobRunner {
         i: usize,
         machine: Option<&Machine>,
         held: &mut Option<Box<dyn Transport + Send>>,
+        reached: &mut bool,
     ) -> Result<(Vec<PathBuf>, bool), StepEnd> {
         let step = &job.steps[i];
         match &step.payload {
@@ -2442,7 +2459,18 @@ impl JobRunner {
                         });
                 }));
                 let mut ctl = Control { runner: self, id };
+                let before = std::mem::replace(reached, true);
                 let sent = transport.send_job(checked, &name, &mut log, &mut ctl);
+                if let Err(
+                    TransportError::Unsafe(_)
+                    | TransportError::NotAvailable(_)
+                    | TransportError::StoppedNothingSent
+                    | TransportError::Refused(_),
+                ) = &sent
+                {
+                    // Nothing of this step left.
+                    *reached = before;
+                }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
                     // A stop before H leaves an Eject mark (the transport

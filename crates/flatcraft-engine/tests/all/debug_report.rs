@@ -379,7 +379,15 @@ fn the_design_file_is_only_in_with_the_switch() {
 #[test]
 fn a_debug_report_has_nothing_of_the_stored_jobs() {
     use flatcraft_engine::jobs::stored;
+    use flatcraft_engine::outlines;
     let r = usb_rig(SERIAL);
+    // The outline is written after the job is over.
+    let id = &cutlog::read(&r.h.config).entries[0].id;
+    let started = std::time::Instant::now();
+    while outlines::read(&r.h.config, id).is_err() {
+        assert!(started.elapsed().as_secs() < 20, "no outline");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     let files = names_in(&r.h.config.join(stored::DIR));
     // The job's data and its design.
     assert_eq!(files.len(), 2, "{files:?}");
@@ -396,6 +404,8 @@ fn a_debug_report_has_nothing_of_the_stored_jobs() {
         assert_nowhere(&zip, "flatcraft-recent-job");
         assert_nowhere(&zip, "flatcraft-cut-list-entry");
         assert_nowhere(&zip, "listing.json");
+        assert_nowhere(&zip, outlines::DIR);
+        assert_nowhere(&zip, "flatcraft-cut-outline");
         for (name, _) in entries(&zip) {
             assert!(!files.contains(&name), "{name}");
         }

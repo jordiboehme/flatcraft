@@ -46,8 +46,8 @@ const MAT: &str = "mat-12x12";
 const ROLL: &str = "no-mat";
 
 /// A session that is shared as the window shares it, on [`Fake`].
-struct Bench {
-    d: Dirs,
+pub(crate) struct Bench {
+    pub(crate) d: Dirs,
     s: Mutex<Session>,
     machine: MachineId,
     fake: Fake,
@@ -77,7 +77,7 @@ impl Bench {
     }
 
     /// Queues the sheet and runs it to its end; the job and its bytes.
-    fn cut(&self, sheet: &Sheet) -> (Arc<FrozenJob>, Vec<Vec<u8>>) {
+    pub(crate) fn cut(&self, sheet: &Sheet) -> (Arc<FrozenJob>, Vec<Vec<u8>>) {
         let before = self.fake.got().1.len();
         let id = self.queue(sheet).unwrap();
         assert_eq!(self.ends(id), JobState::Done);
@@ -122,7 +122,7 @@ impl Bench {
         }
     }
 
-    fn last_entry(&self) -> CutEntry {
+    pub(crate) fn last_entry(&self) -> CutEntry {
         let log = cutlog::read(self.d.config.path());
         assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
         log.entries.last().unwrap().clone()
@@ -181,7 +181,7 @@ fn packed_as(shop: &mut Shop, media: &str, steps: usize, set: impl Fn(&mut Shop)
 }
 
 /// A Cameo 2 with the sheet of [`packed`] on a mat.
-fn cameo(steps: usize) -> (Bench, Sheet) {
+pub(crate) fn cameo(steps: usize) -> (Bench, Sheet) {
     let mut shop = Shop::new(MAT);
     let sheet = packed(&mut shop, MAT, steps);
     (Bench::of(shop, CAMEO), sheet)

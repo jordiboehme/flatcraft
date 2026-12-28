@@ -53,7 +53,7 @@ const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" hei
 const BLOB: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="21mm" height="21mm" viewBox="0 0 21 21"><path fill="red" d="M 1.23456789 10C1 4.7654321 5.1 1 10 1.00001Q20 1 20 10.3333333333T10 20ZM8 8H12V12H8Z"/></svg>"#;
 
 /// The open document frozen for a machine with the preset `preset`.
-fn frozen_on(s: &Session, preset: &str, only: Option<&[u64]>) -> FrozenJob {
+pub(crate) fn frozen_on(s: &Session, preset: &str, only: Option<&[u64]>) -> FrozenJob {
     let mut m = s.machines.list[0].clone();
     m.profile_id = preset.into();
     let only: Option<BTreeSet<ObjectId>> =
@@ -1621,13 +1621,13 @@ fn a_job_run_again_is_kept_with_the_preset_and_media_of_then() {
 /// Transports that end each step as told, in order; done when nothing is
 /// left to tell. The second is the preset the machines use now.
 #[derive(Clone, Default)]
-struct Ends(
+pub(crate) struct Ends(
     Arc<Mutex<Vec<Result<(), TransportError>>>>,
     Arc<Mutex<Option<PlotterProfile>>>,
 );
 
 impl Ends {
-    fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
+    pub(crate) fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
         *self.0.lock().unwrap() = ends.into_iter().collect();
     }
 }
@@ -1671,7 +1671,7 @@ impl TransportFactory for Ends {
 /// A session with the machines File Output, "Bench" (a test machine),
 /// "Cameo" (USB) and "Cricut" (export) on scripted transports, and a
 /// blade and a pen step on the mat.
-fn workshop(d: &Dirs) -> (Session, Ends) {
+pub(crate) fn workshop(d: &Dirs) -> (Session, Ends) {
     let out = d.out.path().to_path_buf();
     let mut m = Machines::seeded(Some(out.clone()));
     for (id, name) in [
@@ -1704,7 +1704,7 @@ fn workshop(d: &Dirs) -> (Session, Ends) {
     (s, ends)
 }
 
-fn frozen_for(s: &Session, machine: &str) -> FrozenJob {
+pub(crate) fn frozen_for(s: &Session, machine: &str) -> FrozenJob {
     let m = machine_named(s, machine);
     freeze(s, s.doc().id(), &m, None, None).unwrap_or_else(|e| panic!("freeze failed: {e}"))
 }
@@ -1715,7 +1715,7 @@ fn machine_named(s: &Session, name: &str) -> Machine {
 }
 
 /// Polls `done` for at most ten seconds.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -1724,7 +1724,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The job once it ended; the person confirms every check.
-fn finished(s: &Session, id: JobId) -> JobView {
+pub(crate) fn finished(s: &Session, id: JobId) -> JobView {
     until("the job never ended", || {
         let state = s.jobs.get(id).unwrap().state;
         if matches!(state, JobState::Waiting(_)) {
@@ -1977,7 +1977,7 @@ fn five() -> Vec<CutEntry> {
     ]
 }
 
-fn set_limit(d: &Dirs, limit: JobsListLimit) {
+pub(crate) fn set_limit(d: &Dirs, limit: JobsListLimit) {
     let prefs = Preferences {
         jobs_list: limit,
         ..Preferences::default()

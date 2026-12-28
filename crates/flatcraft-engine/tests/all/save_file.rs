@@ -318,9 +318,9 @@ impl TransportFactory for Fake {
 const JINKA: &str = "jinka-xl-pro-721";
 
 /// A design with a square for one machine of a preset, on [`Fake`].
-struct Shop {
-    d: Dirs,
-    s: Session,
+pub(crate) struct Shop {
+    pub(crate) d: Dirs,
+    pub(crate) s: Session,
     m: MachineId,
     fake: Fake,
 }
@@ -339,7 +339,7 @@ fn values(s: &mut Session, step: u64) {
     run(s, "steps.set", what);
 }
 
-fn shop(preset: &str) -> Shop {
+pub(crate) fn shop(preset: &str) -> Shop {
     let d = dirs();
     let mut s = session(&d);
     let info = s.profiles.plotters().into_iter().find(|p| p.id == preset);
@@ -382,12 +382,17 @@ impl Shop {
     }
 
     /// The job as the click for a file freezes it.
-    fn job(&self) -> FrozenJob {
+    pub(crate) fn job(&self) -> FrozenJob {
         self.click().unwrap().freeze(None).unwrap().into_job()
     }
 
     /// Saves `job` with the session of the shop.
-    fn save(self, job: &FrozenJob, to: &Path, taken: Taken) -> (Self, Result<Saved, CommandError>) {
+    pub(crate) fn save(
+        self,
+        job: &FrozenJob,
+        to: &Path,
+        taken: Taken,
+    ) -> (Self, Result<Saved, CommandError>) {
         self.save_as(job, to, taken, Origin::User)
     }
 

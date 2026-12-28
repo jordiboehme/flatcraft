@@ -844,6 +844,10 @@ impl Session {
             lines.push(line);
         }
         self.append_results(&lines)?;
+        // The rating says that the person cut the file.
+        if e.is_saved_file() {
+            crate::outlines::keep_rated(&self.config_dir, &e.id);
+        }
         if let Some(path) = &e.path {
             self.clear_rated_overrides(path, &worked, e.machine_id.as_ref());
         }

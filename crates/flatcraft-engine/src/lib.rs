@@ -47,6 +47,7 @@ pub mod materials;
 mod memo;
 pub mod mirror;
 pub mod offset;
+pub mod outlines;
 pub mod paste;
 pub mod patterns;
 pub mod placement;
