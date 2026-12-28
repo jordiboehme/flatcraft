@@ -12,6 +12,8 @@ use flatcraft_core::nodes::{GroupNode, Tree};
 use flatcraft_core::test_pattern::{
     LADDER_AVAILABLE, Ladder, PatternSize, PatternTest, Preset, TestPattern,
 };
+use flatcraft_core::units::LengthUnit;
+use flatcraft_import::dxf::LeftOut;
 use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::{Point, Rect, Vec2};
 use serde::Deserialize;
@@ -54,12 +56,39 @@ pub(crate) fn warning_text(w: &ImportWarning) -> String {
         ImportWarning::TextSkipped => {
             "text uses a font that isn't installed, so it was skipped".into()
         }
+        ImportWarning::LeftOut { what, count } => {
+            let (one, many) = left_out_names(*what);
+            match count {
+                1 => format!("1 {one} was left out, so it is not cut"),
+                n => format!("{n} {many} were left out, so they are not cut"),
+            }
+        }
+    }
+}
+
+/// What parts of a DXF drawing are called: one, and many.
+fn left_out_names(what: LeftOut) -> (&'static str, &'static str) {
+    match what {
+        LeftOut::Text => ("text", "texts"),
+        LeftOut::Dimension => ("dimension", "dimensions"),
+        LeftOut::Hatch => ("hatched area", "hatched areas"),
+        LeftOut::Picture => ("picture", "pictures"),
+        LeftOut::Solid3d => ("3D part", "3D parts"),
+        LeftOut::Point => ("point", "points"),
+        LeftOut::Hidden => ("part on a hidden layer", "parts on hidden layers"),
+        LeftOut::Other => ("other part", "other parts"),
     }
 }
 
 /// Import errors are sentences; a parse error carries foreign detail, so
 /// it is clipped.
 pub(crate) fn import_error(e: ImportError) -> CommandError {
+    if let ImportError::DxfWithoutUnit { size } = e {
+        return CommandError::UnitMissing {
+            text: e.to_string(),
+            size,
+        };
+    }
     CommandError::Failed(clip(e.to_string()))
 }
 
@@ -199,6 +228,51 @@ pub(crate) fn add_pdf(
         let source = pdf_source(source_name, bytes, 0, &read);
         add_vector(s, name, source, read.import.clone(), extra)
     })
+}
+
+/// Adds a DXF object named `name` to the active document and selects it.
+/// `unit` is what the drawing is made in when the file does not say; the
+/// file knows better, and `warnings` has it when both differ.
+pub(super) fn add_dxf(
+    s: &mut Session,
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+    unit: Option<LengthUnit>,
+) -> Result<(ObjectId, Value), CommandError> {
+    let read = crate::memo::dxf(&bytes, unit).map_err(import_error)?;
+    let (unit, extra) = match (read.unit, unit) {
+        (Some(file), Some(given)) if file != given.mm() => (
+            None,
+            vec![format!(
+                "The file says it is drawn in {}, so the unit you gave ({}) was not used.",
+                unit_name(file),
+                unit_name(given.mm())
+            )],
+        ),
+        (Some(_), _) => (None, Vec::new()),
+        (None, given) => (given, Vec::new()),
+    };
+    let source = Source::Dxf {
+        name: name.clone(),
+        bytes,
+        unit,
+    };
+    add_vector(s, name, source, read.import.clone(), extra)
+}
+
+/// What the unit of `mm` millimetres a drawing is made in is called.
+pub(super) fn unit_name(mm: f64) -> String {
+    let names = [
+        (1.0, "mm"),
+        (10.0, "cm"),
+        (1000.0, "m"),
+        (flatcraft_core::units::MM_PER_INCH, "inches"),
+        (12.0 * flatcraft_core::units::MM_PER_INCH, "feet"),
+    ];
+    match names.iter().find(|(length, _)| (length - mm).abs() < 1e-9) {
+        Some((_, name)) => (*name).into(),
+        None => format!("units of {mm} mm"),
+    }
 }
 
 /// The source of a new object of the page `page` (from 0), read in its real
@@ -1779,7 +1853,7 @@ fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandEr
         // By value: two imports of one file hold equal bytes in two Arcs.
         if design_of(&o.source) != design_of(&lead.source) {
             return Err(CommandError::InvalidParams(format!(
-                "object {} does not have the same source as object {}; only copies of the same SVG or image, or of the same page of a PDF, can be linked",
+                "object {} does not have the same source as object {}; only copies of the same SVG, DXF or image, or of the same page of a PDF, can be linked",
                 id.0, lead_id.0
             )));
         }
@@ -1803,7 +1877,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_link,
-    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content or the same page of a PDF, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}. With an object of an Auto-copy group (see group.auto_copy) first in ids, the other objects join its set: they become its linked copies (the same shapes, scale and cut options) and stay where they are, outside the group. With an object of an Auto-copy group later in ids it would leave its own set, and that is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\"",
+    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG, DXF or image content or the same page of a PDF, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}. With an object of an Auto-copy group (see group.auto_copy) first in ids, the other objects join its set: they become its linked copies (the same shapes, scale and cut options) and stay where they are, outside the group. With an object of an Auto-copy group later in ids it would leave its own set, and that is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\"",
 );
 
 fn run_unlink_copies(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {

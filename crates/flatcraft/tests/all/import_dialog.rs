@@ -408,6 +408,10 @@ fn the_import_filter_takes_pdf() {
     let ai = filters.iter().find(|f| f.0 == "Illustrator").unwrap();
     assert_eq!(ai.1, ["ai"]);
     assert!(filters[0].1.contains(&"ai".to_string()), "{filters:?}");
+    let dxf = filters.iter().find(|f| f.0 == "DXF").unwrap();
+    assert_eq!(dxf.1, ["dxf"]);
+    assert_eq!(filters[0].0, "SVG, PDF, DXF or image");
+    assert!(filters[0].1.contains(&"dxf".to_string()), "{filters:?}");
     assert!(filters[0].1.contains(&"pdf".to_string()), "{filters:?}");
     assert!(flatcraft_engine::commands::sources::is_importable(
         Path::new("a.PDF")

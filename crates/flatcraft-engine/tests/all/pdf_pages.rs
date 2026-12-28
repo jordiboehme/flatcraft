@@ -1,5 +1,4 @@
-//! A saved PDF object keeps its page and its size rule, and a DXF drawing
-//! is refused as long as it cannot be read.
+//! A saved PDF object keeps its page and its size rule.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -161,26 +160,9 @@ fn two_pages_are_no_copies_of_each_other() {
         .unwrap_err();
     assert!(
         e.to_string().contains(
-            "only copies of the same SVG or image, or of the same page of a PDF, can be linked"
+            "only copies of the same SVG, DXF or image, or of the same page of a PDF, can be linked"
         ),
         "{e}"
     );
     near(&widths(&s), &[50.0, 80.0]);
-}
-
-#[test]
-fn a_dxf_says_that_it_cannot_be_read_yet() {
-    let d = dirs();
-    let dxf = Source::Dxf {
-        name: "d.dxf".into(),
-        bytes: b"0\nEOF\n".to_vec().into(),
-        unit: None,
-    };
-    let path = saved(&d, vec![(dxf, None)]);
-    let mut s = session(&d);
-    let reply = open(&mut s, &path);
-    assert_eq!(
-        reply["warnings"],
-        json!(["o0: cannot rebuild the shape: DXF drawings cannot be read yet."])
-    );
 }

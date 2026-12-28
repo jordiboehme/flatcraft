@@ -1,5 +1,5 @@
 //! The slow steps of a command that only depend on their inputs (reading
-//! a file, hashing bytes, a PDF read, a pasted picture, an SVG import, a
+//! a file, hashing bytes, a PDF or DXF read, a pasted picture, an SVG import, a
 //! trace), recorded while the command runs on a snapshot off the session
 //! lock and replayed when it runs again on the current document under the
 //! lock (`crate::unlocked`). So the apply step under the lock is cheap,
@@ -19,10 +19,11 @@ use std::sync::Arc;
 
 use flatcraft_core::document::TraceSettings;
 use flatcraft_core::geometry::CutPath;
+use flatcraft_core::units::LengthUnit;
 use flatcraft_import::pdf::OpenPdf;
 use flatcraft_import::svg::SvgImport;
 use flatcraft_import::trace::TraceResult;
-use flatcraft_import::{ImportError, fonts};
+use flatcraft_import::{ImportError, ImportWarning, fonts};
 
 use crate::commands::sources::{ReadError, SourceFile};
 
@@ -60,6 +61,24 @@ pub(crate) struct PdfRead {
 /// that page.
 type PdfStep = (Arc<[u8]>, u32, bool, Result<Arc<PdfRead>, ImportError>);
 
+/// A DXF drawing, read and imported. The drawing and the SVG in between are
+/// not kept, as for a PDF.
+pub(crate) struct DxfRead {
+    /// Millimetres in the unit the file names, if it names one.
+    pub unit: Option<f64>,
+    pub import: Svg,
+}
+
+/// A recorded DXF read: its bytes, the unit given for it, and the drawing.
+type DxfStep = (
+    Arc<[u8]>,
+    Option<LengthUnit>,
+    Result<Arc<DxfRead>, ImportError>,
+);
+
+/// The recorded unit a DXF names: its bytes and millimetres in the unit.
+type DxfUnitStep = (Arc<[u8]>, Result<Option<f64>, ImportError>);
+
 /// The recorded units of the pages of a PDF: its bytes and the units.
 type UnitsStep = (Arc<[u8]>, Result<Arc<[f64]>, ImportError>);
 
@@ -80,6 +99,8 @@ pub(crate) struct Memo {
     svgs: Vec<SvgStep>,
     pdfs: Vec<PdfStep>,
     units: Vec<UnitsStep>,
+    dxfs: Vec<DxfStep>,
+    dxf_units: Vec<DxfUnitStep>,
     pngs: Vec<PngStep>,
     traces: Vec<TraceStep>,
     /// A replay needed a step that was not recorded.
@@ -93,8 +114,10 @@ impl Memo {
         let svg = |(a, b): &Svg| segments(&a.paths) + segments(b);
         let svgs = self.svgs.iter().filter_map(|s| s.2.as_ref().ok()).map(svg);
         let pdfs = self.pdfs.iter().filter_map(|p| p.3.as_ref().ok());
+        let dxfs = self.dxfs.iter().filter_map(|d| d.2.as_ref().ok());
         let traces = self.traces.iter().filter_map(|t| t.3.as_ref().ok());
         svgs.chain(pdfs.map(|p| svg(&p.import)))
+            .chain(dxfs.map(|d| svg(&d.import)))
             .chain(traces.map(|(a, b)| segments(&a.paths) + segments(b)))
             .sum()
     }
@@ -399,6 +422,64 @@ pub(crate) fn pdf_units(bytes: &Arc<[u8]>) -> Result<Arc<[f64]>, ImportError> {
     )
 }
 
+/// The DXF drawing `bytes` in its true size: in the unit it names, else in
+/// `unit`. Without either it is `ImportError::DxfWithoutUnit`, unless
+/// nothing is drawn, so that no unit matters. What is left out of it is in
+/// the warnings of the import.
+pub(crate) fn dxf(
+    bytes: &Arc<[u8]>,
+    unit: Option<LengthUnit>,
+) -> Result<Arc<DxfRead>, ImportError> {
+    step(
+        |m| {
+            m.dxfs
+                .iter()
+                .find(|(b, u, _)| *u == unit && same(b, bytes))
+                .map(|(_, _, r)| r.clone())
+        },
+        || {
+            let read = || {
+                let drawing = flatcraft_import::dxf::read(bytes)?;
+                let nothing = (drawing.size == [0.0; 2]).then_some(1.0);
+                let mm = drawing.unit.or(unit.map(LengthUnit::mm)).or(nothing);
+                let mm = mm.ok_or(ImportError::DxfWithoutUnit { size: drawing.size })?;
+                let svg = drawing.svg(mm)?;
+                let svg = svg.as_bytes();
+                let import = flatcraft_import::svg::import_svg(svg, fonts::fonts_for(svg))?;
+                let mut import = flatcraft_import::dxf::join_ends(import);
+                let left_out = drawing.left_out.iter();
+                import
+                    .warnings
+                    .extend(left_out.map(|&(what, count)| ImportWarning::LeftOut { what, count }));
+                Ok((drawing.unit, import))
+            };
+            let (unit, mut import) = counted(read, |(_, i)| &i.paths)?;
+            let paths = Arc::new(std::mem::take(&mut import.paths));
+            Ok(Arc::new(DxfRead {
+                unit,
+                import: (Arc::new(import), paths),
+            }))
+        },
+        || Err(missing_import()),
+        |m, r| m.dxfs.push((Arc::clone(bytes), unit, r)),
+    )
+}
+
+/// Millimetres in the unit the DXF drawing `bytes` names, if it names one.
+pub(crate) fn dxf_unit(bytes: &Arc<[u8]>) -> Result<Option<f64>, ImportError> {
+    step(
+        |m| {
+            m.dxf_units
+                .iter()
+                .find(|(b, _)| same(b, bytes))
+                .map(|(_, r)| r.clone())
+        },
+        || flatcraft_import::dxf::read(bytes).map(|d| d.unit),
+        || Err(missing_import()),
+        |m, r| m.dxf_units.push((Arc::clone(bytes), r)),
+    )
+}
+
 /// A pasted picture `bytes` as the PNG FlatCraft stores, and its dpi
 /// ([`flatcraft_import::raster::pasted_png`]). The PNG is the same `Arc`
 /// on every replay, so the trace of it is found again.
@@ -534,5 +615,41 @@ pub(crate) mod tests {
         let ((_, paths), memo) = record(|| trace(picture.get_ref(), &settings, 0.25).unwrap());
         assert_eq!(memo.segments(), segments(&paths));
         assert!(!paths.is_empty());
+    }
+
+    /// A DXF is recorded for its bytes and the unit given for it, its paths
+    /// are kept once, and they count against the limit of an import.
+    #[test]
+    fn a_dxf_is_found_by_its_unit_and_counted() {
+        let drawing =
+            "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n4\n21\n3\n0\nENDSEC\n0\nEOF\n";
+        let bytes: Arc<[u8]> = drawing.as_bytes().into();
+        let units = [Some(LengthUnit::Mm), Some(LengthUnit::In), None];
+        let read = || {
+            let read = units.map(|unit| dxf(&bytes, unit).map(|r| r.import.1.clone()));
+            (read, dxf_unit(&bytes).unwrap())
+        };
+        let ((recorded, unit), memo) = record(read);
+        assert_eq!(unit, None);
+        let [Ok(mm), Ok(inch), Err(ImportError::DxfWithoutUnit { size })] = recorded else {
+            panic!("{recorded:?}");
+        };
+        assert_eq!(size, [4.0, 3.0]);
+        assert_ne!(mm, inch);
+        let one = segments(&mm);
+        assert!(one > 0);
+        assert_eq!(memo.segments(), 2 * one);
+        let ((replayed, _), missed) = replay(memo, read);
+        assert!(!missed);
+        assert!(Arc::ptr_eq(&mm, replayed[0].as_ref().unwrap()));
+        // What was not recorded is missed, not read.
+        let ((), memo) = record(|| drop(dxf(&bytes, units[0])));
+        assert!(replay(memo, || dxf(&bytes, units[1]).is_err()).1);
+
+        within_segments(one + one / 2, || {
+            assert!(dxf(&bytes, units[0]).is_ok());
+            let second = dxf(&bytes, units[0]);
+            assert!(matches!(second, Err(ImportError::ImportDrawsTooMuch)));
+        });
     }
 }

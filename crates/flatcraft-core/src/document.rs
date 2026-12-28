@@ -89,8 +89,9 @@ pub enum Source {
         name: String,
         #[serde(skip)]
         bytes: Arc<[u8]>,
-        /// What the person said the drawing is made in; `None` when the
-        /// file names its unit.
+        /// What the drawing is made in when the file does not say: the
+        /// answer of the person or agent, or what an earlier version of
+        /// the file said. `None` when the file names its unit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<LengthUnit>,
     },

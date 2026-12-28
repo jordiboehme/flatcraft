@@ -158,7 +158,7 @@ fn cut_log_write_error(e: std::io::Error) -> String {
 }
 
 /// Errors of a registry command. The texts are read by people and agents.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum CommandError {
     #[error("Unknown command '{0}'. Ask for the command list to see the available commands.")]
     UnknownCommand(String),
@@ -170,6 +170,11 @@ pub enum CommandError {
     Refused(String),
     #[error("Failed: {0}")]
     Failed(String),
+    /// `object.import` of a DXF drawing that does not name its unit, without
+    /// a `unit`. `size` is its width and height in that unit, for the
+    /// question which one it is.
+    #[error("Refused: {text}")]
+    UnitMissing { text: String, size: [f64; 2] },
 }
 
 pub use crate::job::JobResult;

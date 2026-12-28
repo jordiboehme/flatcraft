@@ -14,9 +14,10 @@ pub mod trace;
 pub enum ImportError {
     #[error("{}", parse_text(.0))]
     Parse(String),
-    /// A DXF drawing, which nothing can convert yet.
-    #[error("DXF drawings cannot be read yet.")]
-    DxfNotYet,
+    /// A DXF drawing that does not name its unit, and nobody said which it
+    /// is. `size` is its width and height in that unit.
+    #[error("{}", no_unit_text(*size))]
+    DxfWithoutUnit { size: [f64; 2] },
     #[error("The file is larger than 50 MB.")]
     TooLarge,
     /// A compressed file (.svgz) that is small itself but unpacks to more.
@@ -111,7 +112,7 @@ impl ImportError {
             ImportError::TooManyPages { .. } => "The pasted data has too many pages.".into(),
             ImportError::ImageTooLarge { .. }
             | ImportError::NoSuchPage { .. }
-            | ImportError::DxfNotYet
+            | ImportError::DxfWithoutUnit { .. }
             | ImportError::PdfImageTooLarge
             | ImportError::PdfUnpacksTooLarge { .. }
             | ImportError::PdfPicturesTooLarge { .. }
@@ -163,6 +164,12 @@ pub enum ImportWarning {
     },
     /// Text whose font is not installed: it is not drawn, so not cut.
     TextSkipped,
+    /// Parts of a DXF drawing that are not cut
+    /// ([`dxf::Drawing::left_out`]).
+    LeftOut {
+        what: dxf::LeftOut,
+        count: usize,
+    },
 }
 
 /// Every error text is a sentence, so it can be shown as it is.
@@ -170,6 +177,15 @@ fn parse_text(detail: &str) -> String {
     format!(
         "The file could not be parsed: {}.",
         detail.trim_end().trim_end_matches('.')
+    )
+}
+
+fn no_unit_text(size: [f64; 2]) -> String {
+    use flatcraft_core::units::{LengthUnit, both};
+    format!(
+        "The file does not say whether it is drawn in mm or inches: it is {} or {}.",
+        both(size, LengthUnit::Mm),
+        both(size, LengthUnit::In)
     )
 }
 
@@ -231,6 +247,17 @@ mod tests {
         for t in &texts {
             assert!(t.starts_with(char::is_uppercase) && t.ends_with('.'), "{t}");
         }
+    }
+
+    #[test]
+    fn a_drawing_without_a_unit_says_both_sizes() {
+        let e = ImportError::DxfWithoutUnit {
+            size: [120.0, 80.0],
+        };
+        assert_eq!(
+            e.to_string(),
+            "The file does not say whether it is drawn in mm or inches: it is 120 x 80 mm (4.72 x 3.15 in) or 120 x 80 in (3048 x 2032 mm)."
+        );
     }
 
     /// Pasted data was never a file, so its texts never say "file".

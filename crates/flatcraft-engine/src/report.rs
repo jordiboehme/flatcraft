@@ -15,6 +15,7 @@ use flatcraft_core::document::{
     CutMode, CutOptions, HiddenIssue, KeepMode, ObjectId, StepId, Tool,
 };
 use flatcraft_import::ImportWarning;
+use flatcraft_import::dxf::LeftOut;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,6 +60,9 @@ pub enum Code {
     /// Dashed strokes whose pattern cannot be cut, so they are cut as
     /// whole lines.
     DashesUnusable,
+    /// Parts of a DXF drawing that are not cut: texts, dimensions, points,
+    /// what is on hidden layers and more. One issue for each kind.
+    PartsLeftOut,
     /// The object has no visible paths.
     NoPaths,
     /// Tracing found no shape.
@@ -146,7 +150,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 41] = [
+    pub const ALL: [Code; 42] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -159,6 +163,7 @@ impl Code {
         Code::ClipIgnored,
         Code::ImagesSkipped,
         Code::DashesUnusable,
+        Code::PartsLeftOut,
         Code::NoPaths,
         Code::NothingTraced,
         Code::TraceDownscaled,
@@ -205,6 +210,7 @@ impl Code {
             Code::ClipIgnored => "clip_ignored",
             Code::ImagesSkipped => "images_skipped",
             Code::DashesUnusable => "dashes_unusable",
+            Code::PartsLeftOut => "parts_left_out",
             Code::NoPaths => "no_paths",
             Code::NothingTraced => "nothing_traced",
             Code::TraceDownscaled => "trace_downscaled",
@@ -252,6 +258,7 @@ impl Code {
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
             Code::DashesUnusable => "Dashes FlatCraft cannot cut",
+            Code::PartsLeftOut => "Parts left out",
             Code::NoPaths => "No paths",
             Code::NothingTraced => "Nothing traced",
             Code::TraceDownscaled => "Traced at a lower resolution",
@@ -293,6 +300,7 @@ impl Code {
                 | Code::ClipIgnored
                 | Code::ImagesSkipped
                 | Code::DashesUnusable
+                | Code::PartsLeftOut
                 | Code::NoPaths
                 | Code::NothingTraced
                 | Code::TraceDownscaled
@@ -346,6 +354,7 @@ impl Code {
             | Code::ClipIgnored
             | Code::ImagesSkipped
             | Code::DashesUnusable
+            | Code::PartsLeftOut
             | Code::NoPaths
             | Code::NothingTraced
             | Code::TraceDownscaled
@@ -682,6 +691,45 @@ fn ids_value(ids: &[u64]) -> Value {
 
 // ---------------------------------------------------------------- import-time issues
 
+/// How much it matters that parts of a DXF drawing are not cut, and what to
+/// do about it.
+fn left_out_hint(what: LeftOut) -> (Severity, &'static str) {
+    match what {
+        LeftOut::Text => (
+            Severity::Warning,
+            "Turn the text into lines in your drawing app and import the file again, or write it here with Text.",
+        ),
+        LeftOut::Dimension => (
+            Severity::Info,
+            "Dimensions and their arrows only explain a drawing. If you want to cut them, turn them into lines in your drawing app and import the file again.",
+        ),
+        LeftOut::Hatch => (
+            Severity::Info,
+            "The lines that fill an area are not cut, only the lines around it. If those are missing, draw them in your drawing app and import the file again.",
+        ),
+        LeftOut::Picture => (
+            Severity::Info,
+            "Pictures inside a DXF are not traced. Import the picture file on its own to trace it into outlines.",
+        ),
+        LeftOut::Solid3d => (
+            Severity::Warning,
+            "FlatCraft cuts only flat lines. Save a flat view of the part as DXF in your CAD app and import that.",
+        ),
+        LeftOut::Point => (
+            Severity::Info,
+            "A point has no length, so there is nothing to cut. If you need the mark, draw a small circle or a cross there.",
+        ),
+        LeftOut::Hidden => (
+            Severity::Info,
+            "The drawing hides these parts, most often on a layer that is switched off or frozen. If you want to cut them, show them in your drawing app, save the file and reload it here.",
+        ),
+        LeftOut::Other => (
+            Severity::Warning,
+            "FlatCraft does not know these parts, or they have no lines of their own. Turn them into lines or polylines in your drawing app and import the file again.",
+        ),
+    }
+}
+
 /// The issues an SVG import found in the file itself. Their messages are
 /// the import warnings (`warning_text`), as sentences.
 pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<Issue> {
@@ -690,7 +738,7 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
         .map(|w| {
             let text = sentence(&crate::commands::object::warning_text(w));
             let message = match w {
-                ImportWarning::DashesUnusable { .. } => format!("{}: {text}", quoted(name)),
+                ImportWarning::DashesUnusable { .. } | ImportWarning::LeftOut { .. } => format!("{}: {text}", quoted(name)),
                 _ => text,
             };
             let (code, severity, paths, hint) = match w {
@@ -718,6 +766,10 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
                     *count,
                     "Give each dash and gap 0.1 to 100 mm, with at most 16 lengths, in your drawing app, or pick a line style here.",
                 ),
+                ImportWarning::LeftOut { what, count } => {
+                    let (severity, hint) = left_out_hint(*what);
+                    (Code::PartsLeftOut, severity, *count, hint)
+                }
                 ImportWarning::NoPaths => (
                     Code::NoPaths,
                     Severity::Warning,
@@ -4624,7 +4676,24 @@ pub(crate) mod tests {
                 Code::MissingFont
             ]
         );
-        for i in svg_issues(ObjectId(1), "o", &all) {
+        let kinds = [
+            LeftOut::Text,
+            LeftOut::Dimension,
+            LeftOut::Hatch,
+            LeftOut::Picture,
+            LeftOut::Solid3d,
+            LeftOut::Point,
+            LeftOut::Hidden,
+            LeftOut::Other,
+        ];
+        let left_out = kinds.map(|what| ImportWarning::LeftOut { what, count: 4 });
+        let issues = svg_issues(ObjectId(1), "o", &left_out);
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.code == Code::PartsLeftOut && i.paths == 4)
+        );
+        for i in svg_issues(ObjectId(1), "o", &all).iter().chain(&issues) {
             assert!(i.code.import_only());
             assert!(!i.message.contains('\u{2014}') && !i.hint.contains('\u{2014}'));
         }

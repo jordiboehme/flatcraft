@@ -601,7 +601,8 @@ fn reason(e: CommandError) -> String {
         | CommandError::InvalidParams(t)
         | CommandError::NotFound(t)
         | CommandError::Refused(t)
-        | CommandError::Failed(t) => t,
+        | CommandError::Failed(t)
+        | CommandError::UnitMissing { text: t, .. } => t,
     }
 }
 

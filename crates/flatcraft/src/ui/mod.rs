@@ -5860,7 +5860,9 @@ fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>)
 /// shows as "The plotter is not connected. ..."
 pub fn person_text(e: &CommandError) -> String {
     match e {
-        CommandError::NotFound(m) | CommandError::Refused(m) => m.clone(),
+        CommandError::NotFound(m)
+        | CommandError::Refused(m)
+        | CommandError::UnitMissing { text: m, .. } => m.clone(),
         other => other.to_string(),
     }
 }

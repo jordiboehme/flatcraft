@@ -15,6 +15,7 @@ use crate::svg::{MAX_INPUT_BYTES, MAX_SEGMENTS};
 
 mod colours;
 mod entities;
+mod join;
 mod lines;
 mod pairs;
 mod shapes;
@@ -23,6 +24,7 @@ use colours::{BLACK, Colour, Rgb};
 use entities::{
     Contents, Entity, Insert, Kind, LAYER_0, LINE_OF_BLOCK, LINE_OF_LAYER, Layer, Parts, WHOLE_LINE,
 };
+pub use join::join_ends;
 use pairs::damaged;
 use shapes::{Extent, Look, Pen, Room, Shape, UNITS_PER_MM};
 

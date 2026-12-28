@@ -1931,7 +1931,7 @@ impl JobResult {
 
 /// Why a job could not be built, for a caller that needs to tell "nothing
 /// to cut" from a real refusal without reading the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BuildFailure {
     pub error: CommandError,
     /// No visible object has cut paths.
