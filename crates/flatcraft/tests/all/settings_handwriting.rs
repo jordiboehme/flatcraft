@@ -342,6 +342,22 @@ fn a_second_pick_forgets_the_first() {
     assert_eq!(d.hand(), "three");
 }
 
+/// Every model from Notedown has the same name inside.
+#[test]
+fn a_second_pick_has_the_name_of_its_file() {
+    let mut d = desk();
+    d.open();
+    d.pick("writer.pth", "one.pth");
+    d.checked();
+    let file = d.dir.path().join("Sunday.fchw");
+    std::fs::copy(fixture("tiny.fchw"), &file).unwrap();
+    d.pick_this(&file);
+    d.checked();
+    assert!(d.has("Sunday"));
+    d.click("OK");
+    assert_eq!(d.choice().chosen().unwrap().name, "Sunday");
+}
+
 /// Another FlatCraft starts with the same config folder and cleans up.
 #[test]
 fn another_window_leaves_a_picked_model_alone() {

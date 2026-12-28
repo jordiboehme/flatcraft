@@ -360,6 +360,10 @@ fn twenty_hands_are_the_limit() {
     let more = take(&d, &list(&d), &put(&d, "more.fchw", &other(2)));
     assert!(why(more).starts_with("The list is full: FlatCraft keeps at most 20 handwritings."));
     assert_eq!(models(&d), before);
+    // The same with a file of Ductus.
+    let more = take(&d, &list(&d), &fixture("writer.pth"));
+    assert!(why(more).starts_with("The list is full: "));
+    assert_eq!(models(&d), before);
     // One of the list can be added again.
     let again = take(&d, &list(&d), &put(&d, "mine.fchw", &other(1)));
     assert_eq!(again.unwrap().hand.id, mine.id);
@@ -429,9 +433,64 @@ fn a_limit_of_its_own_is_kept() {
     let hand = add(&d, "mine.fchw", &bytes);
     let kept = fs::read(own::path(d.config.path(), &hand.id)).unwrap();
     assert_eq!(kept, bytes);
-    // Also when the letters had to be measured.
-    let text = String::from_utf8_lossy(&Model::from_bytes(&bytes).unwrap().to_bytes()).into_owned();
-    assert!(text.contains("\"pass\":0.59"));
+    // Also when the letters have to be measured.
+    let heights = |cap: f64, x: f64| {
+        let change = |h: &mut Value| {
+            h["pass"] = 0.59.into();
+            h["cap_height"] = cap.into();
+            h["x_height"] = x.into();
+        };
+        changed(change, |_| ())
+    };
+    let hand = import_as(&d, &heights(0.0, 0.0), heights(6.0, 4.0));
+    let kept = fs::read(own::path(d.config.path(), &hand.id)).unwrap();
+    assert!(String::from_utf8_lossy(&kept).contains("\"pass\":0.59"));
+    assert_eq!(Model::from_bytes(&kept).unwrap().heights(), (6.0, 4.0));
+}
+
+/// Adds the model `bytes`, whose measuring finds what `measured` says.
+fn import_as(d: &Dirs, bytes: &[u8], measured: Vec<u8>) -> Hand {
+    let pick = Pick::Writer(put(d, "mine.fchw", bytes));
+    let measure = move |_, _: &Control| Ok((Model::from_bytes(&measured).unwrap(), READABLE));
+    let none = HandwritingPrefs::default();
+    import_measured(
+        d.config.path(),
+        None,
+        &pick,
+        &none,
+        &Control::new(),
+        &measure,
+    )
+    .unwrap()
+    .hand
+}
+
+/// Wrong heights would make every letter far too large or too small.
+#[test]
+fn heights_that_are_far_off_are_written_anew() {
+    let heights = |cap: f64, x: f64| {
+        let change = |h: &mut Value| {
+            h["cap_height"] = cap.into();
+            h["x_height"] = x.into();
+        };
+        changed(change, |_| ())
+    };
+    for (cap, x, stays) in [
+        (6.0, 4.0, true),
+        (7.0, 3.2, true),
+        (600.0, 400.0, false),
+        (6.0, 0.4, false),
+        (2.0, 4.0, false),
+    ] {
+        let d = dirs();
+        let bytes = heights(cap, x);
+        let hand = import_as(&d, &bytes, heights(6.0, 4.0));
+        let kept = fs::read(own::path(d.config.path(), &hand.id)).unwrap();
+        assert_eq!(kept == bytes, stays, "{cap} {x}");
+        let now = if stays { (cap, x) } else { (6.0, 4.0) };
+        assert_eq!(Model::from_bytes(&kept).unwrap().heights(), now);
+        assert_eq!(hand.id, HandId::of(&[&bytes]));
+    }
 }
 
 /// The model is written, and then its sample cannot be.

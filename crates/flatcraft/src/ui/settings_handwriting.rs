@@ -192,8 +192,7 @@ impl HandwritingPage {
 
     /// The preferences `p` are the stored ones now.
     pub(super) fn follow(&mut self, config_dir: &Path, p: &Preferences) {
-        let hands = p.handwriting.hands.iter();
-        self.stored = hands.filter_map(|h| own::hold(config_dir, &h.id)).collect();
+        self.stored = own::hold_all(config_dir, p.handwriting.hands.iter().map(|h| &h.id));
         self.picked = None;
     }
 
@@ -308,7 +307,7 @@ impl HandwritingPage {
                 {
                     list.remove(&old);
                     if list.find(&hand.id).is_none() {
-                        hand.name = list.unique_name(&hand.letters_from);
+                        hand.name = list.unique_name(&new.name);
                     }
                 }
                 list.last = Some(hand.id.clone());

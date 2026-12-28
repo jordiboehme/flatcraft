@@ -69,7 +69,7 @@ impl BuiltIn {
 /// The person's own model, kept in its folder while this lives.
 struct Own {
     file: PathBuf,
-    _hold: Option<Hold>,
+    hold: Option<Hold>,
 }
 
 /// The model that counts.
@@ -156,13 +156,15 @@ impl Handwriter {
     /// that could not be used is looked at again.
     pub fn use_own(&self, config_dir: &Path, own: Option<&Hand>) {
         let file = own.map(|h| own::path(config_dir, &h.id));
-        {
+        let held = {
             let now = lock(&self.in_use);
             let same = now.own.as_ref().map(|o| &o.file) == file.as_ref();
             if same && matches!(now.pen, Pen::Loaded(..)) {
                 return;
             }
-        }
+            // It has its hold already: getting one may have to wait.
+            now.own.clone().filter(|o| same && o.hold.is_some())
+        };
         let next = match (own, file) {
             (Some(own), Some(file)) => InUse {
                 looked: stamp(&file),
@@ -170,9 +172,11 @@ impl Handwriter {
                     true => Ready::NotLoaded,
                     false => Ready::OwnBroken(NOT_THERE.into()),
                 }),
-                own: Some(Arc::new(Own {
-                    file,
-                    _hold: own::hold(config_dir, &own.id),
+                own: Some(held.unwrap_or_else(|| {
+                    Arc::new(Own {
+                        file,
+                        hold: own::hold(config_dir, &own.id),
+                    })
                 })),
             },
             _ => InUse {

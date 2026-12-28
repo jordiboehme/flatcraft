@@ -12,7 +12,7 @@
 //! just because the list does not name it: the list may be lost or broken.
 //! It deletes what has a mark beside it (`<id>.gone`). A file gets the mark
 //! before it is written the first time and loses it when a list with it is
-//! stored ([`settle`]), and gets it again when a list without it is.
+//! stored ([`wanted`]), and gets it again before a list without it is ([`give_up`]).
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -65,10 +65,23 @@ pub enum Pick {
 /// A hand whose model is in the folder now, and stays there while `hold`
 /// lives. Only a list that is stored with it keeps it for longer: who gives
 /// it up drops this and calls [`sweep`].
-#[derive(Debug)]
 pub struct Imported {
     pub hand: Hand,
+    /// The name of the picked file ([`name_of`]), before it got a number.
+    /// Who puts the hand into another list takes the name from here: the one
+    /// inside the file may be the same for all.
+    pub name: String,
     pub hold: Option<Hold>,
+}
+
+/// Without the name, as with [`Hand`].
+impl std::fmt::Debug for Imported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Imported")
+            .field("hand", &self.hand)
+            .field("hold", &self.hold)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why there is no new model. Nothing changed.
@@ -128,14 +141,20 @@ pub fn import_measured(
     }));
     // The engine met numbers it does not know how to handle.
     let made = made.unwrap_or_else(|_| Err(refused(why(&ModelError::Damaged))));
-    match made? {
+    let (hand, hold) = match made? {
         Made::Known(hand) => {
             goes_on(control)?;
             let hold = hold(config_dir, &hand.id);
-            Ok(Imported { hand, hold })
+            (hand, hold)
         }
-        Made::New(hand, bytes) => keep(config_dir, &bytes, hand, control, &fsio::write_atomic),
-    }
+        Made::New(hand, bytes) => keep(config_dir, &bytes, hand, control, &fsio::write_atomic)?,
+    };
+    let (Pick::Writer(writer) | Pick::Pair { writer, .. }) = pick;
+    Ok(Imported {
+        hand,
+        name: name_of(writer),
+        hold,
+    })
 }
 
 enum Made {
@@ -188,14 +207,13 @@ fn make(
             "This model knows no letters, so FlatCraft cannot write with it.",
         ));
     }
-    let (cap, x) = model.heights();
-    let as_it_is = whole && cap > 0.0 && x > 0.0;
+    let says = model.heights();
     goes_on(control)?;
     let (model, readable) = measure(model, control).map_err(|e| match e {
         MeasureError::Cancelled => NotImported::Stopped,
         _ => refused("What this model writes cannot be read, so it is not used."),
     })?;
-    let bytes = match as_it_is {
+    let bytes = match whole && are_near(says, model.heights()) {
         true => files.swap_remove(0),
         false => model.to_bytes(),
     };
@@ -221,6 +239,18 @@ fn make(
         sample: sample_of(model, control)?,
     };
     Ok(Made::New(hand, bytes))
+}
+
+/// Two heights this many times apart are not the same. The measuring takes
+/// the middle of many letters, so a right one is off by a few percent. A
+/// capital is about twice as high as an x, so mixed up ones are found.
+const FAR: f64 = 1.5;
+
+/// Whether the heights a file says fit the `measured` ones. 0 is for not
+/// measured and fits nothing.
+fn are_near(says: (f64, f64), measured: (f64, f64)) -> bool {
+    let near = |a: f64, b: f64| a > 0.0 && b > 0.0 && a.max(b) <= FAR * a.min(b);
+    near(says.0, measured.0) && near(says.1, measured.1)
 }
 
 /// Whether the model of the hand `id` is there and whole.
@@ -268,7 +298,7 @@ fn keep(
     hand: Hand,
     control: &Control,
     write: &Write<'_>,
-) -> Result<Imported, NotImported> {
+) -> Result<(Hand, Option<Hold>), NotImported> {
     // What was measured may be no size at all.
     catch_unwind(|| Model::from_bytes(bytes).map(drop))
         .unwrap_or(Err(ModelError::Damaged))
@@ -296,7 +326,7 @@ fn keep(
         ))),
         Ok(hold) => match control.is_cancelled() {
             true => Err(NotImported::Stopped),
-            false => return Ok(Imported { hand, hold }),
+            false => return Ok((hand, hold)),
         },
     };
     // The hold is gone by now.
@@ -462,27 +492,39 @@ const SHORT: Duration = Duration::from_millis(200);
 /// Keeps other FlatCrafts from storing their list while this one changes
 /// it, and from sweeping. `None` when there are no models, or it cannot be
 /// had: then it goes on without.
-pub(crate) fn gate_to_store(config_dir: &Path) -> Option<File> {
+pub(crate) fn gate_to_store(config_dir: &Path, wait: Duration) -> Option<File> {
     let folder = config_dir.join(FOLDER);
-    // Somebody else writes a small file at most.
-    let wait = Duration::from_secs(2);
     folder.is_dir().then(|| gate(&folder, wait)).flatten()
 }
 
-/// The preferences changed from the list `before` to `now`, and are stored.
-/// The hands that were taken out get a mark for [`sweep`], those of the
-/// list lose it. The caller has the gate.
-pub(crate) fn settle(config_dir: &Path, before: &HandwritingPrefs, now: &HandwritingPrefs) {
-    for hand in &now.hands {
-        delete(&beside(config_dir, &hand.id, GONE));
-    }
+/// Marks the hands of `before` that `now` has no more, for [`sweep`], and
+/// gives those that had no mark. It comes before the list is stored, so a
+/// crash in between forgets nobody: while the stored list has a hand, its
+/// mark does not count. The caller has the gate.
+pub(crate) fn give_up(
+    config_dir: &Path,
+    before: &HandwritingPrefs,
+    now: &HandwritingPrefs,
+) -> Vec<HandId> {
+    let mut new = Vec::new();
     for hand in &before.hands {
-        if now.find(&hand.id).is_none()
-            && path(config_dir, &hand.id).exists()
-            && let Err(e) = mark(config_dir, &hand.id)
-        {
-            eprintln!("warning: cannot give up a handwriting model: {e}");
+        if now.find(&hand.id).is_some() || !path(config_dir, &hand.id).exists() {
+            continue;
         }
+        let marked = beside(config_dir, &hand.id, GONE).exists();
+        match mark(config_dir, &hand.id) {
+            Ok(()) if !marked => new.push(hand.id.clone()),
+            Ok(()) => {}
+            Err(e) => eprintln!("warning: cannot give up a handwriting model: {e}"),
+        }
+    }
+    new
+}
+
+/// Takes the marks of these hands away: a stored list has them.
+pub(crate) fn wanted<'a>(config_dir: &Path, hands: impl IntoIterator<Item = &'a HandId>) {
+    for id in hands {
+        delete(&beside(config_dir, id, GONE));
     }
 }
 
@@ -504,7 +546,22 @@ pub fn hold(config_dir: &Path, id: &HandId) -> Option<Hold> {
         return None;
     }
     let _gate = gate(&folder, SHORT);
-    let lock = lock_file(&folder, &format!("{id}.{LOCK}")).ok()?;
+    hold_in(&folder, id)
+}
+
+/// A [`hold`] on each of these hands. It waits for the others only once.
+pub fn hold_all<'a>(config_dir: &Path, hands: impl IntoIterator<Item = &'a HandId>) -> Vec<Hold> {
+    let folder = config_dir.join(FOLDER);
+    let mut hands = hands.into_iter().peekable();
+    if hands.peek().is_none() || !folder.is_dir() {
+        return Vec::new();
+    }
+    let _gate = gate(&folder, SHORT);
+    hands.filter_map(|id| hold_in(&folder, id)).collect()
+}
+
+fn hold_in(folder: &Path, id: &HandId) -> Option<Hold> {
+    let lock = lock_file(folder, &format!("{id}.{LOCK}")).ok()?;
     lock.try_lock_shared().ok()?;
     Some(Hold { _lock: lock })
 }
@@ -515,6 +572,13 @@ pub fn hold(config_dir: &Path, id: &HandId) -> Option<Hold> {
 /// list does not name: the list may be lost. What cannot be deleted now
 /// goes another time.
 pub fn sweep(config_dir: &Path) {
+    sweep_with(config_dir, &|path| fs::remove_file(path));
+}
+
+/// Deletes a file.
+type Remove<'a> = dyn Fn(&Path) -> io::Result<()> + 'a;
+
+fn sweep_with(config_dir: &Path, remove: &Remove<'_>) {
     let folder = config_dir.join(FOLDER);
     let Ok(all) = fs::read_dir(&folder) else {
         return;
@@ -552,14 +616,20 @@ pub fn sweep(config_dir: &Path) {
             delete(&file(GONE));
             continue;
         }
-        let there = fs::symlink_metadata(file(ENDING)).is_ok();
-        if there && !file(GONE).exists() {
+        if !is_gone(&file(ENDING)) && !file(GONE).exists() {
             continue;
         }
         // Windows keeps a file that is open.
         drop(lock);
-        // The mark goes last: until then the next sweep knows.
-        BESIDE.iter().for_each(|ending| delete(&file(ending)));
+        for ending in [ENDING, SAMPLE] {
+            delete_with(&file(ending), remove);
+        }
+        // Another program may have one of them open. Then the mark stays, so
+        // the next sweep tries again.
+        if is_gone(&file(ENDING)) && is_gone(&file(SAMPLE)) {
+            delete_with(&file(LOCK), remove);
+            delete_with(&file(GONE), remove);
+        }
     }
     for temp in temps {
         let path = folder.join(temp);
@@ -570,7 +640,7 @@ pub fn sweep(config_dir: &Path) {
     }
 }
 
-/// The endings of all files of a hand, in the order they are deleted.
+/// The endings of all files of a hand.
 const BESIDE: [&str; 4] = [ENDING, SAMPLE, LOCK, GONE];
 
 /// Whether `name` is a temp file of [`fsio::write_atomic`] for a model
@@ -589,9 +659,18 @@ fn is_temp(name: &str) -> bool {
     })
 }
 
+/// Whether nothing is at `path`. What cannot be looked at may be there.
+fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
 fn delete(path: &Path) {
+    delete_with(path, &|path| fs::remove_file(path));
+}
+
+fn delete_with(path: &Path, remove: &Remove<'_>) {
     let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
-    if plain && let Err(e) = fs::remove_file(path) {
+    if plain && let Err(e) = remove(path) {
         eprintln!("warning: cannot delete {}: {e}", path.display());
     }
 }
@@ -663,9 +742,10 @@ mod tests {
             &Control::new(),
             &fsio::write_atomic,
         );
-        let mut p = Preferences::default();
-        p.handwriting.add(first.unwrap().hand);
-        let (_, stored) = Preferences::update(dir.path(), &p, |_| ());
+        let (there, hold) = first.unwrap();
+        drop(hold);
+        let add = |p: &mut Preferences| p.handwriting.add(there);
+        let (_, stored) = Preferences::update(dir.path(), &Preferences::default(), add);
         stored.unwrap();
         fs::remove_file(dir.path().join(crate::prefs::FILE_NAME)).unwrap();
         let control = Control::new();
@@ -710,6 +790,43 @@ mod tests {
         assert_eq!(files(dir.path()), 0);
     }
 
+    /// The model `TINY` was in a list, and somebody took it out.
+    fn given_up() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let write = &fsio::write_atomic;
+        let (hand, hold) = keep(dir.path(), TINY, hand(), &Control::new(), write).unwrap();
+        drop(hold);
+        let mut p = Preferences::default();
+        p.handwriting.add(hand);
+        p.save(dir.path()).unwrap();
+        let (_, stored) = Preferences::update(dir.path(), &p, |p| {
+            p.handwriting = HandwritingPrefs::default()
+        });
+        stored.unwrap();
+        dir
+    }
+
+    /// A virus scanner may have it open, for example.
+    #[test]
+    fn what_cannot_be_deleted_goes_with_the_next_sweep() {
+        for stuck in [ENDING, SAMPLE] {
+            let dir = given_up();
+            let file = |ending| beside(dir.path(), &hand().id, ending);
+            let fails = |path: &Path| match path.extension() == Some(OsStr::new(stuck)) {
+                true => Err(ErrorKind::PermissionDenied.into()),
+                false => fs::remove_file(path),
+            };
+            for _ in 0..2 {
+                sweep_with(dir.path(), &fails);
+                assert!(file(stuck).exists() && file(GONE).exists(), "{stuck}");
+            }
+            sweep(dir.path());
+            let left = fs::read_dir(dir.path().join(FOLDER)).unwrap();
+            let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(left, [GATE], "{stuck}");
+        }
+    }
+
     /// Another FlatCraft sweeps the moment the file is there.
     #[test]
     fn the_hold_is_there_before_the_file() {
@@ -720,6 +837,6 @@ mod tests {
             Ok(())
         };
         let kept = keep(dir.path(), TINY, hand(), &Control::new(), &swept).unwrap();
-        assert!(path(dir.path(), &kept.hand.id).exists());
+        assert!(path(dir.path(), &kept.0.id).exists());
     }
 }

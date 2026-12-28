@@ -693,6 +693,31 @@ fn a_new_session_starts_with_the_choice() {
     assert_eq!(hand_of(&s, &r), "mine");
 }
 
+/// The preferences as 0.5.0 wrote them, and its copy of the model.
+#[test]
+fn the_own_model_of_0_5_0_goes_on_writing() {
+    let d = dirs();
+    let config = d.config.path();
+    let file = copied(&d, "writer.pth", "Marta.pth");
+    let made = take(config, &Pick::Writer(file)).unwrap();
+    let old = config.join("handwriting/0123456789ab.fchw");
+    fs::rename(own::path(config, &made.hand.id), &old).unwrap();
+    drop(made);
+    for (own, writes) in [(true, "Marta"), (false, "tiny")] {
+        let text = format!(
+            "[handwriting]\nown = {own}\n\n[handwriting.model]\nfile = \"0123456789ab.fchw\"\nname = \"Marta\"\npassed = 37\ntries = 40\n"
+        );
+        fs::write(config.join("preferences.toml"), text).unwrap();
+        let prefs = Preferences::load(config);
+        let profiles = flatcraft_device::ProfileStore::load(config).unwrap();
+        let mut s = Session::new(profiles, prefs, false, config.to_path_buf());
+        s.set_handwriter(Handwriter::from_file(fixture("tiny.fchw")));
+        let r = write(&mut s, "abc").unwrap();
+        assert_eq!(hand_of(&s, &r), writes);
+    }
+    assert!(old.exists());
+}
+
 #[test]
 fn a_lost_own_model_is_never_replaced_silently() {
     let d = dirs();
