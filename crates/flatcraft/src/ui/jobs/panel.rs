@@ -584,6 +584,7 @@ fn tree(
             let step_picked = picked.and_then(|p| p.step);
             let file_there = row.file.as_ref().map(|f| st.cache.there(f));
             let row = &st.rows[i];
+            let to_put = cut_list::to_put(st, row);
             let ended = picked.filter(|_| row.live.is_none()).map(|p| Ended {
                 step: p.step,
                 file_there,
@@ -592,13 +593,16 @@ fn tree(
                 run: again::ask(st),
                 save_why: again::save_why(st, row),
                 save: again::ask_to_save(st),
+                to_put: to_put.clone(),
             });
             let cell = Cell::of_job(st, row);
-            let to_put = cut_list::to_put(st, row);
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
                 let r = job_row(ui, t, row, cell.as_ref(), open, stays, job_picked, tz, out);
                 if let Some(to_put) = to_put {
-                    r.context_menu(|ui| put_item(ui, &row.name, to_put, out));
+                    let step = step_picked.is_some();
+                    r.context_menu(|ui| {
+                        put_item(ui, &row.name, to_put, step, out);
+                    });
                 }
                 // Also while one of its steps is picked.
                 if let Some(e) = &ended {
@@ -985,17 +989,27 @@ fn job_row(
     r
 }
 
-/// "Put on the cut list" in the menu of the row `name` under Recent.
-fn put_item(ui: &mut Ui, name: &str, to_put: Result<String, &'static str>, out: &mut Out) {
-    use crate::ui::put_on_list::{ITEM, JOB_CARD};
+/// "Put on the cut list" of the row `name` under Recent, in its right-click
+/// menu and in the one beside "Run it again". It takes the whole design, also
+/// while a `step` of the job is picked, and its card says so then.
+fn put_item(
+    ui: &mut Ui,
+    name: &str,
+    to_put: Result<String, &'static str>,
+    step: bool,
+    out: &mut Out,
+) -> egui::Response {
+    use crate::ui::put_on_list::{ITEM, JOB_CARD, JOB_STEP_CARD};
+    let what = if step { JOB_STEP_CARD } else { JOB_CARD };
     let r = ui.add_enabled(to_put.is_ok(), egui::Button::new(ITEM));
-    card(&r, ITEM, JOB_CARD, to_put.as_ref().err().copied(), true);
+    card(&r, ITEM, what, to_put.as_ref().err().copied(), true);
     if let Ok(entry) = to_put
         && r.clicked()
     {
         let name = name.to_string();
         out.asks.push(Ask::PutOnList { entry, name });
     }
+    r
 }
 
 /// What Pause or Resume, Stop and Cancel do on the live job `j`, each
@@ -1099,6 +1113,8 @@ struct Ended {
     /// Why "Save as file..." is dimmed, and what it asks for.
     save_why: Option<String>,
     save: Option<Ask>,
+    /// The entry "Put on the cut list" takes, or why it is dimmed.
+    to_put: Option<Result<String, &'static str>>,
 }
 
 /// Why a job failed, then Rate..., the button that shows the file, "Run it
@@ -1154,8 +1170,8 @@ fn line_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
 }
 
 /// "Run it again" of the picked job `row` or its picked step, as one split
-/// button: "Save as file..." waits in the menu of its chevron, as under
-/// Send. `name` is what it runs, for the accessible names.
+/// button: "Save as file..." and "Put on the cut list" wait in the menu of
+/// its chevron, as under Send. `name` is what it runs, for the accessible names.
 fn run_button(ui: &mut Ui, row: &JobRow, name: &str, e: &Ended, out: &mut Out) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let ink = egui::Color32::PLACEHOLDER;
@@ -1194,7 +1210,7 @@ fn run_menu(ui: &mut Ui, row: &JobRow, name: &str, height: f32, e: &Ended, out: 
         fill: plain.weak_bg_fill,
         stroke: plain.bg_stroke,
         ink: None,
-        faded: e.run_why.is_some() && e.save_why.is_some(),
+        faded: e.run_why.is_some() && e.save_why.is_some() && !matches!(e.to_put, Some(Ok(_))),
     };
     let label = action_name(again::RUN_MENU, name);
     let more = groups::joined_chevron(ui, &label, height, frame);
@@ -1205,7 +1221,14 @@ fn run_menu(ui: &mut Ui, row: &JobRow, name: &str, height: f32, e: &Ended, out: 
     card(&more, again::RUN_MENU, again::RUN_MENU_CARD, None, false);
     egui::Popup::menu(&more)
         .style(theme::tight_menu)
-        .show(|ui| save_item(ui, row, name, e, out));
+        .show(|ui| {
+            save_item(ui, row, name, e, out);
+            if let Some(to_put) = e.to_put.clone() {
+                let r = put_item(ui, &row.name, to_put, e.step.is_some(), out);
+                let item = crate::ui::put_on_list::ITEM;
+                set_name(ui, &r, &action_name(item, &row.name));
+            }
+        });
 }
 
 /// "Save as file..." of the picked job `row` or its picked step.

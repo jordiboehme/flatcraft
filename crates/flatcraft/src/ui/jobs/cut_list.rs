@@ -435,8 +435,11 @@ impl CutListUi {
                 self.removed.push(removed);
                 Some(Toast::error(text).with_action(undo))
             }
-            Done::Put(name, Ok(waiting)) => {
-                let text = put_on_list::note_text(&name, waiting);
+            Done::Put(name, Ok(on)) => {
+                let mut text = put_on_list::note_text(&name, on.waiting);
+                if !on.has_machine {
+                    text = format!("{text} {}", put_on_list::NO_MACHINE_YET);
+                }
                 Some(Toast::info(text).with_action(ToastAction::OpenJobs))
             }
             Done::Put(name, Err(e)) => Some(Toast::error(put_on_list::failed_text(&name, &e))),

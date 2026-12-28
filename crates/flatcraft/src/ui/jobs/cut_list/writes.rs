@@ -22,6 +22,8 @@ use flatcraft_engine::cut_list::{self as engine, EntryId, Removed};
 use flatcraft_engine::session::CommandError;
 use flatcraft_mcp::SharedSession;
 
+use crate::ui::put_on_list::why_not_written;
+
 /// How often a write is tried that crashes.
 const TRIES: u32 = 3;
 /// How long closing FlatCraft waits for the last writes.
@@ -49,8 +51,16 @@ pub(super) enum Done {
     Mirrored(Vec<(EntryId, String, io::Error)>, Vec<EntryId>),
     TakenOff(EntryId, String, io::Result<Option<Arc<Removed>>>),
     PutBack(Arc<Removed>, io::Result<()>),
-    /// The name, and how many are on the list now.
-    Put(String, Result<usize, CommandError>),
+    /// With its name.
+    Put(String, Result<PutOn, CommandError>),
+}
+
+/// A new design that is on the list.
+pub(super) struct PutOn {
+    /// How many are on the list now.
+    pub waiting: usize,
+    /// Without a machine it cannot be ticked.
+    pub has_machine: bool,
 }
 
 impl Work {
@@ -82,7 +92,12 @@ impl Work {
             Self::Put(taken, name) => match take::put(session, Taken::clone(&taken)) {
                 Ok(entry) => {
                     let waiting = crate::ui::lock(session).cut_list.entries().len();
-                    Done::Put(entry.name, Ok(waiting))
+                    let has_machine = entry.machine.is_some();
+                    let on = PutOn {
+                        waiting,
+                        has_machine,
+                    };
+                    Done::Put(entry.name, Ok(on))
                 }
                 Err(e) => Done::Put(name, Err(e)),
             },
@@ -119,6 +134,8 @@ pub struct Writer {
     pub again_after: Duration,
     /// How long closing FlatCraft waits for the last writes.
     pub exit_wait: Duration,
+    /// Takes what nobody can be shown any more while FlatCraft closes.
+    pub warn: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Default for Writer {
@@ -130,6 +147,7 @@ impl Default for Writer {
             }),
             again_after: Duration::from_secs(2),
             exit_wait: EXIT_WAIT,
+            warn: Arc::new(|text| eprintln!("warning: {text}")),
         }
     }
 }
@@ -235,11 +253,14 @@ impl Writes {
     /// and waits for that no longer than [`Writer::exit_wait`]. Then nothing
     /// more is started. Without a thread it is done right here: a write
     /// that hangs on its thread holds it no longer than that either, only
-    /// one that hangs right here cannot be left.
+    /// one that hangs right here cannot be left. No note can be shown any
+    /// more, so a new design that did not make it is named in a warning.
     pub fn finish(&mut self, last: Vec<Unsaved>, writer: &Writer, session: &SharedSession) {
         let running = self.running.take();
         let mut work = std::mem::take(&mut self.queue);
         work.push_back(Work::Save(last));
+        let puts = Arc::new(Puts::of(running.iter().map(|(w, _)| w).chain(&work)));
+        let (mine, warn) = (Arc::clone(&puts), Arc::clone(&writer.warn));
         let (tx, rx) = mpsc::channel();
         let session = Arc::clone(session);
         let until = Instant::now() + writer.exit_wait;
@@ -254,7 +275,10 @@ impl Writes {
                         Ok(Done::Saved(failed)) => {
                             Some(Work::Save(failed.into_iter().map(|(row, _)| row).collect()))
                         }
-                        Ok(_) => None,
+                        Ok(done) => {
+                            mine.settle(&done, &*warn);
+                            None
+                        }
                         Err(RecvTimeoutError::Disconnected) => Some(work),
                         // It still runs: a newer one never overtakes it.
                         Err(RecvTimeoutError::Timeout) => return,
@@ -266,9 +290,9 @@ impl Writes {
                     return;
                 }
                 // One that crashes takes none of the others with it.
-                let once =
-                    |work: Work| catch_unwind(AssertUnwindSafe(|| work.run(&session))).is_ok();
-                let _ = once(work.clone()) || once(work);
+                let once = || catch_unwind(AssertUnwindSafe(|| work.clone().run(&session))).ok();
+                let done = once().or_else(once);
+                mine.settle(&done.unwrap_or_else(|| work.failed()), &*warn);
             }
             let _ = tx.send(());
         });
@@ -291,7 +315,48 @@ impl Writes {
                 }
             }
         }
+        for name in puts.left() {
+            let why = "it was not written before FlatCraft closed";
+            (writer.warn)(&not_on_list(&name, why));
+        }
     }
+}
+
+/// The new designs whose end is open while FlatCraft closes, by name and in
+/// their order: they are written one after the other.
+struct Puts(Mutex<VecDeque<String>>);
+
+impl Puts {
+    fn of<'a>(work: impl Iterator<Item = &'a Work>) -> Self {
+        let names = work.filter_map(|w| match w {
+            Work::Put(_, name) => Some(name.clone()),
+            _ => None,
+        });
+        Self(Mutex::new(names.collect()))
+    }
+
+    /// `done` is the end of the first one, if it is one of them at all: a
+    /// refused one is named, unless the wait for it is over and it was.
+    fn settle(&self, done: &Done, warn: &dyn Fn(&str)) {
+        let Done::Put(name, end) = done else {
+            return;
+        };
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.pop_front().is_some()
+            && let Err(e) = end
+        {
+            warn(&not_on_list(name, &why_not_written(e)));
+        }
+    }
+
+    /// Takes the ones that are still open.
+    fn left(&self) -> VecDeque<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn not_on_list(name: &str, why: &str) -> String {
+    format!("the design '{name}' is not on the cut list: {why}")
 }
 
 struct Wake(egui::Context);

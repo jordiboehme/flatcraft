@@ -28,6 +28,13 @@ pub const SELECTED_CARD: &str = "Puts a copy of the selected objects on the cut 
 pub const WHOLE_CARD: &str = "Puts a copy of the whole design, with its machine and settings, on the cut list in Jobs. There you collect designs, also from other projects, and cut them together. It sends nothing, and what you change here later does not change the copy.";
 /// The card of the item for a job under Recent.
 pub const JOB_CARD: &str = "Puts a copy of this job's design, with its machine and settings, on the cut list above. Use it to keep a design at hand that you cut again and again. It sends nothing.";
+/// The same while one step of the job is picked: a design goes as a whole.
+pub const JOB_STEP_CARD: &str = "Puts a copy of the whole design, with all its steps, its machine and settings, on the cut list above. Use it to keep a design at hand that you cut again and again. It sends nothing.";
+
+/// What the note adds for a design that goes to no machine, a simulator's
+/// for example: it cannot be ticked.
+pub const NO_MACHINE_YET: &str =
+    "It has no machine yet. Pick one in Prepare and put it on the list again.";
 
 /// The button of the note.
 pub const OPEN_JOBS: &str = "Open Jobs";
@@ -45,11 +52,15 @@ pub fn note_text(name: &str, waiting: usize) -> String {
 
 /// The note when the design `name` could not go on the list.
 pub fn failed_text(name: &str, e: &CommandError) -> String {
-    let why = match e {
+    format!("{name} is not on the cut list. {}", why_not_written(e))
+}
+
+/// Why a design is not on the list, without saying again that it is not.
+pub(super) fn why_not_written(e: &CommandError) -> String {
+    match e {
         CommandError::Failed(why) => why.trim_start_matches(take::NOT_WRITTEN).to_string(),
         e => person_text(e),
-    };
-    format!("{name} is not on the cut list. {why}")
+    }
 }
 
 /// What an answer of [`ListCheck`] is for.

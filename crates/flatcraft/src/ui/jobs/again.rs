@@ -38,7 +38,8 @@ pub const RUN_AGAIN: &str = "Run it again";
 /// The chevron beside [`RUN_AGAIN`], which opens its menu.
 pub const RUN_MENU: &str = "Run it again menu";
 /// Its card.
-pub const RUN_MENU_CARD: &str = "More ways to use this job: as a file for a USB stick.";
+pub const RUN_MENU_CARD: &str =
+    "More ways to use this job: as a file for a USB stick, or its design on the cut list.";
 /// Why it is dimmed while the job is read.
 pub const BUSY: &str = "FlatCraft is reading this job. It is in the line in a moment.";
 /// Why it is dimmed while another job is read.

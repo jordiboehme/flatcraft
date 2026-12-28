@@ -11,10 +11,10 @@ use egui::{Key, pos2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs::cut_list::{self as list, EMPTY, NOTE, TITLE};
 use flatcraft::ui::jobs::tree::RowKey;
-use flatcraft::ui::jobs::{Pick, bar, kept, panel};
+use flatcraft::ui::jobs::{Pick, again, bar, kept, panel};
 use flatcraft::ui::put_on_list::{self, note_text};
 use flatcraft::ui::{FlatCraftApp, Workspace, number_box, toasts};
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, Tool};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, Target};
@@ -570,11 +570,24 @@ pub(crate) fn logged(id: &str, name: &str) -> CutEntry {
     serde_json::from_value(line).unwrap()
 }
 
+fn done_step(name: &str) -> serde_json::Value {
+    json!({
+        "name": name, "tool": Tool::Blade, "state": flatcraft_engine::jobs::StepState::Done,
+        "material_id": "cardstock-light", "material": "Cardstock (light)",
+        "speed": 5, "force": 10, "passes": 1,
+    })
+}
+
 /// Puts a job for each answer about its design into the log, and gives what
 /// reads those designs: "Job fine" has that of `head`.
 fn past_jobs(dir: &tempfile::TempDir, head: Entry) -> kept::Files {
     for id in ["fine", "missing", "kind", "joined", "damaged"] {
-        cutlog::append(dir.path(), &logged(id, &format!("Job {id}"))).unwrap();
+        let mut line = serde_json::to_value(logged(id, &format!("Job {id}"))).unwrap();
+        if id == "fine" {
+            line["steps"] = ["Cut", "Fold"].map(done_step).into();
+        }
+        let line = serde_json::from_value(line).unwrap();
+        cutlog::append(dir.path(), &line).unwrap();
     }
     kept::Files {
         look: Arc::new(|_, _| Ok(())),
@@ -1470,10 +1483,109 @@ fn from_recent() {
         row_menu(&mut h, &format!("Job {id}"));
         item_says(&mut h, why.text());
     }
+
+    // The same in the menu beside "Run it again", for the whole job.
+    let key = || RowKey::Entry("fine".into());
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(key(), None));
+    h.run_plan();
+    // The job cannot run again and saves no file, but this works.
+    let run = button(&h, panel::action_name(again::RUN_AGAIN, "Job fine"));
+    assert!(run.accesskit_node().is_disabled());
+    let plain = h.ctx.global_style().visuals.widgets.inactive.weak_bg_fill;
+    assert_eq!(chevron_fill(&h, "Job fine"), plain, "it looks usable");
+    let at = button(&h, panel::action_name(again::RUN_MENU, "Job fine"));
+    let at = at.rect().center();
+    assert!(card_says(&mut h, at, again::RUN_MENU_CARD));
+    assert!(again::RUN_MENU_CARD.contains("cut list"));
+    open_run_menu(&mut h, "Job fine");
+    let at = under_run(&h, "Job fine").rect().center();
+    let file = panel::action_name(flatcraft::ui::save_file::ITEM, "Job fine");
+    assert!(
+        button(&h, file).rect().bottom() <= at.y,
+        "under Save as file"
+    );
+    assert!(card_says(&mut h, at, put_on_list::JOB_CARD));
+    under_run(&h, "Job fine").click();
+    h.run_plan();
+    assert_eq!(names(&dir)[..2], ["Past Rocket", "Past Rocket"]);
+    assert_eq!(open_notes(&h), [note_text("Past Rocket", 4)]);
+
+    // With a step picked it is still the whole design, and the card says so.
+    app_mut(&mut h).ui.jobs.open.insert(key());
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::clicked(key(), 0));
+    h.run_plan();
+    let step = panel::step_name(&app(&h).ui.jobs.picked_row().unwrap().steps[0]);
+    open_run_menu(&mut h, &step);
+    let at = under_run(&h, "Job fine").rect().center();
+    assert!(card_says(&mut h, at, put_on_list::JOB_STEP_CARD));
+    assert!(put_on_list::JOB_STEP_CARD.contains("the whole design, with all its steps"));
+    under_run(&h, "Job fine").click();
+    h.run_plan();
+    assert_eq!(open_notes(&h), [note_text("Past Rocket", 5)]);
+    row_menu(&mut h, "Job fine");
+    let at = item(&h).rect().center();
+    assert!(card_says(&mut h, at, put_on_list::JOB_STEP_CARD));
+    h.key_press(Key::Escape);
+    h.run_plan();
+
+    // Dimmed for the same reason, and then the whole menu looks dimmed.
+    let gone = RowKey::Entry("missing".into());
+    app_mut(&mut h).ui.jobs.picked = Some(Pick::new(gone, None));
+    h.run_plan();
+    assert_ne!(chevron_fill(&h, "Job missing"), plain);
+    open_run_menu(&mut h, "Job missing");
+    let node = under_run(&h, "Job missing");
+    assert!(node.accesskit_node().is_disabled());
+    let at = node.rect().center();
+    assert!(card_says(&mut h, at, NoDesign::Missing.text()));
+    h.key_press(Key::Escape);
+    h.run_plan();
+
     fill_up(&s, take::FULL_AT);
     h.run_plan();
     row_menu(&mut h, "Job fine");
     item_says(&mut h, take::FULL);
+}
+
+/// Opens the menu beside "Run it again" of `what`.
+fn open_run_menu(h: &mut AppHarness, what: &str) {
+    button(h, panel::action_name(again::RUN_MENU, what)).click();
+    h.run_plan();
+}
+
+/// "Put on the cut list" in that menu of the job `name`.
+fn under_run<'a>(h: &'a AppHarness, name: &str) -> egui_kittest::Node<'a> {
+    button(h, panel::action_name(put_on_list::ITEM, name))
+}
+
+/// The fill of the chevron beside "Run it again" of `what`.
+fn chevron_fill(h: &AppHarness, what: &str) -> egui::Color32 {
+    let at = button(h, panel::action_name(again::RUN_MENU, what)).rect();
+    let shapes = common::painted(h).into_iter();
+    let mut fills = shapes.filter_map(|s| match s {
+        egui::Shape::Rect(r) if at.expand(0.5).contains_rect(r.rect) => Some(r.fill),
+        _ => None,
+    });
+    fills.find(|f| f.a() > 0).expect("the chevron is painted")
+}
+
+/// A simulator is no machine: the design goes on the list, and the note says
+/// at once what it lacks.
+#[test]
+fn a_design_without_a_machine_is_said_at_once() {
+    let mut m = mat();
+    let to = json!({ "id": "simulator:silhouette-cameo-2" });
+    run(&m.s, "job.set_plotter", to);
+    m.h.run_plan();
+    m.put(0);
+    assert_eq!(names(&m.dir), ["Rocket"]);
+    let note = "Rocket is on the cut list in Jobs. 1 design waits there. It has no machine yet. Pick one in Prepare and put it on the list again.";
+    assert_eq!(open_notes(&m.h), [note]);
+    // Not for one that has a machine.
+    run(&m.s, "job.set_plotter", json!({ "id": "test-machine" }));
+    m.h.run_plan();
+    m.put(1);
+    assert_eq!(open_notes(&m.h), [note_text("Star", 2)]);
 }
 
 #[test]
@@ -1553,7 +1665,18 @@ fn nothing_runs() {
     m.h.run_plan();
     app_mut(&mut m.h).ui.workspace = Workspace::Jobs;
     m.h.run_plan();
-    assert_eq!(names(&m.dir), ["Untitled 1", "Rocket"]);
+    // From a job under Recent.
+    keep_for_the_job(&m.dir);
+    cutlog::append(m.dir.path(), &logged("fine", "Job fine")).unwrap();
+    step_until(&mut m.h, "the job", |h| {
+        h.query_by_role_and_label(Role::ListItem, "Job fine")
+            .is_some()
+    });
+    m.h.run_plan();
+    row_menu(&mut m.h, "Job fine");
+    press_item(&mut m.h);
+    m.h.run_plan();
+    assert_eq!(names(&m.dir), ["Past Rocket", "Untitled 1", "Rocket"]);
     assert!(common::held::runner(&m.s).jobs().is_empty());
     assert_eq!(opened.0.load(SeqCst), 0);
     // The project was never saved, and nobody asks about that.
@@ -1598,6 +1721,75 @@ fn closing_right_after_the_click_keeps_the_design() {
         }
         eframe::App::on_exit(app_mut(&mut m.h), None);
         assert_eq!(names(&m.dir), ["Rocket"], "{trouble:?}");
+    }
+}
+
+/// A design that is lost while FlatCraft closes is named in a warning, as no
+/// note can be shown any more.
+#[test]
+fn closing_warns_about_a_design_it_could_not_keep() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Close {
+        Fine,
+        /// The disk refuses it while FlatCraft closes.
+        Refused,
+        /// The disk refused it, and no frame ran since.
+        RefusedBefore,
+        /// The write in line hangs.
+        Hangs,
+        /// No thread can be started at all, and the disk refuses it.
+        NoThread,
+    }
+    for close in [
+        Close::Fine,
+        Close::Refused,
+        Close::RefusedBefore,
+        Close::Hangs,
+        Close::NoThread,
+    ] {
+        let mut m = mat();
+        m.menu_of(0);
+        let refused = [Close::Refused, Close::RefusedBefore, Close::NoThread];
+        if refused.contains(&close) {
+            let folder = m.dir.path().join(store::DIR);
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::write(&folder, b"in the way").unwrap();
+        }
+        let starts = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&starts);
+        let kept = Mutex::new(Vec::new());
+        let mut w = writer(move |job| {
+            let first = count.fetch_add(1, SeqCst) == 0;
+            match close {
+                Close::Hangs => kept.lock().unwrap().push(job),
+                Close::NoThread => return Err(io::Error::other("no thread is free")),
+                Close::Fine | Close::Refused if first => {
+                    return Err(io::Error::other("no thread is free"));
+                }
+                _ => job(),
+            }
+            Ok(())
+        });
+        w.again_after = Duration::from_secs(60);
+        w.exit_wait = Duration::from_millis(if close == Close::Hangs { 50 } else { 20_000 });
+        let warned = Arc::new(Mutex::new(Vec::new()));
+        let all = Arc::clone(&warned);
+        w.warn = Arc::new(move |text| all.lock().unwrap().push(text.to_string()));
+        app_mut(&mut m.h).ui.jobs.cut.writer = w;
+        item(&m.h).click();
+        while starts.load(SeqCst) == 0 {
+            m.h.step();
+        }
+        assert!(warned.lock().unwrap().is_empty(), "{close:?}");
+        eframe::App::on_exit(app_mut(&mut m.h), None);
+        let warned = warned.lock().unwrap().clone();
+        if close == Close::Fine {
+            assert_eq!(names(&m.dir), ["Rocket"]);
+            assert!(warned.is_empty(), "{warned:?}");
+        } else {
+            assert_eq!(warned.len(), 1, "{close:?}: {warned:?}");
+            assert!(warned[0].contains("'Rocket'"), "{close:?}: {warned:?}");
+        }
     }
 }
 
