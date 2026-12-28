@@ -111,7 +111,12 @@ impl ImportError {
 /// has. A stack that overflows ends the app. Only what is used takes memory.
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
-/// Runs `read` in a thread of its own with [`STACK_BYTES`].
+/// What an import says when its reader panicked, a bug in it or in a
+/// library. It never ends the caller: other files and pages go on.
+pub const BROKE_OFF: &str = "reading it broke off, which is a mistake in FlatCraft";
+
+/// Runs `read` in a thread of its own with [`STACK_BYTES`]. A panic in it is
+/// an error with [`BROKE_OFF`].
 pub(crate) fn on_a_large_stack<T: Send>(
     name: &str,
     read: impl FnOnce() -> Result<T, ImportError> + Send,
@@ -123,7 +128,7 @@ pub(crate) fn on_a_large_stack<T: Send>(
             .spawn_scoped(s, read)
             .map_err(|e| ImportError::Parse(format!("there is no room to read it ({e})")))?
             .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .unwrap_or_else(|_| Err(ImportError::Parse(BROKE_OFF.into())))
     })
 }
 

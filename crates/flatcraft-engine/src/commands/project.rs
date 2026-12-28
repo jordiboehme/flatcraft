@@ -1139,6 +1139,16 @@ pub(crate) fn rebuild_loaded(
     blade: f64,
     what: &str,
 ) -> Result<LoadNotes, CommandError> {
+    // Many objects can be pages of one PDF.
+    crate::memo::keep_pdf_open(|| rebuild_loaded_here(document, unlinked, blade, what))
+}
+
+fn rebuild_loaded_here(
+    document: &mut flatcraft_core::document::Document,
+    unlinked: &[ObjectId],
+    blade: f64,
+    what: &str,
+) -> Result<LoadNotes, CommandError> {
     for o in &document.objects {
         if !o.transform.is_valid() {
             return Err(CommandError::Failed(format!(

@@ -1130,9 +1130,21 @@ pub fn check_until(
     ids: Option<&[ObjectId]>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
-    let mut report = check_light_until(input, ids, stop)?;
+    let mut report = check_light_until(input, ids, &|_, _| false, stop)?;
     add_bridges_fixes(input, &mut report.issues);
     Some(report)
+}
+
+/// [`check`] of the objects `ids` without comparing the pairs `skip` names.
+pub(crate) fn check_but(
+    input: &JobInput,
+    ids: &[ObjectId],
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
+) -> Report {
+    let mut report = check_light_until(input, Some(ids), skip, &|| false)
+        .expect("a check that is never stopped ends");
+    add_bridges_fixes(input, &mut report.issues);
+    report
 }
 
 /// [`check`] without the "Add bridges" fix of `floating_islands`: that
@@ -1140,12 +1152,14 @@ pub fn check_until(
 /// the waste of the whole cut. For a check in a frame; the window offers
 /// the fix on the stencil hint card, whose check runs on a worker.
 pub fn check_light(input: &JobInput, ids: Option<&[ObjectId]>) -> Report {
-    check_light_until(input, ids, &|| false).expect("a check that is never stopped ends")
+    check_light_until(input, ids, &|_, _| false, &|| false)
+        .expect("a check that is never stopped ends")
 }
 
 fn check_light_until(
     input: &JobInput,
     ids: Option<&[ObjectId]>,
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
     let limits = Limits::of(input);
@@ -1192,7 +1206,7 @@ fn check_light_until(
     report.issues.extend(overflow_issues(input, ids));
     report
         .issues
-        .extend(pair_issues(input, ids, &limits, stop)?);
+        .extend(pair_issues(input, ids, &limits, skip, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
     report.issues.extend(handwriting_under_a_blade(input, ids));
     mark_hidden(input, &mut report.issues);
@@ -3440,7 +3454,8 @@ fn drawn(input: &JobInput, o: &JobObject) -> bool {
 type GroupPair = ([ObjectId; 2], bool);
 
 /// The hints about pairs of objects that nearly touch or overlap, for
-/// the pairs with at least one object of `ids` (every pair when `None`).
+/// the pairs with at least one object of `ids` (every pair when `None`),
+/// but not the pairs `skip` names.
 /// Only objects that are cut count: a hidden or skipped object is not on
 /// the sheet. Objects on two different sheets are no pair ([`on_one_sheet`]),
 /// and of the objects a pen draws in one step only an overlap is named: a
@@ -3455,6 +3470,7 @@ fn pair_issues(
     input: &JobInput,
     ids: Option<&[ObjectId]>,
     limits: &Limits,
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Vec<Issue>> {
     let cut = input.cut_geometry();
@@ -3518,7 +3534,7 @@ fn pair_issues(
             return None;
         }
         let (a, b) = (cuttable[i].0, cuttable[j].0);
-        if !wanted(a) && !wanted(b) {
+        if (!wanted(a) && !wanted(b)) || skip(a.id, b.id) {
             continue;
         }
         if follows(a, b) || follows(b, a) || !on_one_sheet(input, &cutting, a, b) {

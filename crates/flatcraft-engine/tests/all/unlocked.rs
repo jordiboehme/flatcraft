@@ -389,13 +389,7 @@ fn a_pdf_import_and_reload_land_on_the_document_as_it_is_now() {
     let r = unlocked_run(&s, "object.reload", json!({ "ids": [pdf_id] })).unwrap();
     assert_eq!(tries.load(Ordering::SeqCst), 2, "read once, then replayed");
     assert_eq!(r["reloaded"], json!([pdf_id]), "{r}");
-    assert!(
-        r["warnings"].as_array().unwrap().iter().any(|w| w
-            .as_str()
-            .unwrap()
-            .ends_with("This PDF has 2 pages. FlatCraft took the first one.")),
-        "{r}"
-    );
+    assert_eq!(r["warnings"], json!([]), "{r}");
 }
 
 #[test]

@@ -166,10 +166,8 @@ fn reload_reads_a_changed_pdf() {
     std::fs::write(&path, TWO_PAGES).unwrap();
     let out = run(&mut s, "object.reload", json!({ "ids": [id] }));
     assert_eq!(out["reloaded"], json!([id]), "{out}");
-    assert!(
-        warnings(&out).iter().any(|w| w.ends_with(PAGES_TWO)),
-        "{out}"
-    );
+    // The object has its page: nothing was taken instead of the others.
+    assert!(warnings(&out).is_empty(), "{out}");
     match source(&s, id) {
         Source::Pdf { bytes, .. } => assert_eq!(&bytes[..], TWO_PAGES),
         other => panic!("not a PDF source: {other:?}"),
@@ -192,7 +190,7 @@ fn relink_keeps_pdf_with_pdf() {
         .unwrap_err();
     match err {
         CommandError::InvalidParams(m) => {
-            assert!(m.contains("is a PDF; pick a .pdf file"), "{m}");
+            assert!(m.contains("is a PDF; pick a .pdf or .ai file"), "{m}");
         }
         other => panic!("{other:?}"),
     }

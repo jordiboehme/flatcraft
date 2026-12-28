@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::TraceSettings;
 use flatcraft_core::geometry::CutPath;
-use flatcraft_import::pdf::PdfPage;
+use flatcraft_import::pdf::OpenPdf;
 use flatcraft_import::svg::SvgImport;
 use flatcraft_import::trace::TraceResult;
 use flatcraft_import::{ImportError, fonts};
@@ -44,9 +44,23 @@ pub(crate) type Traced = (Arc<TraceResult>, Arc<Vec<CutPath>>);
 /// A recorded SVG import: its bytes, fonts and result.
 type SvgStep = (Arc<[u8]>, Fonts, Result<Svg, ImportError>);
 
+/// A page of a PDF, read and imported. The SVG in between is not kept: a
+/// file can have very many pages.
+pub(crate) struct PdfRead {
+    /// [`flatcraft_import::pdf::PdfPage::user_unit`].
+    pub user_unit: f64,
+    /// [`flatcraft_import::pdf::PdfPage::without_drawing`].
+    pub without_drawing: bool,
+    /// Its paths are only in the second part, `SvgImport::paths` is empty.
+    pub import: Svg,
+}
+
 /// A recorded PDF read: its bytes, the page, whether its unit counts, and
-/// that page as SVG.
-type PdfStep = (Arc<[u8]>, u32, bool, Result<Arc<PdfPage>, ImportError>);
+/// that page.
+type PdfStep = (Arc<[u8]>, u32, bool, Result<Arc<PdfRead>, ImportError>);
+
+/// The recorded units of the pages of a PDF: its bytes and the units.
+type UnitsStep = (Arc<[u8]>, Result<Arc<[f64]>, ImportError>);
 
 /// A pasted picture as the PNG FlatCraft stores, and its dpi, shared.
 pub(crate) type Png = Arc<(Arc<[u8]>, f64)>;
@@ -64,6 +78,7 @@ pub(crate) struct Memo {
     hashes: Vec<(Arc<[u8]>, String)>,
     svgs: Vec<SvgStep>,
     pdfs: Vec<PdfStep>,
+    units: Vec<UnitsStep>,
     pngs: Vec<PngStep>,
     traces: Vec<TraceStep>,
     /// A replay needed a step that was not recorded.
@@ -78,6 +93,49 @@ enum Mode {
 
 thread_local! {
     static ACTIVE: RefCell<Option<(Mode, Memo)>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    /// Inside [`keep_pdf_open`]: the PDF that was read last.
+    static OPEN_PDF: RefCell<Option<Option<OpenPdf>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, and in it a PDF stays open until another one is read or `f`
+/// ends: for commands that read many pages of one file.
+pub(crate) fn keep_pdf_open<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Option<OpenPdf>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            OPEN_PDF.with(|o| *o.borrow_mut() = previous);
+        }
+    }
+    let _reset = Reset(OPEN_PDF.with(|o| o.borrow_mut().replace(None)));
+    f()
+}
+
+/// `read` of the PDF `bytes`, the one that is open if it is the same.
+fn with_pdf<T>(
+    bytes: &Arc<[u8]>,
+    read: impl FnOnce(&mut OpenPdf) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
+    let open = OPEN_PDF.with(|o| o.borrow_mut().as_mut().and_then(Option::take));
+    // Another one is closed before the next is opened.
+    let mut pdf = match open.filter(|p| same(p.bytes(), bytes)) {
+        Some(pdf) => pdf,
+        None => {
+            #[cfg(test)]
+            tests::OPENED.with(|n| n.set(n.get() + 1));
+            OpenPdf::new(Arc::clone(bytes))?
+        }
+    };
+    let result = read(&mut pdf);
+    OPEN_PDF.with(|o| {
+        if let Some(open) = o.borrow_mut().as_mut() {
+            *open = Some(pdf);
+        }
+    });
+    result
 }
 
 /// Runs `f` with every slow step recorded; returns its result and the
@@ -173,7 +231,7 @@ pub(crate) fn read(path: &Path) -> Result<SourceFile, ReadError> {
 }
 
 /// [`crate::commands::sources::sha256_hex`].
-pub(crate) fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &Arc<[u8]>) -> String {
     step(
         |m| {
             m.hashes
@@ -183,7 +241,7 @@ pub(crate) fn sha(bytes: &[u8]) -> String {
         },
         || crate::commands::sources::sha256_hex(bytes),
         String::new,
-        |m, h| m.hashes.push((Arc::from(bytes), h)),
+        |m, h| m.hashes.push((Arc::clone(bytes), h)),
     )
 }
 
@@ -211,11 +269,16 @@ pub(crate) fn svg(bytes: &[u8], which: Fonts) -> Result<Svg, ImportError> {
     )
 }
 
-/// The page `page` (from 0) of the PDF `bytes` as SVG, in the size of its
-/// unit if `real_size` ([`flatcraft_import::pdf::page_svg`]), else as
-/// objects saved before the unit counted have it
-/// ([`flatcraft_import::pdf::page_svg_without_unit`]).
-pub(crate) fn pdf(bytes: &[u8], page: u32, real_size: bool) -> Result<Arc<PdfPage>, ImportError> {
+/// The page `page` (from 0) of the PDF `bytes`, in the size of its unit if
+/// `real_size` ([`flatcraft_import::pdf::page_svg`]), else as objects saved
+/// before the unit counted have it
+/// ([`flatcraft_import::pdf::page_svg_without_unit`]). Its text arrives as
+/// outlines, so it needs no fonts.
+pub(crate) fn pdf(
+    bytes: &Arc<[u8]>,
+    page: u32,
+    real_size: bool,
+) -> Result<Arc<PdfRead>, ImportError> {
     step(
         |m| {
             m.pdfs
@@ -224,20 +287,38 @@ pub(crate) fn pdf(bytes: &[u8], page: u32, real_size: bool) -> Result<Arc<PdfPag
                 .map(|(_, _, _, r)| r.clone())
         },
         || {
-            let convert = if real_size {
-                flatcraft_import::pdf::page_svg
-            } else {
-                flatcraft_import::pdf::page_svg_without_unit
-            };
-            convert(bytes, page as usize).map(Arc::new)
+            let number = page as usize;
+            let page = with_pdf(bytes, |pdf| match real_size {
+                true => pdf.page_svg(number),
+                false => pdf.page_svg_without_unit(number),
+            })?;
+            let svg = page.svg.as_bytes();
+            let mut import = flatcraft_import::svg::import_svg(svg, fonts::fonts_for(svg))?;
+            let paths = Arc::new(std::mem::take(&mut import.paths));
+            Ok(Arc::new(PdfRead {
+                user_unit: page.user_unit,
+                without_drawing: page.without_drawing,
+                import: (Arc::new(import), paths),
+            }))
         },
         || Err(missing_import()),
-        |m, r| {
-            // The pages of one file share the record's copy of it.
-            let known = m.pdfs.iter().find(|(b, ..)| same(b, bytes));
-            let bytes = known.map_or_else(|| Arc::from(bytes), |(b, ..)| b.clone());
-            m.pdfs.push((bytes, page, real_size, r))
+        |m, r| m.pdfs.push((Arc::clone(bytes), page, real_size, r)),
+    )
+}
+
+/// How many points a unit of each page of the PDF `bytes` is
+/// ([`OpenPdf::units`]), so also how many pages it has.
+pub(crate) fn pdf_units(bytes: &Arc<[u8]>) -> Result<Arc<[f64]>, ImportError> {
+    step(
+        |m| {
+            m.units
+                .iter()
+                .find(|(b, _)| same(b, bytes))
+                .map(|(_, r)| r.clone())
         },
+        || with_pdf(bytes, |pdf| Ok(Arc::from(pdf.units()))),
+        || Err(missing_import()),
+        |m, r| m.units.push((Arc::clone(bytes), r)),
     )
 }
 
@@ -292,6 +373,12 @@ pub(crate) fn trace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many PDFs were opened on this thread.
+        pub(super) static OPENED: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Two pages of one file, and two size rules of one page, are recorded
     /// and replayed apart.
@@ -304,16 +391,45 @@ mod tests {
             ],
             &[],
         );
+        let bytes: Arc<[u8]> = bytes.into();
         let asked = [(0, false), (1, false), (0, true)];
-        let read = || asked.map(|(page, real)| pdf(&bytes, page, real).expect("reads").svg.clone());
+        let read = || {
+            asked.map(|(page, real)| {
+                let read = pdf(&bytes, page, real).expect("reads");
+                let size = read.import.0.page_frame_mm.size();
+                (read.import.1.clone(), size.width)
+            })
+        };
         let (recorded, memo) = record(read);
         let (replayed, missed) = replay(memo, read);
         assert!(!missed);
         assert_eq!(recorded, replayed);
         let [a, b, c] = recorded;
         assert!(a != b && a != c && b != c);
+        assert!(Arc::ptr_eq(&a.0, &replayed[0].0));
         // A page that was not recorded is missed, not taken from another.
         let ((), memo) = record(|| drop(pdf(&bytes, 0, false)));
         assert!(replay(memo, || pdf(&bytes, 1, false).is_err()).1);
+    }
+
+    /// The pages of one file are read from one open file, and it is closed
+    /// at the end. A replay opens nothing.
+    #[test]
+    fn many_pages_open_the_file_once() {
+        let page: (&str, &[u8]) = ("/MediaBox [0 0 90 90]", b"20 20 50 30 re S");
+        let bytes: Arc<[u8]> = flatcraft_import::pdf::testing::pages_pdf(&[page; 5], &[]).into();
+        let opened = || OPENED.with(|n| n.replace(0));
+        let read = || {
+            let pages = pdf_units(&bytes).expect("opens").len();
+            for page in 0..pages as u32 {
+                pdf(&bytes, page, true).expect("reads");
+            }
+        };
+        opened();
+        let ((), memo) = record(|| keep_pdf_open(read));
+        assert_eq!(opened(), 1);
+        assert!(OPEN_PDF.with(|o| o.borrow().is_none()));
+        assert!(!replay(memo, || keep_pdf_open(read)).1);
+        assert_eq!(opened(), 0);
     }
 }

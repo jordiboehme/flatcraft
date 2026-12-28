@@ -1,10 +1,12 @@
 //! PDF import: any page as SVG, sized in points, and the size of every page.
 
+use std::sync::Arc;
+
 use hayro_svg::hayro_interpret::InterpreterSettings;
 use hayro_svg::hayro_syntax::object::dict::keys::{H, HEIGHT, USER_UNIT, W, WIDTH};
-use hayro_svg::hayro_syntax::object::{Dict, Number};
+use hayro_svg::hayro_syntax::object::{Dict, Number, Object};
 use hayro_svg::hayro_syntax::page::Page;
-use hayro_svg::hayro_syntax::{LoadPdfError, Pdf};
+use hayro_svg::hayro_syntax::{LoadPdfError, Pdf, PdfData};
 use hayro_svg::{RenderCache, SvgRenderSettings, convert};
 
 use crate::ImportError;
@@ -97,6 +99,9 @@ pub struct PdfPage {
     /// the size of `svg` counts it: 1 when the page names none that makes
     /// sense, and from [`page_svg_without_unit`].
     pub user_unit: f64,
+    /// The page is the one Illustrator writes in place of a drawing it
+    /// saves without "Create PDF Compatible File": a text that says so.
+    pub without_drawing: bool,
 }
 
 /// The size of a page as it is shown: its crop box where that lies on the
@@ -194,17 +199,84 @@ fn page_svg_within(
     limits: &Limits,
     size: Size,
 ) -> Result<PdfPage, ImportError> {
-    crate::on_a_large_stack("pdf-import", || read_page(bytes, page, limits, size))
+    crate::on_a_large_stack("pdf-import", || {
+        read_page(&open(bytes)?, page, limits, size)
+    })
+}
+
+/// A PDF that stays open, so its pages are read one after the other without
+/// opening the file for each. Every page has the limits and the stack of
+/// [`page_svg`].
+pub struct OpenPdf {
+    bytes: Arc<[u8]>,
+    /// `None` after a page broke off: hayro cannot go on with that one, so
+    /// the next page opens the file again.
+    pdf: Option<Pdf>,
+    units: Vec<f64>,
+}
+
+impl OpenPdf {
+    /// Opens the file; its errors are those of [`page_svg`] for the whole
+    /// file.
+    pub fn new(bytes: Arc<[u8]>) -> Result<Self, ImportError> {
+        let (pdf, units) = crate::on_a_large_stack("pdf-open", || {
+            let pdf = open_shared(&bytes)?;
+            let units = pages(&pdf)?.iter().map(user_unit).collect();
+            Ok((pdf, units))
+        })?;
+        Ok(Self {
+            bytes,
+            pdf: Some(pdf),
+            units,
+        })
+    }
+
+    pub fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
+    }
+
+    /// How many points a unit of each page is, see [`PdfPage::user_unit`]:
+    /// one for every page of the file, at least one.
+    pub fn units(&self) -> &[f64] {
+        &self.units
+    }
+
+    /// [`page_svg`] of this file.
+    pub fn page_svg(&mut self, page: usize) -> Result<PdfPage, ImportError> {
+        self.read(|pdf| read_page(pdf, page, &Limits::default(), Size::Real))
+    }
+
+    /// [`page_svg_without_unit`] of this file.
+    pub fn page_svg_without_unit(&mut self, page: usize) -> Result<PdfPage, ImportError> {
+        self.read(|pdf| read_page(pdf, page, &Limits::default(), Size::WithoutUnit))
+    }
+
+    fn read<T: Send>(
+        &mut self,
+        read: impl FnOnce(&Pdf) -> Result<T, ImportError> + Send,
+    ) -> Result<T, ImportError> {
+        let (bytes, kept) = (&self.bytes, self.pdf.take());
+        // The thread owns the open file, so a panic takes it along.
+        let (pdf, result) = crate::on_a_large_stack("pdf-import", move || {
+            let pdf = match kept {
+                Some(pdf) => pdf,
+                None => open_shared(bytes)?,
+            };
+            let result = read(&pdf);
+            Ok((pdf, result))
+        })?;
+        self.pdf = Some(pdf);
+        result
+    }
 }
 
 fn read_page(
-    bytes: &[u8],
+    pdf: &Pdf,
     number: usize,
     limits: &Limits,
     size: Size,
 ) -> Result<PdfPage, ImportError> {
-    let pdf = open(bytes)?;
-    let all = pages(&pdf)?;
+    let all = pages(pdf)?;
     let pages = all.len();
     let page = all.get(number).ok_or(ImportError::NoSuchPage {
         page: number,
@@ -233,14 +305,70 @@ fn read_page(
         svg: without_pictures(&in_points(svg, [w, h], user_unit)?),
         pages,
         user_unit,
+        without_drawing: pages == 1 && says_no_drawing(page),
     })
 }
 
-fn open(bytes: &[u8]) -> Result<Pdf, ImportError> {
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(ImportError::TooLarge);
+/// Part of what Illustrator writes on the page of a file it saves without a
+/// PDF: "This is an Adobe Illustrator File that was saved without PDF
+/// Content. To Place or open this file in other applications, it should be
+/// re-saved ...". Only its letters: spaces can be steps between them.
+const NO_DRAWING: &[u8] = b"savedwithoutPDFContent";
+
+/// How much text [`says_no_drawing`] looks at: the sentence stands at the
+/// start.
+const TEXT_LOOKED_AT: usize = 4096;
+
+/// Whether the text of `page` says that the file has no drawing. Its content
+/// must have passed [`drawn::check`]. Only text in a font whose codes are
+/// letters is understood.
+fn says_no_drawing(page: &Page<'_>) -> bool {
+    use hayro_svg::hayro_syntax::content::ops::TypedInstruction as Op;
+    let mut letters: Vec<u8> = Vec::new();
+    let mut take = |text: &[u8]| {
+        letters.extend(text.iter().filter(|c| c.is_ascii_alphabetic()));
+        letters.len() < TEXT_LOOKED_AT
+    };
+    let mut ops = page.typed_operations();
+    while let Some(op) = ops.next() {
+        let more = match op {
+            Op::ShowText(t) => take(t.0.as_bytes()),
+            Op::NextLineAndShowText(t) => take(t.0.as_bytes()),
+            Op::ShowTextWithParameters(t) => take(t.2.as_bytes()),
+            Op::ShowTexts(t) => t.0.iter::<Object<'_>>().all(|o| match o {
+                Object::String(s) => take(s.as_bytes()),
+                _ => true,
+            }),
+            _ => true,
+        };
+        if !more {
+            break;
+        }
     }
-    Pdf::new(bytes.to_vec()).map_err(|e| ImportError::Parse(load_error(&e).into()))
+    letters.windows(NO_DRAWING.len()).any(|w| w == NO_DRAWING)
+}
+
+fn open(bytes: &[u8]) -> Result<Pdf, ImportError> {
+    // hayro keeps the bytes, so it needs a copy of its own.
+    within_size(bytes)?;
+    open_data(bytes.to_vec())
+}
+
+/// [`open`] without a copy of the bytes.
+fn open_shared(bytes: &Arc<[u8]>) -> Result<Pdf, ImportError> {
+    within_size(bytes)?;
+    open_data(Arc::new(Arc::clone(bytes)))
+}
+
+fn within_size(bytes: &[u8]) -> Result<(), ImportError> {
+    match bytes.len() > MAX_INPUT_BYTES {
+        true => Err(ImportError::TooLarge),
+        false => Ok(()),
+    }
+}
+
+fn open_data(data: impl Into<PdfData>) -> Result<Pdf, ImportError> {
+    Pdf::new(data).map_err(|e| ImportError::Parse(load_error(&e).into()))
 }
 
 /// The pages of `pdf`, at least one.
@@ -468,6 +596,75 @@ mod tests {
         for (got, want) in [(b.x0, 30.0), (b.y0, 30.0), (b.x1, 50.0), (b.y1, 50.0)] {
             assert!((got - want).abs() < 0.01, "{b:?}");
         }
+    }
+
+    /// Three pages with a line of their own.
+    fn three_pages() -> Arc<[u8]> {
+        let page = "/MediaBox [0 0 100 100]";
+        let pages: [(&str, &[u8]); 3] = [
+            (page, b"0 0 m 10 9 l S"),
+            ("/MediaBox [0 0 100 100] /UserUnit 2", b"0 0 m 20 9 l S"),
+            (page, b"0 0 m 30 9 l S"),
+        ];
+        testing::pages_pdf(&pages, &[]).into()
+    }
+
+    /// An open file gives what [`page_svg`] gives, in any order.
+    #[test]
+    fn an_open_pdf_reads_every_page() {
+        let bytes = three_pages();
+        let mut pdf = OpenPdf::new(bytes.clone()).unwrap();
+        assert_eq!(pdf.units(), [1.0, 2.0, 1.0]);
+        for page in [2, 0, 1, 1] {
+            let (a, b) = (pdf.page_svg(page), page_svg(&bytes, page));
+            assert_eq!(a.unwrap().svg, b.unwrap().svg);
+            let (a, b) = (
+                pdf.page_svg_without_unit(page),
+                page_svg_without_unit(&bytes, page),
+            );
+            assert_eq!(a.unwrap().svg, b.unwrap().svg);
+        }
+        assert!(matches!(
+            pdf.page_svg(3),
+            Err(ImportError::NoSuchPage { page: 3, pages: 3 })
+        ));
+        assert!(matches!(
+            OpenPdf::new(NOT_PDF.into()).map(|_| ()),
+            Err(ImportError::Parse(t)) if t == NOT_A_PDF
+        ));
+    }
+
+    /// A panic while a page is read is the error of that page, and the
+    /// others are still read.
+    #[test]
+    fn a_page_that_panics_stops_only_itself() {
+        let mut pdf = OpenPdf::new(three_pages()).unwrap();
+        assert!(pdf.page_svg(0).is_ok());
+        let r: Result<(), _> = pdf.read(|_| panic!("test: a page breaks off"));
+        assert!(
+            matches!(&r, Err(ImportError::Parse(t)) if t == crate::BROKE_OFF),
+            "{r:?}"
+        );
+        for page in 0..3 {
+            assert!(pdf.page_svg(page).is_ok(), "{page}");
+        }
+    }
+
+    /// The page Illustrator writes when it saves no PDF is known by its
+    /// words; a drawing with other words is one.
+    #[test]
+    fn a_page_that_says_there_is_no_drawing_is_known() {
+        let page = "/MediaBox [0 0 200 200] /Resources << /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let says: &[u8] =
+            b"BT /H 9 Tf (File that was ) Tj [(sa) 20 (ved without )] TJ (PDF Content.) ' ET";
+        let other: &[u8] = b"BT /H 9 Tf (saved without PDF) Tj ET";
+        let read = |pages: &[(&str, &[u8])]| {
+            let pdf = testing::pages_pdf(pages, &[]);
+            page_svg(&pdf, 0).unwrap().without_drawing
+        };
+        assert!(read(&[(page, says)]));
+        assert!(!read(&[(page, other)]));
+        assert!(!read(&[(page, says), (page, other)]));
     }
 
     fn image_limit(image: u64) -> Limits {

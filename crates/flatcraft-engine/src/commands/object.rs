@@ -2,24 +2,26 @@
 //! transform and cut options.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
 use flatcraft_core::document::{
-    CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StrokeMode, TraceSettings,
+    CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, SourceLink, StrokeMode,
+    TraceSettings,
 };
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::{GroupNode, Tree};
 use flatcraft_core::test_pattern::{
     LADDER_AVAILABLE, Ladder, PatternSize, PatternTest, Preset, TestPattern,
 };
+use flatcraft_import::pdf::MAX_LISTED_PAGES;
 use flatcraft_import::trace::TraceResult;
 use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::{Point, Rect, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::sources::{FileKind, ReadError, absolute, clip, file_kind, new_link};
+use super::sources::{FileKind, ReadError, absolute, clip, file_kind, new_link, pdf_error};
 use super::{
     PieceKind, check_exists, check_node, command, common_box, cutting_area, ids_json, inside,
     knife_of, object_mut, pieces, placed_bounds, rect_json, refuse_auto_pieces, refuse_members,
@@ -148,6 +150,9 @@ pub(crate) fn bounds_json(s: &Session, id: ObjectId) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The error of an Illustrator file that holds no PDF.
+pub const NO_PDF_INSIDE: &str = "This Illustrator file has no PDF inside. In Illustrator, save it again with \"Create PDF Compatible File\" switched on, or save it as SVG or PDF.";
+
 /// The warning of a PDF with more than one page; `{n}` is the count.
 pub const PDF_PAGES: &str = "This PDF has {n} pages. FlatCraft took the first one.";
 
@@ -179,8 +184,8 @@ pub(crate) fn add_svg(
 }
 
 /// Adds a PDF object named `name` to the active document and selects it:
-/// its first page, turned into SVG. Its source is named `source_name`. A
-/// PDF of more pages says so in `warnings`.
+/// its first page. Its source is named `source_name`. A PDF of more pages
+/// says so in `warnings`.
 pub(crate) fn add_pdf(
     s: &mut Session,
     name: String,
@@ -188,22 +193,33 @@ pub(crate) fn add_pdf(
     bytes: std::sync::Arc<[u8]>,
     from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let page = crate::memo::pdf(&bytes, 0, false).map_err(|e| from.error(e))?;
-    let import = crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::System)
-        .map_err(|e| from.error(e))?;
-    let extra = pages_warning(page.pages).into_iter().collect();
-    add_vector(
-        s,
+    crate::memo::keep_pdf_open(|| {
+        let units = crate::memo::pdf_units(&bytes).map_err(|e| from.error(e))?;
+        let read = crate::memo::pdf(&bytes, 0, true).map_err(|e| from.error(e))?;
+        if read.without_drawing {
+            return Err(CommandError::Failed(NO_PDF_INSIDE.into()));
+        }
+        let extra = pages_warning(units.len()).into_iter().collect();
+        let source = pdf_source(source_name, bytes, 0, &read);
+        add_vector(s, name, source, read.import.clone(), extra)
+    })
+}
+
+/// The source of a new object of the page `page` (from 0), read in its real
+/// size. It remembers that only when the page has a unit: without one there
+/// is no other size, and an older FlatCraft can still open the project.
+fn pdf_source(
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+    page: u32,
+    read: &crate::memo::PdfRead,
+) -> Source {
+    Source::Pdf {
         name,
-        Source::Pdf {
-            name: source_name,
-            bytes,
-            page: 0,
-            real_size: false,
-        },
-        import,
-        extra,
-    )
+        bytes,
+        page,
+        real_size: read.user_unit != 1.0,
+    }
 }
 
 /// Adds an object made by the SVG import `import` (set with the fonts of
@@ -216,13 +232,7 @@ fn add_vector(
     import: crate::memo::Svg,
     extra_warnings: Vec<String>,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let (import, paths) = import;
-    let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
-    warnings.extend(extra_warnings);
-    let id = add_object(s, name.clone(), source, paths, import.page_frame_mm)?;
-    crate::line_styles::from_file(object_mut(&mut s.doc_mut().document, id)?, &import.dashes);
-    warnings.extend(larger_than_area(s, id));
-    let found = report::svg_issues(id, &name, &import.warnings);
+    let (id, warnings, found) = place_vector(s, name, source, import, extra_warnings)?;
     let out = json!({
         "id": id.0,
         "bounds_mm": bounds_json(s, id),
@@ -230,6 +240,24 @@ fn add_vector(
         "report": import_report(s, id, found).to_json(),
     });
     Ok((id, out))
+}
+
+/// [`add_vector`] without the reply: the object, its warnings, and what the
+/// import found, for a report of several objects.
+fn place_vector(
+    s: &mut Session,
+    name: String,
+    source: Source,
+    (import, paths): crate::memo::Svg,
+    extra_warnings: Vec<String>,
+) -> Result<(ObjectId, Vec<String>, Vec<Issue>), CommandError> {
+    let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
+    warnings.extend(extra_warnings);
+    let id = add_object(s, name.clone(), source, paths, import.page_frame_mm)?;
+    crate::line_styles::from_file(object_mut(&mut s.doc_mut().document, id)?, &import.dashes);
+    warnings.extend(larger_than_area(s, id));
+    let found = report::svg_issues(id, &name, &import.warnings);
+    Ok((id, warnings, found))
 }
 
 /// The report of a new object: what the import found in the file, then
@@ -248,6 +276,30 @@ pub(crate) fn report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Rep
     let mut issues = found;
     issues.append(&mut report.issues);
     report.issues = issues;
+    report
+}
+
+/// [`report_of`] objects just imported. The pages of one file lie on one
+/// spot until they are laid out, so they are not compared with each other:
+/// every pair would overlap, and finding that takes minutes for a large
+/// file.
+fn import_report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Report {
+    // The page of each object, and its file by the shared bytes.
+    let pages: std::collections::BTreeMap<ObjectId, (*const u8, u32)> = ids
+        .iter()
+        .filter_map(|id| match &s.doc().document.get(*id)?.source {
+            Source::Pdf { bytes, page, .. } => Some((*id, (bytes.as_ptr(), *page))),
+            _ => None,
+        })
+        .collect();
+    let two_pages = |a: ObjectId, b: ObjectId| match (pages.get(&a), pages.get(&b)) {
+        (Some(a), Some(b)) => a.0 == b.0 && a.1 != b.1,
+        _ => false,
+    };
+    let mut report = crate::job::JobInput::of(s)
+        .map(|input| report::check_but(&input, ids, &two_pages))
+        .unwrap_or_default();
+    report.issues.splice(0..0, found);
     report
 }
 
@@ -427,14 +479,84 @@ fn merge(into: &mut Value, from: Value) {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportParams {
-    /// Path of the file to import. Supported: .svg, .svgz, .pdf, .png, .jpg, .jpeg, .webp and .gif. Give path or paths.
+    /// Path of the file to import. Supported: .svg, .svgz, .pdf, .ai, .png, .jpg, .jpeg, .webp and .gif. Give path, paths or files.
     pub path: Option<PathBuf>,
-    /// Several files to import in one undo step. A file that cannot be imported is listed in failed; the others are still imported, and the call never fails because of a file. Give path or paths.
+    /// Several files to import in one undo step. A file that cannot be imported is listed in failed; the others are still imported, and the call never fails because of a file. Give path, paths or files.
     #[serde(default)]
     pub paths: Vec<PathBuf>,
+    /// Several files as paths, each with its own pages. Give path, paths or files.
+    #[serde(default)]
+    pub files: Vec<ImportFile>,
+    /// The pages of a PDF or an Illustrator file (its artboards) to import, each as an object: "all", or page numbers from 1, like [1, 3]. Without it the first page. With paths it counts for every file; with files give it in each entry.
+    pub pages: Option<Pages>,
     /// Where the new objects go: as_in_file (default, where the file puts them) or beside (moved as one block to the free spot nearest to where they landed, clear of the design).
     #[serde(default)]
     pub place: ImportPlace,
+}
+
+/// One file of `object.import`.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportFile {
+    /// Path of the file.
+    pub path: PathBuf,
+    /// Its pages: "all", or page numbers from 1. Without it the first page.
+    pub pages: Option<Pages>,
+}
+
+/// Which pages of a file are imported.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(
+    untagged,
+    expecting = "pages must be \"all\" or a list of page numbers from 1, like [1, 3]"
+)]
+pub enum Pages {
+    /// Every page.
+    All(AllPages),
+    /// These, counted from 1.
+    Numbers(Vec<u32>),
+}
+
+/// The word for every page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllPages {
+    All,
+}
+
+impl Pages {
+    /// What is wrong with it for any file.
+    fn check(&self) -> Result<(), CommandError> {
+        let Pages::Numbers(numbers) = self else {
+            return Ok(());
+        };
+        let refuse = |why: String| Err(CommandError::InvalidParams(why));
+        if numbers.is_empty() {
+            return refuse("pages is empty. Give \"all\" or page numbers from 1.".into());
+        }
+        if numbers.contains(&0) {
+            return refuse("Pages count from 1, so there is no page 0.".into());
+        }
+        if self.wanted(0).len() > MAX_LISTED_PAGES {
+            return refuse(format!(
+                "FlatCraft imports up to {MAX_LISTED_PAGES} pages of a file at once."
+            ));
+        }
+        Ok(())
+    }
+
+    /// The pages of a file of `count` pages, from 0, each once in the order
+    /// they are named. A number past the end is in it too.
+    fn wanted(&self, count: usize) -> Vec<u32> {
+        match self {
+            Pages::All(AllPages::All) => (0..u32::try_from(count).unwrap_or(u32::MAX)).collect(),
+            Pages::Numbers(numbers) => {
+                let mut seen = BTreeSet::new();
+                let pages = numbers.iter().map(|n| n.saturating_sub(1));
+                pages.filter(|n| seen.insert(*n)).collect()
+            }
+        }
+    }
 }
 
 /// Where `object.import` puts the new objects.
@@ -449,9 +571,16 @@ pub enum ImportPlace {
     Beside,
 }
 
-/// Imports one file into the active document and selects it. A failure
-/// changes nothing.
-fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandError> {
+/// A file that is about to be imported.
+struct Opened {
+    kind: FileKind,
+    /// The name of its object.
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+    link: Option<SourceLink>,
+}
+
+fn open_file(s: &Session, path: &Path) -> Result<Opened, CommandError> {
     let kind = file_kind(path)?;
     let name = path
         .file_stem()
@@ -465,12 +594,32 @@ fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandE
         }
         ReadError::Io(io) => CommandError::Failed(format!("cannot read {}: {io}", path.display())),
     })?;
-    let abs = absolute(path);
-    let link = new_link(&abs, s.doc().path.as_deref(), &file);
+    let link = new_link(&absolute(path), s.doc().path.as_deref(), &file);
+    Ok(Opened {
+        kind,
+        name,
+        bytes: file.bytes,
+        link,
+    })
+}
+
+/// Imports one file into the active document and selects it: of a PDF its
+/// first page. A failure changes nothing.
+fn import_one(s: &mut Session, path: &Path) -> Result<Value, CommandError> {
+    let Opened {
+        kind,
+        name,
+        bytes,
+        link,
+    } = open_file(s, path)?;
+    if kind == FileKind::Pdf {
+        // Its error depends on the kind of file.
+        crate::memo::pdf_units(&bytes).map_err(|e| pdf_failed(path, e))?;
+    }
     let (id, out) = match kind {
-        FileKind::Raster => add_raster(s, name.clone(), name, file.bytes, Bytes::File),
-        FileKind::Svg => add_svg(s, name.clone(), name, file.bytes, Bytes::File),
-        FileKind::Pdf => add_pdf(s, name.clone(), name, file.bytes, Bytes::File),
+        FileKind::Raster => add_raster(s, name.clone(), name, bytes, Bytes::File),
+        FileKind::Svg => add_svg(s, name.clone(), name, bytes, Bytes::File),
+        FileKind::Pdf => add_pdf(s, name.clone(), name, bytes, Bytes::File),
         FileKind::Dxf => Err(Bytes::File.error(ImportError::DxfNotYet)),
     }
     .map_err(|e| with_path(e, path))?;
@@ -478,8 +627,157 @@ fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandE
     Ok(out)
 }
 
+/// The error of the PDF at `path` as a whole.
+fn pdf_failed(path: &Path, e: ImportError) -> CommandError {
+    with_path(CommandError::Failed(clip(pdf_error(path, e))), path)
+}
+
+/// Why the pages of a file were not imported.
+enum NoPages {
+    /// The call asks for a page that does not exist: it fails as a whole.
+    Asked(CommandError),
+    /// The file cannot be read.
+    File(CommandError),
+}
+
+/// What importing one file of several gave.
+#[derive(Default)]
+struct Imported {
+    ids: Vec<ObjectId>,
+    failed: Vec<Value>,
+    /// Each names the file.
+    warnings: Vec<String>,
+    report: Report,
+}
+
+/// Imports the pages `pages` of the file at `path`, each as an object. A
+/// page that cannot be read is in `failed`, one without lines is left out
+/// with a warning; the others come. A file of another kind counts as one
+/// page.
+fn import_pages(s: &mut Session, path: &Path, pages: &Pages) -> Result<Imported, NoPages> {
+    let shown = path.display();
+    if file_kind(path).map_err(NoPages::File)? != FileKind::Pdf {
+        if let Some(page) = pages.wanted(1).into_iter().find(|p| *p > 0) {
+            return Err(NoPages::Asked(CommandError::InvalidParams(format!(
+                "{shown}: Only a PDF or an Illustrator file has pages, so there is no page {}.",
+                u64::from(page) + 1
+            ))));
+        }
+        return import_whole(s, path).map_err(NoPages::File);
+    }
+    let file = open_file(s, path).map_err(NoPages::File)?;
+    let units =
+        crate::memo::pdf_units(&file.bytes).map_err(|e| NoPages::File(pdf_failed(path, e)))?;
+    let count = units.len();
+    let wanted = pages.wanted(count);
+    if wanted.len() > MAX_LISTED_PAGES {
+        let e = ImportError::TooManyPages { pages: count };
+        return Err(NoPages::File(pdf_failed(path, e)));
+    }
+    if let Some(page) = wanted.iter().map(|p| *p as usize).find(|p| *p >= count) {
+        let e = ImportError::NoSuchPage { page, pages: count };
+        return Err(NoPages::Asked(CommandError::InvalidParams(format!(
+            "{shown}: {e}"
+        ))));
+    }
+    let mut out = Imported::default();
+    let mut found = Vec::new();
+    let (mut empty, mut only_pictures) = (Vec::new(), Vec::new());
+    for page in wanted {
+        let number = page + 1;
+        let read = match crate::memo::pdf(&file.bytes, page, true) {
+            Ok(read) => read,
+            Err(e) => {
+                out.failed.push(json!({
+                    "path": path,
+                    "page": number,
+                    "reason": format!("{shown}, page {number}: {}", clip(e.to_string())),
+                }));
+                continue;
+            }
+        };
+        if read.without_drawing {
+            let e = CommandError::Failed(NO_PDF_INSIDE.into());
+            return Err(NoPages::File(with_path(e, path)));
+        }
+        let (import, paths) = &read.import;
+        if paths.is_empty() {
+            let pictures = import
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ImportWarning::ImagesSkipped { .. }));
+            match pictures {
+                true => only_pictures.push(number),
+                false => empty.push(number),
+            }
+            continue;
+        }
+        let name = match count {
+            1 => file.name.clone(),
+            _ => format!("{} - page {number}", file.name),
+        };
+        let source = pdf_source(file.name.clone(), file.bytes.clone(), page, &read);
+        let (id, warnings, issues) = place_vector(s, name, source, read.import.clone(), Vec::new())
+            .map_err(NoPages::File)?;
+        object_mut(&mut s.doc_mut().document, id)
+            .map_err(NoPages::File)?
+            .link = file.link.clone();
+        out.ids.push(id);
+        found.extend(issues);
+        let named = warnings
+            .iter()
+            .map(|w| format!("{shown}, page {number}: {w}"));
+        out.warnings.extend(named);
+    }
+    let left_out = [
+        (empty, "is empty", "are empty"),
+        (
+            only_pictures,
+            "has only pictures and no lines to cut",
+            "have only pictures and no lines to cut",
+        ),
+    ];
+    for (pages, is, are) in left_out {
+        if let Some(text) = left_out_text(&pages, is, are) {
+            out.warnings.push(format!("{shown}: {text}"));
+        }
+    }
+    out.report = import_report_of(s, &out.ids, found);
+    Ok(out)
+}
+
+/// "Page 2 is empty, so it was left out." or "Pages 2, 4 and 6 are empty,
+/// so they were left out."; `None` without pages.
+fn left_out_text(pages: &[u32], is: &str, are: &str) -> Option<String> {
+    let (last, rest) = pages.split_last()?;
+    if rest.is_empty() {
+        return Some(format!("Page {last} {is}, so it was left out."));
+    }
+    let rest: Vec<String> = rest.iter().map(u32::to_string).collect();
+    Some(format!(
+        "Pages {} and {last} {are}, so they were left out.",
+        rest.join(", ")
+    ))
+}
+
+/// [`import_one`] as one file of several.
+fn import_whole(s: &mut Session, path: &Path) -> Result<Imported, CommandError> {
+    let out = import_one(s, path)?;
+    let name = path.display();
+    let warnings = out["warnings"].as_array().into_iter().flatten();
+    Ok(Imported {
+        ids: out["id"].as_u64().map(ObjectId).into_iter().collect(),
+        failed: Vec::new(),
+        warnings: warnings
+            .filter_map(Value::as_str)
+            .map(|w| format!("{name}: {w}"))
+            .collect(),
+        report: serde_json::from_value(out["report"].clone()).unwrap_or_default(),
+    })
+}
+
 /// An import error that names the file, unless it does already.
-fn with_path(e: CommandError, path: &std::path::Path) -> CommandError {
+fn with_path(e: CommandError, path: &Path) -> CommandError {
     let shown = path.display().to_string();
     let add = |m: String| {
         if m.contains(&shown) {
@@ -498,16 +796,33 @@ fn with_path(e: CommandError, path: &std::path::Path) -> CommandError {
 }
 
 fn run_import(s: &mut Session, p: ImportParams, origin: Origin) -> Result<Value, CommandError> {
-    run_import_here(s, p, origin).map(|v| super::landed(s, v))
+    crate::memo::keep_pdf_open(|| run_import_here(s, p, origin)).map(|v| super::landed(s, v))
 }
 
 fn run_import_here(s: &mut Session, p: ImportParams, _: Origin) -> Result<Value, CommandError> {
-    let mut out = match (p.path, p.paths.is_empty()) {
-        (Some(path), true) => import_one(s, &path),
-        (None, false) => import_many(s, &p.paths),
-        _ => Err(CommandError::InvalidParams(
-            "give exactly one of path and paths".into(),
-        )),
+    let given = [p.path.is_some(), !p.paths.is_empty(), !p.files.is_empty()];
+    if given.into_iter().filter(|g| *g).count() != 1 {
+        return Err(CommandError::InvalidParams(
+            "give exactly one of path, paths and files".into(),
+        ));
+    }
+    if p.pages.is_some() && !p.files.is_empty() {
+        return Err(CommandError::InvalidParams(
+            "with files, give pages in each entry of files".into(),
+        ));
+    }
+    let single = p.path.is_some();
+    let named = p.path.into_iter().chain(p.paths).map(|path| ImportFile {
+        path,
+        pages: p.pages.clone(),
+    });
+    let files: Vec<ImportFile> = named.chain(p.files).collect();
+    for pages in files.iter().filter_map(|f| f.pages.as_ref()) {
+        pages.check()?;
+    }
+    let mut out = match files.as_slice() {
+        [ImportFile { path, pages: None }] if single => import_one(s, path),
+        files => import_many(s, files, single),
     }?;
     if p.place == ImportPlace::Beside {
         import_beside(s, &mut out)?;
@@ -570,7 +885,7 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
         Placed::Moved(d) if d != Vec2::ZERO => {
             // What the files had stays; the checks of the new place.
             let found = import_only_issues(out);
-            out["report"] = report_of(s, &ids, found).to_json();
+            out["report"] = import_report_of(s, &ids, found).to_json();
             if out.get("bounds_mm").is_some() {
                 out["bounds_mm"] = bounds_json(s, ids[0]);
             }
@@ -592,37 +907,40 @@ pub(crate) fn import_only_issues(out: &Value) -> Vec<Issue> {
         .collect()
 }
 
-/// Imports several files as one command. It never fails because of a
-/// file: a file that cannot be imported is listed in `failed`, and a call
-/// that imported nothing changes nothing (no undo step, not dirty).
-fn import_many(s: &mut Session, paths: &[PathBuf]) -> Result<Value, CommandError> {
-    let (mut ids, mut failed, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    let mut all = Report::default();
-    for path in paths {
-        match import_one(s, path) {
-            Ok(out) => {
-                ids.extend(out["id"].as_u64().map(ObjectId));
-                if let Ok(r) = serde_json::from_value::<Report>(out["report"].clone()) {
-                    all.extend(r);
-                }
-                let name = path.display();
-                for w in out["warnings"].as_array().into_iter().flatten() {
-                    if let Some(w) = w.as_str() {
-                        warnings.push(format!("{name}: {w}"));
-                    }
-                }
+/// Imports several files, or pages, as one command. It never fails because
+/// of a file: a file that cannot be imported is listed in `failed`, and a
+/// call that imported nothing changes nothing (no undo step, not dirty).
+/// Only when the call names a page that does not exist it fails, and with
+/// `single` also when its one file cannot be read.
+fn import_many(s: &mut Session, files: &[ImportFile], single: bool) -> Result<Value, CommandError> {
+    let mut all = Imported::default();
+    for ImportFile { path, pages } in files {
+        let one = match pages {
+            Some(pages) => import_pages(s, path, pages),
+            None => import_whole(s, path).map_err(NoPages::File),
+        };
+        match one {
+            Ok(one) => {
+                all.ids.extend(one.ids);
+                all.failed.extend(one.failed);
+                all.warnings.extend(one.warnings);
+                all.report.extend(one.report);
             }
-            Err(e) => failed.push(json!({ "path": path, "reason": e.to_string() })),
+            Err(NoPages::Asked(e)) => return Err(e),
+            Err(NoPages::File(e)) if single => return Err(e),
+            Err(NoPages::File(e)) => all
+                .failed
+                .push(json!({ "path": path, "reason": e.to_string() })),
         }
     }
-    if !ids.is_empty() {
-        s.doc_mut().selection = ids.iter().copied().collect();
+    if !all.ids.is_empty() {
+        s.doc_mut().selection = all.ids.iter().copied().collect();
     }
     Ok(json!({
-        "imported": ids_json(&ids),
-        "failed": failed,
-        "warnings": warnings,
-        "report": all.to_json(),
+        "imported": ids_json(&all.ids),
+        "failed": all.failed,
+        "warnings": all.warnings,
+        "report": all.report.to_json(),
     }))
 }
 
@@ -633,7 +951,7 @@ command!(
     mutates: true,
     params: ImportParams,
     run: run_import,
-    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step). Each file lands where it would alone, so files can lie on top of each other; arrange.side_by_side puts them next to each other. It returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the line mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, .ai (Illustrator, read through the PDF inside it), and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" Ask the person which pages they want, then give pages: \"all\", or page numbers from 1. Each page becomes an object named \"<file> - page 3\" (just the file's name when it has one page), all in one undo step, and the reply is the one of paths, also for one path. A page that cannot be read is listed in failed as {path, page, reason} and the others are still imported; a page without lines is left out and warnings names it; a page number the file does not have fails the whole call and imports nothing. An .ai file's artboards are its pages; one saved without a PDF inside fails with what to do in Illustrator. A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, or files: [{path, pages}] when each has its own pages, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step). Each file lands where it would alone, so files can lie on top of each other, and the pages of one file do; arrange.side_by_side puts them next to each other. The report does not compare the pages of one file with each other. It returns {imported: [id], failed: [{path, page (only for a page), reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths, files or pages the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the line mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
