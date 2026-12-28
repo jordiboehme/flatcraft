@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,8 @@ pub struct Writer {
     pub start: Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>,
     /// How long a write waits that no thread could do.
     pub again_after: Duration,
+    /// How long closing FlatCraft waits for the last writes.
+    pub exit_wait: Duration,
 }
 
 impl Default for Writer {
@@ -90,6 +92,7 @@ impl Default for Writer {
                 std::thread::Builder::new().name(name).spawn(job).map(drop)
             }),
             again_after: Duration::from_secs(2),
+            exit_wait: EXIT_WAIT,
         }
     }
 }
@@ -191,25 +194,40 @@ impl Writes {
         }
     }
 
-    /// FlatCraft closes: does everything in line and `last`, and waits for
-    /// that, but not for a disk that hangs.
+    /// FlatCraft closes: does everything in line and `last`, in their order,
+    /// and waits for that no longer than [`Writer::exit_wait`]. Then nothing
+    /// more is started. Without a thread it is done right here: a write
+    /// that hangs on its thread holds it no longer than that either, only
+    /// one that hangs right here cannot be left.
     pub fn finish(&mut self, last: Vec<Unsaved>, writer: &Writer, session: &SharedSession) {
         let running = self.running.take();
         let mut work = std::mem::take(&mut self.queue);
         work.push_back(Work::Save(last));
         let (tx, rx) = mpsc::channel();
         let session = Arc::clone(session);
+        let until = Instant::now() + writer.exit_wait;
         let job: Job = Box::new(move || {
             // What failed or crashed a moment ago gets one more try, before
             // the newer changes.
-            let again = running.and_then(|(work, rx)| match rx.recv() {
-                Ok(Done::Saved(failed)) => {
-                    Some(Work::Save(failed.into_iter().map(|(row, _)| row).collect()))
+            let again = match running {
+                None => None,
+                Some((work, rx)) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    match rx.recv_timeout(left) {
+                        Ok(Done::Saved(failed)) => {
+                            Some(Work::Save(failed.into_iter().map(|(row, _)| row).collect()))
+                        }
+                        Ok(_) => None,
+                        Err(RecvTimeoutError::Disconnected) => Some(work),
+                        // It still runs: a newer one never overtakes it.
+                        Err(RecvTimeoutError::Timeout) => return,
+                    }
                 }
-                Ok(_) => None,
-                Err(_) => Some(work),
-            });
+            };
             for work in again.into_iter().chain(work) {
+                if Instant::now() >= until {
+                    return;
+                }
                 // One that crashes takes none of the others with it.
                 let once =
                     |work: Work| catch_unwind(AssertUnwindSafe(|| work.run(&session))).is_ok();
@@ -217,7 +235,6 @@ impl Writes {
             }
             let _ = tx.send(());
         });
-        // Without a thread it is done right here.
         let job = Arc::new(Mutex::new(Some(job)));
         let take =
             |job: &Mutex<Option<Job>>| job.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -229,7 +246,7 @@ impl Writes {
         }));
         match started {
             Ok(()) => {
-                let _ = rx.recv_timeout(EXIT_WAIT);
+                let _ = rx.recv_timeout(writer.exit_wait);
             }
             Err(_) => {
                 if let Some(job) = take(&job) {

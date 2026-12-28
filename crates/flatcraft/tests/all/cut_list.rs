@@ -811,6 +811,7 @@ fn writer(start: impl Fn(Job) -> io::Result<()> + Send + Sync + 'static) -> list
     list::Writer {
         start: Arc::new(start),
         again_after: Duration::from_millis(1),
+        ..list::Writer::default()
     }
 }
 
@@ -845,6 +846,14 @@ fn steps(h: &mut AppHarness, n: usize) {
         h.step();
         std::thread::sleep(Duration::from_millis(3));
     }
+}
+
+/// A click that waits for no thread.
+fn quick_click(h: &mut AppHarness, at: egui::Pos2) {
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    steps(h, 3);
 }
 
 fn notes(h: &AppHarness, text: &str) -> usize {
@@ -929,6 +938,45 @@ fn closing_without_a_thread_still_writes() {
     eframe::App::on_exit(app_mut(&mut h), None);
     assert_eq!(names(&dir), ["Rocket"]);
     assert_eq!(saved(&dir, "Rocket"), 30);
+}
+
+/// FlatCraft closes while a write hangs and no thread can be started: it
+/// waits only so long, and nothing newer is written before the write that
+/// hangs.
+#[test]
+fn closing_without_a_thread_does_not_wait_for_a_disk_that_hangs() {
+    let (dir, _s, mut h) = window(&[put("Rocket", 8), put("Star", 2)]);
+    let starts = AtomicUsize::new(0);
+    let hangs = Arc::new(Mutex::new(None));
+    let keeps = Arc::clone(&hangs);
+    let mut w = writer(move |job| {
+        if starts.fetch_add(1, SeqCst) > 0 {
+            return Err(io::Error::other("no thread is free"));
+        }
+        *keeps.lock().unwrap() = Some(job);
+        Ok(())
+    });
+    w.exit_wait = Duration::from_millis(50);
+    app_mut(&mut h).ui.jobs.cut.writer = w;
+    plus(&mut h, "Rocket");
+    // Lets go in the end, so the test ends without the limit too.
+    let let_go = Arc::clone(&hangs);
+    let (closed, wait) = std::sync::mpsc::channel::<()>();
+    let saver = std::thread::spawn(move || {
+        let in_time = wait.recv_timeout(Duration::from_secs(20)).is_ok();
+        drop(let_go.lock().unwrap().take());
+        in_time
+    });
+    // Not with `type_into`, which waits for the write.
+    let at = field(&h, "Star").rect().center();
+    quick_click(&mut h, at);
+    h.event(egui::Event::Text("30".into()));
+    steps(&mut h, 2);
+    assert_eq!(number(&h, "Star"), "30");
+    eframe::App::on_exit(app_mut(&mut h), None);
+    let _ = closed.send(());
+    assert!(saver.join().unwrap(), "closing waited for the disk");
+    assert_eq!((saved(&dir, "Rocket"), saved(&dir, "Star")), (8, 2));
 }
 
 /// A window whose writes wait until the test does them.

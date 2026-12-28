@@ -115,6 +115,7 @@ fn not_read_note(files: &[String]) -> String {
 
 /// Narrower than this the rows have no picture, so the name keeps room.
 const PICTURE_FROM: f32 = 240.0;
+
 // ---------------------------------------------------------------- state
 
 /// What the person asked for in the rows of a frame, done after drawing.
@@ -875,8 +876,8 @@ impl FlatCraftApp {
     }
 
     /// FlatCraft closes: what is typed counts, and everything that is not
-    /// written yet is written now. Waits for that, but not for a disk that
-    /// hangs.
+    /// written yet is written now. Waits for that, but no longer than
+    /// [`Writer::exit_wait`].
     pub(crate) fn close_cut_list(&mut self) {
         let cut = &mut self.ui.jobs.cut;
         if let Some(ctx) = cut.ctx.clone() {
