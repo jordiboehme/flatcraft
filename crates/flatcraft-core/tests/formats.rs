@@ -95,7 +95,8 @@ fn a_project_without_the_new_things_stays_version_1() {
         .unwrap()
         .read_to_string(&mut text)
         .unwrap();
-    assert_eq!(text, VERSION_1);
+    // A Windows checkout may have CRLF line ends.
+    assert_eq!(text, VERSION_1.replace("\r\n", "\n"));
 }
 
 #[test]

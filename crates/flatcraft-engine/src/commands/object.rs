@@ -2006,7 +2006,7 @@ fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandEr
         // By value: two imports of one file hold equal bytes in two Arcs.
         if design_of(&o.source) != design_of(&lead.source) {
             return Err(CommandError::InvalidParams(format!(
-                "object {} does not have the same source as object {}; only copies of the same file or image can be linked",
+                "object {} does not have the same source as object {}; only copies of the same SVG or image, or of the same page of a PDF, can be linked",
                 id.0, lead_id.0
             )));
         }

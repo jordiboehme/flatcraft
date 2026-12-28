@@ -159,7 +159,12 @@ fn two_pages_are_no_copies_of_each_other() {
             Origin::User,
         )
         .unwrap_err();
-    assert!(e.to_string().contains("same source"), "{e}");
+    assert!(
+        e.to_string().contains(
+            "only copies of the same SVG or image, or of the same page of a PDF, can be linked"
+        ),
+        "{e}"
+    );
     near(&widths(&s), &[50.0, 80.0]);
 }
 
