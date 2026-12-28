@@ -495,9 +495,10 @@ pub(crate) fn rebuild(
         }
         Source::Dxf { .. } => Err(ImportError::DxfNotYet),
         Source::Raster { trace, .. } => {
-            let (t, paths) = crate::memo::trace(bytes, trace, limit_offset_mm)?;
-            let (warnings, _) = trace_report(&t, trace.invert);
-            let found = Found::Trace(trace_findings(&t, trace.invert));
+            let traced = crate::memo::trace(bytes, trace, limit_offset_mm)?;
+            let (warnings, _) = trace_report(&traced, trace.invert);
+            let found = Found::Trace(trace_findings(&traced, trace.invert));
+            let (t, paths) = traced;
             Ok(Rebuilt {
                 found,
                 frame: Rect::new(0.0, 0.0, t.size_mm.0, t.size_mm.1),

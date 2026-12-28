@@ -363,7 +363,7 @@ fn a_list_of_very_many_pages_is_refused() {
     );
     assert_eq!(
         err.to_string(),
-        "This PDF has 2345 pages. FlatCraft lists up to 2000."
+        "FlatCraft imports up to 2000 pages of a file at once. Pick fewer pages."
     );
     assert_eq!(page_svg(&more, 2344).unwrap().pages, 2345);
 }

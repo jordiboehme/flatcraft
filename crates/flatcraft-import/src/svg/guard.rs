@@ -31,6 +31,13 @@ use crate::ImportError;
 /// 1600, and a file of 50 MB made of plain points about this many.
 pub const MAX_SEGMENTS: usize = 5_000_000;
 
+/// The most lines and curves one import may keep, over all its files and
+/// pages. Every page of a PDF may have [`MAX_SEGMENTS`] and there can be
+/// thousands of them, all drawn by one small stream. A million takes about
+/// 100 MB to keep, so this is about 1 GB, and the checks of an import this
+/// large take about as much again for a moment.
+pub const MAX_IMPORT_SEGMENTS: usize = 10_000_000;
+
 /// The most curves one arc may become. The number grows with the sixth
 /// root of the radius: a full turn needs about 50 at a radius of 1e9 px,
 /// and this many at about 1e17 px.

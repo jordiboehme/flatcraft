@@ -13,7 +13,7 @@
 //! notes the miss, so the caller drops that result and tries again. Without a memo (the normal case) each step simply
 //! runs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,9 +36,11 @@ pub(crate) enum Fonts {
 }
 
 /// An SVG import whose paths are shared: the same `Arc` on every replay.
+/// They are only in the second part, `SvgImport::paths` is empty.
 pub(crate) type Svg = (Arc<SvgImport>, Arc<Vec<CutPath>>);
 
-/// A trace whose paths are shared.
+/// A trace whose paths are shared. They are only in the second part,
+/// `TraceResult::paths` is empty.
 pub(crate) type Traced = (Arc<TraceResult>, Arc<Vec<CutPath>>);
 
 /// A recorded SVG import: its bytes, fonts and result.
@@ -51,7 +53,6 @@ pub(crate) struct PdfRead {
     pub user_unit: f64,
     /// [`flatcraft_import::pdf::PdfPage::without_drawing`].
     pub without_drawing: bool,
-    /// Its paths are only in the second part, `SvgImport::paths` is empty.
     pub import: Svg,
 }
 
@@ -85,6 +86,25 @@ pub(crate) struct Memo {
     missed: bool,
 }
 
+#[cfg(test)]
+impl Memo {
+    /// The lines and curves of all the paths it keeps.
+    pub(crate) fn segments(&self) -> usize {
+        let svg = |(a, b): &Svg| segments(&a.paths) + segments(b);
+        let svgs = self.svgs.iter().filter_map(|s| s.2.as_ref().ok()).map(svg);
+        let pdfs = self.pdfs.iter().filter_map(|p| p.3.as_ref().ok());
+        let traces = self.traces.iter().filter_map(|t| t.3.as_ref().ok());
+        svgs.chain(pdfs.map(|p| svg(&p.import)))
+            .chain(traces.map(|(a, b)| segments(&a.paths) + segments(b)))
+            .sum()
+    }
+}
+
+/// The lines and curves of `paths`, as they are kept in memory.
+pub(crate) fn segments(paths: &[CutPath]) -> usize {
+    paths.iter().map(|p| p.path.elements().len()).sum()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Record,
@@ -102,16 +122,64 @@ thread_local! {
 
 /// Runs `f`, and in it a PDF stays open until another one is read or `f`
 /// ends: for commands that read many pages of one file.
+/// Inside another one it is that one that keeps it open.
 pub(crate) fn keep_pdf_open<T>(f: impl FnOnce() -> T) -> T {
-    struct Reset(Option<Option<OpenPdf>>);
-    impl Drop for Reset {
+    if OPEN_PDF.with(|o| o.borrow().is_some()) {
+        return f();
+    }
+    struct Close;
+    impl Drop for Close {
         fn drop(&mut self) {
-            let previous = self.0.take();
-            OPEN_PDF.with(|o| *o.borrow_mut() = previous);
+            OPEN_PDF.with(|o| *o.borrow_mut() = None);
         }
     }
-    let _reset = Reset(OPEN_PDF.with(|o| o.borrow_mut().replace(None)));
+    OPEN_PDF.with(|o| *o.borrow_mut() = Some(None));
+    let _close = Close;
     f()
+}
+
+thread_local! {
+    /// Inside [`within_segments`]: how many lines and curves are left.
+    static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Runs `f`, and in it the paths of all files, pages and pictures read may
+/// have `max` lines and curves together. The one that goes over it is
+/// dropped, and it and all after it give `ImportError::ImportDrawsTooMuch`
+/// without being read.
+///
+/// Only for an import. Opening a project and reading its files again have
+/// no such limit: what a person has saved must open.
+pub(crate) fn within_segments<T>(max: usize, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<usize>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LEFT.set(self.0);
+        }
+    }
+    let _reset = Reset(LEFT.replace(Some(max)));
+    f()
+}
+
+/// `read`, whose result has the paths `paths`, inside what is left of
+/// [`within_segments`].
+fn counted<T>(
+    read: impl FnOnce() -> Result<T, ImportError>,
+    paths: impl FnOnce(&T) -> &[CutPath],
+) -> Result<T, ImportError> {
+    let Some(left) = LEFT.get() else {
+        return read();
+    };
+    if left == 0 {
+        return Err(ImportError::ImportDrawsTooMuch);
+    }
+    let result = read()?;
+    let after = left.checked_sub(segments(paths(&result)));
+    LEFT.set(Some(after.unwrap_or(0)));
+    match after {
+        Some(_) => Ok(result),
+        None => Err(ImportError::ImportDrawsTooMuch),
+    }
 }
 
 /// `read` of the PDF `bytes`, the one that is open if it is the same.
@@ -255,12 +323,15 @@ pub(crate) fn svg(bytes: &[u8], which: Fonts) -> Result<Svg, ImportError> {
                 .map(|(_, _, r)| r.clone())
         },
         || {
-            let fonts = match which {
-                Fonts::System => fonts::system_fonts(),
-                Fonts::ForDocument => fonts::fonts_for(bytes),
+            let read = || {
+                let fonts = match which {
+                    Fonts::System => fonts::system_fonts(),
+                    Fonts::ForDocument => fonts::fonts_for(bytes),
+                };
+                flatcraft_import::svg::import_svg(bytes, fonts)
             };
-            flatcraft_import::svg::import_svg(bytes, fonts).map(|i| {
-                let paths = Arc::new(i.paths.clone());
+            counted(read, |i| &i.paths).map(|mut i| {
+                let paths = Arc::new(std::mem::take(&mut i.paths));
                 (Arc::new(i), paths)
             })
         },
@@ -287,17 +358,23 @@ pub(crate) fn pdf(
                 .map(|(_, _, _, r)| r.clone())
         },
         || {
-            let number = page as usize;
-            let page = with_pdf(bytes, |pdf| match real_size {
-                true => pdf.page_svg(number),
-                false => pdf.page_svg_without_unit(number),
-            })?;
-            let svg = page.svg.as_bytes();
-            let mut import = flatcraft_import::svg::import_svg(svg, fonts::fonts_for(svg))?;
+            let read = || {
+                #[cfg(test)]
+                tests::CONVERTED.with(|n| n.set(n.get() + 1));
+                let number = page as usize;
+                let page = with_pdf(bytes, |pdf| match real_size {
+                    true => pdf.page_svg(number),
+                    false => pdf.page_svg_without_unit(number),
+                })?;
+                let svg = page.svg.as_bytes();
+                let import = flatcraft_import::svg::import_svg(svg, fonts::fonts_for(svg))?;
+                Ok((page.user_unit, page.without_drawing, import))
+            };
+            let (user_unit, without_drawing, mut import) = counted(read, |(.., i)| &i.paths)?;
             let paths = Arc::new(std::mem::take(&mut import.paths));
             Ok(Arc::new(PdfRead {
-                user_unit: page.user_unit,
-                without_drawing: page.without_drawing,
+                user_unit,
+                without_drawing,
                 import: (Arc::new(import), paths),
             }))
         },
@@ -357,8 +434,9 @@ pub(crate) fn trace(
                 .map(|(_, _, _, r)| r.clone())
         },
         || {
-            flatcraft_import::trace::trace(bytes, settings, blade_mm).map(|t| {
-                let paths = Arc::new(t.paths.clone());
+            let read = || flatcraft_import::trace::trace(bytes, settings, blade_mm);
+            counted(read, |t| &t.paths).map(|mut t| {
+                let paths = Arc::new(std::mem::take(&mut t.paths));
                 (Arc::new(t), paths)
             })
         },
@@ -371,13 +449,13 @@ pub(crate) fn trace(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::cell::Cell;
-
     thread_local! {
         /// How many PDFs were opened on this thread.
-        pub(super) static OPENED: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static OPENED: Cell<usize> = const { Cell::new(0) };
+        /// How many pages were converted on this thread.
+        pub(crate) static CONVERTED: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Two pages of one file, and two size rules of one page, are recorded
@@ -431,5 +509,30 @@ mod tests {
         assert!(OPEN_PDF.with(|o| o.borrow().is_none()));
         assert!(!replay(memo, || keep_pdf_open(read)).1);
         assert_eq!(opened(), 0);
+    }
+
+    /// The paths of a drawing and of a picture are kept once.
+    #[test]
+    fn a_memo_keeps_the_paths_once() {
+        let drawing = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm"><path d="M 1 1H9V9" stroke="black"/></svg>"#;
+        let ((_, paths), memo) = record(|| svg(drawing, Fonts::System).unwrap());
+        assert_eq!(memo.segments(), segments(&paths));
+        assert!(!paths.is_empty());
+        let mut picture = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(200, 200, |x, y| {
+            image::Rgb(
+                [if (50..150).contains(&x.max(y)) {
+                    0
+                } else {
+                    255
+                }; 3],
+            )
+        })
+        .write_to(&mut picture, image::ImageFormat::Png)
+        .unwrap();
+        let settings = TraceSettings::default();
+        let ((_, paths), memo) = record(|| trace(picture.get_ref(), &settings, 0.25).unwrap());
+        assert_eq!(memo.segments(), segments(&paths));
+        assert!(!paths.is_empty());
     }
 }

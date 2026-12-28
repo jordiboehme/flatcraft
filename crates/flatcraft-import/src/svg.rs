@@ -14,7 +14,7 @@ use usvg::tiny_skia_path::{PathSegment, Transform};
 
 use crate::{ImportError, ImportWarning};
 
-pub use guard::{MAX_ARC_CURVES, MAX_SEGMENTS};
+pub use guard::{MAX_ARC_CURVES, MAX_IMPORT_SEGMENTS, MAX_SEGMENTS};
 
 /// Largest accepted input, compressed or decompressed.
 pub(crate) const MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;

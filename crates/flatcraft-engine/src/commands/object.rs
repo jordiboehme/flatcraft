@@ -12,7 +12,6 @@ use flatcraft_core::nodes::{GroupNode, Tree};
 use flatcraft_core::test_pattern::{
     LADDER_AVAILABLE, Ladder, PatternSize, PatternTest, Preset, TestPattern,
 };
-use flatcraft_import::trace::TraceResult;
 use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::{Point, Rect, Vec2};
 use serde::Deserialize;
@@ -305,9 +304,12 @@ impl Found {
 
 /// What a trace found that is worth a warning: the code, how many shapes
 /// it is about and the warning text.
-pub(crate) fn trace_findings(t: &TraceResult, invert: bool) -> Vec<(Code, usize, String)> {
+pub(crate) fn trace_findings(
+    (t, paths): &crate::memo::Traced,
+    invert: bool,
+) -> Vec<(Code, usize, String)> {
     let mut out = Vec::new();
-    if t.paths.is_empty() {
+    if paths.is_empty() {
         let shape = if invert { "light" } else { "dark" };
         out.push((
             Code::NothingTraced,
@@ -354,8 +356,9 @@ pub(crate) fn trace_findings(t: &TraceResult, invert: bool) -> Vec<(Code, usize,
 }
 
 /// Warnings and numbers that describe a trace, for people and agents.
-pub(crate) fn trace_report(t: &TraceResult, invert: bool) -> (Vec<String>, Value) {
-    let warnings = trace_findings(t, invert)
+pub(crate) fn trace_report(traced: &crate::memo::Traced, invert: bool) -> (Vec<String>, Value) {
+    let t = &traced.0;
+    let warnings = trace_findings(traced, invert)
         .into_iter()
         .map(|(_, _, text)| text)
         .collect();
@@ -379,10 +382,11 @@ pub(crate) fn add_raster(
     from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
     let settings = TraceSettings::default();
-    let (t, paths) =
+    let traced =
         crate::memo::trace(&bytes, &settings, limit_offset_mm(s)).map_err(|e| from.error(e))?;
-    let (warnings, numbers) = trace_report(&t, settings.invert);
-    let findings = trace_findings(&t, settings.invert);
+    let (warnings, numbers) = trace_report(&traced, settings.invert);
+    let findings = trace_findings(&traced, settings.invert);
+    let (t, paths) = traced;
     let id = add_object(
         s,
         name,
@@ -562,11 +566,12 @@ fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Valu
             id.0
         )));
     };
-    let (t, paths) = crate::memo::trace(bytes, &settings, blade).map_err(import_error)?;
+    let traced = crate::memo::trace(bytes, &settings, blade).map_err(import_error)?;
     let size_before = placed_bounds(o, mw).map(|b| b.size());
     let invert = settings.invert;
-    let (mut warnings, numbers) = trace_report(&t, invert);
-    let found = Found::Trace(trace_findings(&t, invert));
+    let (mut warnings, numbers) = trace_report(&traced, invert);
+    let found = Found::Trace(trace_findings(&traced, invert));
+    let (t, paths) = traced;
     let o = object_mut(&mut s.doc_mut().document, id)?;
     if let Source::Raster { trace, .. } = &mut o.source {
         *trace = settings;
@@ -3440,7 +3445,7 @@ mod tests {
             one(ImportWarning::TextSkipped),
             "text uses a font that isn't installed, so it was skipped"
         );
-        let t = TraceResult {
+        let t = flatcraft_import::trace::TraceResult {
             paths: Vec::new(),
             dropped_small: 1,
             despeckled: 0,
@@ -3449,6 +3454,7 @@ mod tests {
             downscaled_from: None,
             ignored_dpi: None,
         };
+        let t = (std::sync::Arc::new(t), Default::default());
         let (warnings, _) = trace_report(&t, false);
         assert!(
             warnings.contains(

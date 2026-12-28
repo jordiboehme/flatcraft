@@ -33,9 +33,9 @@ pub enum ImportError {
         "A picture in this PDF is too large to read (more than 512 MB unpacked). FlatCraft cuts only the lines of a PDF, so save it without the pictures and try again."
     )]
     PdfImageTooLarge,
-    /// More pages than [`pdf::sheets`] lists.
+    /// More pages than [`pdf::sheets`] lists and one import takes.
     #[error(
-        "This PDF has {pages} pages. FlatCraft lists up to {}.",
+        "FlatCraft imports up to {} pages of a file at once. Pick fewer pages.",
         pdf::MAX_LISTED_PAGES
     )]
     TooManyPages { pages: usize },
@@ -78,6 +78,12 @@ pub enum ImportError {
         "The file draws more than 5 million lines and curves, far too many to cut. Simplify its paths in your drawing app, or import it in parts."
     )]
     TooManySegments,
+    /// More than [`svg::MAX_IMPORT_SEGMENTS`] lines and curves in all files
+    /// and pages of one import.
+    #[error(
+        "This import draws more than 10 million lines and curves in all, too many at once. Import fewer pages or fewer files at a time."
+    )]
+    ImportDrawsTooMuch,
 }
 
 impl ImportError {
@@ -93,12 +99,12 @@ impl ImportError {
             ImportError::UnpacksTooLarge => "The pasted data unpacks to more than 50 MB.".into(),
             ImportError::CurveTooLarge => "The pasted data has a curve with a radius far too large to draw. Fix or delete that shape in the app it comes from, then copy it again.".into(),
             ImportError::SvgPictureTooLarge => "A picture in the pasted data is too large or too detailed to read. FlatCraft cuts only lines, so copy the drawing without the picture.".into(),
-            ImportError::TooManySegments => "The pasted data draws more than 5 million lines and curves, far too many to cut. Simplify its paths in the app it comes from, or paste it in parts.".into(),
+            ImportError::TooManySegments | ImportError::ImportDrawsTooMuch => "The pasted data draws more than 5 million lines and curves, far too many to cut. Simplify its paths in the app it comes from, or paste it in parts.".into(),
+            ImportError::TooManyPages { .. } => "The pasted data has too many pages.".into(),
             ImportError::ImageTooLarge { .. }
             | ImportError::NoSuchPage { .. }
             | ImportError::DxfNotYet
             | ImportError::PdfImageTooLarge
-            | ImportError::TooManyPages { .. }
             | ImportError::PdfUnpacksTooLarge { .. }
             | ImportError::PdfPicturesTooLarge { .. }
             | ImportError::PdfDrawsTooMuch { .. } => self.to_string(),
@@ -239,6 +245,7 @@ mod tests {
             ImportError::CurveTooLarge,
             ImportError::SvgPictureTooLarge,
             ImportError::TooManySegments,
+            ImportError::ImportDrawsTooMuch,
         ];
         assert_eq!(
             errors[0].pasted_text(),

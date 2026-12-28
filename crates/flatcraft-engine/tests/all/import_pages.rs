@@ -347,13 +347,11 @@ fn a_file_of_too_many_pages_is_refused_as_a_whole() {
     let mut s = session(&d);
     let path = write(&d, "p.pdf", file(&vec![50; 2001]));
     let e = refused(&mut s, json!({ "path": path, "pages": "all" }));
-    assert!(
-        e.contains("This PDF has 2001 pages. FlatCraft lists up to 2000."),
-        "{e}"
-    );
+    let why = "FlatCraft imports up to 2000 pages of a file at once. Pick fewer pages.";
+    assert!(e.contains(why), "{e}");
     let many: Vec<u32> = (1..=2001).collect();
     let e = refused(&mut s, json!({ "path": path, "pages": many }));
-    assert!(e.contains("up to 2000 pages"), "{e}");
+    assert!(e.contains(why), "{e}");
     import(&mut s, &path, json!([2001]));
     assert_eq!(names(&s), ["p - page 2001"]);
 }
