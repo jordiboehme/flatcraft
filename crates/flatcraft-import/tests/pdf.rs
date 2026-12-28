@@ -2,9 +2,10 @@
 
 use flatcraft_core::geometry::bounds;
 use flatcraft_import::ImportError;
-use flatcraft_import::pdf::testing::{pages_pdf, picture_pdf};
+use flatcraft_import::pdf::testing::pages_pdf;
 use flatcraft_import::pdf::{
-    MAX_CONTENT_BYTES, NO_PAGES, NOT_A_PDF, first_page_svg, page_svg, sheets,
+    MAX_CONTENT_BYTES, MAX_LISTED_PAGES, NO_PAGE_SIZE, NO_PAGES, NOT_A_PDF, PdfPage,
+    first_page_svg, page_svg, page_svg_without_unit, sheets,
 };
 use flatcraft_import::svg::import_svg;
 
@@ -37,10 +38,20 @@ fn drawn_at(pdf: &[u8], page: usize) -> [f64; 4] {
 
 /// The size of the SVG of page `page` in mm.
 fn drawn_size(pdf: &[u8], page: usize) -> [f64; 2] {
-    let svg = page_svg(pdf, page).unwrap().svg;
+    svg_size(&page_svg(pdf, page).unwrap())
+}
+
+fn svg_size(page: &PdfPage) -> [f64; 2] {
     let options = usvg::Options::default();
-    let tree = usvg::Tree::from_str(&svg, &options, &usvg::Resolvers::default()).unwrap();
+    let tree = usvg::Tree::from_str(&page.svg, &options, &usvg::Resolvers::default()).unwrap();
     [tree.size().width(), tree.size().height()].map(|v| f64::from(v) * 25.4 / 96.0)
+}
+
+/// The size of every page that has one, in mm.
+fn sizes(pdf: &[u8]) -> Vec<Option<[f64; 2]>> {
+    let sheets = sheets(pdf).unwrap();
+    let size = |s: flatcraft_import::pdf::Sheet| [s.width_mm, s.height_mm];
+    sheets.into_iter().map(|s| s.map(size)).collect()
 }
 
 #[track_caller]
@@ -107,12 +118,11 @@ fn sheets_give_the_size_in_mm() {
     let turned = [turned(90), turned(180), turned(270), turned(-90)];
     let mut pages: Vec<(&str, &[u8])> = vec![(a4, b"")];
     pages.extend(turned.iter().map(|t| (&t[..], &b""[..])));
-    let sheets = sheets(&pages_pdf(&pages, &[])).unwrap();
-    let sizes: Vec<_> = sheets.iter().map(|s| [s.width_mm, s.height_mm]).collect();
+    let sizes = sizes(&pages_pdf(&pages, &[]));
     let (upright, flat) = ([210.0, 297.0], [297.0, 210.0]);
     assert_eq!(sizes.len(), 5);
     for (got, want) in sizes.into_iter().zip([upright, flat, upright, flat, flat]) {
-        near(got, want, 0.01);
+        near(got.unwrap(), want, 0.01);
     }
 }
 
@@ -145,10 +155,10 @@ fn a_sheet_is_as_large_as_what_is_drawn() {
         ([100.0, 50.0], Some([20.0, 30.0, 40.0, 40.0])),
         ([595.276, 841.89], None),
     ];
-    let sheets = sheets(&pdf).unwrap();
+    let sheets = sizes(&pdf);
     assert_eq!(sheets.len(), want.len());
     for (page, (size, at)) in want.into_iter().enumerate() {
-        let sheet = [sheets[page].width_mm, sheets[page].height_mm];
+        let sheet = sheets[page].unwrap();
         near(sheet, size.map(|v| v * MM_PER_POINT), 0.01);
         near(drawn_size(&pdf, page), sheet, 0.01);
         if let Some(at) = at {
@@ -194,17 +204,138 @@ fn a_page_over_a_limit_stops_only_itself() {
     );
     let saves = page_svg(&pdf, 2).map(|p| p.svg.len());
     assert!(
-        matches!(saves, Err(ImportError::PdfDrawsTooMuch)),
+        matches!(saves, Err(ImportError::PdfDrawsTooMuch { page: 2 })),
         "{saves:?}"
     );
     assert_eq!(sheets(&pdf).unwrap().len(), 3);
 }
 
+/// Written down from the code that could read only page 1: saved projects
+/// make their drawing from the PDF again and must get the same one.
 #[test]
 fn one_page_is_as_before() {
-    for pdf in [SQUARE.to_vec(), TWO.to_vec(), picture_pdf(20, 20)] {
-        let (before, now) = (first_page_svg(&pdf).unwrap(), page_svg(&pdf, 0).unwrap());
-        assert_eq!(before.svg, now.svg);
-        assert_eq!(before.pages, now.pages);
+    let root = r#"<svg viewBox="0 0 595.276 841.89" width="595.276pt" height="841.89pt" "#;
+    let square = r##"<rect x="85.039375" y="700.1577" width="56.692916999999994" height="56.692916999999966" stroke-width="0.5" stroke-miterlimit="10" fill="none" stroke="#000000" transform="matrix(1 0 0 -1 0 841.89)"/>"##;
+    for (pdf, pages) in [(SQUARE, 1), (TWO, 2)] {
+        for page in [
+            first_page_svg(pdf).unwrap(),
+            page_svg(pdf, 0).unwrap(),
+            page_svg_without_unit(pdf, 0).unwrap(),
+        ] {
+            assert!(page.svg.starts_with(root), "{}", page.svg);
+            assert_eq!(page.svg.matches(square).count(), 1, "{}", page.svg);
+            assert_eq!(page.svg.matches("<rect").count(), 1);
+            assert_eq!(page.svg.matches("<path").count(), 0);
+            assert_eq!((page.pages, page.user_unit), (pages, 1.0));
+        }
     }
+}
+
+/// `UserUnit` says how many points a unit of the page is.
+#[test]
+fn the_unit_of_a_page_counts() {
+    let square: &[u8] = b"10 10 20 20 re S";
+    let pdf = pages_pdf(
+        &[
+            ("/MediaBox [0 0 100 50] /UserUnit 2", square),
+            ("/MediaBox [0 0 100 50] /UserUnit 2.5 /Rotate 90", square),
+            ("/MediaBox [0 0 100 50]", square),
+        ],
+        &[],
+    );
+    let want = [
+        (2.0, [200.0, 100.0], [20.0, 40.0, 60.0, 80.0]),
+        (2.5, [125.0, 250.0], [25.0, 25.0, 75.0, 75.0]),
+        (1.0, [100.0, 50.0], [10.0, 20.0, 30.0, 40.0]),
+    ];
+    let sheets = sizes(&pdf);
+    for (page, (unit, size, at)) in want.into_iter().enumerate() {
+        let size = size.map(|v| v * MM_PER_POINT);
+        near(sheets[page].unwrap(), size, 0.01);
+        near(drawn_size(&pdf, page), size, 0.01);
+        near(drawn_at(&pdf, page), at, 0.01);
+        assert_eq!(page_svg(&pdf, page).unwrap().user_unit, unit);
+        // The size before the unit counted.
+        let old = page_svg_without_unit(&pdf, page).unwrap();
+        near(svg_size(&old), size.map(|v| v / unit), 0.01);
+        assert_eq!((old.user_unit, old.pages), (1.0, 3));
+    }
+    // Saved projects read page 1 with this.
+    near(
+        svg_size(&first_page_svg(&pdf).unwrap()),
+        [100.0, 50.0].map(|v| v * MM_PER_POINT),
+        0.01,
+    );
+}
+
+/// A unit that makes no sense, or that stands in the page tree, is 1.
+#[test]
+fn a_unit_that_makes_no_sense_is_one() {
+    let huge = "9".repeat(400);
+    let units = ["0", "-2", "/Two", "(2)", "null", "75000.5", &huge];
+    let entries = units.map(|u| format!("/MediaBox [0 0 1 1] /UserUnit {u}"));
+    let mut pages: Vec<(&str, &[u8])> = entries.iter().map(|e| (&e[..], &b""[..])).collect();
+    pages.push(("/MediaBox [0 0 1 1] /UserUnit 75000", b""));
+    let pdf = pages_pdf(&pages, &[]);
+    let sheets = sizes(&pdf);
+    for (page, unit) in units.iter().enumerate() {
+        assert_eq!(page_svg(&pdf, page).unwrap().user_unit, 1.0, "{unit}");
+        near(sheets[page].unwrap(), [MM_PER_POINT; 2], 0.001);
+    }
+    let largest = 75_000.0 * MM_PER_POINT;
+    near(sheets[units.len()].unwrap(), [largest; 2], 0.01);
+    let inherited = String::from_utf8(pages_pdf(&[("/MediaBox [0 0 9 9]", b"")], &[]))
+        .unwrap()
+        .replace("/Type /Pages", "/UserUnit 3 /Type /Pages");
+    let page = page_svg(inherited.as_bytes(), 0).unwrap();
+    assert_eq!(page.user_unit, 1.0);
+}
+
+/// A page without a size that makes sense is refused; the others stay in
+/// the list.
+#[test]
+fn a_page_of_an_absurd_size_is_refused() {
+    let nines = "9".repeat(60);
+    // 100 m are 283464.57 points.
+    let absurd = [
+        format!("/MediaBox [0 0 {nines} 100]"),
+        format!("/MediaBox [0 -{nines} 100 {nines}]"),
+        "/MediaBox [0 0 283465 100]".into(),
+        "/MediaBox [0 0 100 283465]".into(),
+        "/MediaBox [0 0 100 28347] /UserUnit 10".into(),
+    ];
+    let mut pages: Vec<(&str, &[u8])> = absurd.iter().map(|e| (&e[..], &b""[..])).collect();
+    pages.push(("/MediaBox [0 0 283464 100]", b"10 10 20 20 re S"));
+    let pdf = pages_pdf(&pages, &[]);
+    let sheets = sizes(&pdf);
+    assert_eq!(sheets.len(), 6);
+    for page in 0..absurd.len() {
+        assert_eq!(sheets[page], None, "{}", absurd[page]);
+        let err = page_svg(&pdf, page).unwrap_err();
+        assert!(
+            matches!(&err, ImportError::Parse(t) if t == NO_PAGE_SIZE),
+            "{err:?}"
+        );
+    }
+    near(sheets[5].unwrap(), [99_999.8, 35.28], 0.01);
+    // The import counts in f32: 100 m are exact to about 0.01 mm.
+    near(drawn_at(&pdf, 5), [10.0, 70.0, 30.0, 90.0], 0.05);
+}
+
+#[test]
+fn a_list_of_very_many_pages_is_refused() {
+    let page: (&str, &[u8]) = ("/MediaBox [0 0 9 9]", b"1 1 2 2 re S");
+    let most = pages_pdf(&vec![page; MAX_LISTED_PAGES], &[]);
+    assert_eq!(sheets(&most).unwrap().len(), 2000);
+    let more = pages_pdf(&vec![page; 2345], &[]);
+    let err = sheets(&more).unwrap_err();
+    assert!(
+        matches!(err, ImportError::TooManyPages { pages: 2345 }),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "This PDF has 2345 pages. FlatCraft lists up to 2000."
+    );
+    assert_eq!(page_svg(&more, 2344).unwrap().pages, 2345);
 }

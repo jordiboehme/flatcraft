@@ -10,9 +10,10 @@
 //!   [`DEPTH`] deep. A circle ends: a form is not found inside itself.
 //! - A pattern is followed when something is painted with it, and a mask
 //!   when it is used, each once for each place (its matrix, and the clip of
-//!   a mask).
+//!   a mask). How deep a pattern is counts from where its colour was set.
 //! - A glyph of a Type 3 font is content too, and each letter has a place
-//!   of its own.
+//!   of its own. A glyph that is only a shape (`d1`) is painted with the
+//!   colours of the text, whatever colours it sets.
 //!
 //! hayro takes a pattern, a mask and a glyph twice, once to find what they
 //! need and once to write them. That is a factor of two at most and is not
@@ -20,18 +21,21 @@
 //!
 //! Not measured: the streams hayro unpacks when it opens the file, other
 //! fonts, colour profiles, functions and shadings. A picture packed as
-//! JPEG, JPEG 2000, JBIG2 or fax counts by its width and height. So this
-//! stops the known ways to hang the app or fill its memory, not every one.
+//! JPEG, JPEG 2000, JBIG2 or fax counts by the width and height in its
+//! dictionary. A JPEG or JPEG 2000 picture has a size of its own too, and
+//! hayro unpacks it at that one: a picture that is larger than its
+//! dictionary says is not stopped here. So this stops the known ways to
+//! hang the app or fill its memory, not every one.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hayro_svg::hayro_syntax::content::TypedIter;
 use hayro_svg::hayro_syntax::content::ops::{Transform, TypedInstruction};
 use hayro_svg::hayro_syntax::object::dict::keys::{
-    ANNOTS, AP, AS, BBOX, CHAR_PROCS, CONTENTS, DIFFERENCES, ENCODING, F, FONT, FORM, G, IMAGE,
-    MASK, MATRIX, N, RESOURCES, SMASK, SUBTYPE, TYPE3,
+    ANNOTS, AP, AS, BBOX, CHAR_PROCS, CONTENTS, DIFFERENCES, ENCODING, F, FONT, FORM, G, GROUP,
+    IMAGE, MASK, MATRIX, N, RESOURCES, SMASK, SUBTYPE, TYPE3,
 };
 use hayro_svg::hayro_syntax::object::{Array, Dict, Name, Number, Object, Rect, Stream};
 use hayro_svg::hayro_syntax::page::{Page, Resources};
@@ -44,12 +48,15 @@ use crate::ImportError;
 /// hayro follows forms, patterns, masks and glyphs this deep.
 const DEPTH: u32 = 50;
 
-/// `Ok` when `page` stays within `limits`. Nothing is unpacked past them,
-/// and the page's own content only after it was measured.
-pub(super) fn check(page: &Page<'_>, limits: &Limits) -> Result<(), ImportError> {
+/// `Ok` when `page` stays within `limits`; it is number `number` of the
+/// file, from 0. Nothing is unpacked past them, and the page's own content
+/// only after it was measured.
+pub(super) fn check(page: &Page<'_>, number: usize, limits: &Limits) -> Result<(), ImportError> {
     let mut d = Drawn {
         limits,
+        page: number,
         total: Cost::default(),
+        tried: Cost::default(),
         unpacked: 0,
         sizes: HashMap::new(),
         contents: HashMap::new(),
@@ -57,6 +64,7 @@ pub(super) fn check(page: &Page<'_>, limits: &Limits) -> Result<(), ImportError>
         masks: HashSet::new(),
         ids: 0,
         open_saves: 0,
+        clip_waits: false,
         picture_sizes: HashMap::new(),
         fonts: HashMap::new(),
     };
@@ -100,11 +108,51 @@ fn appearance<'a>(annotation: &Dict<'a>) -> Option<Stream<'a>> {
 }
 
 /// The colour of a fill or a stroke, as far as it can be a pattern.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Ink<'a> {
-    pattern: Option<Stream<'a>>,
-    colour: Vec<u64>,
+    pattern: Option<Tile<'a>>,
+    space: Space,
     alpha: u32,
+}
+
+impl Default for Ink<'_> {
+    fn default() -> Self {
+        Ink {
+            pattern: None,
+            space: Space::default(),
+            alpha: OPAQUE,
+        }
+    }
+}
+
+const OPAQUE: u32 = 1f32.to_bits();
+
+/// A colour space: its name, and the dictionary that says what it means.
+type Space = (Option<Key>, Vec<u8>);
+
+/// A tiling pattern as it was when the colour was set.
+#[derive(Clone)]
+struct Tile<'a> {
+    stream: Stream<'a>,
+    /// The colour of a pattern without colours of its own.
+    colour: Vec<u64>,
+    space: Space,
+    /// hayro follows the pattern from here, however deep it is painted.
+    depth: u32,
+}
+
+impl Tile<'_> {
+    fn id(&self) -> (Key, u32) {
+        (key(self.stream.dict()), self.depth)
+    }
+}
+
+/// The colours a letter that is only a shape is painted with, and the
+/// matrix their patterns sit in.
+struct Shape<'a> {
+    fill: Ink<'a>,
+    stroke: Ink<'a>,
+    root: Affine,
 }
 
 /// The parts of the graphics state that change what is followed.
@@ -117,7 +165,22 @@ struct State<'a> {
     clip: u64,
     fill: Ink<'a>,
     stroke: Ink<'a>,
+    /// Set inside a letter that is only a shape: `fill` and `stroke` do not
+    /// count there.
+    shape: Option<Rc<Shape<'a>>>,
     font: Option<Rc<GlyphFont<'a>>>,
+    /// Text may have been added to the clip (`Tr` 4 to 7).
+    text_clips: bool,
+}
+
+impl<'a> State<'a> {
+    /// What fills and strokes are painted with, and where patterns sit.
+    fn inks(&self) -> (&Ink<'a>, &Ink<'a>, Affine) {
+        match &self.shape {
+            Some(s) => (&s.fill, &s.stroke, s.root),
+            None => (&self.fill, &self.stroke, self.root),
+        }
+    }
 }
 
 /// A Type 3 font: its glyphs are content streams.
@@ -128,16 +191,42 @@ struct GlyphFont<'a> {
     glyphs: HashMap<u8, Option<Stream<'a>>>,
     /// Every drawing: which one another letter shows is not known here.
     all: Vec<Stream<'a>>,
-    heaviest: Cell<Heaviest>,
+    /// What the drawing that takes the most takes, for each way to show it.
+    heaviest: RefCell<HashMap<Shown, Cost>>,
+    /// That is being found out: a letter that shows its own font comes here
+    /// again.
+    asked: Cell<bool>,
 }
 
-/// What the drawing of a font that takes the most takes.
-#[derive(Clone, Copy)]
-enum Heaviest {
-    Unknown,
-    /// Being found out: a letter that shows its own font comes here again.
-    Asked,
-    Known(Cost),
+/// All that changes what a letter of a font takes.
+#[derive(PartialEq, Eq, Hash)]
+struct Shown {
+    /// The patterns of the fill and the stroke: of the text, and those set
+    /// in the content. They differ inside a letter that is a shape.
+    patterns: [Option<(Key, u32)>; 4],
+    depth: u32,
+    /// The resources a letter without its own finds things in.
+    resources: Option<[Key; 5]>,
+}
+
+impl Shown {
+    fn new(font: &GlyphFont<'_>, resources: &Resources<'_>, state: &State<'_>, depth: u32) -> Self {
+        let (fill, stroke, _) = state.inks();
+        let r = resources;
+        let inherited = [
+            &r.ext_g_states,
+            &r.fonts,
+            &r.color_spaces,
+            &r.x_objects,
+            &r.patterns,
+        ];
+        Shown {
+            patterns: [fill, stroke, &state.fill, &state.stroke]
+                .map(|ink| ink.pattern.as_ref().map(Tile::id)),
+            depth,
+            resources: font.resources.is_none().then(|| inherited.map(key)),
+        }
+    }
 }
 
 /// What was drawn: how often, and the bytes of content and of pictures.
@@ -155,7 +244,14 @@ impl<'a> GlyphFont<'a> {
             return None;
         }
         let procs = font.get::<Dict<'_>>(CHAR_PROCS)?;
-        let all = procs.keys().filter_map(|k| procs.get(k.as_ref())).collect();
+        // By the text of the name, as hayro does it: it has one text for
+        // all names that are not UTF-8.
+        let mut named: HashMap<String, Stream<'a>> = HashMap::new();
+        for k in procs.keys() {
+            if let Some(s) = procs.get(k.as_ref()) {
+                named.insert(k.as_str().to_string(), s);
+            }
+        }
         let differences = font
             .get::<Dict<'_>>(ENCODING)
             .and_then(|e| e.get::<Array<'_>>(DIFFERENCES));
@@ -166,7 +262,7 @@ impl<'a> GlyphFont<'a> {
                 Object::Number(n) => code = n.as_i64(),
                 Object::Name(name) => {
                     if let Ok(c) = u8::try_from(code) {
-                        glyphs.insert(c, procs.get(name));
+                        glyphs.insert(c, named.get(name.as_str()).cloned());
                     }
                     code = code.saturating_add(1);
                 }
@@ -176,8 +272,9 @@ impl<'a> GlyphFont<'a> {
         Some(GlyphFont {
             resources: font.get(RESOURCES),
             glyphs,
-            all,
-            heaviest: Cell::new(Heaviest::Unknown),
+            all: named.into_values().collect(),
+            heaviest: RefCell::default(),
+            asked: Cell::new(false),
         })
     }
 }
@@ -201,13 +298,28 @@ fn key(dict: &Dict<'_>) -> Key {
 }
 
 /// A pattern at one place, in one colour: hayro draws it once.
-type Painted = (Key, [u64; 6], [u64; 6], Vec<u64>, u32);
+#[derive(PartialEq, Eq, Hash)]
+struct Painted {
+    tile: (Key, u32),
+    colour: Vec<u64>,
+    space: Space,
+    alpha: u32,
+    place: [u64; 6],
+    root: [u64; 6],
+    /// The stencil it is seen through: hayro counts its size to the place.
+    stencil: Option<Key>,
+}
 
 struct Drawn<'a, 'l> {
     limits: &'l Limits,
+    /// The number of the page, for the errors.
+    page: usize,
     /// Forms, patterns, masks, glyphs and pictures drawn, the content
     /// followed and the pictures, both in unpacked bytes.
     total: Cost,
+    /// What was followed only to find the heaviest letters. It costs time
+    /// too, so the limits hold for it as well.
+    tried: Cost,
     /// The content streams used, each counted once, in unpacked bytes.
     unpacked: usize,
     sizes: HashMap<Key, usize>,
@@ -220,6 +332,9 @@ struct Drawn<'a, 'l> {
     ids: u64,
     /// The saves of the graphics state that are open now.
     open_saves: usize,
+    /// After `W`: the clip counts from the end of the next path on, and
+    /// that can be one in a form.
+    clip_waits: bool,
     /// What the streams of the pictures unpack to.
     picture_sizes: HashMap<Key, u64>,
     fonts: HashMap<Key, Option<Rc<GlyphFont<'a>>>>,
@@ -243,8 +358,14 @@ impl<'a> Drawn<'a, '_> {
             clip: self.id(),
             fill: Ink::default(),
             stroke: Ink::default(),
+            shape: None,
             font: None,
+            text_clips: false,
         }
+    }
+
+    fn draws_too_much(&self) -> ImportError {
+        ImportError::PdfDrawsTooMuch { page: self.page }
     }
 
     /// The unpacked size of `s`, within what is left for the whole page.
@@ -253,7 +374,8 @@ impl<'a> Drawn<'a, '_> {
             return Ok(*size);
         }
         let left = self.limits.unpacked - self.unpacked;
-        let size = unpacked_len(s, left).map_err(|_| ImportError::PdfUnpacksTooLarge)?;
+        let size = unpacked_len(s, left)
+            .map_err(|_| ImportError::PdfUnpacksTooLarge { page: self.page })?;
         self.unpacked += size;
         self.sizes.insert(key(s.dict()), size);
         Ok(size)
@@ -279,10 +401,10 @@ impl<'a> Drawn<'a, '_> {
         t.bytes = t.bytes.saturating_add(more.bytes);
         t.pictures = t.pictures.saturating_add(more.pictures);
         if t.pictures > self.limits.pictures {
-            return Err(ImportError::PdfPicturesTooLarge);
+            return Err(ImportError::PdfPicturesTooLarge { page: self.page });
         }
         if t.draws > self.limits.draws || t.bytes > self.limits.drawn {
-            return Err(ImportError::PdfDrawsTooMuch);
+            return Err(self.draws_too_much());
         }
         Ok(())
     }
@@ -323,6 +445,11 @@ impl<'a> Drawn<'a, '_> {
             .map_or(Affine::IDENTITY, Affine::new);
         state.root = state.ctm;
         state.clip = self.id();
+        if s.dict().get::<Dict<'_>>(GROUP).is_some() {
+            // hayro gives the group its opacity as a whole.
+            state.fill.alpha = OPAQUE;
+            state.stroke.alpha = OPAQUE;
+        }
         let own = s.dict().get::<Dict<'_>>(RESOURCES).map(Resources::new);
         self.follow(
             TypedIter::new(&data),
@@ -332,24 +459,28 @@ impl<'a> Drawn<'a, '_> {
         )
     }
 
-    /// Something painted with `ink` at the matrix `ctm`.
+    /// Something painted with `ink` at the matrix `place`, for a stencil
+    /// (a picture that is only a shape) with the [`Key`] of it.
     fn paint(
         &mut self,
         ink: &Ink<'a>,
-        ctm: Affine,
+        place: Affine,
         root: Affine,
-        depth: u32,
+        stencil: Option<Key>,
     ) -> Result<(), ImportError> {
-        let Some(s) = &ink.pattern else {
+        let Some(tile) = &ink.pattern else {
             return Ok(());
         };
-        let once = (
-            key(s.dict()),
-            bits(ctm),
-            bits(root),
-            ink.colour.clone(),
-            ink.alpha,
-        );
+        let (s, depth) = (&tile.stream, tile.depth);
+        let once = Painted {
+            tile: tile.id(),
+            colour: tile.colour.clone(),
+            space: tile.space.clone(),
+            alpha: ink.alpha,
+            place: bits(place),
+            root: bits(root),
+            stencil,
+        };
         if depth >= DEPTH || !self.painted.insert(once) {
             return Ok(());
         }
@@ -362,7 +493,10 @@ impl<'a> Drawn<'a, '_> {
             .map_or((0.0, 0.0), |b| (-b.x0, -b.y0));
         let resources = Resources::new(s.dict().get(RESOURCES).unwrap_or_default());
         let state = self.state(Affine::translate(corner));
-        self.follow(TypedIter::new(&data), &resources, state, depth + 1)
+        let waits = std::mem::take(&mut self.clip_waits);
+        self.follow(TypedIter::new(&data), &resources, state, depth + 1)?;
+        self.clip_waits = waits;
+        Ok(())
     }
 
     /// The letters of `text`. Each has a place of its own, so a pattern is
@@ -375,14 +509,15 @@ impl<'a> Drawn<'a, '_> {
         depth: u32,
     ) -> Result<(), ImportError> {
         let Some(font) = &state.font else {
-            if state.fill.pattern.is_some() || state.stroke.pattern.is_some() {
+            let (fill, stroke, root) = state.inks();
+            if fill.pattern.is_some() {
                 for _ in text {
                     let place = self.own_place();
-                    self.paint(&state.fill, place, state.root, depth)?;
-                    self.paint(&state.stroke, place, state.root, depth)?;
+                    self.paint(fill, place, root, None)?;
                 }
             }
-            return Ok(());
+            // A stroke has the place of the text.
+            return self.paint(stroke, state.ctm, root, None);
         };
         if depth >= DEPTH {
             return Ok(());
@@ -414,22 +549,36 @@ impl<'a> Drawn<'a, '_> {
             .or_else(|| font.resources.clone())
             .map(Resources::new);
         let place = self.own_place();
+        let shape = is_shape(TypedIter::new(&data)).then(|| {
+            let (fill, stroke, root) = state.inks();
+            Rc::new(Shape {
+                fill: fill.clone(),
+                stroke: stroke.clone(),
+                root,
+            })
+        });
         let inside = State {
             ctm: place,
             root: place,
+            shape,
             font: None,
+            text_clips: false,
             ..state.clone()
         };
+        let waits = std::mem::take(&mut self.clip_waits);
         self.follow(
             TypedIter::new(&data),
             own.as_ref().unwrap_or(resources),
             inside,
             depth + 1,
-        )
+        )?;
+        self.clip_waits = waits;
+        Ok(())
     }
 
     /// A letter whose drawing is not known: it counts as the one of the
-    /// font that takes the most. Each is followed once to find that out.
+    /// font that takes the most. Each is followed once to find that out,
+    /// and again where it can take another amount.
     fn heaviest_glyph(
         &mut self,
         font: &GlyphFont<'a>,
@@ -437,25 +586,34 @@ impl<'a> Drawn<'a, '_> {
         state: &State<'a>,
         depth: u32,
     ) -> Result<(), ImportError> {
-        let cost = match font.heaviest.get() {
-            Heaviest::Known(cost) => cost,
-            Heaviest::Asked => return Err(ImportError::PdfDrawsTooMuch),
-            Heaviest::Unknown => {
-                font.heaviest.set(Heaviest::Asked);
-                let before = self.total;
-                let mut most = Cost::default();
-                for s in &font.all {
-                    self.glyph(s, font, resources, state, depth)?;
-                    let t = std::mem::replace(&mut self.total, before);
-                    most.draws = most.draws.max(t.draws.saturating_sub(before.draws));
-                    most.bytes = most.bytes.max(t.bytes - before.bytes);
-                    most.pictures = most.pictures.max(t.pictures - before.pictures);
-                }
-                font.heaviest.set(Heaviest::Known(most));
-                most
+        if font.asked.get() {
+            return Err(self.draws_too_much());
+        }
+        let shown = Shown::new(font, resources, state, depth);
+        let known = font.heaviest.borrow().get(&shown).copied();
+        if let Some(cost) = known {
+            return self.add(cost);
+        }
+        font.asked.set(true);
+        let before = self.total;
+        let mut most = Cost::default();
+        for s in &font.all {
+            self.glyph(s, font, resources, state, depth)?;
+            let t = std::mem::replace(&mut self.total, before);
+            let draws = t.draws.saturating_sub(before.draws);
+            let bytes = t.bytes - before.bytes;
+            most.draws = most.draws.max(draws);
+            most.bytes = most.bytes.max(bytes);
+            most.pictures = most.pictures.max(t.pictures - before.pictures);
+            self.tried.draws = self.tried.draws.saturating_add(draws);
+            self.tried.bytes = self.tried.bytes.saturating_add(bytes);
+            if self.tried.draws > self.limits.draws || self.tried.bytes > self.limits.drawn {
+                return Err(self.draws_too_much());
             }
-        };
-        self.add(cost)
+        }
+        font.asked.set(false);
+        font.heaviest.borrow_mut().insert(shown, most);
+        self.add(most)
     }
 
     /// The font `dict` when its letters are content.
@@ -506,12 +664,13 @@ impl<'a> Drawn<'a, '_> {
         use TypedInstruction as Op;
         let mut saved: Vec<State<'a>> = Vec::new();
         while let Some(op) = ops.next() {
-            let (mut fill, mut stroke) = (false, false);
+            let (mut fill, mut stroke, mut path_ends) = (false, false, false);
+            let mut stencil = None;
             match op {
                 Op::SaveState(_) => {
                     self.open_saves += 1;
                     if self.open_saves > self.limits.saves {
-                        return Err(ImportError::PdfDrawsTooMuch);
+                        return Err(self.draws_too_much());
                     }
                     saved.push(state.clone());
                 }
@@ -530,7 +689,7 @@ impl<'a> Drawn<'a, '_> {
                             Some(FORM) => self.form(&s, resources, state.clone(), depth)?,
                             Some(IMAGE) => {
                                 self.picture(&s)?;
-                                fill = true;
+                                (fill, stencil) = (true, Some(key(s.dict())));
                             }
                             _ => {}
                         }
@@ -538,7 +697,7 @@ impl<'a> Drawn<'a, '_> {
                 }
                 Op::InlineImage(i) => {
                     self.picture(i.0)?;
-                    fill = true;
+                    (fill, stencil) = (true, Some(key(i.0.dict())));
                 }
                 Op::SetGraphicsState(g) => {
                     let Some(gs) = resources.get_ext_g_state(g.0) else {
@@ -550,26 +709,32 @@ impl<'a> Drawn<'a, '_> {
                     if let Some(a) = gs.get::<f32>(b"CA") {
                         state.stroke.alpha = a.to_bits();
                     }
-                    let font = gs.get::<Array<'_>>(FONT);
-                    if let Some(f) = font.and_then(|a| a.iter::<Object<'_>>().next()) {
-                        state.font = f.into_dict().and_then(|f| self.font(&f));
+                    // Without a size the old font stays.
+                    if let Some(a) = gs.get::<Array<'_>>(FONT)
+                        && let mut parts = a.iter::<Object<'_>>()
+                        && let Some(f) = parts.next().and_then(Object::into_dict)
+                        && parts.next().and_then(Object::into_number).is_some()
+                    {
+                        state.font = self.font(&f);
                     }
                     if let Some(mask) = gs.get::<Dict<'_>>(SMASK)
                         && let Some(group) = mask.get::<Stream<'_>>(G)
                         && self.masks.insert((key(&mask), bits(state.ctm), state.clip))
                     {
                         let inside = self.state(state.ctm);
+                        let waits = std::mem::take(&mut self.clip_waits);
                         self.form(&group, resources, inside, depth + 1)?;
+                        self.clip_waits = waits;
                     }
                 }
                 Op::NonStrokeColorNamed(n) => {
-                    state.fill.colour = numbers(&n.0);
-                    state.fill.pattern = pattern(resources, n.1);
+                    state.fill.pattern = tile(resources, n.1, &n.0, &state.fill, depth);
                 }
                 Op::StrokeColorNamed(n) => {
-                    state.stroke.colour = numbers(&n.0);
-                    state.stroke.pattern = pattern(resources, n.1);
+                    state.stroke.pattern = tile(resources, n.1, &n.0, &state.stroke, depth);
                 }
+                Op::ColorSpaceNonStroke(c) => state.fill.space = space(resources, c.0),
+                Op::ColorSpaceStroke(c) => state.stroke.space = space(resources, c.0),
                 Op::NonStrokeColor(_)
                 | Op::NonStrokeColorDeviceGray(_)
                 | Op::NonStrokeColorDeviceRgb(_)
@@ -580,12 +745,19 @@ impl<'a> Drawn<'a, '_> {
                 | Op::StrokeColorCmyk(_) => state.stroke.pattern = None,
                 Op::FillPathEvenOdd(_)
                 | Op::FillPathNonZero(_)
-                | Op::FillPathNonZeroCompatibility(_) => fill = true,
-                Op::StrokePath(_) | Op::CloseAndStrokePath(_) => stroke = true,
+                | Op::FillPathNonZeroCompatibility(_) => (fill, path_ends) = (true, true),
+                Op::StrokePath(_) | Op::CloseAndStrokePath(_) => {
+                    (stroke, path_ends) = (true, true);
+                }
                 Op::FillAndStrokeEvenOdd(_)
                 | Op::FillAndStrokeNonZero(_)
                 | Op::CloseFillAndStrokeEvenOdd(_)
-                | Op::CloseFillAndStrokeNonZero(_) => (fill, stroke) = (true, true),
+                | Op::CloseFillAndStrokeNonZero(_) => {
+                    (fill, stroke, path_ends) = (true, true, true);
+                }
+                Op::EndPath(_) => path_ends = true,
+                // A shape paints it with the colour of the text.
+                Op::Shading(_) => fill = state.shape.is_some(),
                 Op::TextFont(t) => {
                     state.font = resources.get_font(t.0).and_then(|f| self.font(&f));
                 }
@@ -603,22 +775,62 @@ impl<'a> Drawn<'a, '_> {
                         }
                     }
                 }
-                Op::ClipNonZero(_) | Op::ClipEvenOdd(_) => state.clip = self.id(),
+                Op::TextRenderingMode(m) => {
+                    state.text_clips |= (4..=7).contains(&m.0.as_i64());
+                }
+                Op::EndText(_) if state.text_clips => state.clip = self.id(),
+                Op::ClipNonZero(_) | Op::ClipEvenOdd(_) => self.clip_waits = true,
                 _ => {}
             }
+            let (fill_ink, stroke_ink, root) = state.inks();
             if fill {
-                self.paint(&state.fill, state.ctm, state.root, depth)?;
+                self.paint(fill_ink, state.ctm, root, stencil)?;
             }
             if stroke {
-                self.paint(&state.stroke, state.ctm, state.root, depth)?;
+                self.paint(stroke_ink, state.ctm, root, None)?;
+            }
+            if path_ends && std::mem::take(&mut self.clip_waits) {
+                state.clip = self.id();
             }
         }
         self.open_saves -= saved.len();
+        self.clip_waits = false;
         Ok(())
     }
 }
 
-/// The tiling pattern `name`. A shading is no content.
-fn pattern<'a>(resources: &Resources<'a>, name: Option<&Name<'_>>) -> Option<Stream<'a>> {
-    resources.get_pattern(name?)?.into_stream()
+/// The tiling pattern `name`, set as the colour of `ink`. A shading is no
+/// content.
+fn tile<'a>(
+    resources: &Resources<'a>,
+    name: Option<&Name<'_>>,
+    colour: &[Number],
+    ink: &Ink<'a>,
+    depth: u32,
+) -> Option<Tile<'a>> {
+    Some(Tile {
+        stream: resources.get_pattern(name?)?.into_stream()?,
+        colour: numbers(colour),
+        space: ink.space.clone(),
+        depth,
+    })
+}
+
+fn space(resources: &Resources<'_>, name: &Name<'_>) -> Space {
+    let own = resources.get_color_space(name).is_some();
+    let place = own.then(|| key(&resources.color_spaces));
+    (place, name.as_ref().to_vec())
+}
+
+/// Whether the drawing of a letter is only a shape: the first of `d0` and
+/// `d1` says it, and one without them is a shape.
+fn is_shape(mut ops: TypedIter<'_>) -> bool {
+    while let Some(op) = ops.next() {
+        match op {
+            TypedInstruction::ShapeGlyph(_) => return true,
+            TypedInstruction::ColorGlyph(_) => return false,
+            _ => {}
+        }
+    }
+    true
 }
