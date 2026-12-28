@@ -4,9 +4,11 @@
 //! disk, one file per entry; [`take`] puts a design on it; [`fits`] says
 //! which entries can be cut together; [`ticks`] holds the tick and the
 //! number of every row; [`sheet`] packs the ticked ones onto one sheet;
-//! [`send`] makes one job of that sheet.
+//! [`send`] makes one job of that sheet; [`out`] notes the pieces that are in
+//! a job.
 
 pub mod fits;
+pub mod out;
 pub mod send;
 pub mod sheet;
 pub mod store;
@@ -17,14 +19,19 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Instant, SystemTime};
 
 use flatcraft_core::document::{Document, JobSettings, Mirror};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::steps::MAX_NOTE_CHARS;
-use crate::jobs::stored::{cut_name, cut_text};
+use crate::file_watch::{Look, Seen};
+use crate::jobs::stored::{Unusable, cut_name, cut_text};
+use crate::locks::{self, CutListLock};
 use crate::machines::MachineId;
 use crate::session::Session;
+
+use out::{Out, Run};
 
 /// The most copies of one entry.
 pub const MAX_COUNT: u32 = 500;
@@ -84,6 +91,9 @@ pub struct Entry {
     pub count: u32,
     /// How many of them are still to cut, when a job did not fit them all.
     pub left: Option<u32>,
+    /// The pieces that are in a job which is not over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub out: Vec<Out>,
 }
 
 impl Entry {
@@ -92,6 +102,14 @@ impl Entry {
     /// may be newer than the entry.
     pub fn wanted(&self) -> u32 {
         wanted(self.count, self.left)
+    }
+
+    /// The person wants `count` of it now, and nothing of before counts any
+    /// more: not what was left, and nothing comes back from a job.
+    pub(crate) fn want(&mut self, count: u32) {
+        self.count = count;
+        self.left = None;
+        self.out.iter_mut().for_each(|o| o.pieces = 0);
     }
 
     /// Answers the question how to mirror this design, as its card in
@@ -110,6 +128,7 @@ impl Entry {
     fn tidy(&mut self) {
         self.count = self.count.clamp(1, MAX_COUNT);
         self.left = self.left.map(|left| left.clamp(1, self.count));
+        out::tidy(&mut self.out);
         cut_name(&mut self.name);
         cut_name(&mut self.date);
         cut_name(&mut self.machine_name);
@@ -163,6 +182,10 @@ fn sort(entries: &mut [Entry]) {
 /// changes of the list never overlap, each one sees the one before, and no
 /// write happens under the session lock. None of them may be called while
 /// the session lock is held.
+///
+/// Another FlatCraft process may change the same list. A change is made to
+/// what the file has at that moment, under a lock between the processes
+/// ([`CutListLock`]), and [`follow`] takes over what the others changed.
 #[derive(Debug, Clone)]
 pub struct CutList {
     config_dir: PathBuf,
@@ -173,6 +196,9 @@ pub struct CutList {
     counts_set: HashMap<EntryId, u32>,
     /// The writers' gate.
     gate: Arc<Mutex<()>>,
+    /// The folder as it was read last.
+    seen: Seen<Option<SystemTime>>,
+    run: Run,
 }
 
 impl CutList {
@@ -185,6 +211,8 @@ impl CutList {
             revision: 0,
             counts_set: HashMap::new(),
             gate: Arc::default(),
+            seen: Seen::default(),
+            run: Run::default(),
         }
     }
 
@@ -216,6 +244,37 @@ impl CutList {
 
     pub(crate) fn set_gate(&mut self, gate: Arc<Mutex<()>>) {
         self.gate = gate;
+    }
+
+    /// Whether the folder may have changed since it was read last, so that
+    /// [`follow`] is worth a thread. For every frame of the window: it only
+    /// asks for the time of the folder. Every change of an entry renames a
+    /// file in there.
+    pub fn may_have_changed(&mut self) -> bool {
+        let folder = std::fs::metadata(self.config_dir.join(store::DIR));
+        let stamp = folder.ok().map(|m| m.modified().ok());
+        self.seen.due(stamp, Instant::now(), Look::Frame)
+    }
+
+    /// Whether an entry has a mark of another run of FlatCraft, which may be
+    /// gone ([`give_back`]).
+    pub fn has_marks_of_others(&self) -> bool {
+        let own = self.run.id();
+        let mut marked = (self.entries.iter()).flat_map(|e| e.other_runs(own.as_deref()));
+        marked.next().is_some()
+    }
+
+    /// `e` as [`give_back`] would leave it, when a run that is gone had
+    /// pieces of it out. It looks at the disk for an entry with a mark.
+    pub(crate) fn after_a_crash(&self, e: &Entry) -> Option<Entry> {
+        let gone = out::gone(&self.config_dir, [e], self.run.id().as_deref());
+        e.given_back(&gone)
+    }
+
+    /// FlatCraft closes, and every job of this run counts as over: what is
+    /// still marked is found at the next start.
+    pub fn end_run(&self) {
+        self.run.end();
     }
 
     /// How many calls hold or wait for the writers' gate; for tests.
@@ -250,20 +309,121 @@ impl CutList {
         self.changed();
     }
 
+    /// The entry `id` is not on the list any more.
+    fn let_go(&mut self, id: &EntryId) {
+        self.entries.retain(|e| e.id != *id);
+        self.counts_set.remove(id);
+        self.changed();
+    }
+
+    /// Takes over what the folder had at `now`. True when that is news.
+    fn took(&mut self, listed: store::Listed, now: Instant) -> bool {
+        let store::Listed {
+            mut entries,
+            mut not_read,
+        } = listed;
+        // The folder is there and cannot be read: nothing is known.
+        if not_read == [store::DIR] {
+            self.seen.read(now, false);
+            return false;
+        }
+        // One that was read before and cannot be read now stays as it is: the
+        // file may be busy for a moment.
+        let all = not_read.len();
+        for e in &self.entries {
+            let file = format!("{}.{}", e.id.0, store::EXTENSION);
+            if let Some(i) = not_read.iter().position(|f| *f == file) {
+                not_read.remove(i);
+                entries.push(e.clone());
+            }
+        }
+        self.seen.read(now, not_read.len() == all);
+        sort(&mut entries);
+        if entries == self.entries && not_read == self.not_read {
+            return false;
+        }
+        self.counts_set
+            .retain(|id, _| entries.iter().any(|e| e.id == *id));
+        self.entries = entries;
+        self.not_read = not_read;
+        self.changed();
+        true
+    }
+
     fn changed(&mut self) {
         sort(&mut self.entries);
         self.revision += 1;
     }
 }
 
-/// Changes the entry `id` of the list: `f` gets it as it is now, and what
-/// it leaves is written and then held. Design and picture stay, and so does
-/// the id. False when the entry is not on the list (any more); then nothing
-/// is written.
+/// Reads the list again and takes over what another FlatCraft process
+/// changed. True when something did.
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn follow(session: &Mutex<Session>) -> bool {
+    let gate = lock(session).cut_list.gate.clone();
+    let _one = lock(&gate);
+    let config_dir = lock(session).cut_list.config_dir.clone();
+    // Before the read: a change in between only means one more read.
+    let now = Instant::now();
+    let listed = store::list(&config_dir);
+    lock(session).cut_list.took(listed, now)
+}
+
+/// What [`give_back`] did.
+#[derive(Debug, Default)]
+pub struct GivenBack {
+    /// The names of the designs that have their pieces again.
+    pub names: Vec<String>,
+    /// Why others could not be written, with the name of the first.
+    pub failed: Option<(String, io::Error)>,
+}
+
+/// Gives the pieces back that a FlatCraft process had in a job when it
+/// crashed or was closed ([`out`]). A process that is still there keeps its
+/// marks. The person has to be told about every design that is named: some of
+/// it may be cut.
+///
+/// Call it without the session lock ([`CutList`]).
+pub fn give_back(session: &Mutex<Session>) -> GivenBack {
+    let (config_dir, own, marked) = {
+        let list = &lock(session).cut_list;
+        let marked = list.entries.iter().filter(|e| !e.out.is_empty());
+        let marked: Vec<Entry> = marked.cloned().collect();
+        (list.config_dir.clone(), list.run.id(), marked)
+    };
+    let gone = out::gone(&config_dir, &marked, own.as_deref());
+    let mut done = GivenBack::default();
+    for e in marked.iter().filter(|e| e.given_back(&gone).is_some()) {
+        let mut back = false;
+        let f = |entry: &mut Entry| {
+            if let Some(new) = entry.given_back(&gone) {
+                *entry = new;
+                back = true;
+            }
+        };
+        match change_and(session, &e.id, f, store::write_head, |_, _| ()) {
+            // Another window may have been faster, and says so itself.
+            Ok(entry) => done.names.extend(entry.filter(|_| back).map(|e| e.name)),
+            Err(why) => {
+                done.failed.get_or_insert((e.name.clone(), why));
+            }
+        }
+    }
+    for run in &gone {
+        locks::clean_up_after(&config_dir, run);
+    }
+    done
+}
+
+/// Changes the entry `id` of the list: `f` gets it as its file has it now,
+/// and what it leaves is written and then held. Design and picture stay, and
+/// so does the id. False when the entry is not on the list (any more); then
+/// nothing is written.
 ///
 /// Call it without the session lock ([`CutList`]). Never call [`change`],
-/// [`set`], [`remove`], [`take_off`], [`put_back`], [`ticks::save`] or
-/// [`take::put`] while holding the session lock or inside `f`: they wait for
+/// [`set`], [`remove`], [`take_off`], [`put_back`], [`follow`],
+/// [`give_back`], [`ticks::save`] or [`take::put`] while holding the session lock or inside `f`: they wait for
 /// each other and nothing goes on.
 pub fn change(
     session: &Mutex<Session>,
@@ -301,8 +461,7 @@ pub fn set(
             entry.name = name;
         }
         if let Some(count) = count {
-            entry.count = count;
-            entry.left = None;
+            entry.want(count);
         }
     };
     change_and(session, id, f, store::write_head, |list, entry| {
@@ -323,12 +482,23 @@ fn change_and(
 ) -> io::Result<Option<Entry>> {
     let gate = lock(session).cut_list.gate.clone();
     let _one = lock(&gate);
-    let (config_dir, mut entry) = {
+    let (config_dir, held) = {
         let list = &lock(session).cut_list;
         let Some(entry) = list.get(id) else {
             return Ok(None);
         };
         (list.config_dir.clone(), entry.clone())
+    };
+    let _between_processes = CutListLock::wait(&config_dir);
+    let mut entry = match store::head(&config_dir, id) {
+        Ok(entry) => entry,
+        // Another FlatCraft took it off the list.
+        Err(Unusable::Missing) => {
+            lock(session).cut_list.let_go(id);
+            return Ok(None);
+        }
+        // The write refuses it and knows why.
+        Err(_) => held,
     };
     f(&mut entry);
     entry.id = id.clone();
@@ -365,12 +535,12 @@ fn remove_after<T>(
         };
         (list.config_dir.clone(), entry.clone())
     };
+    let _between_processes = CutListLock::wait(&config_dir);
+    // Its file may be newer than what is held.
+    let entry = store::head(&config_dir, id).unwrap_or(entry);
     let got = first(&config_dir, &entry)?;
     store::remove(&config_dir, id)?;
-    let list = &mut lock(session).cut_list;
-    list.entries.retain(|e| e.id != *id);
-    list.counts_set.remove(id);
-    list.changed();
+    lock(session).cut_list.let_go(id);
     Ok(Some(got))
 }
 
@@ -421,6 +591,7 @@ pub fn put_back(session: &Mutex<Session>, removed: &Removed) -> io::Result<()> {
         }
         list.config_dir.clone()
     };
+    let _between_processes = CutListLock::wait(&config_dir);
     store::write_file(&config_dir, &removed.entry.id, &removed.file)?;
     lock(session).cut_list.hold(removed.entry.clone());
     Ok(())

@@ -1424,16 +1424,16 @@ impl Session {
     /// moment later: a second change may have the time and size of the
     /// first).
     pub fn follow_tools(&mut self) {
-        self.look_at_machines(crate::machines_watch::Look::Frame);
+        self.look_at_machines(crate::file_watch::Look::Frame);
     }
 
     /// [`Session::follow_tools`] before a command, which never works with
     /// old tools: a file that just changed is read every time.
     pub(crate) fn follow_machines(&mut self) {
-        self.look_at_machines(crate::machines_watch::Look::Command);
+        self.look_at_machines(crate::file_watch::Look::Command);
     }
 
-    fn look_at_machines(&mut self, look: crate::machines_watch::Look) {
+    fn look_at_machines(&mut self, look: crate::file_watch::Look) {
         let now = self.jobs.tools_put_in();
         let Some(watch) = &mut self.machines_watch else {
             return;

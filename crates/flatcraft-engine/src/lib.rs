@@ -27,6 +27,7 @@ pub mod debug_report;
 pub mod destination;
 pub mod devices;
 pub mod export;
+mod file_watch;
 pub mod gate;
 pub mod handwriting;
 pub mod in_use;

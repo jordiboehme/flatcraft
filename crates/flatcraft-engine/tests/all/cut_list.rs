@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use flatcraft_core::document::{Document, ObjectId, SourceLink, StepId};
 use flatcraft_core::project::{self, Archive};
-use flatcraft_engine::cut_list::{self, CutList, Entry, EntryId, store, take};
+use flatcraft_engine::cut_list::ticks::{self, Changed, Unsaved};
+use flatcraft_engine::cut_list::{self, CutList, Entry, EntryId, out as marks, store, take};
 use flatcraft_engine::cutgeom::Knife;
 use flatcraft_engine::job::restrict;
 use flatcraft_engine::machines::MachineId;
@@ -66,6 +67,7 @@ fn entry(id: &str, date: &str) -> Entry {
         size_mm: (80.5, 50.0),
         count: 8,
         left: Some(2),
+        out: Vec::new(),
     }
 }
 
@@ -1348,4 +1350,172 @@ fn an_undo_that_cannot_write_can_be_tried_again() {
     assert!(session.lock().unwrap().cut_list.entries().is_empty());
     cut_list::put_back(&session, &removed).unwrap();
     assert_eq!(session.into_inner().unwrap().cut_list.entries(), [e]);
+}
+
+// ------------------------------------------------- two FlatCraft processes
+
+/// A list with "a-0" and "b-0", and a second session on the same folder.
+fn two_sessions(d: &Dirs) -> [Mutex<Session>; 2] {
+    for id in ["a-0", "b-0"] {
+        put(d, id, "2026-12-27T10:00:00.000000000Z");
+    }
+    [session(d), session(d)].map(Mutex::new)
+}
+
+fn held(s: &Mutex<Session>, id: &str) -> Option<Entry> {
+    let s = s.lock().unwrap();
+    s.cut_list.entries().iter().find(|e| e.id.0 == id).cloned()
+}
+
+#[test]
+fn a_change_starts_from_what_the_file_has() {
+    let d = dirs();
+    let [one, two] = two_sessions(&d);
+    let a = EntryId("a-0".into());
+    assert!(cut_list::change(&one, &a, |e| e.name = "Fox".into()).unwrap());
+    let set = cut_list::set(&two, &a, None, Some(3)).unwrap().unwrap();
+    assert_eq!((set.name.as_str(), set.count), ("Fox", 3));
+    let on_disk = store::list(d.config.path()).entries;
+    let on_disk = on_disk.iter().find(|e| e.id == a).unwrap();
+    assert_eq!((on_disk.name.as_str(), on_disk.count), ("Fox", 3));
+
+    // One that is gone is not made again, and is not held any more.
+    cut_list::remove(&one, &a).unwrap();
+    assert!(!cut_list::change(&two, &a, |e| e.count = 4).unwrap());
+    assert!(held(&two, "a-0").is_none());
+    assert_eq!(ids(d.config.path()), ["b-0"]);
+
+    // The Undo of a removal brings what the file had.
+    let b = EntryId("b-0".into());
+    cut_list::change(&one, &b, |e| e.name = "Owl".into()).unwrap();
+    let removed = cut_list::take_off(&two, &b).unwrap().unwrap();
+    assert_eq!(removed.entry().name, "Owl");
+    cut_list::put_back(&two, &removed).unwrap();
+    assert_eq!(held(&two, "b-0").unwrap().name, "Owl");
+}
+
+#[test]
+fn a_session_follows_the_folder() {
+    let d = dirs();
+    let [one, two] = two_sessions(&d);
+    let revision = || two.lock().unwrap().cut_list.revision();
+    assert!(!cut_list::follow(&two) && revision() == 0, "nothing is new");
+    cut_list::change(&one, &EntryId("a-0".into()), |e| e.count = 5).unwrap();
+    cut_list::remove(&one, &EntryId("b-0".into())).unwrap();
+    let c = put(&d, "c-0", "2026-12-28T10:00:00.000000000Z");
+    assert!(two.lock().unwrap().cut_list.may_have_changed());
+    assert!(cut_list::follow(&two));
+    assert_eq!(held(&two, "a-0").unwrap().count, 5);
+    assert_eq!((held(&two, "b-0"), held(&two, "c-0")), (None, Some(c)));
+    assert_eq!(revision(), 1);
+
+    // A file that cannot be read for a moment takes nothing off the list.
+    let file = file(d.config.path(), "a-0");
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"half").unwrap();
+    assert!(!cut_list::follow(&two));
+    assert_eq!(held(&two, "a-0").unwrap().count, 5);
+    std::fs::write(&file, bytes).unwrap();
+    let folder = d.config.path().join("cut-list");
+    let away = d.config.path().join("away");
+    std::fs::rename(&folder, &away).unwrap();
+    std::fs::write(&folder, b"").unwrap();
+    assert!(!cut_list::follow(&two));
+    assert_eq!(two.lock().unwrap().cut_list.entries().len(), 2);
+}
+
+// ------------------------------------------------- pieces out in a job
+
+fn out(session: &Mutex<Session>, id: &str, left: Option<u32>, pieces: Option<u32>) {
+    let row = Unsaved {
+        id: EntryId(id.into()),
+        count: 8,
+        left,
+        changed: Changed::Left,
+        out: pieces,
+    };
+    assert!(ticks::save(session, &[row]).is_empty());
+}
+
+#[test]
+fn a_head_without_a_mark_is_as_before() {
+    let d = dirs();
+    let [one, _] = two_sessions(&d);
+    let head = |id: &str| {
+        let file = std::fs::File::open(file(d.config.path(), id)).unwrap();
+        let mut z = zip::ZipArchive::new(file).unwrap();
+        let head = z.by_name("head.json").unwrap();
+        serde_json::from_reader::<_, serde_json::Value>(head).unwrap()
+    };
+    assert!(head("a-0").get("out").is_none());
+    out(&one, "a-0", Some(2), Some(6));
+    let marked = head("a-0");
+    assert_eq!(
+        (&marked["format_version"], &marked["out"][0]["pieces"]),
+        (&json!(1), &json!(6))
+    );
+    // The job is over.
+    out(&one, "a-0", Some(2), None);
+    assert!(head("a-0").get("out").is_none());
+}
+
+/// Marks of a run that is gone give their pieces back, once; those of one
+/// that is still there stay.
+#[test]
+fn only_a_run_that_is_gone_gives_back() {
+    let d = dirs();
+    let [one, two] = two_sessions(&d);
+    out(&one, "a-0", Some(2), Some(6));
+    out(&one, "b-0", None, Some(2));
+    cut_list::follow(&two);
+    let done = cut_list::give_back(&two);
+    assert!(done.names.is_empty() && done.failed.is_none());
+    assert_eq!(held(&two, "a-0").unwrap().left, Some(2));
+
+    // Its own marks are no crash either.
+    assert!(cut_list::give_back(&one).names.is_empty());
+
+    drop(one);
+    let mut names = cut_list::give_back(&two).names;
+    names.sort();
+    assert_eq!(names, ["Design a-0", "Design b-0"]);
+    let left = |s: &Mutex<Session>, id: &str| held(s, id).unwrap().left;
+    assert_eq!((left(&two, "a-0"), left(&two, "b-0")), (None, Some(2)));
+    assert!(cut_list::give_back(&two).names.is_empty(), "once");
+    let next = Mutex::new(session(&d));
+    assert_eq!((left(&next, "a-0"), left(&next, "b-0")), (None, Some(2)));
+    assert!(cut_list::give_back(&next).names.is_empty());
+}
+
+/// A number that somebody typed after the click counts: nothing is added.
+#[test]
+fn a_new_number_counts_after_a_crash_too() {
+    let d = dirs();
+    let [one, two] = two_sessions(&d);
+    out(&one, "a-0", Some(2), Some(6));
+    cut_list::set(&two, &EntryId("a-0".into()), None, Some(20)).unwrap();
+    // The first one does not know that yet when it writes again.
+    out(&one, "a-0", Some(1), Some(7));
+    drop(one);
+    cut_list::follow(&two);
+    assert_eq!(cut_list::give_back(&two).names, ["Design a-0"]);
+    let e = held(&two, "a-0").unwrap();
+    assert_eq!((e.count, e.left), (20, None));
+}
+
+/// A mark names a file: one that somebody edited leads nowhere else.
+#[test]
+fn a_mark_with_a_strange_name_is_a_run_that_is_gone() {
+    let d = dirs();
+    let e = Entry {
+        out: vec![marks::Out {
+            run: "../../machines".into(),
+            pieces: 9000,
+        }],
+        ..entry("a-0", "2026-12-27T10:00:00.000000000Z")
+    };
+    store::write(d.config.path(), &e, &design(), PICTURE).unwrap();
+    let s = Mutex::new(session(&d));
+    assert_eq!(cut_list::give_back(&s).names.len(), 1);
+    assert_eq!(held(&s, "a-0").unwrap().left, None);
 }

@@ -1090,3 +1090,73 @@ fn a_call_without_an_answer_is_looked_up_first() {
         "When you got no answer, look at jobs.list before you call again: the job may be there.";
     assert!(text.contains(says), "{text}");
 }
+
+/// Another FlatCraft process on the same folder changes the list: the next
+/// command knows it.
+#[test]
+fn a_change_of_another_process_counts_at_once() {
+    let desk = Desk::new(MAT);
+    desk.lock().has_ui = true;
+    let (rocket, fox) = (desk.put("Rocket", 20.0, 20.0), desk.put("Fox", 20.0, 20.0));
+    // The helper writes machines of its own.
+    let machines = desk.d.config.path().join("machines.toml");
+    let kept = std::fs::read(&machines).unwrap();
+    let other = Mutex::new(crate::common::session(&desk.d));
+    std::fs::write(&machines, kept).unwrap();
+    let id = EntryId(rocket.clone());
+    flatcraft_engine::cut_list::set(&other, &id, Some("Comet".into()), Some(6)).unwrap();
+    let got = desk.agent("cut_list.get", json!({}));
+    let entries = got["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|e| e["id"] == json!(rocket)).unwrap();
+    assert_eq!(
+        (&entry["name"], &entry["count"]),
+        (&json!("Comet"), &json!(6))
+    );
+    assert_eq!(entry["warning"], Value::Null);
+
+    flatcraft_engine::cut_list::remove(&other, &id).unwrap();
+    let text = desk.fails("cut_list.cut_together", desk.cut(&rocket, 1));
+    assert!(text.contains(&rocket), "{text}");
+    assert_eq!(desk.jobs(), 0);
+    desk.agent("cut_list.cut_together", desk.cut(&fox, 1));
+    assert_eq!(desk.jobs(), 1);
+}
+
+/// A file that goes while the sheet is packed: the session still has the
+/// design, and it is not cut.
+#[test]
+fn a_file_that_goes_meanwhile_is_not_cut() {
+    for step in STEPS {
+        let desk = Arc::new(Desk::new(MAT));
+        desk.lock().has_ui = true;
+        let id = desk.put("Rocket", 20.0, 20.0);
+        let file = format!("cut-list/{id}.fccut");
+        desk.when(step, move |desk| {
+            std::fs::remove_file(desk.d.config.path().join(&file)).unwrap();
+        });
+        let text = desk.fails("cut_list.cut_together", desk.cut(&id, 1));
+        assert!(text.contains("Rocket"), "{step}: {text}");
+        assert_eq!(desk.jobs(), 0, "{step}");
+    }
+}
+
+/// An agent without a window hears of a crash too, and changes nothing.
+#[test]
+fn an_agent_is_told_of_a_crash() {
+    let desk = Desk::new(MAT);
+    let id = desk.put("Rocket", 20.0, 20.0);
+    let change = |e: &mut Entry| {
+        (e.count, e.left) = (8, Some(2));
+        let run = "gone".to_string();
+        e.out = vec![flatcraft_engine::cut_list::out::Out { run, pieces: 6 }];
+    };
+    flatcraft_engine::cut_list::change(&desk.s, &EntryId(id.clone()), change).unwrap();
+    let got = desk.agent("cut_list.get", json!({}));
+    let entry = &got["entries"][0];
+    assert_eq!(
+        entry["warning"],
+        json!(flatcraft_engine::cut_list::out::CLOSED)
+    );
+    assert_eq!(entry["left"], Value::Null);
+    assert_eq!(desk.entry(&id).left, Some(2));
+}

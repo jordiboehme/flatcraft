@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
 
+use super::out::Out;
 use super::{Entry, EntryId, MAX_COUNT, wanted};
 use crate::cut_list;
 use crate::jobs::JobId;
@@ -25,9 +26,29 @@ pub enum Row {
     Recent(String),
 }
 
-/// What [`Ticks::take_unsaved`] gives: an entry, its number and what is
-/// left.
-pub type Unsaved = (EntryId, u32, Option<u32>);
+/// Which numbers of a row have to be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Changed {
+    #[default]
+    Nothing,
+    /// "Left", by a job. It belongs to the number the row has here: when the
+    /// file has another one by now, that one counts.
+    Left,
+    /// The number, by the person.
+    Count,
+}
+
+/// What [`Ticks::take_unsaved`] gives of an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsaved {
+    pub id: EntryId,
+    pub count: u32,
+    pub left: Option<u32>,
+    pub changed: Changed,
+    /// The pieces that come back when this run of FlatCraft is gone
+    /// ([`super::out`]); `None` when nothing of it is in a job.
+    pub out: Option<u32>,
+}
 
 #[derive(Debug, Clone)]
 struct State {
@@ -35,7 +56,12 @@ struct State {
     left: Option<u32>,
     /// When the person ticked it last: its place among the ticks.
     clicked: u64,
-    unsaved: bool,
+    unsaved: Changed,
+    /// [`Unsaved::out`] as it was given for writing last.
+    out: Option<u32>,
+    /// A job of the row ended when nobody could be told any more that some
+    /// of it may be cut ([`Ticks::ended_untold`]).
+    look: bool,
     /// False while the row is gone from the list.
     here: bool,
 }
@@ -90,7 +116,11 @@ impl Ticks {
             if let Some(&saved) = found
                 && !state.here
             {
-                state.unsaved = (state.count, state.left) != saved;
+                state.unsaved = match saved {
+                    (count, _) if count != state.count => Changed::Count,
+                    (_, left) if left != state.left => Changed::Left,
+                    _ => Changed::Nothing,
+                };
             }
             state.here = found.is_some();
         }
@@ -99,11 +129,42 @@ impl Ticks {
                 count,
                 left,
                 clicked: 0,
-                unsaved: false,
+                unsaved: Changed::Nothing,
+                out: None,
+                look: false,
                 here: true,
             });
         }
         self.show();
+    }
+
+    /// Takes over the numbers the entry has by now, when another window or an
+    /// agent changed them. A row with numbers of its own that are not taken
+    /// for writing keeps those. Ask only for a row that no write is under way
+    /// for.
+    pub fn follow(&mut self, entry: &Entry) {
+        let row = Row::Entry(entry.id.clone());
+        let Some(state) = self.rows.get_mut(&row) else {
+            return;
+        };
+        if !state.here || state.unsaved != Changed::Nothing {
+            return;
+        }
+        let other = state.count != entry.count;
+        (state.count, state.left) = (entry.count, entry.left);
+        if other {
+            self.forget_shares(&row);
+        }
+    }
+
+    /// Nothing comes back to `row` from the jobs that run.
+    fn forget_shares(&mut self, row: &Row) {
+        if let Some(state) = self.rows.get_mut(row) {
+            state.look = false;
+        }
+        for job in self.jobs.values_mut() {
+            job.took.retain(|share| share.row != *row);
+        }
     }
 
     /// The person ticks or unticks a row.
@@ -142,10 +203,8 @@ impl Ticks {
         }
         state.count = count;
         state.left = None;
-        state.unsaved = true;
-        for job in self.jobs.values_mut() {
-            job.took.retain(|share| share.row != row);
-        }
+        state.unsaved = Changed::Count;
+        self.forget_shares(&row);
     }
 
     /// The number of the row.
@@ -200,6 +259,9 @@ impl Ticks {
             // This click used up the person's tick: it says nothing any
             // more about what older jobs took.
             self.mark_tick(row, false);
+            if let Some(state) = self.rows.get_mut(row) {
+                state.look = false;
+            }
             took.push(Share {
                 row: row.clone(),
                 pieces: *pieces,
@@ -264,28 +326,73 @@ impl Ticks {
         back
     }
 
-    /// The numbers and "left" of entries that changed since the last call,
-    /// each entry once, in no order. The caller writes them with [`save`].
+    /// [`Self::ended`] of a job that was not done, while FlatCraft closes and
+    /// some of it may be cut: the entry keeps a mark, and the next start says
+    /// so.
+    pub fn ended_untold(&mut self, job: JobId) -> bool {
+        let took = self.jobs.get(&job).map(|job| job.took.clone());
+        for share in took.into_iter().flatten() {
+            if let Some(state) = self.rows.get_mut(&share.row) {
+                state.look = true;
+            }
+        }
+        self.ended(job, false)
+    }
+
+    /// The pieces that [`Self::ended`] would give back to `row` if every job
+    /// that runs were cancelled; `None` when nothing of it is in a job.
+    fn out(&self, row: &Row, state: &State) -> Option<u32> {
+        let shares = self.jobs.values().flat_map(|job| &job.took);
+        let (mut any, mut pieces, mut changed) = (false, 0, false);
+        for share in shares.filter(|share| share.row == *row) {
+            any = true;
+            pieces += share.pieces;
+            changed |= share.tick_changed;
+        }
+        if !any {
+            return state.look.then_some(0);
+        }
+        let asks_for_all = state.left.is_none() && (changed || self.order.contains(row));
+        Some(if asks_for_all { 0 } else { pieces })
+    }
+
+    /// The numbers, "left" and marks of entries that changed since the last
+    /// call, each entry once, in no order. The caller writes them with
+    /// [`save`].
     pub fn take_unsaved(&mut self) -> Vec<Unsaved> {
-        self.rows
-            .iter_mut()
-            .filter_map(|(row, state)| match row {
-                Row::Entry(id) if state.here && std::mem::take(&mut state.unsaved) => {
-                    Some((id.clone(), state.count, state.left))
-                }
-                _ => None,
+        let due = self.rows.iter().filter_map(|(row, state)| {
+            let Row::Entry(id) = row else {
+                return None;
+            };
+            let out = self.out(row, state);
+            let due = state.unsaved != Changed::Nothing || out != state.out;
+            (state.here && due).then(|| Unsaved {
+                id: id.clone(),
+                count: state.count,
+                left: state.left,
+                changed: state.unsaved,
+                out,
             })
-            .collect()
+        });
+        let due: Vec<Unsaved> = due.collect();
+        for unsaved in &due {
+            if let Some(state) = self.rows.get_mut(&Row::Entry(unsaved.id.clone())) {
+                state.unsaved = Changed::Nothing;
+                state.out = unsaved.out;
+            }
+        }
+        due
     }
 
     /// What [`save`] could not write is due again, unless the row changed
     /// since: then the newer numbers are due or written already.
     pub fn put_back(&mut self, failed: &[(Unsaved, io::Error)]) {
-        for ((id, count, left), _) in failed {
-            if let Some(state) = self.rows.get_mut(&Row::Entry(id.clone()))
-                && (state.count, state.left) == (*count, *left)
+        for (row, _) in failed {
+            if let Some(state) = self.rows.get_mut(&Row::Entry(row.id.clone()))
+                && (state.count, state.left) == (row.count, row.left)
             {
-                state.unsaved = true;
+                // The mark goes with every write of a row.
+                state.unsaved = state.unsaved.max(row.changed).max(Changed::Left);
             }
         }
     }
@@ -313,7 +420,7 @@ impl Ticks {
             && state.left != left
         {
             state.left = left;
-            state.unsaved = true;
+            state.unsaved = state.unsaved.max(Changed::Left);
         }
     }
 }
@@ -327,14 +434,47 @@ impl Ticks {
 pub fn save(session: &Mutex<Session>, unsaved: &[Unsaved]) -> Vec<(Unsaved, io::Error)> {
     let mut failed = Vec::new();
     for row in unsaved {
-        let (id, count, left) = row;
-        let written = cut_list::change(session, id, |entry| {
-            entry.count = *count;
-            entry.left = *left;
+        let run = own_run(session, row.out.is_some());
+        let written = cut_list::change(session, &row.id, |entry| {
+            let same = entry.count == row.count;
+            match row.changed {
+                Changed::Nothing => {}
+                Changed::Left if !same => {}
+                Changed::Left => entry.left = row.left,
+                Changed::Count => entry.want(row.count),
+            }
+            if row.changed == Changed::Count {
+                entry.left = row.left;
+            }
+            let Some(run) = run else {
+                return;
+            };
+            entry.out.retain(|o| o.run != run);
+            // Another number was set meanwhile: then nothing comes back.
+            let same = same || row.changed == Changed::Count;
+            entry.out.extend(row.out.map(|pieces| Out {
+                run,
+                pieces: if same { pieces } else { 0 },
+            }));
         });
         if let Err(e) = written {
             failed.push((row.clone(), e));
         }
     }
     failed
+}
+
+/// The id of this run of FlatCraft, made now if it has none and `needed`.
+/// Without one the numbers are written all the same.
+fn own_run(session: &Mutex<Session>, needed: bool) -> Option<String> {
+    let (run, config_dir) = {
+        let list = &super::lock(session).cut_list;
+        (list.run.clone(), list.config_dir.clone())
+    };
+    if !needed {
+        return run.id();
+    }
+    run.start(&config_dir)
+        .map_err(|e| eprintln!("warning: a crash now could lose pieces of the cut list: {e}"))
+        .ok()
 }

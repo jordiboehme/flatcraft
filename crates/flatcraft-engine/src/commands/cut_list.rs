@@ -62,7 +62,8 @@ pub(crate) fn execute(
 
 type Run<P> = fn(&Mutex<Session>, P, Origin) -> Result<Value, CommandError>;
 
-/// Runs `command`; an error an agent gets does not say where FlatCraft
+/// Runs `command` on the list as the disk has it now: another FlatCraft may
+/// have changed it. An error an agent gets does not say where FlatCraft
 /// keeps its own files.
 fn told<P>(
     session: &Mutex<Session>,
@@ -70,6 +71,7 @@ fn told<P>(
     origin: Origin,
     command: Run<P>,
 ) -> Result<Value, CommandError> {
+    list::follow(session);
     let done = command(session, p, origin);
     if origin != Origin::Agent {
         return done;
@@ -219,6 +221,10 @@ fn mirror_open(s: &Session, e: &Entry) -> Option<String> {
 
 /// An entry as agents see it. `s` is a private session ([`fits::apart`]).
 fn entry_json(s: &Session, e: &Entry) -> Value {
+    // The window gives the pieces back for good, and tells the person.
+    let back = s.cut_list.after_a_crash(e);
+    let warning = back.as_ref().map(|_| list::out::CLOSED);
+    let e = back.as_ref().unwrap_or(e);
     let machine = e.machine.as_ref().and_then(|id| s.machines.get(id));
     let plotter = s.profiles.plotter(&e.job.plotter_id).ok();
     let media = plotter
@@ -260,6 +266,7 @@ fn entry_json(s: &Session, e: &Entry) -> Value {
         "mirror": super::job::mirror_json(e.job.mirror),
         "steps": steps,
         "added": e.date,
+        "warning": warning,
         "cannot_cut": fits::facts(s, e).err().or_else(|| mirror_open(s, e)),
     })
 }
@@ -302,7 +309,7 @@ command!(
     mutates: false,
     params: super::NoParams,
     run: run_get,
-    description: "The cut list of Jobs: designs that the person collects, also from several projects, to cut them together in one job. Returns {entries: [entry], newest first as in the window, not_read (how many designs of the list have a file that cannot be read; they stay where they are)}. An entry is a copy of a design with its machine and settings: {id, name, count (how many the person wants of it, 1 to 500), left (null, or how many of them are still to cut because a sheet of the person had no room for all), size_mm: [width, height], machine_id and machine (its name; null: the design has no machine), mat (the name of the mat or roll), roll (true on a roll), roll_width_mm (null on a mat), mirror (off, layout, each_group or null for no answer), steps: [{name, tool (blade or pen), tool_name (null when no tool was picked), material_id, material (its name), material_colour (\"#RRGGBB\" or null)}], added (when it was put on the list), cannot_cut (null, or why it cannot be cut now and what to do, for example when its machine or its material is gone)}. Two designs go into one job only when their machine, mat and settings are the same: cut_list.cut_together says what differs.",
+    description: "The cut list of Jobs: designs that the person collects, also from several projects, to cut them together in one job. Returns {entries: [entry], newest first as in the window, not_read (how many designs of the list have a file that cannot be read; they stay where they are)}. An entry is a copy of a design with its machine and settings: {id, name, count (how many the person wants of it, 1 to 500), left (null, or how many of them are still to cut because a sheet of the person had no room for all), size_mm: [width, height], machine_id and machine (its name; null: the design has no machine), mat (the name of the mat or roll), roll (true on a roll), roll_width_mm (null on a mat), mirror (off, layout, each_group or null for no answer), steps: [{name, tool (blade or pen), tool_name (null when no tool was picked), material_id, material (its name), material_colour (\"#RRGGBB\" or null)}], added (when it was put on the list), warning (null, or that FlatCraft was closed while pieces of it were in a job: ask the person to look at what is cut before anything of it is cut again), cannot_cut (null, or why it cannot be cut now and what to do, for example when its machine or its material is gone)}. Two designs go into one job only when their machine, mat and settings are the same: cut_list.cut_together says what differs.",
 );
 
 // ---------------------------------------------------------------- add
@@ -423,7 +430,7 @@ command!(
     mutates: false,
     params: SetParams,
     run: run_set,
-    description: "Gives a design of the cut list another name, another number, or both. The person sees it in Jobs at once. A new count is the whole number the person wants: it ends left, the rest of a sheet that had no room for all. You need not change it to cut another number: cut_list.cut_together takes its own. The design and its settings cannot be changed: change the project and put it on the list again with cut_list.add. Returns the entry as cut_list.get does.",
+    description: "Gives a design of the cut list another name, another number, or both. The person sees it in Jobs; a FlatCraft window that is not this one shows it as soon as the person uses it. A new count is the whole number the person wants: it ends left, the rest of a sheet that had no room for all. You need not change it to cut another number: cut_list.cut_together takes its own. The design and its settings cannot be changed: change the project and put it on the list again with cut_list.add. Returns the entry as cut_list.get does.",
 );
 
 // ---------------------------------------------------------------- remove
@@ -610,7 +617,8 @@ impl Since {
     /// is cancelled or failed does not count.
     fn check(&self, s: &Session) -> Result<(), CommandError> {
         for e in &self.entries {
-            if !s.cut_list.entries().iter().any(|now| now.id == e.id) {
+            let here = s.cut_list.entries().iter().any(|now| now.id == e.id);
+            if !here || store::is_gone(&s.config_dir, &e.id) {
                 return Err(CommandError::Refused(format!(
                     "The cut list changed while the designs were packed: {} is not on it any more. Nothing was sent. Read the list with cut_list.get and try again.",
                     called(e)

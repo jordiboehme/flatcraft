@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use flatcraft_engine::cut_list::ticks::{self, Row, Ticks};
+use flatcraft_engine::cut_list::ticks::{self, Changed, Row, Ticks, Unsaved};
 use flatcraft_engine::cut_list::{self, CutList, Entry, EntryId, store};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::session::Session;
@@ -27,7 +27,20 @@ fn entry(id: &str, count: u32, left: Option<u32>) -> Entry {
         size_mm: (80.0, 50.0),
         count,
         left,
+        out: Vec::new(),
     }
+}
+
+/// Whether no number has to be written; a mark of a job may.
+fn no_number(t: &mut Ticks) -> bool {
+    let all = t.take_unsaved();
+    all.iter().all(|u| u.changed == Changed::Nothing)
+}
+
+/// The numbers in what is written, without what goes with them.
+fn numbers(unsaved: Vec<Unsaved>) -> Vec<(EntryId, u32, Option<u32>)> {
+    let all = unsaved.into_iter();
+    all.map(|u| (u.id, u.count, u.left)).collect()
 }
 
 fn row(id: &str) -> Row {
@@ -84,7 +97,7 @@ fn a_click_takes_the_ticks_away() {
     assert!(!t.ended(SECOND, false), "the second click took nothing");
     assert_eq!(shows(&t, "a"), (8, None, false));
     assert_eq!(shows(&t, "b"), (8, None, false));
-    assert!(t.take_unsaved().is_empty());
+    assert!(no_number(&mut t));
 }
 
 #[test]
@@ -93,11 +106,14 @@ fn two_of_eight_left() {
     two_left(&mut t, FIRST);
     assert_eq!(shows(&t, "a"), (8, Some(2), true));
     assert_eq!(t.wanted(&row("a")), 2);
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, Some(2))]);
+    assert_eq!(
+        numbers(t.take_unsaved()),
+        [(EntryId("a".into()), 8, Some(2))]
+    );
     send_all(&mut t, SECOND);
     assert_eq!(shows(&t, "a"), (8, None, false));
     assert_eq!(t.wanted(&row("a")), 8);
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, None)]);
+    assert_eq!(numbers(t.take_unsaved()), [(EntryId("a".into()), 8, None)]);
 }
 
 #[test]
@@ -138,7 +154,10 @@ fn a_saved_sheet_is_final_at_once() {
     t.saved(&[(row("a"), 6), (row("b"), 8)], &[(row("a"), 2)]);
     assert_eq!(shows(&t, "a"), (8, Some(2), true));
     assert_eq!(shows(&t, "b"), (8, None, false));
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, Some(2))]);
+    assert_eq!(
+        numbers(t.take_unsaved()),
+        [(EntryId("a".into()), 8, Some(2))]
+    );
     for id in 0..50 {
         assert!(!t.ended(JobId(id), false), "{id}");
     }
@@ -209,7 +228,7 @@ fn a_changed_tick_loses_no_piece_of_a_row_with_left() {
                 (8, left, ticked_again),
                 "{ticked_again} {done}"
             );
-            assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, left)]);
+            assert_eq!(numbers(t.take_unsaved()), [(EntryId("a".into()), 8, left)]);
         }
     }
 }
@@ -258,7 +277,7 @@ fn a_removed_row_comes_back_as_it_was() {
     assert!(t.take_unsaved().is_empty());
     t.rows(&saved, &[]);
     assert_eq!(shows(&t, "a"), (8, None, true));
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, None)]);
+    assert_eq!(numbers(t.take_unsaved()), [(EntryId("a".into()), 8, None)]);
 }
 
 #[test]
@@ -267,7 +286,7 @@ fn a_tick_or_number_that_changes_nothing_is_no_change() {
     send_all(&mut t, FIRST);
     t.tick(row("a"), false);
     t.set_count(row("a"), 8);
-    assert!(t.take_unsaved().is_empty());
+    assert!(no_number(&mut t));
     assert!(t.ended(FIRST, false));
     assert_eq!(shows(&t, "a"), (8, None, true));
 }
@@ -497,7 +516,7 @@ fn typing_ends_the_counting() {
     // The number typed is the one that was there.
     t.set_count(row("a"), 8);
     assert_eq!(shows(&t, "a"), (8, None, true));
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 8, None)]);
+    assert_eq!(numbers(t.take_unsaved()), [(EntryId("a".into()), 8, None)]);
     assert!(!t.ended(FIRST, false));
 }
 
@@ -516,7 +535,7 @@ fn five_changes_are_one_write() {
     for n in 1..=5 {
         t.set_count(row("a"), n);
     }
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 5, None)]);
+    assert_eq!(numbers(t.take_unsaved()), [(EntryId("a".into()), 5, None)]);
     assert!(t.take_unsaved().is_empty());
 }
 
@@ -543,7 +562,7 @@ fn rows_follow_the_list() {
     t.rows(&[entry("a", 8, None), entry("d", 5, Some(2))], &[]);
     assert_eq!(t.ticked(), [row("a")]);
     assert_eq!(shows(&t, "d"), (5, Some(2), false));
-    assert_eq!(t.take_unsaved(), [(EntryId("a".into()), 3, None)]);
+    assert_eq!(numbers(t.take_unsaved()), [(EntryId("a".into()), 3, None)]);
     // A row that is gone takes no tick.
     t.tick(row("b"), true);
     t.set_count(row("b"), 2);
@@ -586,7 +605,7 @@ fn listed(d: &Dirs) -> Mutex<Session> {
 }
 
 fn by_id(mut unsaved: Vec<ticks::Unsaved>) -> Vec<ticks::Unsaved> {
-    unsaved.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+    unsaved.sort_by(|a, b| a.id.0.cmp(&b.id.0));
     unsaved
 }
 
@@ -638,7 +657,7 @@ fn a_failed_write_is_due_again() {
     let newer = t.take_unsaved();
     t.put_back(&failed);
     let again = t.take_unsaved();
-    assert_eq!(again, [(EntryId("a".into()), 3, None)]);
+    assert_eq!(numbers(again.clone()), [(EntryId("a".into()), 3, None)]);
 
     std::fs::remove_file(&folder).unwrap();
     std::fs::rename(&away, &folder).unwrap();
@@ -717,8 +736,15 @@ fn a_remove_during_a_write_wins() {
     assert_eq!(CutList::load(d.config.path()).entries().len(), 2);
     assert_eq!(session.lock().unwrap().cut_list.entries().len(), 2);
     // What is gone is not written again.
+    let late = Unsaved {
+        id: id.clone(),
+        count: 3,
+        left: None,
+        changed: Changed::Count,
+        out: Some(2),
+    };
     assert!(!cut_list::change(&session, &id, |e| e.count = 3).unwrap());
-    assert!(ticks::save(&session, &[(id, 3, None)]).is_empty());
+    assert!(ticks::save(&session, &[late]).is_empty());
     assert_eq!(CutList::load(d.config.path()).entries().len(), 2);
 }
 
@@ -740,4 +766,55 @@ fn the_session_is_free_while_a_write_is_under_way() {
         },
     );
     assert!(written.unwrap());
+}
+
+/// The mark follows the job: it is written when the job is made, when a tick
+/// changes what would come back, and when the job ends.
+#[test]
+fn the_mark_says_what_would_come_back() {
+    let mut t = ticked(&["a"]);
+    let mark = |t: &mut Ticks| -> Vec<(Option<u32>, Changed)> {
+        let all = t.take_unsaved().into_iter();
+        all.map(|u| (u.out, u.changed)).collect()
+    };
+    two_left(&mut t, FIRST);
+    assert_eq!(mark(&mut t), [(Some(6), Changed::Left)]);
+    send_all(&mut t, SECOND);
+    assert_eq!(mark(&mut t), [(Some(8), Changed::Left)]);
+    t.ended(SECOND, true);
+    assert_eq!(mark(&mut t), [(Some(6), Changed::Nothing)]);
+    // Ticked again it asks for all 8 anyway.
+    t.tick(row("a"), true);
+    assert_eq!(mark(&mut t), [(Some(0), Changed::Nothing)]);
+    t.ended(FIRST, true);
+    assert_eq!(mark(&mut t), [(None, Changed::Nothing)]);
+    assert!(mark(&mut t).is_empty());
+
+    // Stopped while FlatCraft closes: the pieces are back, the mark stays.
+    send_all(&mut t, FIRST);
+    t.take_unsaved();
+    assert!(t.ended_untold(FIRST));
+    assert_eq!(mark(&mut t), [(Some(0), Changed::Nothing)]);
+}
+
+/// The numbers of another window are taken over, but not over one's own.
+#[test]
+fn numbers_of_another_window_are_followed() {
+    let mut t = ticked(&["a"]);
+    let theirs = |count, left| entry("a", count, left);
+    t.follow(&theirs(8, Some(5)));
+    assert_eq!(shows(&t, "a"), (8, Some(5), true));
+    assert!(t.take_unsaved().is_empty(), "it is not written back");
+    t.set_count(row("a"), 9);
+    t.follow(&theirs(20, None));
+    assert_eq!(shows(&t, "a"), (9, None, true));
+    t.take_unsaved();
+    t.follow(&theirs(20, None));
+    assert_eq!(shows(&t, "a"), (20, None, true));
+    // Nothing comes back to a number that was set meanwhile.
+    send_all(&mut t, FIRST);
+    t.take_unsaved();
+    t.follow(&theirs(3, None));
+    assert!(!t.ended(FIRST, false));
+    assert_eq!(shows(&t, "a"), (3, None, false));
 }

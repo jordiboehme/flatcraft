@@ -218,6 +218,7 @@ pub fn same_facts(a: &Entry, b: &Entry) -> bool {
         size_mm: _,
         count: _,
         left: _,
+        out: _,
     } = a;
     (id, machine, job) == (&b.id, &b.machine, &b.job)
         && (machine_name, plotter_name, media_name)

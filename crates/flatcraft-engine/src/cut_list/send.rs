@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::sheet::{CHANGED, Sheet};
 use super::ticks::Row;
-use super::{CutDesign, fits};
+use super::{CutDesign, fits, lock, store};
 use crate::job::{MAX_NAME_LEN, display_name};
 use crate::jobs::Joined;
 use crate::jobs::draft::Draft;
@@ -26,6 +26,13 @@ use crate::unlocked;
 
 /// Why a sheet without a piece is not cut.
 pub const NOTHING_FITS: &str = "None of the ticked designs fits, so there is nothing to cut.";
+
+/// Why nothing is made of a sheet with the design `name`, whose file is gone.
+pub fn gone_text(name: &str) -> String {
+    format!(
+        "{name} is not on the cut list any more: another FlatCraft took it off, or its file is gone. Nothing was sent."
+    )
+}
 
 /// The name of the job of `designs`: "Rocket", "Rocket x 4" or
 /// "Rocket + 2 more". A long name of a design is cut, not what follows it.
@@ -186,6 +193,16 @@ fn click(
     }
     if designs.is_empty() {
         return Err(CommandError::Refused(NOTHING_FITS.into()));
+    }
+
+    // Another FlatCraft may have taken one off that this session still has.
+    let config_dir = lock(session).config_dir.clone();
+    for (d, (row, _)) in designs.iter().zip(&sheet.placed) {
+        if let Row::Entry(id) = row
+            && store::is_gone(&config_dir, id)
+        {
+            return Err(CommandError::Refused(gone_text(&d.name)));
+        }
     }
 
     let document = sheet.document.clone();

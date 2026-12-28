@@ -14,7 +14,12 @@
 //!   job's own crash guard, not a reset to ask for.
 //! - The machines file lock ([`MachinesFileLock`]) is held around each
 //!   read-change-write of `machines.toml` (`Machines::update`), so a change
-//!   another process makes in between is never written over.
+//!   another process makes in between is never written over. The lock of the
+//!   cut list ([`CutListLock`]) does the same for the entries of the list.
+//! - A process that has pieces of the cut list out in a job holds a
+//!   [`RunLock`]. The entries name it, so a later start knows whether that
+//!   process is still there ([`is_running`]). A process id would not do: the
+//!   system gives it to another program after a crash.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -188,6 +193,103 @@ impl MachinesFileLock {
         let file = open_lock_file(&config_dir.join(MACHINES_LOCK))?;
         file.lock()?;
         Ok(Self { file })
+    }
+}
+
+/// The lock of the cut list, held around each change of it.
+#[derive(Debug)]
+pub(crate) struct CutListLock {
+    file: File,
+}
+
+impl Drop for CutListLock {
+    fn drop(&mut self) {
+        // Unlocked before the file closes (Windows).
+        let _ = self.file.unlock();
+    }
+}
+
+impl CutListLock {
+    /// Waits for the lock of the cut list in `config_dir`. `None` when it
+    /// cannot be made or locked: the change is done without it, as good as
+    /// it can be.
+    pub(crate) fn wait(config_dir: &Path) -> Option<Self> {
+        let file = open_lock_file(&config_dir.join(LOCKS_DIR).join("cut-list.lock")).ok()?;
+        file.lock().ok()?;
+        Some(Self { file })
+    }
+}
+
+/// The file of the run `id`; `None` for an id that is no plain name.
+fn run_path(config_dir: &Path, id: &str) -> Option<PathBuf> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    let good = !id.is_empty() && id.len() <= 64 && id.bytes().all(plain);
+    good.then(|| config_dir.join(LOCKS_DIR).join(format!("run-{id}.lock")))
+}
+
+/// This run of FlatCraft on one config dir, for as long as the value lives:
+/// a crash or a kill ends it too.
+#[derive(Debug)]
+pub(crate) struct RunLock {
+    pub(crate) id: String,
+    path: PathBuf,
+    file: File,
+}
+
+impl RunLock {
+    pub(crate) fn take(config_dir: &Path) -> io::Result<Self> {
+        let id = format!("{}-{}", crate::cutlog::new_id(), std::process::id());
+        let path = run_path(config_dir, &id).ok_or(io::ErrorKind::InvalidInput)?;
+        std::fs::create_dir_all(config_dir.join(LOCKS_DIR))?;
+        let mut options = OpenOptions::new();
+        let file = options
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.try_lock()?;
+        Ok(Self { id, path, file })
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Whether the run `id` ([`RunLock`]) is still there. True as well when that
+/// cannot be found out: then nothing is taken from it.
+pub(crate) fn is_running(config_dir: &Path, id: &str) -> bool {
+    let Some(path) = run_path(config_dir, id) else {
+        return false;
+    };
+    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(e) => return e.kind() != io::ErrorKind::NotFound,
+    };
+    for n in 0..PROBE_TRIES {
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                return false;
+            }
+            // The probe of another window holds it for a moment only.
+            Err(TryLockError::WouldBlock) if n + 1 < PROBE_TRIES => {
+                std::thread::sleep(PROBE_PAUSE);
+            }
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+/// Deletes the file that a run left behind that is gone ([`is_running`]). One
+/// without a file counts as gone as well.
+pub(crate) fn clean_up_after(config_dir: &Path, id: &str) {
+    if let Some(path) = run_path(config_dir, id) {
+        let _ = std::fs::remove_file(path);
     }
 }
 

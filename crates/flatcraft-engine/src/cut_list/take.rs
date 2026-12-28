@@ -368,6 +368,7 @@ impl Open {
             size_mm,
             count: 1,
             left: None,
+            out: Vec::new(),
         };
         Ok((entry, design, picture.unwrap_or_default()))
     }
@@ -422,6 +423,7 @@ pub(crate) fn of_job(
         size_mm,
         count: 1,
         left: None,
+        out: Vec::new(),
     };
     Ok(Some((entry, design)))
 }
@@ -626,6 +628,7 @@ pub fn put(session: &Mutex<Session>, taken: Taken) -> Result<Entry, CommandError
     if lock(session).cut_list.entries().len() >= FULL_AT {
         return Err(CommandError::Refused(FULL.into()));
     }
+    let _between_processes = crate::locks::CutListLock::wait(&config_dir);
     let entry = super::written(&config_dir, entry, &design, &picture)
         .map_err(|e| CommandError::Failed(format!("{NOT_WRITTEN}{e}")))?;
     lock(session).cut_list.hold(entry.clone());

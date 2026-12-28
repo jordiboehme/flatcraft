@@ -287,6 +287,23 @@ pub fn design(config_dir: &Path, id: &EntryId) -> Result<Document, CommandError>
     read_design_at(&path(config_dir, id).ok_or_else(gone)?)
 }
 
+/// The entry `id` as its file has it now.
+pub(super) fn head(config_dir: &Path, id: &EntryId) -> Result<Entry, Unusable> {
+    let path = path(config_dir, id).ok_or(Unusable::Damaged)?;
+    read_head_at(&path).and_then(|entry| match entry.id == *id {
+        true => Ok(entry),
+        false => Err(Unusable::Damaged),
+    })
+}
+
+/// Whether the file of the entry `id` is gone. One that cannot be read is
+/// not.
+pub(crate) fn is_gone(config_dir: &Path, id: &EntryId) -> bool {
+    path(config_dir, id).is_none_or(|path| {
+        std::fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    })
+}
+
 /// All of the file of the entry `id`; `None` when it has none.
 pub(super) fn read_file(config_dir: &Path, id: &EntryId) -> io::Result<Option<Vec<u8>>> {
     let path = path_to_write(config_dir, id)?;
