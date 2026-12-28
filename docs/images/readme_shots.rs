@@ -616,6 +616,74 @@ fn jobs(theme: Theme, out: Out) {
     runner.cancel(job);
 }
 
+/// A rocket for the cut list, in three parts that stay together.
+const LIST_ROCKET_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="80mm" viewBox="0 0 100 100"><path fill-rule="evenodd" d="M50 4C66 18 70 42 68 66L32 66C30 42 34 18 50 4Z M50 30A9 9 0 1 0 50.01 30Z"/><path d="M30 46L12 74L30 69Z M70 46L88 74L70 69Z"/><path d="M40 71L60 71C60 82 54 90 50 98C46 90 40 82 40 71Z"/></svg>"#;
+
+/// A star for the cut list.
+const STAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="58mm" height="58mm" viewBox="0 0 100 100"><path d="M50 4L62 36L96 38L69 59L79 92L50 73L21 92L31 59L4 38L38 36Z"/></svg>"#;
+
+/// A name tag with a hole for the string, for another material.
+const TAG_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="40mm" viewBox="0 0 80 40"><path fill-rule="evenodd" d="M16 0H80V40H16L0 26V14Z M12 17A3 3 0 1 0 12.01 17Z"/></svg>"#;
+
+/// Waits for the plan of the packed sheet. It starts after a pause of the
+/// window's clock, which stands still in the shots.
+fn sheet_planned(h: &mut AppHarness, clock: &Clock) {
+    use flatcraft::ui::jobs::together::{PAUSE, PLANNING};
+    *clock.lock().unwrap() += PAUSE + Duration::from_millis(1);
+    let start = Instant::now();
+    settle(h);
+    while h.query_by_label(PLANNING).is_some() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no plan");
+        std::thread::sleep(Duration::from_millis(20));
+        settle(h);
+    }
+}
+
+/// Jobs with a cut list for a roll of a Jinka XL Pro 721: three designs in
+/// turquoise vinyl are ticked and packed, a name tag of cardstock does not
+/// go with them. Nothing is sent.
+fn cut_list(theme: Theme, out: Out) {
+    use flatcraft::ui::jobs::cut_list as list;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = usb_session(&dir, theme, &[JINKA]);
+    run(&s, "job.set_plotter", json!({ "id": JINKA.0.0 }));
+    run(&s, "job.set_media", json!({ "id": "roll" }));
+    run(&s, "job.set_roll_width", json!({ "width_mm": 300 }));
+    const VINYL: &str = "adhesive-vinyl-permanent";
+    // The last one put on the list is on top.
+    let designs = [
+        ("Name tag", TAG_SVG, 6, "cardstock-light", "#E9D8A6"),
+        ("Star", STAR_SVG, 5, VINYL, SIGN_COLOUR),
+        ("Coffee cup", CUP_SVG, 2, VINYL, SIGN_COLOUR),
+        ("Rocket", LIST_ROCKET_SVG, 3, VINYL, SIGN_COLOUR),
+    ];
+    for (name, svg, count, material, colour) in designs {
+        run(&s, "job.set_material", json!({ "id": material }));
+        let step = run(&s, "steps.list", json!({}))["steps"][0]["id"].clone();
+        let values = json!({ "id": step, "speed": 5, "force": 10, "passes": 1, "material_colour": colour });
+        run(&s, "steps.set", values);
+        let id = run(&s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"].clone();
+        let item = json!({ "ids": [id], "name": name, "count": count });
+        run(&s, "cut_list.add", item);
+        // The list sorts by the time they were put there.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    run(&s, "document.new", json!({}));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let mut h = harness_clocked(&dir, s, &clock);
+    on_the_bus(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    settle(&mut h);
+    for name in ["Rocket", "Coffee cup", "Star"] {
+        let name: &'static str = list::tick_name(name).leak();
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        settle(&mut h);
+    }
+    h.event(egui::Event::PointerGone);
+    sheet_planned(&mut h, &clock);
+    put(&mut h, out, theme);
+}
+
 /// A cup of coffee for the shop sign, drawn here.
 const CUP_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="110mm" height="100mm" viewBox="0 0 110 100">
 <path fill-rule="evenodd" d="M12 36 L82 36 L82 42 C104 40 106 70 78 72 C74 82 66 88 58 88 L36 88 C22 88 12 74 12 58Z M82 50 L81 63 C94 62 94 50 82 50Z"/>
@@ -3509,6 +3577,7 @@ fn readme_shots() {
     simulation(Theme::Light, "simulation");
     home(Theme::Light, "home");
     jobs(Theme::Light, Out::Readme("jobs"));
+    cut_list(Theme::Light, Out::Readme("cut-list"));
     machines(Theme::Light, Out::Readme("machines"));
     materials_list(Theme::Light, "materials-list");
     materials_graph(Theme::Light, "materials-graph");
@@ -3524,6 +3593,7 @@ fn site_shots() {
     for theme in [Theme::Light, Theme::Dark] {
         layout(theme, Out::Site("hero"));
         jobs(theme, Out::Site("jobs"));
+        cut_list(theme, Out::Site("cut-list"));
         roll_card(theme);
         machines(theme, Out::Site("machines"));
         trace(theme, Out::Site("trace"));
