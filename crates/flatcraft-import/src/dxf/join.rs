@@ -2,7 +2,11 @@
 //! outline as single lines and arcs. A job joins ends only within one path,
 //! so the parts of an outline have to be one.
 //!
-//! What is joined depends on where the lines are, never on their order or
+//! First come the outlines whose lines follow each other in the file, as
+//! nearly every program writes them ([`rings`]). So outlines side by side
+//! close, each with its own lines, also where their sides lie on each other.
+//!
+//! What is left is joined by where the lines are, not by their order or
 //! direction in the file:
 //!
 //! 1. Lines that are drawn twice are looked at one copy at a time, so a
@@ -11,8 +15,11 @@
 //!    between two outlines) does not count for the outlines it touches.
 //! 3. Two lines are joined where just the two of them meet. Where more meet
 //!    the joining stops, so an outline that starts and ends there is closed.
+//!
+//! So outlines that share a side or have a diagonal can stay open when their
+//! lines are mixed up in the file. No line is lost or made up.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kurbo::{BezPath, PathEl, Point, Rect};
 
@@ -21,6 +28,10 @@ use flatcraft_core::geometry::CutPath;
 
 /// Ends this close meet, in mm. It is the join tolerance of a job.
 const MEET_MM: f64 = 0.01;
+
+/// Over a third end between them two ends can meet that are farther apart,
+/// in mm. A line then closes the gap.
+const FARTHEST_MM: f64 = 2.0 * MEET_MM;
 
 /// Ends in the same or neighbouring squares of this size are one point, in
 /// mm. It only has to be larger than rounding makes it.
@@ -35,7 +46,7 @@ const COMPARED: usize = 16;
 /// line is left out.
 pub fn join_ends(mut import: SvgImport) -> SvgImport {
     let lines = lines(&import);
-    let next = Net::new(&lines).next();
+    let next = next(&lines, &import);
     let mut free = vec![true; lines.len()];
     let mut gone = vec![false; import.paths.len()];
     for (first, line) in lines.iter().enumerate() {
@@ -60,6 +71,11 @@ pub fn join_ends(mut import: SvgImport) -> SvgImport {
                 append(&mut path, &more);
                 at = (line, 1 - entered);
             }
+            // Back at the first line: over the gap to it, if there is one.
+            if side == 1 && at.0 != first && next[at.0][at.1] == Some((first, 0)) {
+                let start = BezPath::from_vec(path.elements()[..1].to_vec());
+                append(&mut path, &start);
+            }
             path = path.reverse_subpaths();
         }
         import.paths[line.path].path = path;
@@ -71,9 +87,8 @@ pub fn join_ends(mut import: SvgImport) -> SvgImport {
     import
 }
 
-/// Goes on with `more`. The point they share is kept once, from `path`. Of
-/// several ends in one place two can be a little farther apart than a job
-/// joins; then a line goes over.
+/// Goes on with `more`. The point they share is kept once, from `path`. A
+/// gap that is larger than what a job joins gets a line.
 fn append(path: &mut BezPath, more: &BezPath) {
     let end = path.elements().last().and_then(PathEl::end_point);
     let mut more = more.elements().iter().copied();
@@ -86,12 +101,13 @@ fn append(path: &mut BezPath, more: &BezPath) {
 }
 
 /// An open path that can be joined.
+#[derive(Clone, Copy)]
 struct Line {
     /// Its number in the import.
     path: usize,
     ends: [Point; 2],
-    /// Lines with the same number can be joined: they look the same and
-    /// are the same copy.
+    /// Lines with the same number can be joined: they look the same, and
+    /// for the general rule they are the same copy.
     kind: usize,
     /// Not much longer than the tolerance: that its ends are close does not
     /// mean that they meet.
@@ -100,63 +116,194 @@ struct Line {
 
 /// All open paths of `import`.
 fn lines(import: &SvgImport) -> Vec<Line> {
-    let mut looks = HashMap::new();
+    let all = || import.paths.iter().zip(&import.dashes);
+    let same = |a: (&CutPath, &Option<FileDash>), b: (&CutPath, &Option<FileDash>)| {
+        a.0.color == b.0.color && a.0.paint == b.0.paint && a.0.label == b.0.label && a.1 == b.1
+    };
+    // The first line of every look, by its colour and first dash, so also
+    // with very many looks only a few are compared.
+    let mut looks: HashMap<_, Vec<usize>> = HashMap::new();
     let mut lines = Vec::new();
-    for (path, (cut, dash)) in import.paths.iter().zip(&import.dashes).enumerate() {
-        if let Some(ends) = open_ends(&cut.path) {
-            let new = looks.len();
-            lines.push(Line {
-                path,
-                ends,
-                kind: *looks.entry(look(cut, dash)).or_insert(new),
-                short: is_short(cut.path.control_box()),
-            });
-        }
-    }
-    // Then by copy, among lines between the same two points.
-    let places = Places::new(&lines);
-    let mut between: HashMap<[usize; 2], Vec<(usize, usize)>> = HashMap::new();
-    let mut kinds = HashMap::new();
-    for i in 0..lines.len() {
-        let mut ends = places.of[i];
-        ends.sort_unstable();
-        let shape = |i: usize| &import.paths[lines[i].path].path;
-        let others = between.entry(ends).or_default();
-        let known = others.iter_mut().take(COMPARED);
-        let copy = match known
-            .into_iter()
-            .find(|(other, _)| same_line(shape(*other), shape(i)))
-        {
-            Some((_, copies)) => {
-                *copies += 1;
-                *copies
-            }
-            None => {
-                others.push((i, 0));
-                0
-            }
+    for (path, (cut, dash)) in all().enumerate() {
+        let Some(ends) = open_ends(&cut.path) else {
+            continue;
         };
-        let new = kinds.len();
-        lines[i].kind = *kinds.entry((lines[i].kind, copy)).or_insert(new);
+        let first = dash.as_ref().and_then(|d| d.pattern_mm.first());
+        let known = looks.entry((cut.color, first.map(|mm| mm.to_bits())));
+        let known = known.or_default();
+        let look = |i: usize| (&import.paths[i], &import.dashes[i]);
+        let kind = known.iter().find(|i| same(look(**i), (cut, dash)));
+        let kind = kind.copied().unwrap_or_else(|| {
+            known.push(path);
+            path
+        });
+        lines.push(Line {
+            path,
+            ends,
+            kind,
+            short: is_short(cut.path.control_box()),
+        });
     }
     lines
 }
 
-/// What has to be the same for two paths to become one.
-fn look<'a>(path: &'a CutPath, dash: &Option<FileDash>) -> impl Eq + std::hash::Hash + use<'a> {
-    let paint = path.paint;
-    let stroke = paint.stroke;
-    let bits = |v: &f64| v.to_bits();
-    (
-        path.color,
-        path.label.as_deref(),
-        format!("{:?}", (paint.fill, stroke.map(|s| (s.join, s.cap)))),
-        stroke.map(|s| s.width_mm.to_bits()),
-        dash.as_ref().map(|d| {
-            let pattern: Vec<u64> = d.pattern_mm.iter().map(bits).collect();
-            (pattern, d.offset_mm.to_bits())
-        }),
-    )
+/// For every line how many copies of it come before it, when `lines` are
+/// looked at in the given order.
+fn copies(lines: &[Line], order: &[usize], import: &SvgImport) -> Vec<usize> {
+    let places = Places::new(lines).of;
+    let mut between: HashMap<[usize; 2], Vec<(usize, usize)>> = HashMap::new();
+    let mut copies = vec![0; lines.len()];
+    for &i in order {
+        let mut ends = places[i];
+        ends.sort_unstable();
+        let shape = |i: usize| &import.paths[lines[i].path].path;
+        let others = between.entry(ends).or_default();
+        let mut known = others.iter_mut().take(COMPARED);
+        if let Some((_, more)) = known.find(|(other, _)| same_line(shape(*other), shape(i))) {
+            *more += 1;
+            copies[i] = *more;
+        } else {
+            others.push((i, 0));
+        }
+    }
+    copies
+}
+
+/// For both ends of every line, the end of the line it goes on with.
+fn next(lines: &[Line], import: &SvgImport) -> Vec<[Option<End>; 2]> {
+    let places = Places::new(lines).over_gaps(lines);
+    let mut next = rings(lines, &places, import);
+    let places = places.of;
+    let (rings, rest): (Vec<_>, Vec<_>) =
+        (0..lines.len()).partition(|i: &usize| next[*i] != [None; 2]);
+
+    // The points an outline passes. Two tails there do not go on over it,
+    // but copies of its own lines do.
+    let order: Vec<usize> = rings.iter().chain(&rest).copied().collect();
+    let copy = copies(lines, &order, import);
+    let passed: HashSet<(usize, usize)> = rings
+        .iter()
+        .flat_map(|i| places[*i].map(|place| (place, copy[*i])))
+        .collect();
+    let beside = |(line, side): End| passed.contains(&(places[line][side], copy[line]));
+
+    // What is left, a kind for each copy.
+    let mut left: Vec<Line> = rest.iter().map(|i| lines[*i]).collect();
+    let order: Vec<usize> = (0..left.len()).collect();
+    let copy = copies(&left, &order, import);
+    let mut kinds = HashMap::new();
+    for (line, copy) in left.iter_mut().zip(copy) {
+        let new = kinds.len();
+        line.kind = *kinds.entry((line.kind, copy)).or_insert(new);
+    }
+    let whole = |(line, side): End| (rest[line], side);
+    let ends = Net::new(&left).next(|a, b, tails| {
+        let (a, b) = (whole(a), whole(b));
+        close(lines, a, b) && !(tails && (beside(a) || beside(b)))
+    });
+    for (i, ends) in rest.iter().zip(ends) {
+        next[*i] = ends.map(|end| end.map(whole));
+    }
+    next
+}
+
+/// The outlines whose lines follow each other in the file, each line going
+/// on where the one before ended, in either direction. A line beside an
+/// outline can close another one with some of its lines, as a diagonal does:
+/// then those outlines are taken that together have the most lines.
+fn rings(lines: &[Line], places: &Places, import: &SvgImport) -> Vec<[Option<End>; 2]> {
+    let Places { of: places, count } = places;
+    let row: Vec<usize> = (0..lines.len())
+        .filter(|i| places[*i][0] != places[*i][1])
+        .collect();
+    let place = |(line, side): End| places[line][side];
+    let meet = |a: End, b: End| place(a) == place(b) && close(lines, a, b);
+    let copies = |a: usize, b: usize| {
+        let shape = |i: usize| &import.paths[lines[i].path].path;
+        same_line(shape(a), shape(b))
+    };
+
+    // For the first lines of the row, up to each: the most lines that are in
+    // outlines, and the first line of the outline that ends there, if one
+    // does, with the side it is entered at.
+    let mut most = vec![0; row.len() + 1];
+    let mut ending: Vec<Option<(usize, usize)>> = vec![None; row.len() + 1];
+    // The side a line is entered at from the one before.
+    let mut entered = vec![0; row.len()];
+    // The run of lines that go on from each other: its number, its first
+    // line with the side it is entered at, and the first line at which an
+    // outline can start that passes no point twice.
+    let (mut run, mut start, mut simple) = (0, (0, 0), 0);
+    // Where a place was passed last: in which run, before which line.
+    let mut passed = vec![(0, 0); *count];
+    for (n, &line) in row.iter().enumerate() {
+        most[n + 1] = most[n];
+        let from = |end: End| (0..2).find(|side| meet(end, (line, *side)));
+        let before = n
+            .checked_sub(1)
+            .filter(|b| lines[row[*b]].kind == lines[line].kind && !copies(row[*b], line));
+        let on = before.and_then(|b| {
+            let side = if b == start.0 { start.1 } else { entered[b] };
+            // From its end, or a new run that goes over it the other way.
+            let on = from((row[b], 1 - side)).map(|entry| (entry, None));
+            on.or_else(|| from((row[b], side)).map(|entry| (entry, Some((b, 1 - side)))))
+        });
+        let new = match on {
+            Some((_, new)) => new,
+            None => Some((n, 0)),
+        };
+        if let Some((first, side)) = new {
+            run += 1;
+            (start, simple) = ((first, side), first);
+            passed[place((row[first], side))] = (run, first);
+            passed[place((row[first], 1 - side))] = (run, first + 1);
+        }
+        let Some((entry, _)) = on else {
+            continue;
+        };
+        entered[n] = entry;
+        let end = (line, 1 - entry);
+        let (in_run, first) = std::mem::replace(&mut passed[place(end)], (run, n + 1));
+        if in_run != run {
+            continue;
+        }
+        let side = if first == start.0 {
+            start.1
+        } else {
+            entered[first]
+        };
+        let all = most[first] + n + 1 - first;
+        if first >= simple && all > most[n + 1] && meet(end, (row[first], side)) {
+            most[n + 1] = all;
+            ending[n + 1] = Some((first, side));
+        }
+        simple = simple.max(first + 1);
+    }
+
+    let mut next = vec![[None; 2]; lines.len()];
+    let mut n = row.len();
+    while n > 0 {
+        let Some((first, side)) = ending[n] else {
+            n -= 1;
+            continue;
+        };
+        let mut before = (row[n - 1], 1 - entered[n - 1]);
+        for m in first..n {
+            let entry = (row[m], if m == first { side } else { entered[m] });
+            next[before.0][before.1] = Some(entry);
+            next[entry.0][entry.1] = Some(before);
+            before = (entry.0, 1 - entry.1);
+        }
+        n = first;
+    }
+    next
+}
+
+/// Whether two ends are close enough to go on from one to the other. Ends
+/// can be farther apart at one point, when others lie between them.
+fn close(lines: &[Line], a: End, b: End) -> bool {
+    let at = |(line, side): End| lines[line].ends[side];
+    at(a).distance(at(b)) <= FARTHEST_MM
 }
 
 /// Whether two lines lie exactly on each other, in either direction.
@@ -263,8 +410,7 @@ impl Places {
             }
         }
         let mut sets = Sets((0..self.count).collect());
-        unite_near(seen.values().filter(|p| !p.short), &mut sets);
-        unite_near(seen.values().filter(|p| p.ends == 1), &mut sets);
+        unite_near(seen.values(), &mut sets);
         for place in self.of.iter_mut().flatten() {
             *place = sets.of(*place);
         }
@@ -284,41 +430,27 @@ struct Seen {
     short: bool,
 }
 
-/// Puts `points` together that are up to [`MEET_MM`] apart, but not just the
-/// two ends of one line. All in a square of half that size are, so many
-/// points in one spot are not compared one by one.
+/// Puts all `points` together that are up to [`MEET_MM`] apart, but for the
+/// two ends of one line. Where a short line ends, only points at which
+/// nothing goes on.
 fn unite_near<'a>(points: impl Iterator<Item = &'a Seen>, sets: &mut Sets) {
+    // Points are at least SAME_MM apart, so only a few are in one square.
     let size = MEET_MM / 2.0;
     let mut squares: HashMap<(usize, Square), Vec<&Seen>> = HashMap::new();
     for p in points {
         let key = (p.kind, square(p.at, size));
         squares.entry(key).or_default().push(p);
     }
-    let may = |a: &Seen, b: &Seen| a.other != b.place;
-    for here in squares.values() {
-        for (i, a) in here.iter().enumerate() {
-            if let Some(b) = here[..i].iter().find(|b| may(a, b)) {
-                sets.unite(a.place, b.place);
-            }
-        }
-    }
-    // Only two points can still be apart in their square.
-    let whole = |points: &[&Seen]| points.len() != 2;
     for (&(kind, at), here) in &squares {
-        for other in around(at, 2).filter(|other| *other != at) {
-            let Some(there) = squares.get(&(kind, other)) else {
-                continue;
-            };
-            let one = whole(here) && whole(there);
-            if one && sets.of(here[0].place) == sets.of(there[0].place) {
-                continue;
-            }
-            let pairs = here.iter().flat_map(|a| there.iter().map(move |b| (a, b)));
-            for (a, b) in pairs {
-                if may(a, b) && a.at.distance(b.at) <= MEET_MM {
-                    sets.unite(a.place, b.place);
-                    if one {
-                        break;
+        // Each two squares once.
+        for other in around(at, 2).filter(|other| *other >= at) {
+            let there = squares.get(&(kind, other)).into_iter().flatten();
+            for b in there {
+                for a in here {
+                    let one_line = a.other == b.place || b.other == a.place;
+                    let may = !(a.short || b.short) || (a.ends == 1 && b.ends == 1);
+                    if may && !one_line && a.at.distance(b.at) <= MEET_MM {
+                        sets.unite(a.place, b.place);
                     }
                 }
             }
@@ -354,17 +486,19 @@ impl Net {
     }
 
     /// For both ends of every line, the end of the line it goes on with.
-    fn next(&self) -> Vec<[Option<End>; 2]> {
+    /// `may` says whether two ends can be joined, and is told whether they
+    /// are of tails.
+    fn next(&self, may: impl Fn(End, End, bool) -> bool) -> Vec<[Option<End>; 2]> {
         let around = self.on_a_way_round();
         let mut next = vec![[None; 2]; self.places.len()];
         for ends in &self.at {
             let mut round = ends.iter().filter(|(line, _)| around[*line]);
-            let pair = match (round.next(), round.next(), round.next()) {
-                (Some(a), Some(b), None) => Some((*a, *b)),
-                (None, ..) if ends.len() == 2 => Some((ends[0], ends[1])),
-                _ => None,
+            let (a, b, tails) = match (round.next(), round.next(), round.next()) {
+                (Some(a), Some(b), None) => (*a, *b, false),
+                (None, ..) if ends.len() == 2 => (ends[0], ends[1], true),
+                _ => continue,
             };
-            if let Some((a, b)) = pair {
+            if may(a, b, tails) {
                 next[a.0][a.1] = Some(b);
                 next[b.0][b.1] = Some(a);
             }
@@ -638,9 +772,6 @@ mod tests {
         let chain = (0..4).map(|i| [at(f64::from(i) * 9.0), at(f64::from(i + 1) * 9.0)]);
         let lines = with(chain.collect(), &[[at(18.0), (18.0, 9.0)]]);
         assert_eq!(always(&lines), [(false, 1), (false, 2), (false, 2)]);
-        // The two corners of a diagonal are such places too.
-        let lines = with(square_at(0.0, 0.0), &[[at(0.0), (40.0, 40.0)]]);
-        assert_eq!(always(&lines), [(false, 1), (false, 2), (false, 2)]);
     }
 
     /// Copies of a line are joined among themselves.
@@ -704,5 +835,154 @@ mod tests {
             .map(|p| p.map(|p| p.x))
             .collect();
         assert_eq!(ends, [Some(18.0), Some(27.0), Some(45.0)]);
+    }
+
+    /// For each path whether it is closed, and its number of lines.
+    fn shapes(lines: &[[At; 2]]) -> Vec<(bool, usize)> {
+        let given: Vec<(&[At], u8)> = lines.iter().map(|l| (&l[..], 0)).collect();
+        let mut shapes: Vec<_> = joined(&given)
+            .iter()
+            .map(|p| (p[0] == p[p.len() - 1], p.len() - 1))
+            .collect();
+        shapes.sort_unstable();
+        shapes
+    }
+
+    /// The lines of a square from each corner on and in both directions.
+    fn drawn(square: &[[At; 2]]) -> Vec<Vec<[At; 2]>> {
+        let mut all = Vec::new();
+        for first in 0..4 {
+            let mut lines = square.to_vec();
+            lines.rotate_left(first);
+            let back = lines.iter().rev().map(|[a, b]| [*b, *a]).collect();
+            all.extend([lines, back]);
+        }
+        all
+    }
+
+    /// Labels edge to edge, each with all its own lines.
+    #[test]
+    fn neighbours_with_their_own_lines_close() {
+        let first = square_at(0.0, 0.0);
+        for (x, y) in [
+            (40.0, 0.0),
+            (0.0, 40.0),
+            (-40.0, 0.0),
+            (40.0, 20.0),
+            (40.0, 40.0),
+        ] {
+            for a in drawn(&first) {
+                for b in drawn(&square_at(x, y)) {
+                    let lines = with(a.clone(), &b);
+                    assert_eq!(shapes(&lines), [(true, 4), (true, 4)], "{lines:?}");
+                }
+            }
+        }
+        for way in 0..8 {
+            let many = |places: &[At]| -> Vec<[At; 2]> {
+                let squares = places.iter().map(|(x, y)| square_at(*x, *y));
+                squares.flat_map(|s| drawn(&s).swap_remove(way)).collect()
+            };
+            let row = [0.0, 40.0, 80.0, 120.0, 160.0].map(|x| (x, 0.0));
+            assert_eq!(shapes(&many(&row)), [(true, 4); 5], "{way}");
+            let grid = [(0.0, 0.0), (40.0, 0.0), (0.0, 40.0), (40.0, 40.0)];
+            assert_eq!(shapes(&many(&grid)), [(true, 4); 4], "{way}");
+        }
+    }
+
+    #[test]
+    fn a_square_closes_beside_its_diagonal() {
+        let diagonals = [[(0.0, 0.0), (40.0, 40.0)], [(40.0, 40.0), (0.0, 0.0)]];
+        for square in drawn(&square_at(0.0, 0.0)) {
+            for diagonal in diagonals {
+                let want = [(false, 1), (true, 4)];
+                assert_eq!(shapes(&with(square.clone(), &[diagonal])), want);
+                assert_eq!(shapes(&with(vec![diagonal], &square)), want);
+            }
+        }
+        // Lines in no order are not lost either.
+        let square = square_at(0.0, 0.0);
+        let mixed = [square[0], square[2], diagonals[0], square[1], square[3]];
+        assert_eq!(shapes(&mixed).iter().map(|s| s.1).sum::<usize>(), 5);
+    }
+
+    /// Lines drawn one after the other twice, or with a copy of one side
+    /// anywhere, close all the same beside a neighbour.
+    #[test]
+    fn copies_beside_a_neighbour() {
+        let square = square_at(0.0, 0.0);
+        let twice = with(square.clone(), &square);
+        assert_eq!(shapes(&twice), [(true, 4), (true, 4)]);
+        for at in 0..=4 {
+            let mut lines = square.clone();
+            lines.insert(at, square[0]);
+            assert_eq!(shapes(&lines), [(false, 1), (true, 4)], "{at}");
+        }
+    }
+
+    /// Nothing depends on the random order of a hash map.
+    #[test]
+    fn the_same_lines_always_give_the_same_paths() {
+        let long: &[At] = &[(0.0, 0.0), (10.0, 0.0)];
+        for short in [
+            [(10.004, 0.0), (10.004, 0.003)],
+            [(10.001, 0.001), (10.004, 0.001)],
+            [(10.003, -0.002), (10.003, 0.001)],
+        ] {
+            let lines = [
+                (long, 0),
+                (&short[..], 0),
+                (&[(10.0, 0.006), (20.0, 9.0)], 0),
+            ];
+            let first = joined(&lines);
+            for _ in 0..200 {
+                assert_eq!(joined(&lines), first);
+            }
+        }
+    }
+
+    /// Two ends 0.016 mm apart that meet over a third one between them.
+    #[test]
+    fn a_gap_with_an_end_in_it_closes_from_every_line() {
+        let gap = (0.0, 0.016);
+        let mut lines = vec![
+            [(0.0, 0.0), (40.0, 0.0)],
+            [(40.0, 0.0), (40.0, 40.0)],
+            [(40.0, 40.0), (0.0, 40.0)],
+            [(0.0, 40.0), gap],
+            [(0.0, 0.008), (-9.0, 0.0)],
+        ];
+        for _ in 0..lines.len() {
+            // The four sides and the gap.
+            assert_eq!(shapes(&lines), [(false, 1), (true, 5)], "{lines:?}");
+            lines.swap(1, 3);
+            assert_eq!(shapes(&lines), [(false, 1), (true, 5)], "{lines:?}");
+            lines.swap(1, 3);
+            lines.rotate_left(1);
+        }
+    }
+
+    /// Many ends in a row, each close to the next, are no way over.
+    #[test]
+    fn no_line_is_made_up() {
+        let mut lines = vec![
+            [(0.0, 40.0), (40.0, 40.0)],
+            [(40.0, 40.0), (1.8, 0.0)],
+            [(0.0, 0.0), (0.0, 40.0)],
+        ];
+        lines.extend((1..200).map(|i| {
+            let x = f64::from(i) * 0.009;
+            [(x, 0.0), (x, -9.0 - f64::from(i))]
+        }));
+        let given: Vec<(&[At], u8)> = lines.iter().map(|l| (&l[..], 0)).collect();
+        for path in joined(&given) {
+            for side in path.windows(2) {
+                let long = Point::from(side[0]).distance(side[1].into());
+                let known = lines
+                    .iter()
+                    .any(|[a, b]| side == [*a, *b] || side == [*b, *a]);
+                assert!(known || long <= 0.02, "{side:?}");
+            }
+        }
     }
 }
