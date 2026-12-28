@@ -209,8 +209,8 @@ fn page_svg_within(
 /// [`page_svg`].
 pub struct OpenPdf {
     bytes: Arc<[u8]>,
-    /// `None` after a page broke off: hayro cannot go on with that one, so
-    /// the next page opens the file again.
+    /// `None` after a page broke off with a panic: that can leave hayro's
+    /// locks and caches in any state, so the next page opens the file again.
     pdf: Option<Pdf>,
     units: Vec<f64>,
 }
@@ -309,29 +309,39 @@ fn read_page(
     })
 }
 
-/// Part of what Illustrator writes on the page of a file it saves without a
-/// PDF: "This is an Adobe Illustrator File that was saved without PDF
-/// Content. To Place or open this file in other applications, it should be
-/// re-saved ...". Only its letters: spaces can be steps between them.
-const NO_DRAWING: &[u8] = b"savedwithoutPDFContent";
+/// How the text starts that Illustrator writes on the page of a file it
+/// saves without a PDF: "This is an Adobe Illustrator File that was saved
+/// without PDF Content." Only its letters: spaces can be steps between them.
+const NO_DRAWING: &[u8] = b"ThisisanAdobeIllustratorFilethatwassavedwithoutPDFContent";
 
-/// How much text [`says_no_drawing`] looks at: the sentence stands at the
-/// start.
-const TEXT_LOOKED_AT: usize = 4096;
-
-/// Whether the text of `page` says that the file has no drawing. Its content
-/// must have passed [`drawn::check`]. Only text in a font whose codes are
-/// letters is understood.
+/// Whether `page` is only a text that starts with [`NO_DRAWING`]. A page
+/// that quotes it further on, or that draws a path or a part (a form, a
+/// picture) as well, has something of its own. Its content must have passed
+/// [`drawn::check`]. Only text in a font whose codes are letters is
+/// understood.
 fn says_no_drawing(page: &Page<'_>) -> bool {
     use hayro_svg::hayro_syntax::content::ops::TypedInstruction as Op;
     let mut letters: Vec<u8> = Vec::new();
     let mut take = |text: &[u8]| {
-        letters.extend(text.iter().filter(|c| c.is_ascii_alphabetic()));
-        letters.len() < TEXT_LOOKED_AT
+        let more = NO_DRAWING.len() - letters.len();
+        letters.extend(text.iter().filter(|c| c.is_ascii_alphabetic()).take(more));
+        NO_DRAWING.starts_with(&letters)
     };
     let mut ops = page.typed_operations();
     while let Some(op) = ops.next() {
-        let more = match op {
+        let goes_on = match op {
+            Op::StrokePath(_)
+            | Op::CloseAndStrokePath(_)
+            | Op::FillPathNonZero(_)
+            | Op::FillPathNonZeroCompatibility(_)
+            | Op::FillPathEvenOdd(_)
+            | Op::FillAndStrokeNonZero(_)
+            | Op::FillAndStrokeEvenOdd(_)
+            | Op::CloseFillAndStrokeNonZero(_)
+            | Op::CloseFillAndStrokeEvenOdd(_)
+            | Op::Shading(_)
+            | Op::XObject(_)
+            | Op::InlineImage(_) => false,
             Op::ShowText(t) => take(t.0.as_bytes()),
             Op::NextLineAndShowText(t) => take(t.0.as_bytes()),
             Op::ShowTextWithParameters(t) => take(t.2.as_bytes()),
@@ -341,11 +351,11 @@ fn says_no_drawing(page: &Page<'_>) -> bool {
             }),
             _ => true,
         };
-        if !more {
-            break;
+        if !goes_on {
+            return false;
         }
     }
-    letters.windows(NO_DRAWING.len()).any(|w| w == NO_DRAWING)
+    letters == NO_DRAWING
 }
 
 fn open(bytes: &[u8]) -> Result<Pdf, ImportError> {
@@ -628,19 +638,75 @@ mod tests {
             pdf.page_svg(3),
             Err(ImportError::NoSuchPage { page: 3, pages: 3 })
         ));
+        // The limits of a page hold here too, and only for that page.
+        let sheet = "/MediaBox [0 0 90 90]";
+        let huge = format!("{sheet} /Resources << /XObject << /I 9 0 R >> >>");
+        let saves = b"q ".repeat(MAX_OPEN_SAVES + 1);
+        let bytes = testing::pages_pdf(
+            &[
+                (sheet, b"10 10 20 20 re S"),
+                (&huge, b"/I Do"),
+                (sheet, &saves),
+            ],
+            &[(
+                "<< /Type /XObject /Subtype /Image /Width 40000 /Height 40000 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                &[128; 3],
+            )],
+        );
+        let mut pdf = OpenPdf::new(bytes.into()).unwrap();
+        for _ in 0..2 {
+            for real in [true, false] {
+                let mut read = |page| match real {
+                    true => pdf.page_svg(page).map(|p| p.svg.len()),
+                    false => pdf.page_svg_without_unit(page).map(|p| p.svg.len()),
+                };
+                let r = read(1);
+                assert!(matches!(r, Err(ImportError::PdfImageTooLarge)), "{r:?}");
+                let r = read(2);
+                assert!(
+                    matches!(r, Err(ImportError::PdfDrawsTooMuch { page: 2 })),
+                    "{r:?}"
+                );
+                assert!(read(0).is_ok());
+            }
+        }
         assert!(matches!(
             OpenPdf::new(NOT_PDF.into()).map(|_| ()),
             Err(ImportError::Parse(t)) if t == NOT_A_PDF
         ));
     }
 
-    /// A panic while a page is read is the error of that page, and the
-    /// others are still read.
+    /// The bytes of a PDF that cannot be read while `broken` is set.
+    struct Breaks {
+        bytes: Arc<[u8]>,
+        broken: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl AsRef<[u8]> for Breaks {
+        fn as_ref(&self) -> &[u8] {
+            assert!(
+                !self.broken.load(std::sync::atomic::Ordering::Relaxed),
+                "test: the reader breaks off"
+            );
+            &self.bytes
+        }
+    }
+
+    /// A panic inside hayro while a page is read is the error of that page.
+    /// The next one is read from a file opened again: this one stays broken,
+    /// so a page read from it would fail as well.
     #[test]
     fn a_page_that_panics_stops_only_itself() {
         let mut pdf = OpenPdf::new(three_pages()).unwrap();
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let data = Breaks {
+            bytes: three_pages(),
+            broken: broken.clone(),
+        };
+        pdf.pdf = Some(open_data(Arc::new(data)).unwrap());
         assert!(pdf.page_svg(0).is_ok());
-        let r: Result<(), _> = pdf.read(|_| panic!("test: a page breaks off"));
+        broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = pdf.page_svg(1).map(|p| p.svg.len());
         assert!(
             matches!(&r, Err(ImportError::Parse(t)) if t == crate::BROKE_OFF),
             "{r:?}"
@@ -656,14 +722,21 @@ mod tests {
     fn a_page_that_says_there_is_no_drawing_is_known() {
         let page = "/MediaBox [0 0 200 200] /Resources << /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
         let says: &[u8] =
-            b"BT /H 9 Tf (File that was ) Tj [(sa) 20 (ved without )] TJ (PDF Content.) ' ET";
-        let other: &[u8] = b"BT /H 9 Tf (saved without PDF) Tj ET";
+            b"0 0 200 200 re W n BT /H 9 Tf 9 TL (This is an Adobe\\256 Illustrator\\256 ) Tj T* (File that was ) Tj [(sa) 20 (ved without )] TJ (PDF Content.) ' (To Place or open this file) ' ET";
+        let other: &[u8] = b"BT /H 9 Tf (This is an Adobe Illustrator File that was saved) Tj ET";
+        // A help sheet that quotes it, and a drawing with these words.
+        let quote: &[u8] = b"BT /H 9 Tf 9 TL (If you read) Tj (This is an Adobe Illustrator File that was saved without PDF Content) ' (save it again.) ' ET";
+        let drawn = [&b"20 20 50 30 re S "[..], says].concat();
+        let drawn_after = [says, b" 20 20 m 50 30 l 9 9 l b*"].concat();
+        let form = [says, b" /F Do"].concat();
         let read = |pages: &[(&str, &[u8])]| {
             let pdf = testing::pages_pdf(pages, &[]);
             page_svg(&pdf, 0).unwrap().without_drawing
         };
         assert!(read(&[(page, says)]));
-        assert!(!read(&[(page, other)]));
+        for not in [other, quote, &drawn, &drawn_after, &form] {
+            assert!(!read(&[(page, not)]), "{}", String::from_utf8_lossy(not));
+        }
         assert!(!read(&[(page, says), (page, other)]));
     }
 
