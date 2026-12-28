@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Id, Rect, RichText, Ui, pos2, vec2};
+use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::fits::{self, Facts};
 use flatcraft_engine::cut_list::ticks::{Row, Ticks};
 use flatcraft_engine::cut_list::{Entry, EntryId, MAX_COUNT, Removed, store};
@@ -181,6 +182,8 @@ pub struct CutListUi {
     rename: Option<Rename>,
     /// New names on their way to the disk.
     names: HashMap<EntryId, String>,
+    /// Answers how to mirror on their way to the disk.
+    mirrors: HashMap<EntryId, Mirror>,
     /// Rows on their way off the list.
     leaving: HashSet<EntryId>,
     /// What Undo can bring back.
@@ -381,6 +384,19 @@ impl CutListUi {
                 let text = format!("The new name \"{name}\" is not saved: {e}");
                 Some(Toast::error(text))
             }
+            Done::Mirrored(id, name, done) => match done {
+                Ok(_) => {
+                    let newer = |w: &Work| matches!(w, Work::Mirror(i, ..) if *i == id);
+                    if !self.writes.any(newer) {
+                        self.mirrors.remove(&id);
+                    }
+                    None
+                }
+                // The answer counts until FlatCraft closes.
+                Err(e) => Some(Toast::error(format!(
+                    "How to mirror {name} is not saved, so FlatCraft asks again next time: {e}"
+                ))),
+            },
             Done::TakenOff(id, name, done) => {
                 self.leaving.remove(&id);
                 match done {
@@ -408,6 +424,30 @@ impl CutListUi {
         }
     }
 
+    /// The person said how to mirror the designs `ids`: it counts at once
+    /// and is written soon.
+    pub(super) fn answer_mirror(&mut self, ids: Vec<EntryId>, mirror: Mirror) {
+        for id in ids {
+            let entry = self.entries.iter().find(|e| e.id == id);
+            let name = entry.map_or(id.0.as_str(), |e| self.name_of(e)).to_string();
+            self.mirrors.insert(id.clone(), mirror);
+            self.writes.push(Work::Mirror(id, name, mirror));
+        }
+        self.put_answers();
+    }
+
+    /// Puts the answers that are not written yet into the entries.
+    fn put_answers(&mut self) {
+        if self.mirrors.is_empty() {
+            return;
+        }
+        for e in Arc::make_mut(&mut self.entries) {
+            if let Some(mirror) = self.mirrors.get(&e.id) {
+                e.answer_mirror(*mirror);
+            }
+        }
+    }
+
     /// Learns the entries `list` has now and the ids of the rows of Recent.
     fn learn(&mut self, entries: Option<(u64, Vec<Entry>)>, rows: &[JobRow]) {
         let recent = || {
@@ -424,6 +464,7 @@ impl CutListUi {
             let ids: HashSet<&str> = entries.iter().map(|e| e.id.0.as_str()).collect();
             self.pictures.retain(|id| ids.contains(id.as_str()));
             self.entries = Arc::new(entries);
+            self.put_answers();
         }
         self.recent = recent().cloned().collect();
         self.ticks.rows(&self.entries, &self.recent);

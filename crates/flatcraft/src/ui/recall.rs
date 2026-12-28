@@ -69,6 +69,8 @@ pub const BLADE_DIFFERS_WHY: &str = "The blade differs from your last good cut, 
 /// Why [`USE`] is dimmed: the document of the job is closed.
 pub const DOC_CLOSED_WHY: &str =
     "The document of this job is closed. Open it to change its values.";
+/// Why [`USE`] is dimmed: the job was cut together from the cut list.
+pub const JOINED_WHY: &str = "This job was cut together from your cut list, so it has no single project to change. To use other values, cancel it, change them in the project of each design and put the designs on the cut list again.";
 /// Why [`USE`] is dimmed: only the preset's `VS` differs (an HPGL cutter),
 /// and nothing of the step can go back.
 pub const USE_PRESET_WHY: &str = "Nothing here can go back on the design. The difference is the speed in the machine's preset: change Speed (VS) in Machines, under Presets.";

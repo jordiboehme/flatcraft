@@ -58,12 +58,16 @@ pub const FILE_LOOKING: &str = "FlatCraft is looking for this job's project file
 /// file, but as many steps as the job has
 /// ([`flatcraft_engine::journal::use_plan`]).
 pub const NEVER_SAVED: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
+/// Why it is dimmed for a job that was cut together from the cut list.
+pub const JOINED: &str = "This job was cut together from your cut list, so there is no single project to open. To get its settings back, open one of its designs in Layout. Then go to the Journal, pick the job and press Use on the open design.";
 /// Why it is dimmed when the project file is gone, and what an open of it
 /// that finds no file says.
 pub const FILE_GONE: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as this job. Then go to the Journal, pick the job and press Use on the open design.";
 /// [`NEVER_SAVED`] on the card of a job that waits: the Journal does not
 /// have that one yet, only the earlier job it repeats.
 pub const NEVER_SAVED_INSTEAD: &str = "This design had no project file when the job was sent, so FlatCraft does not know which file to open. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then go to the Journal, pick that job and press Use on the open design. Cancel this one, you do not need it then.";
+/// [`JOINED`] on the same card.
+pub const JOINED_INSTEAD: &str = "This job was cut together from your cut list, so there is no single project to open. To get its settings back, open one of its designs in Layout. Then go to the Journal, pick the earlier job and press Use on the open design. Cancel this one, you do not need it then.";
 /// [`FILE_GONE`] on the same card.
 pub const FILE_GONE_INSTEAD: &str = "The project file of this job is not there any more. To get its settings back, open a design in Layout that has as many steps as the earlier job. Then go to the Journal, pick that job and press Use on the open design. Cancel this one, you do not need it then.";
 /// Why it is dimmed for a job the log does not have.
@@ -202,6 +206,7 @@ pub(super) fn ask(st: &JobsState) -> Option<Ask> {
 pub fn use_why(st: &JobsState, row: &JobRow) -> Option<&'static str> {
     match &row.key {
         RowKey::Job(_) => Some(NOT_LOGGED),
+        RowKey::Entry(_) if !row.designs.is_empty() => Some(JOINED),
         // The picked job has a [`Held`] while its design is open.
         RowKey::Entry(_) => file_why(st, row.project.as_deref(), st.held.is_some())
             .or_else(|| st.held.as_ref()?.why),
@@ -253,6 +258,8 @@ pub(crate) struct Instead {
     of: String,
     /// The project file that entry names.
     project: Option<PathBuf>,
+    /// It was cut together from the cut list.
+    joined: bool,
     /// Why the button is dimmed, set every frame of Jobs
     /// ([`FlatCraftApp::pump_use_instead`]).
     pub why: Option<&'static str>,
@@ -274,6 +281,7 @@ impl Instead {
         Some(Self {
             of: job.again.as_ref()?.of.clone(),
             project: job.path.clone(),
+            joined: job.is_joined(),
             why: Some(FILE_LOOKING),
             held: None,
         })
@@ -448,6 +456,7 @@ impl FlatCraftApp {
             .or_else(|| {
                 let why = file_why(&self.ui.jobs, instead.project.as_deref(), doc_id.is_some())?;
                 Some(match why {
+                    NEVER_SAVED if instead.joined => JOINED_INSTEAD,
                     NEVER_SAVED => NEVER_SAVED_INSTEAD,
                     FILE_GONE => FILE_GONE_INSTEAD,
                     other => other,

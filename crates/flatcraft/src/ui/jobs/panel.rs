@@ -1,6 +1,7 @@
 //! The Jobs panel on the right of Jobs: its header, then in a scroll area
 //! the cut list ([`super::cut_list`]) and the jobs as a tree, grouped Now,
-//! Next and Recent (an empty group is left out). A plotter over USB that
+//! Next and Recent (an empty group is left out). While something is ticked,
+//! the foot of the ticked designs stands under them ([`super::together`]). A plotter over USB that
 //! needs the person and has no job (a reset, Eject, "Is it done?") gets a
 //! machine row at the top of Now with the line and the button the Machines
 //! panel shows.
@@ -25,10 +26,12 @@
 //! ([`FlatCraftApp::jobs_panel`](super::super::FlatCraftApp)).
 
 use egui::{RichText, Ui};
+use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
 use super::cut_list::{self, Cell, CutAsk};
+use super::together;
 use super::tree::{
     Earlier, End, Group, JobRow, RowKey, Source, StepRow, Swatch, mark_text, size_text,
 };
@@ -254,11 +257,27 @@ pub fn earlier_line(of: &Earlier, saved: bool, tz: &jiff::tz::TimeZone) -> Strin
     format!("{how} again from {}{day}.", of.name)
 }
 
+/// The most designs a card or the journal lists.
+const MAX_DESIGNS: usize = 12;
+
+/// The designs of a joined job with the numbers of their pieces, a line
+/// each: "8 x Rocket".
+pub(crate) fn design_lines(designs: &[CutDesign]) -> Vec<String> {
+    let line = |d: &CutDesign| format!("{} x {}", d.count, d.name);
+    let mut lines: Vec<String> = designs.iter().take(MAX_DESIGNS).map(line).collect();
+    if let Some(more) = designs.len().checked_sub(MAX_DESIGNS).filter(|n| *n > 0) {
+        lines.push(format!("and {more} more"));
+    }
+    lines
+}
+
 /// The card of a job row: its machine, every material with its values,
 /// its size, its state, when it ended, the job it was run again from and
 /// its rating.
 pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
     let mut lines = vec![format!("Machine: {}", row.machine)];
+    let designs = design_lines(&row.designs);
+    lines.extend(designs.into_iter().map(|l| format!("Design: {l}")));
     let mut seen: Vec<String> = Vec::new();
     for s in &row.steps {
         if s.material.is_empty() {
@@ -286,6 +305,7 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
         End::CancelledAtPlotter => lines.push(cancelled_card(row.not_sent)),
         _ => {}
     }
+    lines.extend(row.warnings.iter().cloned());
     lines.extend(row.design_not_kept.clone());
     if row.live.is_none()
         && row.at > 0
@@ -369,6 +389,11 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         Some(_) => st.foot.height.max(metrics::CONTROL) + metrics::SPACE_8,
         None => 0.0,
     };
+    // Between the rows and those buttons, or among the rows where they would
+    // have no room left.
+    let ticked_h = together::foot_height(st);
+    let in_rows = ticked_h > 0.0 && room.height() - foot_h - ticked_h < LEAST_ROWS;
+    let ticked_foot = if in_rows { 0.0 } else { ticked_h };
     let mut cards = Cards {
         sc,
         keyboard,
@@ -379,11 +404,16 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let shown = egui::ScrollArea::vertical()
         .id_salt("flatcraft-jobs-tree")
         .auto_shrink([false, true])
-        .max_height((room.height() - foot_h).max(0.0))
+        .max_height((room.height() - foot_h - ticked_foot).max(0.0))
         .show(ui, |ui| {
             let spacing = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing.y = 0.0;
             cut_list::rows(ui, &t, st, &config_dir, &tz, &mut out.cut);
+            if in_rows {
+                let size = egui::vec2(ui.available_width(), ticked_h);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                together::foot_ui(ui, &t, st, rect);
+            }
             ui.spacing_mut().item_spacing.y = spacing;
             if st.rows.is_empty() && marked.is_empty() {
                 let line = RichText::new(EMPTY)
@@ -394,7 +424,14 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             tree(ui, &t, st, &mut cards, &marked, &tz, &mut out)
         });
     st.cut.pictures.ask(ui.ctx());
-    st.foot.all = shown.content_size.y + foot_h;
+    st.foot.all = shown.content_size.y + foot_h + ticked_foot;
+    if ticked_foot > 0.0 {
+        let bottom = room.bottom() - foot_h;
+        let at = egui::pos2(room.left(), bottom - ticked_foot);
+        let rect = egui::Rect::from_min_max(at, egui::pos2(room.right(), bottom));
+        together::foot_ui(ui, &t, st, rect);
+        ui.advance_cursor_after_rect(rect);
+    }
     if let Some(foot) = cards.foot {
         let at = egui::pos2(room.left(), room.bottom() - foot_h + metrics::SPACE_8);
         let rect = egui::Rect::from_min_max(at, room.max);
@@ -411,12 +448,17 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let st = &mut cx.app.ui.jobs;
     st.asked.extend(out.asks);
     if !out.cut.is_empty() {
+        let packs = |a: &CutAsk| matches!(a, CutAsk::Tick(..) | CutAsk::Count(..));
+        if out.cut.iter().any(packs) {
+            st.together.look_at_sheet(true);
+        }
         st.cut.apply(out.cut);
         // The next frame writes it.
         ui.ctx().request_repaint();
     }
     if let Some(p) = out.pick {
         st.picked = Some(p);
+        st.together.look_at_sheet(false);
         // The next frame reads the job of the pick.
         ui.ctx().request_repaint();
     }
@@ -436,6 +478,9 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             .set_collapsed(SidePanel::Jobs, true);
     }
 }
+
+/// The least room the rows keep above the feet of the panel.
+const LEAST_ROWS: f32 = 3.0 * metrics::ROW;
 
 /// The start check whose buttons stand at the foot of the panel, below the
 /// rows that scroll, so they are always on the screen.

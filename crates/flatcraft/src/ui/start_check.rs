@@ -1584,6 +1584,9 @@ impl super::FlatCraftApp {
         if job.again.is_some() {
             return Some(r::AGAIN_WHY);
         }
+        if job.is_joined() {
+            return Some(r::JOINED_WHY);
+        }
         if job.origin == Origin::Agent {
             return Some(r::AGENT_JOB_WHY);
         }

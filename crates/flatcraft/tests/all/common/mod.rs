@@ -239,6 +239,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("save folder", app.ui.start_check.looking()),
         ("stored jobs", app.ui.jobs.kept.looking()),
         ("cut list", app.ui.jobs.cut.busy()),
+        ("cut together", app.ui.jobs.together.busy()),
         ("run again", app.ui.jobs.running_again.is_some()),
         ("journal files", app.ui.journal.looks_for_files()),
         ("job pictures", reads_job_pictures(app)),
@@ -251,7 +252,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 /// The workers whose results land in the window (the plan, the step
 /// estimates, the simulation, the kept mask, a long command, the hints, the canvas's cut
 /// geometry, the stencil check, the Offset card's preview, the bridge
-/// preview, the clipboard worker, the cut list): a test waits for them before it reads
+/// preview, the clipboard worker, the cut list, the packed sheet): a test waits for them before it reads
 /// what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
@@ -270,6 +271,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()
         || app.ui.jobs.cut.busy()
+        || app.ui.jobs.together.busy()
         || app.ui.journal.looks_for_files()
         || reads_job_pictures(app)
 }

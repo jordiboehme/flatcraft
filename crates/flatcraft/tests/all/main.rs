@@ -24,6 +24,7 @@ mod cut_bar;
 mod cut_list;
 mod cut_log;
 mod cut_mirror;
+mod cut_together;
 mod debug_panel;
 mod debug_report;
 mod dense_lines;

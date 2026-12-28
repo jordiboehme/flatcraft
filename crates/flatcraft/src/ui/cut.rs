@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use flatcraft_core::document::Mirror;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 use flatcraft_engine::CommandError;
 use flatcraft_engine::destination::Goes;
@@ -1744,9 +1745,12 @@ pub fn step_time_text(t: StepTime, export: bool) -> String {
 
 /// True when the snapshot's machine is an export machine.
 fn export_machine(snap: &Snapshot) -> bool {
-    snap.plotter
-        .as_ref()
-        .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }))
+    snap.plotter.as_ref().is_some_and(exports)
+}
+
+/// Whether a machine of `profile` writes a file for another app.
+pub(super) fn exports(profile: &PlotterProfile) -> bool {
+    matches!(profile.protocol, flatcraft_device::Protocol::Export { .. })
 }
 
 /// The step picker at the top of the Plan panel of a document of several
@@ -2059,31 +2063,29 @@ pub const MIRROR_EXPORT_NOTE: &str = "This machine writes a file for another app
 /// The card of that title.
 pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Layout canvas stays the right way round: only the cut is flipped. The Prepare bar's Mirror group changes the answer any time.";
 
+/// The answers to the mirror question, the usual one first: each with its
+/// button and what that one's card says.
+pub(super) fn mirror_choices() -> [(Mirror, &'static str, &'static str); 3] {
+    use super::cut_bar as bar;
+    [
+        (Mirror::Layout, bar::MIRROR_USUAL, bar::MIRROR_LAYOUT_CARD),
+        (
+            Mirror::EachGroup,
+            bar::MIRROR_EACH_GROUP,
+            bar::MIRROR_EACH_GROUP_CARD,
+        ),
+        (Mirror::Off, bar::MIRROR_OFF, bar::MIRROR_OFF_CARD),
+    ]
+}
+
 /// The mirror question while it is open: the three choices, the usual one
 /// first and marked, each with its card; a pick sets `job.set_mirror` and
 /// the preview flips at once. Then the info line when objects mirrored by
 /// hand would be mirrored again (it never stops the cut).
 fn mirror_cards(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    use flatcraft_core::document::Mirror;
     use flatcraft_engine::mirror;
     if snap.mirror.asks() {
-        let choices = [
-            (
-                Mirror::Layout,
-                super::cut_bar::MIRROR_USUAL,
-                super::cut_bar::MIRROR_LAYOUT_CARD,
-            ),
-            (
-                Mirror::EachGroup,
-                super::cut_bar::MIRROR_EACH_GROUP,
-                super::cut_bar::MIRROR_EACH_GROUP_CARD,
-            ),
-            (
-                Mirror::Off,
-                super::cut_bar::MIRROR_OFF,
-                super::cut_bar::MIRROR_OFF_CARD,
-            ),
-        ];
+        let choices = mirror_choices();
         let buttons: Vec<blocks::HintButton> = choices
             .iter()
             .map(|(_, label, card)| blocks::HintButton {

@@ -16,6 +16,7 @@ pub mod cut_list;
 pub mod kept;
 pub mod panel;
 pub mod preview;
+pub mod together;
 pub mod tree;
 
 use std::collections::{HashMap, HashSet};
@@ -421,6 +422,8 @@ pub struct JobsState {
     pub kept: kept::Kept,
     /// The cut list above Now, and the ticks of Recent.
     pub cut: cut_list::CutListUi,
+    /// The ticked designs as one job.
+    pub together: together::Together,
     /// The entry that is read to run again, and the one step of it that
     /// was asked for.
     pub running_again: Option<(String, Option<usize>)>,
@@ -722,6 +725,7 @@ impl FlatCraftApp {
             _ => None,
         };
         self.ui.jobs.picked = Some(Pick::new(RowKey::Job(job), step));
+        self.ui.jobs.together.look_at_sheet(false);
         self.ui.start_check.show(job);
     }
 
@@ -783,6 +787,7 @@ impl FlatCraftApp {
     /// this frame ([`super::frame::show`] drew them), with the session
     /// lock released.
     pub(crate) fn jobs_panel(&mut self, ctx: &egui::Context) {
+        self.together_asks(ctx);
         let asked = std::mem::take(&mut self.ui.jobs.asked);
         if asked.is_empty() {
             return;

@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::Entry;
 use flatcraft_engine::cutlog::{CutEntry, CutLog};
 use flatcraft_engine::jobs::stored::{self, NoDesign, StoredJob, Unusable};
@@ -141,6 +142,9 @@ pub struct Kept {
     pub(super) designs: Designs,
     /// Goes up with every change of `designs`.
     pub(super) heads: u64,
+    /// The person's answers how to mirror designs of Recent. The job keeps
+    /// what it was cut with, so they count until FlatCraft closes.
+    mirrors: HashMap<String, Mirror>,
     /// The entries a read found unusable though a look finds nothing: it
     /// reads only the head of the file. Until a read says otherwise.
     found: HashMap<String, Unusable>,
@@ -297,7 +301,10 @@ impl Kept {
             changed |= self.looks.get(&id) != Some(&look);
             self.looks.insert(id, look);
         }
-        for (id, design) in designs {
+        for (id, mut design) in designs {
+            if let (Ok(head), Some(mirror)) = (&mut design, self.mirrors.get(&id)) {
+                Arc::make_mut(head).answer_mirror(*mirror);
+            }
             if self.designs.get(&id) != Some(&design) {
                 self.designs.insert(id, design);
                 self.heads += 1;
@@ -306,6 +313,17 @@ impl Kept {
         let again = !self.waiting.is_empty() || !self.design_due.is_empty();
         self.due = again.then(|| Instant::now() + self.files.again_after);
         changed
+    }
+
+    /// The person said how to mirror the designs of the entries `ids`.
+    pub(super) fn answer_mirror(&mut self, ids: Vec<String>, mirror: Mirror) {
+        for id in ids {
+            if let Some(Ok(head)) = self.designs.get_mut(&id) {
+                Arc::make_mut(head).answer_mirror(mirror);
+                self.heads += 1;
+            }
+            self.mirrors.insert(id, mirror);
+        }
     }
 
     /// The job of the picked entry, once it is read.

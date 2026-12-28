@@ -16,6 +16,8 @@ pub const OPEN_FIRST: &str = "Open the design first, then this can help you.";
 /// one of an earlier run of FlatCraft.
 pub const CLOSED_UNSAVED: &str =
     "This design was not saved when it was cut, so FlatCraft cannot find it any more.";
+/// The cut was cut together from the cut list.
+pub const JOINED: &str = "This job was cut together from your cut list, so it has no single project. Open the project of the design in question and change its values in Prepare.";
 /// The step is gone, is another one now, or an old entry does not say
 /// which one it was.
 pub const STEP_CHANGED: &str = "This step was changed or removed since the cut, so FlatCraft cannot tell what went wrong with it.";
@@ -30,6 +32,9 @@ pub struct RatedStep {
 /// The step that made the run `index` of the cut `entry`, as it is open
 /// now, or why there is none to help with.
 pub fn find(s: &Session, entry: &CutEntry, index: u32) -> Result<RatedStep, &'static str> {
+    if !entry.designs.is_empty() {
+        return Err(JOINED);
+    }
     let (doc, sent_at) = open_doc(s, entry).ok_or(if entry.path.is_some() {
         OPEN_FIRST
     } else {

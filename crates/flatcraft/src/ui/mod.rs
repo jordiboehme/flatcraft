@@ -6068,6 +6068,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_manage(&ctx);
     app.pump_kept_jobs(&ctx);
     app.pump_cut_list(&ctx);
+    app.pump_together(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
     // A cut's "How did it go?" waits until no other dialog is open;
@@ -6497,6 +6498,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     };
     outcome::show(&ctx, &mut app.ui.outcome, &helper_why, &t, &mut actions);
     app.stop_question(&ctx);
+    app.mirror_question(&ctx);
     app.start_check_cards(&ctx);
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
@@ -6773,6 +6775,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.troubleshoot.open
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
+        || ui.jobs.together.asking()
         || ui.manage.remove.is_some()
         || ui.manage.add_tool.is_some()
         || ui.materials.form_open()

@@ -8,23 +8,25 @@ use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Target};
 use flatcraft_engine::journal as log_view;
 
 use super::{
-    ADD_NOTE, ADD_NOTE_CARD, AGAIN_FROM, AGAIN_FROM_CARD, Do, EARLIER_GONE, EARLIER_REMOVED_CARD,
-    EARLIER_UNREAD, Earlier, GONE, HOW_IT_ENDED, JournalState, KEEP, KEEP_CARD, MACHINE, MAT,
-    NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_FILE_SAVED, NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED,
-    NONE_PICKED_RAIL, NOT_SENT, NOTES, NOTES_CARD, OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD,
-    OPEN_SAVED_FILE_CARD, PLOTTER, RATING, RECIPE, RECIPE_CARD, RECIPE_HERE_OWN, RECIPE_NAME,
-    RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD, REMOVED_WHY, RENAME, RENAME_CARD,
-    SAME_NAME_WHY, SAVED_FROM, SAVED_ON, SAVED_TO, SENT, SHOW_FILE, SHOW_FILE_CARD,
-    SHOW_SAVED_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS, UNPIN, UNPIN_CARD, UNSAVED_CHANGES,
-    UNSAVED_CHANGES_SAVED, USE, USE_CARD, USE_GONE, USE_HERE, USE_HERE_EMPTY, USE_HERE_OWN,
-    USE_NO_FILE, USE_NO_FILE_SAVED, USE_SAVED_CARD, end_of, list_when, many_picked,
-    many_picked_rail, note_line_in, remove_note_name, sent_text, use_here_card,
+    ADD_NOTE, ADD_NOTE_CARD, AGAIN_FROM, AGAIN_FROM_CARD, DESIGNS, Do, EARLIER_GONE,
+    EARLIER_REMOVED_CARD, EARLIER_UNREAD, Earlier, GONE, HOW_IT_ENDED, JOINED_NO_FILE,
+    JournalState, KEEP, KEEP_CARD, MACHINE, MAT, NEW_NOTE, NEW_NOTE_CARD, NO_FILE, NO_FILE_SAVED,
+    NO_NAME_WHY, NO_WORDS_WHY, NONE_PICKED, NONE_PICKED_RAIL, NOT_SENT, NOTES, NOTES_CARD,
+    OLD_NOT_RATED, OPEN_FILE, OPEN_FILE_CARD, OPEN_SAVED_FILE_CARD, PLOTTER, RATING, RECIPE,
+    RECIPE_CARD, RECIPE_HERE_OWN, RECIPE_NAME, RECIPE_NAME_CARD, REMOVE_NOTE, REMOVE_NOTE_CARD,
+    REMOVED_WHY, RENAME, RENAME_CARD, SAME_NAME_WHY, SAVED_FROM, SAVED_ON, SAVED_TO, SENT,
+    SHOW_FILE, SHOW_FILE_CARD, SHOW_SAVED_FILE_CARD, STEP_HEAD_CARDS, STEP_HEADS, UNPIN,
+    UNPIN_CARD, UNSAVED_CHANGES, UNSAVED_CHANGES_SAVED, USE, USE_CARD, USE_GONE, USE_HERE,
+    USE_HERE_EMPTY, USE_HERE_OWN, USE_JOINED, USE_NO_FILE, USE_NO_FILE_SAVED, USE_SAVED_CARD,
+    end_of, list_when, many_picked, many_picked_rail, note_line_in, remove_note_name, sent_text,
+    use_here_card,
 };
 use crate::ui::files::show_in_label;
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::card;
 use crate::ui::home;
 use crate::ui::jobs::again::FILE_LOOKING;
+use crate::ui::jobs::panel::design_lines;
 use crate::ui::panel::Shown;
 use crate::ui::rails::{self, Side, SidePanel, Summary};
 use crate::ui::theme::Tokens;
@@ -636,6 +638,7 @@ fn use_ui(
     let gone = st.is_removed(&e.id).then_some(REMOVED_WHY);
     let file_why = match file_why {
         Some(NO_FILE) => Some(USE_NO_FILE),
+        Some(JOINED_NO_FILE) => Some(USE_JOINED),
         Some(NO_FILE_SAVED) => Some(USE_NO_FILE_SAVED),
         Some(GONE) => Some(USE_GONE),
         why => why,
@@ -723,6 +726,7 @@ pub(super) fn detail_ui(
                 false => (SHOW_FILE_CARD, OPEN_FILE_CARD, NO_FILE),
             };
             let why = match &e.path {
+                None if !e.designs.is_empty() => Some(JOINED_NO_FILE),
                 None => Some(no_file),
                 Some(file) => match st.files.there(file) {
                     Some(true) => None,
@@ -784,6 +788,12 @@ pub(super) fn detail_ui(
                     ] {
                         ui.label(RichText::new(what).color(t.text_dim));
                         ui.add(egui::Label::new(RichText::new(value).color(t.text)).wrap());
+                        ui.end_row();
+                    }
+                    if !e.designs.is_empty() {
+                        let designs = design_lines(&e.designs).join("\n");
+                        ui.label(RichText::new(DESIGNS).color(t.text_dim));
+                        ui.add(egui::Label::new(RichText::new(designs).color(t.text)).wrap());
                         ui.end_row();
                     }
                     if let Some(earlier) = st.earlier(e) {

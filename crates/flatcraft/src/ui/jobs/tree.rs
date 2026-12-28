@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_core::document::Tool;
+use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::cutlog::{self, CutEntry, CutLog, JobEnd, Target};
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::jobs::stored::{NotKept, Unusable, cut_name, not_kept};
@@ -204,6 +205,10 @@ pub struct JobRow {
     pub can_run: CanRun,
     /// Why this run kept no design of the job. It runs again all the same.
     pub design_not_kept: Option<String>,
+    /// The designs that were cut together in it; empty for any other job.
+    pub designs: Vec<CutDesign>,
+    /// What to watch out for in a joined job of this run.
+    pub warnings: Vec<String>,
 }
 
 impl JobRow {
@@ -214,6 +219,7 @@ impl JobRow {
         cut_name(&mut self.name);
         cut_name(&mut self.machine);
         self.earlier.iter_mut().for_each(|e| cut_name(&mut e.name));
+        self.designs.iter_mut().for_each(|d| cut_name(&mut d.name));
         for s in &mut self.steps {
             cut_name(&mut s.name);
             cut_name(&mut s.machine);
@@ -537,6 +543,8 @@ fn entry_row(
             .map(|of| earlier(log, of, &e.document, e.path.as_deref())),
         can_run,
         design_not_kept: None,
+        designs: e.designs.clone(),
+        warnings: Vec::new(),
     }
 }
 
@@ -607,6 +615,8 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &C
         earlier: again.map(|(f, of)| earlier(log, of, &f.document, f.path.as_deref())),
         can_run: can_run_unlogged(&j, job.as_deref()),
         design_not_kept: j.design_not_kept.clone(),
+        designs: j.designs.clone(),
+        warnings: j.warnings.clone(),
         source: job.map_or(Source::Logged, Source::Live),
         swatches: swatches_of(&steps),
         bounds: bounds_of(&steps),

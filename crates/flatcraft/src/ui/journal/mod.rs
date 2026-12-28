@@ -190,6 +190,11 @@ pub const GONE: &str = "The file is not there any more.";
 /// Why Show and Open are dimmed: the job had no file.
 pub const NO_FILE: &str =
     "This job was sent from a document that was never saved, so there is no file to show.";
+/// Why Show and Open are dimmed: the job was cut together from the cut list.
+pub const JOINED_NO_FILE: &str =
+    "This job was cut together from your cut list, so it has no project file of its own.";
+/// "Designs" in the detail area of such a job.
+pub const DESIGNS: &str = "Designs";
 /// The line of a job sent with changes that were not saved.
 pub const UNSAVED_CHANGES: &str = "Sent with unsaved changes: the file may differ.";
 /// "Use these settings" in the detail area.
@@ -197,6 +202,8 @@ pub const USE: &str = "Use these settings";
 pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
 /// Why it is dimmed for a job of a design without a project file.
 pub const USE_NO_FILE: &str = "This design had no project file when the job was sent. Press Use on the open design to put the settings on the design you have open.";
+/// Why it is dimmed for a job that was cut together from the cut list.
+pub const USE_JOINED: &str = "This job was cut together from your cut list, so there is no single project to open. Press Use on the open design to put the settings on the design you have open.";
 /// Why it is dimmed when the project file is gone.
 pub const USE_GONE: &str = "The project file is not there any more. Press Use on the open design to put the settings on the design you have open.";
 /// "Use on the open design" beside it.

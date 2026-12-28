@@ -1,0 +1,695 @@
+//! The foot of the ticked designs in Jobs: what is ticked, the packed sheet
+//! in the preview, "Cut together" with its menu, "Edit in Layout" and the
+//! mirror question.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use egui::Key;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::jobs::again;
+use flatcraft::ui::jobs::cut_list as list;
+use flatcraft::ui::jobs::together::{
+    CUT, CUT_MENU, GAP, LAYOUT, PACKING, Packer, SHOW_SHEET, TURN, sum_text,
+};
+use flatcraft::ui::jobs::tree::RowKey;
+use flatcraft::ui::rails::SidePanel;
+use flatcraft::ui::save_file::ITEM;
+use flatcraft::ui::{Workspace, cut, cut_bar};
+use flatcraft_core::document::{Mirror, ObjectId};
+use flatcraft_engine::cut_list::{CutDesign, CutList, Entry, EntryId, take};
+use flatcraft_engine::cutlog::{self, Target};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::{JobState, JobView};
+use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::mirror;
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+use crate::common::{
+    self, AppHarness, FakePicker, RunPlan as _, app, app_mut, click_at, double_click_at,
+    harness_sized, harness_with,
+    jobs::{Clock, harness_with_clock, past_quiet, step_until, test_machine},
+    session,
+};
+use crate::cut_list::{
+    button, card_says, field, leak, notes, number, quick_click, steps, tick, type_into,
+};
+
+const ROLL: &str = "no-mat";
+const MAT: &str = "mat-12x12";
+const CARD: &str = "cardstock-light";
+const IRON_ON: &str = "heat-transfer-vinyl";
+
+/// A design for the list: its name, size in mm and number.
+type Design = (&'static str, f64, f64, u32);
+
+/// 49 x 37 mm each: five beside each other and three under them with a gap
+/// of 5 mm.
+const THREE: [Design; 3] = [
+    ("Rocket", 49.0, 37.0, 4),
+    ("Star", 49.0, 37.0, 3),
+    ("Moon", 49.0, 37.0, 1),
+];
+/// Six of them fill the mat.
+const LARGE: [Design; 1] = [("Rocket", 140.0, 90.0, 8)];
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    let done = s.lock().unwrap().execute(cmd, params, Origin::User);
+    done.unwrap()
+}
+
+/// Puts `designs` on the list of `s`, the first on top, as rectangles of
+/// `material` on `media`. Their ids are their names in lower case.
+fn fill(s: &SharedSession, machine: &MachineId, media: &str, material: &str, designs: &[Design]) {
+    run(s, "job.set_media", json!({ "id": media }));
+    run(s, "job.set_material", json!({ "id": material }));
+    let step = s.lock().unwrap().doc().document.job.steps[0].id.0;
+    let values = json!({ "id": step, "speed": 5, "force": 10, "passes": 1 });
+    run(s, "steps.set", values);
+    for (i, (name, w, h, count)) in designs.iter().enumerate() {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}"/></svg>"#
+        );
+        let made = run(s, "object.import_svg", json!({ "svg": svg, "name": name }));
+        let id = made["id"].as_u64().unwrap();
+        let taken = {
+            let s = s.lock().unwrap();
+            let only = BTreeSet::from([ObjectId(id)]);
+            take::snapshot(&s, s.doc().id(), Some(only), Some(&machine.0)).unwrap()
+        };
+        let (entry, design, picture) = taken.finish().unwrap();
+        let entry = Entry {
+            id: EntryId(name.to_lowercase()),
+            name: (*name).into(),
+            date: format!("2026-12-27T10:{:02}:00Z", 59 - i),
+            count: *count,
+            ..entry
+        };
+        let list = &mut s.lock().unwrap().cut_list;
+        list.add(entry, &design, &picture).unwrap();
+    }
+}
+
+struct Window {
+    dir: tempfile::TempDir,
+    s: SharedSession,
+    h: AppHarness,
+    clock: Clock,
+}
+
+/// Jobs with `designs` on the list for the test machine.
+fn window(media: &str, material: &str, designs: &[Design]) -> Window {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = test_machine(&s);
+    fill(&s, &machine, media, material, designs);
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    Window { dir, s, h, clock }
+}
+
+impl Window {
+    fn tick_all(&mut self, designs: &[Design]) {
+        for (name, ..) in designs {
+            tick(&mut self.h, name);
+        }
+        self.h.run_plan();
+    }
+
+    fn press(&mut self, name: &str) {
+        button(&self.h, name.into()).click();
+        self.h.run_plan();
+    }
+
+    fn rest(&mut self) {
+        *self.clock.lock().unwrap() += cut::SEND_REST;
+        self.h.run_plan();
+    }
+
+    fn jobs(&self) -> Vec<JobView> {
+        common::held::runner(&self.s).jobs()
+    }
+
+    fn ticked(&self) -> usize {
+        app(&self.h).ui.jobs.cut.ticks.ticked().len()
+    }
+
+    fn on_disk(&self, name: &str) -> Entry {
+        let list = CutList::load(self.dir.path());
+        let entry = list.entries().iter().find(|e| e.name == name);
+        entry.unwrap().clone()
+    }
+}
+
+fn says(h: &AppHarness, text: &str) -> bool {
+    h.query_by_label(text).is_some()
+}
+
+fn dimmed(h: &AppHarness, name: &str) -> bool {
+    button(h, name.into()).accesskit_node().is_disabled()
+}
+
+fn made_of(j: &JobView) -> Vec<(String, u32)> {
+    let designs = j.designs.iter();
+    designs.map(|d| (d.name.clone(), d.count)).collect()
+}
+
+// ------------------------------------------------------------- the foot
+
+#[test]
+fn the_foot_says_what_is_ticked() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let foot = |h: &AppHarness| h.query_by_role_and_label(Role::Button, CUT).is_some();
+    assert!(!foot(&w.h), "a foot without a tick");
+    w.tick_all(&THREE);
+    let mut missing = Vec::new();
+    for text in ["3 designs, 8 pieces", "265 x 79 mm of the roll"] {
+        if !says(&w.h, text) {
+            missing.push(text);
+        }
+    }
+    // The preview shows the sheet: the machine and the roll above it, and
+    // the size beside it.
+    for text in ["265 mm", "79 mm"] {
+        if !says(&w.h, text) {
+            missing.push(text);
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+    w.h.get_by_label_contains("Workbench test · Roll");
+    assert!(foot(&w.h) && !dimmed(&w.h, CUT));
+
+    type_into(&mut w.h, "Moon", "2");
+    w.h.key_press(Key::Enter);
+    w.h.run_plan();
+    assert!(says(&w.h, "3 designs, 9 pieces"));
+    for (name, ..) in THREE {
+        tick(&mut w.h, name);
+    }
+    assert!(!foot(&w.h) && !says(&w.h, "265 mm"));
+    assert_eq!(sum_text(1, 1), "1 design, 1 piece");
+}
+
+#[test]
+fn six_of_eight_fit() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    let mat = "6 of 8 pieces fit. 2 stay on the list for the next mat.";
+    assert!(says(&w.h, mat), "{:?}", common::painted_texts(&w.h));
+    w.press(CUT);
+    assert_eq!(made_of(&w.jobs()[0]), [("Rocket".to_string(), 6)]);
+    assert!(w.h.query_by_label_contains("2 of 8 left").is_some());
+    assert_eq!((w.ticked(), w.on_disk("Rocket").left), (1, Some(2)));
+
+    // As long as six of them and a bit.
+    let long = {
+        let s = w.s.lock().unwrap();
+        let p = s.profiles.plotter("test-machine").unwrap();
+        let m = p.media.iter().find(|m| m.id == ROLL).unwrap();
+        (m.grid.height_mm / 6.0).floor() - 15.0
+    };
+    let roll = [("Rocket", 280.0, long, 8)];
+    let mut w = window(ROLL, CARD, &roll);
+    w.tick_all(&roll);
+    let roll = "6 of 8 pieces fit. 2 stay on the list for the next piece of vinyl.";
+    assert!(says(&w.h, roll), "{:?}", common::painted_texts(&w.h));
+}
+
+/// It is named with its size and the room there is, and never counts as
+/// left for the next sheet.
+#[test]
+fn a_design_that_is_too_large() {
+    let designs = [("Giant", 400.0, 320.0, 2), ("Star", 40.0, 30.0, 3)];
+    let mut w = window(MAT, CARD, &designs);
+    tick(&mut w.h, "Giant");
+    w.h.get_by_label_contains("Giant is too large: 400 x 320 mm");
+    assert!(w.h.query_by_label_contains("stay on the list").is_none());
+    assert!(dimmed(&w.h, CUT) && dimmed(&w.h, LAYOUT));
+    tick(&mut w.h, "Star");
+    assert!(says(&w.h, "3 of 5 pieces fit."));
+    w.press(CUT);
+    assert_eq!(made_of(&w.jobs()[0]), [("Star".to_string(), 3)]);
+    assert_eq!(w.on_disk("Giant").left, None);
+
+    // One that only fits when it is turned names the switch.
+    let designs = [("Banner", 400.0, 200.0, 1)];
+    let mut w = window(ROLL, CARD, &designs);
+    w.tick_all(&designs);
+    assert!(!dimmed(&w.h, CUT));
+    w.h.get_by_role_and_label(Role::CheckBox, TURN).click();
+    w.h.run_plan();
+    w.h.get_by_label_contains("Banner is 400 x 200 mm and there is room for");
+    assert!(dimmed(&w.h, CUT));
+    let lines = w.h.query_all_by_label_contains(TURN);
+    assert!(lines.count() > 1, "the way out is named");
+}
+
+// ------------------------------------------------------------ the click
+
+#[test]
+fn one_click_one_job() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    let at = button(&w.h, CUT.into()).rect().center();
+    double_click_at(&mut w.h, at);
+    w.h.run_plan();
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].name, "Rocket + 2 more");
+    assert_eq!(w.ticked(), 0);
+    assert!(app(&w.h).ui.jobs.picks(jobs[0].id));
+    // Its card lists the designs.
+    let row = w.h.get_by_role_and_label(Role::ListItem, "Rocket + 2 more");
+    let at = row.rect().left_top() + egui::vec2(120.0, 8.0);
+    assert!(card_says(&mut w.h, at, "Design: 4 x Rocket"));
+
+    // What is left for the next sheet is never cut by the same double click.
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    let at = button(&w.h, CUT.into()).rect().center();
+    double_click_at(&mut w.h, at);
+    w.h.run_plan();
+    for _ in 0..3 {
+        click_at(&mut w.h, at);
+        w.h.run_plan();
+    }
+    assert_eq!((w.jobs().len(), w.ticked()), (1, 1));
+    let at = button(&w.h, CUT.into()).rect().center();
+    click_at(&mut w.h, at);
+    assert_eq!(w.jobs().len(), 1);
+    assert!(card_says(&mut w.h, at, again::JUST_RUN));
+    w.rest();
+    w.press(CUT);
+    let counts: Vec<_> = w.jobs().iter().map(made_of).collect();
+    let of = |n: u32| vec![("Rocket".to_string(), n)];
+    assert_eq!(counts, [of(6), of(2)]);
+    assert_eq!(w.ticked(), 0);
+}
+
+#[test]
+fn cancel_brings_the_ticks_back() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    assert_eq!(w.on_disk("Rocket").left, Some(2));
+    let id = w.jobs()[0].id;
+    step_until(&mut w.h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    common::held::runner(&w.s).cancel(id);
+    w.h.run_plan();
+    let note = "Rocket x 6 was cancelled. Its designs are ticked again.";
+    assert_eq!(notes(&w.h, note), 1);
+    assert_eq!((w.ticked(), w.on_disk("Rocket").left), (1, None));
+    assert!(says(&w.h, "1 design, 8 pieces"));
+
+    // Once only, and nothing comes back for a job that is done.
+    w.h.run_plan();
+    assert_eq!(notes(&w.h, "ticked again"), 1);
+}
+
+/// The job that waits is the one of the click, whatever happens to the list
+/// meanwhile.
+#[test]
+fn a_waiting_job_stays_as_it_was() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    w.press(CUT);
+    let id = w.jobs()[0].id;
+    let waits = |s: &SharedSession, id: JobId| {
+        let state = common::held::job(s, id).state;
+        matches!(state, JobState::Waiting(_))
+    };
+    let s = w.s.clone();
+    step_until(&mut w.h, "the start check", |_| waits(&s, id));
+    let bytes = |s: &SharedSession| {
+        let job = common::held::runner(s).frozen(id).unwrap();
+        format!("{:?} {:?}", job.designs, job.steps[0].payload)
+    };
+    let before = bytes(&w.s);
+    type_into(&mut w.h, "Rocket", "9");
+    w.h.key_press(Key::Enter);
+    w.h.run_plan();
+    w.press(&list::remove_name("Star"));
+    assert!(waits(&w.s, id) && before == bytes(&w.s));
+
+    // Cancelled now, the one that is still there and untouched comes back.
+    // A number typed since the click keeps its row as the person has it.
+    common::held::runner(&w.s).cancel(id);
+    w.h.run_plan();
+    assert_eq!(w.ticked(), 1);
+    assert!(says(&w.h, "1 design, 1 piece"));
+}
+
+// ---------------------------------------------------------- the packing
+
+type Held = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+
+fn hold(h: &mut AppHarness) -> Held {
+    let held = Held::default();
+    let jobs = Arc::clone(&held);
+    app_mut(h).ui.jobs.together.packer = Packer(Arc::new(move |job| {
+        jobs.lock().unwrap().push(job);
+        Ok(())
+    }));
+    held
+}
+
+#[test]
+fn an_old_result_never_wins() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let held = hold(&mut w.h);
+    let ticks = |h: &mut AppHarness, name: &str| {
+        button_tick(h, name);
+        steps(h, 4);
+    };
+    ticks(&mut w.h, "Rocket");
+    assert_eq!(held.lock().unwrap().len(), 1);
+    ticks(&mut w.h, "Star");
+    let mut jobs = std::mem::take(&mut *held.lock().unwrap());
+    assert_eq!(jobs.len(), 2, "the newest does not wait for the old one");
+    // The first one is asked for four pieces, the second one for seven.
+    let (first, second) = (jobs.remove(0), jobs.remove(0));
+    second();
+    steps(&mut w.h, 3);
+    let seven = "265 x 79 mm of the roll";
+    assert!(says(&w.h, seven) && !dimmed(&w.h, CUT));
+    first();
+    steps(&mut w.h, 3);
+    assert!(says(&w.h, seven) && !dimmed(&w.h, CUT));
+
+    // While a newer one is packed the last one stays, and nothing is cut.
+    ticks(&mut w.h, "Moon");
+    assert!(says(&w.h, seven) && says(&w.h, "3 designs, 8 pieces"));
+    assert!(dimmed(&w.h, CUT) && dimmed(&w.h, LAYOUT));
+    let at = button(&w.h, CUT.into()).rect().center();
+    w.h.hover_at(at);
+    steps(&mut w.h, 4);
+    assert!(w.h.query_by_label_contains(PACKING).is_some());
+    quick_click(&mut w.h, at);
+    assert!(w.jobs().is_empty());
+
+    // Everything is unticked, then it answers: nothing shows.
+    for name in ["Rocket", "Star", "Moon"] {
+        ticks(&mut w.h, name);
+    }
+    for job in std::mem::take(&mut *held.lock().unwrap()) {
+        job();
+    }
+    steps(&mut w.h, 3);
+    ticks(&mut w.h, "Rocket");
+    assert!(w.h.query_by_label_contains("mm of the roll").is_none());
+}
+
+fn button_tick(h: &mut AppHarness, name: &str) {
+    let name = leak(list::tick_name(name));
+    h.get_by_role_and_label(Role::CheckBox, name).click();
+}
+
+/// A thread that cannot be started, or that crashes, is said, and nothing is
+/// cut.
+#[test]
+fn packing_that_fails_is_said() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let together = &mut app_mut(&mut w.h).ui.jobs.together;
+    together.packer = Packer(Arc::new(|_| {
+        Err(std::io::Error::other("no thread is free"))
+    }));
+    tick(&mut w.h, "Rocket");
+    assert!(w.h.query_all_by_label_contains("no thread is free").count() > 0);
+    assert!(dimmed(&w.h, CUT));
+    // The thread is gone without an answer.
+    app_mut(&mut w.h).ui.jobs.together.packer = Packer(Arc::new(|job| {
+        drop(job);
+        Ok(())
+    }));
+    tick(&mut w.h, "Star");
+    assert!(
+        w.h.query_all_by_label_contains("Something went wrong")
+            .count()
+            > 0
+    );
+    assert!(dimmed(&w.h, CUT));
+}
+
+#[test]
+fn gap_and_turning_are_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    // As 0.5.0 wrote them.
+    let old =
+        "theme = \"Dark\"\nroll_start_gap_mm = 7.5\nkeyboard_start = true\noffer_save = false\n";
+    std::fs::write(dir.path().join("preferences.toml"), old).unwrap();
+    let load = || flatcraft_engine::prefs::Preferences::load(dir.path());
+    let p = load();
+    assert_eq!((p.cut_list_gap(), p.cut_list_turn), (5.0, true));
+
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    let gap = |h: &AppHarness| h.get_by_role_and_label(Role::TextInput, GAP).value();
+    assert_eq!(gap(&w.h).as_deref(), Some("5"));
+    let type_gap = |h: &mut AppHarness, text: &str| {
+        let at = h.get_by_role_and_label(Role::TextInput, GAP).rect();
+        // Selects the old number.
+        h.ctx
+            .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+        steps(h, 12);
+        double_click_at(h, at.center());
+        h.run_plan();
+        h.event(egui::Event::Text(text.into()));
+        h.key_press(Key::Enter);
+        h.run_plan();
+    };
+    type_gap(&mut w.h, "2");
+    // Five upright and one turned beside each other, two rows, 2 mm apart.
+    assert!(
+        says(&w.h, "292 x 76 mm of the roll"),
+        "{:?}",
+        common::painted_texts(&w.h)
+    );
+    w.h.get_by_role_and_label(Role::CheckBox, TURN).click();
+    w.h.run_plan();
+    // Out of range: it stays as it was.
+    type_gap(&mut w.h, "101");
+    let kept = {
+        let s = w.s.lock().unwrap();
+        (s.prefs.cut_list_gap(), s.prefs.cut_list_turn)
+    };
+    assert_eq!(kept, (2.0, false));
+    let text = std::fs::read_to_string(w.dir.path().join("preferences.toml")).unwrap();
+    assert!(text.contains("cut_list_gap_mm = 2") && text.contains("cut_list_turn = false"));
+
+    // The next window has them.
+    let mut h = harness_with(&w.dir, w.s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    tick(&mut h, "Rocket");
+    assert_eq!(gap(&h).as_deref(), Some("2"));
+    let turn = h.get_by_role_and_label(Role::CheckBox, TURN);
+    let off = Some(egui::accesskit::Toggled::False);
+    assert_eq!(turn.accesskit_node().toggled(), off);
+}
+
+// ----------------------------------------------------------- the mirror
+
+#[test]
+fn the_open_mirror_question_comes_once() {
+    let mut w = window(MAT, IRON_ON, &THREE);
+    w.tick_all(&THREE);
+    let asked = |h: &AppHarness| h.query_by_label(mirror::QUESTION).is_some();
+    assert!(!asked(&w.h), "asked before the click");
+    w.press(CUT);
+    assert!(asked(&w.h) && w.jobs().is_empty());
+    // Closed without an answer: nothing happens.
+    w.h.key_press(Key::Escape);
+    w.h.run_plan();
+    assert!(!asked(&w.h) && w.jobs().is_empty() && w.ticked() == 3);
+    assert_eq!(w.on_disk("Rocket").job.mirror, None);
+
+    w.press(CUT);
+    w.press(cut_bar::MIRROR_USUAL);
+    assert!(!asked(&w.h));
+    let jobs = w.jobs();
+    assert_eq!(jobs.len(), 1, "the click goes on");
+    assert_eq!(made_of(&jobs[0]).len(), 3);
+    for (name, ..) in THREE {
+        assert_eq!(w.on_disk(name).job.mirror, Some(Mirror::Layout), "{name}");
+    }
+    // Never again for them.
+    w.rest();
+    w.tick_all(&THREE);
+    w.press(CUT);
+    assert!(!asked(&w.h));
+    assert_eq!(w.jobs().len(), 2);
+}
+
+// ---------------------------------------------------------- file, layout
+
+#[test]
+fn save_as_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = common::held::add_machine(&s, "silhouette-cameo-2", "Kitchen", None);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    fill(&s, &machine, MAT, CARD, &LARGE);
+    let picker = FakePicker::default();
+    let p = picker.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    tick(&mut h, "Rocket");
+    let save = |h: &mut AppHarness| {
+        button(h, CUT_MENU.into()).click();
+        h.run_plan();
+        button(h, ITEM.into()).click();
+        h.run_plan();
+    };
+    let state = |h: &AppHarness| {
+        let ticks = &app(h).ui.jobs.cut.ticks;
+        let row = flatcraft_engine::cut_list::ticks::Row::Entry(EntryId("rocket".into()));
+        (ticks.ticked().len(), ticks.left(&row))
+    };
+    save(&mut h);
+    assert_eq!(picker.requests.lock().unwrap().len(), 1);
+    assert_eq!(state(&h), (1, None), "closing the dialog counts");
+    // A folder where the file should go: nothing is saved, nothing counts.
+    let file = dir.path().join("sheet.gpgl");
+    picker.answers.lock().unwrap().push(dir.path().into());
+    save(&mut h);
+    assert_eq!(state(&h), (1, None), "a failed save counts");
+
+    picker.answers.lock().unwrap().push(file.clone());
+    save(&mut h);
+    assert!(std::fs::metadata(&file).unwrap().len() > 0);
+    assert_eq!(state(&h), (1, Some(2)));
+    let log = cutlog::read(dir.path());
+    let entry = log.entries.last().unwrap();
+    assert!(matches!(entry.target, Target::Saved { .. }));
+    let want = CutDesign {
+        entry: Some("rocket".into()),
+        name: "Rocket".into(),
+        count: 6,
+    };
+    assert_eq!(entry.designs, [want]);
+    assert!(
+        common::held::runner(&s).jobs().is_empty(),
+        "nothing is sent"
+    );
+}
+
+#[test]
+fn edit_in_layout() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    let docs = w.s.lock().unwrap().docs.len();
+    let before = std::fs::read_dir(w.dir.path().join("cut-list"))
+        .unwrap()
+        .count();
+    w.press(LAYOUT);
+    {
+        let s = w.s.lock().unwrap();
+        assert_eq!(s.docs.len(), docs + 1);
+        let doc = s.doc();
+        assert!(doc.dirty && doc.path.is_none());
+        let machine = s.cut_list.entries()[0].machine.as_ref();
+        assert!(machine.is_some());
+        assert_eq!(
+            s.machine_pick(doc.id()),
+            machine,
+            "the machine of the sheet"
+        );
+        assert_eq!(doc.document.job.media_id, ROLL);
+        assert_eq!(doc.document.job.steps[0].speed, Some(5));
+        assert!(doc.document.objects.len() >= 8, "all pieces");
+        assert_eq!(s.cut_list.entries().len(), 3);
+    }
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Layout);
+    assert_eq!((w.ticked(), w.jobs().len()), (3, 0));
+    let after = std::fs::read_dir(w.dir.path().join("cut-list"))
+        .unwrap()
+        .count();
+    assert_eq!(before, after);
+}
+
+// ------------------------------------------------------------- the room
+
+/// The buttons of a start check and those of the ticked designs are all in
+/// the smallest window, beside nothing else.
+#[test]
+fn a_start_check_and_the_foot_both_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = test_machine(&s);
+    fill(&s, &machine, MAT, CARD, &LARGE);
+    let mut h = harness_sized(&dir, s, [900.0, 600.0], 8, |a| a);
+    let panels = &mut app_mut(&mut h).ui.prepare.panels;
+    panels.set_collapsed(SidePanel::Jobs, false);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    tick(&mut h, "Rocket");
+    button(&h, CUT.into()).click();
+    step_until(&mut h, "the start check", |h| {
+        !app(h).ui.start_check.cards.is_empty()
+    });
+    h.run_plan();
+    h.run_plan();
+    // Two are left and ticked, so both feet show.
+    let window = h.ctx.content_rect();
+    let start = h.query_all_by_role(Role::Button);
+    let start = start.filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l == "Start cutting")
+    });
+    let mut all: Vec<(&str, egui::Rect)> = start.map(|n| ("Start", n.rect())).collect();
+    assert_eq!(all.len(), 1, "the button of the start check");
+    for name in [CUT, CUT_MENU, LAYOUT] {
+        all.push((name, button(&h, name.into()).rect()));
+    }
+    all.push((GAP, h.get_by_role_and_label(Role::TextInput, GAP).rect()));
+    all.push((TURN, h.get_by_role_and_label(Role::CheckBox, TURN).rect()));
+    let mut wrong = Vec::new();
+    for (i, (name, r)) in all.iter().enumerate() {
+        if !window.contains_rect(*r) {
+            wrong.push(format!("{name} is outside: {r:?}"));
+        }
+        for (other, o) in &all[..i] {
+            if o.shrink(1.0).intersects(r.shrink(1.0)) {
+                wrong.push(format!("{name} is over {other}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(number(&h, "Rocket"), "8");
+    let field = field(&h, "Rocket").rect();
+    assert!(field.bottom() < all[1].1.top(), "the row is covered");
+}
+
+/// The preview follows the person: a tick shows the sheet, a click on a job
+/// that job, and the line of the foot the sheet again.
+#[test]
+fn the_preview_shows_the_sheet_or_the_job() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    let sheet = |h: &AppHarness| says(h, "285 mm");
+    assert!(sheet(&w.h), "{:?}", common::painted_texts(&w.h));
+    w.press(CUT);
+    let id = w.jobs()[0].id;
+    let picked = |h: &AppHarness| app(h).ui.jobs.picked.as_ref().map(|p| p.key.clone());
+    assert_eq!(picked(&w.h), Some(RowKey::Job(id)));
+    // The job has six pieces, what is left has two.
+    assert!(says(&w.h, "280 mm"));
+    w.press(SHOW_SHEET);
+    assert!(!says(&w.h, "280 mm"), "the sheet of the two");
+    assert_eq!(picked(&w.h), Some(RowKey::Job(id)), "the pick stays");
+    past_quiet(&mut w.h, &w.clock);
+    let name = w.h.get_by_role_and_label(Role::ListItem, "Rocket x 6");
+    name.click();
+    w.h.run_plan();
+    assert!(says(&w.h, "280 mm"));
+}

@@ -1,5 +1,6 @@
 //! The main view of Jobs: the picked job or step, drawn from what the
-//! job froze when it was sent (D18). Without jobs it is empty. Jobs has no document, so this never reads a snapshot.
+//! job froze when it was sent (D18), or the packed sheet of the ticked
+//! designs ([`super::together`]), drawn the same way. Without jobs it is empty. Jobs has no document, so this never reads a snapshot.
 //!
 //! A job the runner still holds is drawn like the Prepare canvas: its mat
 //! or roll, the toolpaths of the picked step (or of every step) in their
@@ -33,6 +34,7 @@ use kurbo::PathEl;
 
 use super::Pick;
 use super::kept::Picked;
+use super::together::SheetView;
 use super::tree::{JobRow, LOOKING, RowKey, Source, Thumb};
 use crate::ui::canvas::{self, CanvasView, FillBudget, MaterialFill, MediaDraw};
 use crate::ui::cut::{self, CutShow, LabelCache};
@@ -77,6 +79,10 @@ pub const CUTS_NOTHING: &str = "What you picked cuts nothing, so there is nothin
 pub const NO_PLAN_BIG: &str =
     "This job has more lines than FlatCraft can draw here. Here is the picture of what was sent.";
 
+/// Why the packed sheet of an export shows as a picture.
+pub const NO_PLAN_EXPORT_SHEET: &str =
+    "An export has no cut plan: the other app plans the cut. Here is a picture of the sheet.";
+
 /// The largest side of the preview picture's texture, in pixels.
 pub(super) const PICTURE_PX: u32 = 1024;
 /// The most points (and lines) of a job from a file that are drawn. A
@@ -117,10 +123,18 @@ pub struct PreviewState {
     picture: OnePicture,
 }
 
+/// What the preview is about.
+#[derive(Debug, Clone, PartialEq)]
+enum Viewed {
+    Pick(Pick),
+    /// The packed sheet of the ticked designs ([`super::together`]).
+    Sheet,
+}
+
 /// What the view was fitted to.
 #[derive(Debug, Clone, PartialEq)]
 struct Fit {
-    pick: Option<Pick>,
+    pick: Option<Viewed>,
     to: FitTo,
     /// The box shown, in the mm of the view.
     what: kurbo::Rect,
@@ -168,7 +182,7 @@ impl PreviewState {
     }
 
     /// Fits the view to `what` in `room`.
-    fn fit_to(&mut self, pick: Option<&Pick>, to: FitTo, what: kurbo::Rect, room: Rect) {
+    fn fit_to(&mut self, pick: Option<&Viewed>, to: FitTo, what: kurbo::Rect, room: Rect) {
         self.view = CanvasView::fit(what, room);
         self.fit = Some(Fit {
             pick: pick.cloned(),
@@ -181,7 +195,7 @@ impl PreviewState {
 
     /// What the view was fitted to for `pick`, and whether the person has
     /// moved it since.
-    fn fitted_to(&self, pick: Option<&Pick>) -> Option<(FitTo, bool)> {
+    fn fitted_to(&self, pick: Option<&Viewed>) -> Option<(FitTo, bool)> {
         let fit = self.fit.as_ref().filter(|f| f.pick.as_ref() == pick)?;
         Some((fit.to, fit.view != self.view))
     }
@@ -609,6 +623,8 @@ enum Shown {
         why: &'static str,
         label: Option<String>,
     },
+    /// The packed sheet cannot be drawn, and why.
+    Note(String),
 }
 
 /// The picture of a job without a plan, when there is one.
@@ -671,6 +687,35 @@ fn shown_of(
     }
 }
 
+/// What the packed sheet `v` shows.
+fn shown_of_sheet(v: &SheetView<'_>) -> Shown {
+    let made = match v.shown {
+        Ok(made) => made,
+        Err(why) => return Shown::Note(why.to_string()),
+    };
+    let frozen = match &made.job {
+        Ok(job) => job,
+        Err(why) => return Shown::Note(why.clone()),
+    };
+    let label = label(frozen, &made.machine_name);
+    match no_plan_reason(frozen, None) {
+        None => Shown::Plan {
+            frozen: Arc::clone(frozen),
+            only: None,
+            label,
+        },
+        Some(why) => Shown::Picture {
+            key: RowKey::Entry(format!("sheet {}", v.number)),
+            picture: Some(PictureSource::Png(Arc::clone(&frozen.thumbnail))),
+            why: match why {
+                NO_PLAN_EXPORT => NO_PLAN_EXPORT_SHEET,
+                why => why,
+            },
+            label: Some(label),
+        },
+    }
+}
+
 /// Draws the view in the central panel and keeps its rect
 /// (`PreviewState::rect`), where the notices stand.
 pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
@@ -688,10 +733,17 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let mat = app.ui.jobs.built.as_ref().zip(entry);
     let mat = mat.and_then(|(b, e)| Some(b.log.get(e)?.mat.clone()));
     let read = entry.and_then(|e| app.ui.jobs.kept.read_of(e));
-    let shown = match (row, &picked) {
-        (Some(row), Some(p)) => shown_of(row, p.step, mat, read),
+    let sheet = app.ui.jobs.together.preview();
+    let shown = match (&sheet, row, &picked) {
+        (Some(v), ..) => shown_of_sheet(v),
+        (None, Some(row), Some(p)) => shown_of(row, p.step, mat, read),
         _ => Shown::Nothing,
     };
+    let viewed = match &sheet {
+        Some(_) => Some(Viewed::Sheet),
+        None => picked.clone().map(Viewed::Pick),
+    };
+    let old = sheet.as_ref().is_some_and(|v| v.old);
     let dark = ui.visuals().dark_mode;
     let mat_rgb = match &shown {
         Shown::Plan { frozen, .. } => frozen
@@ -709,7 +761,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     // may have changed in this frame's panel: then it shows next frame).
     let run = match (&shown, &picked, app.ui.jobs.sim.job_step()) {
         (Shown::Plan { .. }, Some(p), Some((id, i)))
-            if p.key == RowKey::Job(id) && p.step.is_none_or(|s| s == i) =>
+            if sheet.is_none() && p.key == RowKey::Job(id) && p.step.is_none_or(|s| s == i) =>
         {
             match app.ui.jobs.sim.job_current() {
                 Some(Ok(c)) => Some(Arc::clone(&c.run)),
@@ -733,14 +785,19 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             });
     }
     let t_mm = app.ui.jobs.sim.clock.t_mm;
-    let made = match &shown {
-        Shown::Plan { frozen, .. } => app.ui.jobs.kept.fills_of(frozen),
+    let made = match (&sheet, &shown) {
+        (Some(v), _) => v.shown.ok().map(|made| &made.fills[..]),
+        (None, Shown::Plan { frozen, .. }) => app.ui.jobs.kept.fills_of(frozen),
         _ => None,
     };
     let st = &mut app.ui.jobs.preview;
     let out = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| match shown {
+            Shown::Note(why) => {
+                st.fit = None;
+                note_view(ui, &why, &t);
+            }
             // Only without jobs: the panel says how to get one.
             Shown::Nothing => st.fit = None,
             Shown::Plan {
@@ -748,11 +805,14 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                 only,
                 label,
             } => {
+                if old {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                }
                 let rect = ui.max_rect();
                 plan_view(
                     ui,
                     st,
-                    picked.as_ref(),
+                    viewed.as_ref(),
                     rect,
                     (&frozen, made),
                     only,
@@ -768,7 +828,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                 why,
                 label,
             } => {
-                picture_view(ui, st, picked.as_ref(), &key, picture, why, label, &t);
+                picture_view(ui, st, viewed.as_ref(), &key, picture, why, label, &t);
             }
         });
     app.ui.jobs.preview.rect = Some(out.response.rect);
@@ -787,7 +847,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
 fn plan_view(
     ui: &mut Ui,
     st: &mut PreviewState,
-    picked: Option<&Pick>,
+    picked: Option<&Viewed>,
     rect: Rect,
     (frozen, made): (&Arc<FrozenJob>, Option<&[Vec<MaterialFill>]>),
     only: Option<usize>,
@@ -941,7 +1001,7 @@ type Fits = [Option<(FitTo, kurbo::Rect, Rect)>; 2];
 /// Pans and zooms the view in `rect` like the Prepare canvas. A new pick
 /// shows the whole mat or picture; the view follows its room as long as
 /// the person has not moved it.
-fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Pick>, rect: Rect, fits: Fits) {
+fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Viewed>, rect: Rect, fits: Fits) {
     let was = st.fitted_to(picked);
     // What it shows, else the whole (a new pick, or its plan just came).
     let now = was.and_then(|(to, moved)| {
@@ -987,7 +1047,7 @@ fn navigate(ui: &Ui, st: &mut PreviewState, picked: Option<&Pick>, rect: Rect, f
 fn zoom_buttons(
     ui: &mut Ui,
     st: &mut PreviewState,
-    picked: Option<&Pick>,
+    picked: Option<&Viewed>,
     rect: Rect,
     fits: Fits,
     (card, why): (&str, Option<&str>),
@@ -1016,6 +1076,29 @@ fn zoom_buttons(
     }
 }
 
+/// `why` alone in the middle: there is no sheet to draw.
+fn note_view(ui: &mut Ui, why: &str, t: &Tokens) {
+    let rect = ui.max_rect();
+    let note = centred(ui.painter(), rect, why, t);
+    let at = pos2(rect.center().x, rect.center().y - note.size().y / 2.0);
+    let on = note.rect.translate(at.to_vec2());
+    ui.painter_at(rect).galley(at, note, t.text_dim);
+    readable(ui, [(on, why.to_string())]);
+}
+
+/// `text` in lines that are centred each, for the view `rect`.
+fn centred(painter: &egui::Painter, rect: Rect, text: &str, t: &Tokens) -> Arc<egui::Galley> {
+    let wrap = (rect.width() - 2.0 * metrics::SPACE_24).max(metrics::LABEL_MAX);
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_string(),
+        metrics::secondary(),
+        t.text_dim,
+        wrap.min(metrics::SMALL_DIALOG_W * 1.5),
+    );
+    job.halign = egui::Align::Center;
+    painter.layout_job(job)
+}
+
 /// The picture of a job without a plan: as large as fits between the
 /// machine and mat (when known) at the top and `why` at the bottom, panned
 /// and zoomed there like a plan. Without a picture `why` stands alone in
@@ -1027,7 +1110,7 @@ fn zoom_buttons(
 fn picture_view(
     ui: &mut Ui,
     st: &mut PreviewState,
-    picked: Option<&Pick>,
+    picked: Option<&Viewed>,
     key: &RowKey,
     source: JobPicture,
     why: &'static str,
@@ -1047,16 +1130,7 @@ fn picture_view(
         None => (None, false),
     };
     let painter = ui.painter_at(rect);
-    let wrap = (rect.width() - 2.0 * metrics::SPACE_24).max(metrics::LABEL_MAX);
-    // Centred line by line.
-    let mut job = egui::text::LayoutJob::simple(
-        why.to_string(),
-        metrics::secondary(),
-        t.text_dim,
-        wrap.min(metrics::SMALL_DIALOG_W * 1.5),
-    );
-    job.halign = egui::Align::Center;
-    let note = painter.layout_job(job);
+    let note = centred(&painter, rect, why, t);
     // The label keeps clear of the buttons in the corner.
     let buttons = 2.0 * icon_button_width(ui, IconLook::Boxed) + 3.0 * metrics::SPACE_8;
     let label = label.map(|label| {

@@ -1,5 +1,5 @@
-//! The writes of the cut list: numbers, a new name, a removal and its Undo,
-//! one after the other, each on a thread.
+//! The writes of the cut list: numbers, a new name, how to mirror, a removal
+//! and its Undo, one after the other, each on a thread.
 //!
 //! A write leaves the queue only when it is done, or when it failed and the
 //! window knows what of. Without a thread for it, or after a crash of one,
@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::ticks::{self, Unsaved};
 use flatcraft_engine::cut_list::{self as engine, EntryId, Removed};
 use flatcraft_mcp::SharedSession;
@@ -28,6 +29,8 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 pub(super) enum Work {
     Save(Vec<Unsaved>),
     Rename(EntryId, String),
+    /// How to mirror it, with the name the row has.
+    Mirror(EntryId, String, Mirror),
     /// With the name the row has.
     TakeOff(EntryId, String),
     PutBack(Arc<Removed>),
@@ -37,6 +40,7 @@ pub(super) enum Work {
 pub(super) enum Done {
     Saved(Vec<(Unsaved, io::Error)>),
     Renamed(EntryId, String, io::Result<bool>),
+    Mirrored(EntryId, String, io::Result<bool>),
     TakenOff(EntryId, String, io::Result<Option<Arc<Removed>>>),
     PutBack(Arc<Removed>, io::Result<()>),
 }
@@ -48,6 +52,10 @@ impl Work {
             Self::Rename(id, name) => {
                 let done = engine::change(session, &id, |e| e.name.clone_from(&name));
                 Done::Renamed(id, name, done)
+            }
+            Self::Mirror(id, name, mirror) => {
+                let done = engine::change(session, &id, |e| e.answer_mirror(mirror));
+                Done::Mirrored(id, name, done)
             }
             Self::TakeOff(id, name) => {
                 let done = engine::take_off(session, &id);
@@ -66,6 +74,7 @@ impl Work {
         match self {
             Self::Save(unsaved) => Done::Saved(unsaved.into_iter().map(|u| (u, e())).collect()),
             Self::Rename(id, name) => Done::Renamed(id, name, Err(e())),
+            Self::Mirror(id, name, _) => Done::Mirrored(id, name, Err(e())),
             Self::TakeOff(id, name) => Done::TakenOff(id, name, Err(e())),
             Self::PutBack(removed) => Done::PutBack(removed, Err(e())),
         }

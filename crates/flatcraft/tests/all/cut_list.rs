@@ -35,13 +35,13 @@ const KRAFT: &str = "own-kraft-0001";
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="30mm" viewBox="0 0 40 30"><rect width="40" height="30"/></svg>"#;
 
 /// A design for the list, on Kraft cardstock when `kraft`.
-struct Put {
-    name: &'static str,
-    count: u32,
-    kraft: bool,
+pub(crate) struct Put {
+    pub name: &'static str,
+    pub count: u32,
+    pub kraft: bool,
 }
 
-fn put(name: &'static str, count: u32) -> Put {
+pub(crate) fn put(name: &'static str, count: u32) -> Put {
     Put {
         name,
         count,
@@ -49,7 +49,7 @@ fn put(name: &'static str, count: u32) -> Put {
     }
 }
 
-fn kraft(name: &'static str) -> Put {
+pub(crate) fn kraft(name: &'static str) -> Put {
     Put {
         kraft: true,
         ..put(name, 1)
@@ -58,7 +58,7 @@ fn kraft(name: &'static str) -> Put {
 
 /// A session whose list has `designs`, the first on top. Their ids are
 /// their names in lower case with `-` for a space.
-fn listed(dir: &tempfile::TempDir, designs: &[Put]) -> SharedSession {
+pub(crate) fn listed(dir: &tempfile::TempDir, designs: &[Put]) -> SharedSession {
     let s = session(dir);
     let machine = test_machine(&s);
     let rect = json!({ "svg": SVG, "name": "rect" });
@@ -73,7 +73,12 @@ fn listed(dir: &tempfile::TempDir, designs: &[Put]) -> SharedSession {
 
 /// Puts `designs` on the list of `s`, each a copy of the open project for
 /// `machine`.
-fn fill(dir: &tempfile::TempDir, s: &SharedSession, machine: &MachineId, designs: &[Put]) {
+pub(crate) fn fill(
+    dir: &tempfile::TempDir,
+    s: &SharedSession,
+    machine: &MachineId,
+    designs: &[Put],
+) {
     common::own_type(
         dir.path(),
         "cardstock-light",
@@ -108,7 +113,7 @@ fn fill(dir: &tempfile::TempDir, s: &SharedSession, machine: &MachineId, designs
 }
 
 /// Jobs on the session `s`, with hover cards that show at once.
-fn window_on(
+pub(crate) fn window_on(
     dir: &tempfile::TempDir,
     s: &SharedSession,
     setup: impl FnOnce(FlatCraftApp) -> FlatCraftApp,
@@ -128,28 +133,28 @@ fn window(designs: &[Put]) -> (tempfile::TempDir, SharedSession, AppHarness) {
     (dir, s, h)
 }
 
-fn field<'a>(h: &'a AppHarness, name: &str) -> egui_kittest::Node<'a> {
+pub(crate) fn field<'a>(h: &'a AppHarness, name: &str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::TextInput, leak(list::count_name(name)))
 }
 
-fn tick_box<'a>(h: &'a AppHarness, name: &str) -> egui_kittest::Node<'a> {
+pub(crate) fn tick_box<'a>(h: &'a AppHarness, name: &str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::CheckBox, leak(list::tick_name(name)))
 }
 
-fn button<'a>(h: &'a AppHarness, name: String) -> egui_kittest::Node<'a> {
+pub(crate) fn button<'a>(h: &'a AppHarness, name: String) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::Button, leak(name))
 }
 
-fn row<'a>(h: &'a AppHarness, name: &'a str) -> egui_kittest::Node<'a> {
+pub(crate) fn row<'a>(h: &'a AppHarness, name: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::ListItem, name)
 }
 
 /// The queries borrow their text as long as the window.
-fn leak(text: String) -> &'static str {
+pub(crate) fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
-fn number(h: &AppHarness, name: &str) -> String {
+pub(crate) fn number(h: &AppHarness, name: &str) -> String {
     field(h, name).value().unwrap()
 }
 
@@ -165,7 +170,7 @@ fn names(dir: &tempfile::TempDir) -> Vec<String> {
 }
 
 /// Clicks into the number of `name` and types `text`.
-fn type_into(h: &mut AppHarness, name: &str, text: &str) {
+pub(crate) fn type_into(h: &mut AppHarness, name: &str, text: &str) {
     let at = field(h, name).rect().center();
     click_at(h, at);
     h.run_plan();
@@ -175,13 +180,13 @@ fn type_into(h: &mut AppHarness, name: &str, text: &str) {
     }
 }
 
-fn tick(h: &mut AppHarness, name: &str) {
+pub(crate) fn tick(h: &mut AppHarness, name: &str) {
     tick_box(h, name).click();
     h.run_plan();
 }
 
 /// True when the card of `at` has `text`.
-fn card_says(h: &mut AppHarness, at: egui::Pos2, text: &str) -> bool {
+pub(crate) fn card_says(h: &mut AppHarness, at: egui::Pos2, text: &str) -> bool {
     h.hover_at(pos2(1.0, 1.0));
     h.run_plan();
     let before = h.query_all_by_label_contains(text).count();
@@ -392,7 +397,8 @@ fn a_tick_dims_what_does_not_fit() {
     let force = |e: &mut Entry| e.job.steps[0].force = Some(31);
     flatcraft_engine::cut_list::change(&s, &id, force).unwrap();
     h.run_plan();
-    h.get_by_label_contains("Other force: 31");
+    // In the row, and at the foot, as nothing can be cut with it.
+    assert!(h.query_all_by_label_contains("Other force: 31").count() > 0);
     assert!(!dimmed(&h, "Star"));
     tick(&mut h, "Star");
     assert!(dimmed(&h, "Star"));
@@ -587,7 +593,7 @@ fn past_jobs(dir: &tempfile::TempDir, head: Entry) -> kept::Files {
 
 /// A window with an entry "Tag" on Kraft cardstock and "Rocket", and under
 /// Recent the [`past_jobs`].
-fn with_recent() -> (tempfile::TempDir, SharedSession, AppHarness) {
+pub(crate) fn with_recent() -> (tempfile::TempDir, SharedSession, AppHarness) {
     let dir = tempfile::tempdir().unwrap();
     let s = listed(&dir, &[kraft("Tag"), put("Rocket", 8)]);
     let head = s.lock().unwrap().cut_list.entries()[1].clone();
@@ -841,7 +847,7 @@ fn troubled(trouble: Trouble) -> (Arc<AtomicUsize>, list::Writer) {
     (left, writer(start))
 }
 
-fn steps(h: &mut AppHarness, n: usize) {
+pub(crate) fn steps(h: &mut AppHarness, n: usize) {
     for _ in 0..n {
         h.step();
         std::thread::sleep(Duration::from_millis(3));
@@ -849,14 +855,14 @@ fn steps(h: &mut AppHarness, n: usize) {
 }
 
 /// A click that waits for no thread.
-fn quick_click(h: &mut AppHarness, at: egui::Pos2) {
+pub(crate) fn quick_click(h: &mut AppHarness, at: egui::Pos2) {
     h.drag_at(at);
     h.step();
     h.drop_at(at);
     steps(h, 3);
 }
 
-fn notes(h: &AppHarness, text: &str) -> usize {
+pub(crate) fn notes(h: &AppHarness, text: &str) -> usize {
     let toasts = app(h).ui.toasts.iter();
     toasts.filter(|t| t.text.contains(text)).count()
 }

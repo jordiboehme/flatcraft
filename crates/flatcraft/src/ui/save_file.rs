@@ -113,6 +113,8 @@ pub struct FileSave {
     running: Option<Running>,
     /// A quit waits for the files being written, until then at the latest.
     quit_by: Option<Instant>,
+    /// How many jobs were saved as files since FlatCraft started.
+    pub saved: u64,
 }
 
 impl FileSave {
@@ -363,6 +365,7 @@ impl FlatCraftApp {
                 let quit = self.file_save.quit_by.take().is_some();
                 match answer {
                     Ok(w) => {
+                        self.file_save.saved += 1;
                         self.toast(note(&w.job, &w.saved));
                         if quit {
                             self.close_window(ctx);
@@ -415,6 +418,7 @@ impl FlatCraftApp {
             if let Some(hook) = hook {
                 (hook.0)("job.save_file");
             }
+            save_file::check_path(&path)?;
             // The dialog asked about the name it gave back, and only that
             // one is replaced.
             let saved = save_file::save(&session, &job, &path, Taken::Replace, Origin::User)?;
