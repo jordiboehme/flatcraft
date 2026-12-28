@@ -27,7 +27,8 @@ const GAP: f64 = 5.0;
 /// What the rounding to plotter steps may take of the gap.
 const SLACK: f64 = 0.1;
 /// A blade that FlatCraft steers is turned in the waste where a cut starts:
-/// the way of its holder leaves the design by no more than this.
+/// the way of its holder leaves the design a little. No limit FlatCraft
+/// promises: it is measured on the three shapes below, with some room.
 const LEAD: f64 = 1.2;
 /// A warm-up cut is no longer than this.
 const WARM_UP: f64 = 10.0;
@@ -224,14 +225,19 @@ fn lead(file: &Path) -> f64 {
 }
 
 /// The boxes of the pieces in `file`: what is nearer than the gap is one, so
-/// pieces that do not keep it are too few.
-fn pieces(file: &Path) -> Vec<Rect> {
+/// pieces that do not keep it are too few. Every line has to stay inside the
+/// area, the short warm-up cuts too, which are no pieces.
+#[track_caller]
+fn pieces(file: &Path, area: Rect) -> Vec<Rect> {
     let near = GAP - 2.0 * lead(file) - SLACK;
     let mut all: Vec<Rect> = Vec::new();
     for line in cut_lines(file) {
         let long: f64 = line.windows(2).map(|w| w[0].distance(w[1])).sum();
         let first = Rect::from_points(line[0], line[0]);
         let mut whole = line.iter().fold(first, |r, p| r.union_pt(*p));
+        let inside = whole.x0 >= area.x0 - SLACK && whole.x1 <= area.x1 + SLACK;
+        let inside = inside && whole.y0 >= area.y0 - SLACK && whole.y1 <= area.y1 + SLACK;
+        assert!(inside, "{}: {whole:?} is outside", file.display());
         if long < WARM_UP {
             continue;
         }
@@ -247,14 +253,10 @@ fn pieces(file: &Path) -> Vec<Rect> {
 /// them and inside the area.
 #[track_caller]
 fn check(file: &Path, place: &Place) {
-    let found = pieces(file);
+    let found = pieces(file, place.area);
     let what = file.display();
     let mut sizes: Vec<(i64, i64)> = Vec::new();
     for r in &found {
-        let area = place.area;
-        let inside = r.x0 >= area.x0 - SLACK && r.x1 <= area.x1 + SLACK;
-        let inside = inside && r.y0 >= area.y0 - SLACK && r.y1 <= area.y1 + SLACK;
-        assert!(inside, "{what}: {r:?} is outside");
         let (a, b) = (r.width().round() as i64, r.height().round() as i64);
         sizes.push((a.min(b), a.max(b)));
     }
