@@ -29,8 +29,8 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 pub(super) enum Work {
     Save(Vec<Unsaved>),
     Rename(EntryId, String),
-    /// How to mirror it, with the name the row has.
-    Mirror(EntryId, String, Mirror),
+    /// How to mirror these, each with the name its row has.
+    Mirror(Vec<(EntryId, String)>, Mirror),
     /// With the name the row has.
     TakeOff(EntryId, String),
     PutBack(Arc<Removed>),
@@ -40,7 +40,8 @@ pub(super) enum Work {
 pub(super) enum Done {
     Saved(Vec<(Unsaved, io::Error)>),
     Renamed(EntryId, String, io::Result<bool>),
-    Mirrored(EntryId, String, io::Result<bool>),
+    /// The ones that are not written with their names, and why; the others.
+    Mirrored(Vec<(EntryId, String, io::Error)>, Vec<EntryId>),
     TakenOff(EntryId, String, io::Result<Option<Arc<Removed>>>),
     PutBack(Arc<Removed>, io::Result<()>),
 }
@@ -53,9 +54,15 @@ impl Work {
                 let done = engine::change(session, &id, |e| e.name.clone_from(&name));
                 Done::Renamed(id, name, done)
             }
-            Self::Mirror(id, name, mirror) => {
-                let done = engine::change(session, &id, |e| e.answer_mirror(mirror));
-                Done::Mirrored(id, name, done)
+            Self::Mirror(rows, mirror) => {
+                let (mut failed, mut written) = (Vec::new(), Vec::new());
+                for (id, name) in rows {
+                    match engine::change(session, &id, |e| e.answer_mirror(mirror)) {
+                        Ok(_) => written.push(id),
+                        Err(e) => failed.push((id, name, e)),
+                    }
+                }
+                Done::Mirrored(failed, written)
             }
             Self::TakeOff(id, name) => {
                 let done = engine::take_off(session, &id);
@@ -74,7 +81,10 @@ impl Work {
         match self {
             Self::Save(unsaved) => Done::Saved(unsaved.into_iter().map(|u| (u, e())).collect()),
             Self::Rename(id, name) => Done::Renamed(id, name, Err(e())),
-            Self::Mirror(id, name, _) => Done::Mirrored(id, name, Err(e())),
+            Self::Mirror(rows, _) => {
+                let failed = rows.into_iter().map(|(id, name)| (id, name, e()));
+                Done::Mirrored(failed.collect(), Vec::new())
+            }
             Self::TakeOff(id, name) => Done::TakenOff(id, name, Err(e())),
             Self::PutBack(removed) => Done::PutBack(removed, Err(e())),
         }

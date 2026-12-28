@@ -11,20 +11,23 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs::again;
 use flatcraft::ui::jobs::cut_list as list;
 use flatcraft::ui::jobs::together::{
-    CUT, CUT_MENU, GAP, LAYOUT, PACKING, Packer, SHOW_SHEET, TURN, sum_text,
+    CUT, CUT_MENU, GAP, LAYOUT, MIRROR_CHANGED, PACKING, Packer, SHOW_SHEET, TURN, back_note,
+    sum_text,
 };
 use flatcraft::ui::jobs::tree::RowKey;
 use flatcraft::ui::rails::SidePanel;
 use flatcraft::ui::save_file::ITEM;
-use flatcraft::ui::{Workspace, cut, cut_bar};
+use flatcraft::ui::{Action, Workspace, cut, cut_bar};
 use flatcraft_core::document::{Mirror, ObjectId};
-use flatcraft_engine::cut_list::{CutDesign, CutList, Entry, EntryId, take};
+use flatcraft_engine::cut_list::{CutDesign, CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutlog::{self, Target};
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{JobState, JobView};
+use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
+use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::mirror;
-use flatcraft_engine::session::Origin;
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{Origin, UnlockedHook};
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -35,11 +38,13 @@ use crate::common::{
     session,
 };
 use crate::cut_list::{
-    button, card_says, field, leak, notes, number, quick_click, steps, tick, type_into,
+    button, card_says, field, leak, logged, notes, number, quick_click, steps, tick, type_into,
 };
 
 const ROLL: &str = "no-mat";
 const MAT: &str = "mat-12x12";
+/// Room for a long piece only when it is turned.
+const MAT_LONG: &str = "mat-12x24";
 const CARD: &str = "cardstock-light";
 const IRON_ON: &str = "heat-transfer-vinyl";
 
@@ -314,6 +319,100 @@ fn cancel_brings_the_ticks_back() {
     assert_eq!(notes(&w.h, "ticked again"), 1);
 }
 
+/// The notes with `text`, whole.
+fn told(h: &AppHarness, text: &str) -> Vec<String> {
+    let all = app(h).ui.toasts.iter().map(|t| t.text.clone());
+    all.filter(|t| t.contains(text)).collect()
+}
+
+const LOOK: &str = "Look at what is cut already before you cut them once more.";
+
+/// A job that ended after something went out says so with the ticks, in one
+/// note with the reason.
+#[test]
+fn ticks_of_a_job_that_broke_off_come_with_a_warning() {
+    let running = || {
+        let mut w = window(ROLL, CARD, &THREE);
+        let hold = common::held::Hold::default();
+        w.s.lock().unwrap().use_transports(Box::new(hold.clone()));
+        w.tick_all(&THREE);
+        w.press(CUT);
+        let id = w.jobs()[0].id;
+        let s = w.s.clone();
+        step_until(&mut w.h, "the start check", |_| {
+            matches!(common::held::job(&s, id).state, JobState::Waiting(_))
+        });
+        common::held::runner(&s)
+            .start(id, Origin::User, false)
+            .unwrap();
+        step_until(
+            &mut w.h,
+            "the job runs",
+            |_| matches!(common::held::job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
+        );
+        assert_eq!(w.ticked(), 0);
+        (w, hold, id)
+    };
+    let ended = |w: &mut Window| {
+        step_until(&mut w.h, "the ticks are back", |h| {
+            !app(h).ui.jobs.cut.ticks.ticked().is_empty()
+        });
+        steps(&mut w.h, 5);
+        assert_eq!(w.ticked(), 3);
+    };
+
+    let (mut w, hold, _) = running();
+    hold.jam();
+    ended(&mut w);
+    let all = told(&w.h, "Rocket + 2 more");
+    assert_eq!(all.len(), 1, "one note: {all:?}");
+    for text in [common::held::JAMMED, "Its designs are ticked again.", LOOK] {
+        assert!(all[0].contains(text), "{all:?}");
+    }
+
+    let (mut w, hold, id) = running();
+    common::held::runner(&w.s).stop(id);
+    ended(&mut w);
+    hold.release();
+    let note = format!("Rocket + 2 more was stopped. Its designs are ticked again. {LOOK}");
+    assert_eq!(told(&w.h, "Rocket + 2 more"), [note]);
+
+    // A second step that failed before it was sent: the first one is cut.
+    let mut view = w.jobs().remove(0);
+    view.state = JobState::Failed("No plotter.".into());
+    let of = |a, b| vec![("Step 1".to_string(), a), ("Step 2".to_string(), b)];
+    view.steps = of(StepState::Done, StepState::Pending);
+    assert!(back_note(&view.name, Some(&view)).ends_with(LOOK));
+    view.steps = of(StepState::Pending, StepState::Pending);
+    assert!(!back_note(&view.name, Some(&view)).contains(LOOK));
+}
+
+/// Nothing went out: one note with the reason, and the row is as before the
+/// click.
+#[test]
+fn a_job_that_cannot_be_planned_gives_its_ticks_back() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    assert_eq!(w.on_disk("Rocket").left, Some(2));
+    w.rest();
+    w.s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(|what: &str| {
+        assert_ne!(what, "job.send", "the planning breaks");
+    })));
+    w.press(CUT);
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job fails", |_| {
+        let jobs = common::held::runner(&s).jobs();
+        jobs.iter().any(|j| matches!(j.state, JobState::Failed(_)))
+    });
+    w.h.run_plan();
+    assert_eq!((w.ticked(), w.on_disk("Rocket").left), (1, Some(2)));
+    let all = [told(&w.h, "ticked again"), told(&w.h, "internal")].concat();
+    assert_eq!(all.len(), 2, "one note has both: {all:?}");
+    assert_eq!(all[0], all[1]);
+    assert!(all[0].contains("Rocket x 2 failed") && !all[0].contains(LOOK));
+}
+
 /// The job that waits is the one of the click, whatever happens to the list
 /// meanwhile.
 #[test]
@@ -495,6 +594,45 @@ fn gap_and_turning_are_remembered() {
     assert_eq!(turn.accesskit_node().toggled(), off);
 }
 
+/// Another window changed the settings: the sheet and the foot follow. What
+/// this one could not write it keeps.
+#[test]
+fn the_settings_of_another_window_count() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    let gap = |h: &AppHarness| h.get_by_role_and_label(Role::TextInput, GAP).value();
+    let other = |w: &mut Window, mm: f64| {
+        let now = {
+            let s = w.s.lock().unwrap();
+            let change = |p: &mut Preferences| p.cut_list_gap_mm = mm;
+            let (now, written) = Preferences::update(w.dir.path(), &s.prefs, change);
+            written.unwrap();
+            now
+        };
+        w.s.lock().unwrap().prefs = now;
+        w.h.run_plan();
+    };
+    other(&mut w, 2.0);
+    assert_eq!(gap(&w.h).as_deref(), Some("2"));
+    assert!(says(&w.h, "292 x 76 mm of the roll"));
+
+    // A folder where the file should be.
+    let file = w.dir.path().join("preferences.toml");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    w.h.get_by_role_and_label(Role::CheckBox, TURN).click();
+    w.h.run_plan();
+    assert_eq!(notes(&w.h, "could not remember this setting"), 1);
+    std::fs::remove_dir(&file).unwrap();
+    other(&mut w, 5.0);
+    w.s.lock().unwrap().prefs.cut_list_turn = true;
+    w.h.run_plan();
+    let turn = w.h.get_by_role_and_label(Role::CheckBox, TURN);
+    let off = Some(egui::accesskit::Toggled::False);
+    assert_eq!(turn.accesskit_node().toggled(), off, "it is kept here");
+    assert_eq!(gap(&w.h).as_deref(), Some("5"));
+}
+
 // ----------------------------------------------------------- the mirror
 
 #[test]
@@ -526,6 +664,146 @@ fn the_open_mirror_question_comes_once() {
     w.press(CUT);
     assert!(!asked(&w.h));
     assert_eq!(w.jobs().len(), 2);
+}
+
+/// The answers cannot be written: the job goes on, they count until
+/// FlatCraft closes, and one note says it for all designs.
+#[test]
+fn an_answer_that_cannot_be_written_counts() {
+    let mut w = window(MAT, IRON_ON, &THREE);
+    let folder = w.dir.path().join(store::DIR);
+    let away = w.dir.path().join("away");
+    let broken = move |job: Box<dyn FnOnce() + Send>| {
+        std::fs::rename(&folder, &away)?;
+        std::fs::write(&folder, b"in the way")?;
+        job();
+        std::fs::remove_file(&folder)?;
+        std::fs::rename(&away, &folder)
+    };
+    w.tick_all(&THREE);
+    app_mut(&mut w.h).ui.jobs.cut.writer = list::Writer {
+        start: Arc::new(broken),
+        ..list::Writer::default()
+    };
+    w.press(CUT);
+    w.press(cut_bar::MIRROR_USUAL);
+    assert_eq!(w.jobs().len(), 1, "the click goes on");
+    assert_eq!(w.on_disk("Star").job.mirror, None);
+    let all = told(&w.h, "How to mirror");
+    assert_eq!(all.len(), 1, "{all:?}");
+    w.rest();
+    w.tick_all(&THREE);
+    w.press(CUT);
+    assert!(w.h.query_by_label(mirror::QUESTION).is_none());
+    assert_eq!(w.jobs().len(), 2);
+}
+
+/// With the answer another number fits: nothing is sent, and the person
+/// looks again.
+#[test]
+fn an_answer_that_changes_the_sheet_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = test_machine(&s);
+    let long = [("Banner", 400.0, 50.0, 1)];
+    fill(&s, &machine, MAT_LONG, IRON_ON, &long);
+    // Two loose parts, which are never turned when each is mirrored in place.
+    let part = |x: f64| {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="190mm" height="50mm" viewBox="0 0 190 50"><rect width="190" height="50"/></svg>"#;
+        let id = run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "part" }),
+        );
+        let id = id["id"].as_u64().unwrap();
+        run(
+            &s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": 10.0 }),
+        );
+        ObjectId(id)
+    };
+    let parts = BTreeSet::from([part(10.0), part(220.0)]);
+    let taken = {
+        let s = s.lock().unwrap();
+        take::snapshot(&s, s.doc().id(), Some(parts), Some(&machine.0)).unwrap()
+    };
+    let (entry, design, picture) = taken.finish().unwrap();
+    let entry = Entry {
+        id: EntryId("pair".into()),
+        name: "Pair".into(),
+        ..entry
+    };
+    (s.lock().unwrap().cut_list)
+        .add(entry, &design, &picture)
+        .unwrap();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    tick(&mut h, "Pair");
+    assert!(!dimmed(&h, CUT));
+    button(&h, CUT.into()).click();
+    h.run_plan();
+    button(&h, cut_bar::MIRROR_EACH_GROUP.into()).click();
+    h.run_plan();
+    assert!(common::held::runner(&s).jobs().is_empty());
+    assert_eq!(notes(&h, MIRROR_CHANGED), 1);
+    assert_eq!(app(&h).ui.jobs.cut.ticks.ticked().len(), 1);
+}
+
+/// The answer for a job of Recent counts until FlatCraft closes; its file
+/// stays as it was cut.
+#[test]
+fn the_answer_for_a_job_of_recent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = test_machine(&s);
+    fill(&s, &machine, MAT, IRON_ON, &THREE);
+    // "Rocket" is a job of Recent too.
+    let past = stored::design_path(dir.path(), "past").unwrap();
+    std::fs::create_dir_all(past.parent().unwrap()).unwrap();
+    let rocket = EntryId("rocket".into());
+    let head = s
+        .lock()
+        .unwrap()
+        .cut_list
+        .entries()
+        .iter()
+        .find(|e| e.id == rocket)
+        .cloned();
+    let head = Entry {
+        id: EntryId("past".into()),
+        ..head.unwrap()
+    };
+    let design = store::design(dir.path(), &rocket).unwrap();
+    store::write_at(&past, &head, &design, b"").unwrap();
+    let before = std::fs::read(&past).unwrap();
+    cutlog::append(dir.path(), &logged("past", "Past job")).unwrap();
+    let clock: Clock = Arc::new(Mutex::new(std::time::Instant::now()));
+    let c = Arc::clone(&clock);
+    let mut h = harness_with(&dir, s.clone(), move |mut a| {
+        a.ui.jobs.kept.files.look = Arc::new(|_, _| Ok(()));
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let jobs = || common::held::runner(&s).jobs();
+    tick(&mut h, "Past job");
+    button(&h, CUT.into()).click();
+    h.run_plan();
+    assert!(says(&h, mirror::QUESTION) && jobs().is_empty());
+    button(&h, cut_bar::MIRROR_USUAL.into()).click();
+    h.run_plan();
+    assert_eq!(jobs().len(), 1, "the click goes on");
+    *clock.lock().unwrap() += cut::SEND_REST;
+    // Cancelled, so it is ticked again.
+    common::held::runner(&s).cancel(jobs()[0].id);
+    h.run_plan();
+    button(&h, CUT.into()).click();
+    h.run_plan();
+    assert!(!says(&h, mirror::QUESTION), "asked twice");
+    assert_eq!(jobs().len(), 2);
+    assert_eq!(std::fs::read(&past).unwrap(), before);
 }
 
 // ---------------------------------------------------------- file, layout
@@ -580,6 +858,83 @@ fn save_as_file() {
         common::held::runner(&s).jobs().is_empty(),
         "nothing is sent"
     );
+}
+
+/// The file is written while the window is minimised, where no frame runs,
+/// and FlatCraft closes: the sheet counts as cut all the same.
+#[test]
+fn a_file_saved_while_closing_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = common::held::add_machine(&s, "silhouette-cameo-2", "Kitchen", None);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    fill(&s, &machine, MAT, CARD, &LARGE);
+    let picker = FakePicker::answering([dir.path().join("sheet.gpgl")]);
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    tick(&mut h, "Rocket");
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    // The planning, then the write waits.
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |what: &str| {
+        let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if what == "job.save_file" && n > 0 {
+            let _ = wait
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(20));
+        }
+    })));
+    button(&h, CUT_MENU.into()).click();
+    h.run_plan();
+    button(&h, ITEM.into()).click();
+    step_until(&mut h, "the file is written", |h| {
+        app(h).file_save.writing()
+    });
+    for doc in &mut s.lock().unwrap().docs {
+        doc.dirty = false;
+    }
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::Quit]);
+    assert!(!app(&h).ui.closing, "it waits for the file");
+    let raw = egui::RawInput::default();
+    go.send(()).unwrap();
+    let start = std::time::Instant::now();
+    while app(&h).file_save.busy() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        let _ = ctx.run_logic(&raw, |c| {
+            eframe::App::logic(app_mut(&mut h), c, &mut eframe::Frame::_new_kittest());
+        });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eframe::App::on_exit(app_mut(&mut h), None);
+    let list = CutList::load(dir.path());
+    assert_eq!(list.entries()[0].left, Some(2));
+}
+
+/// The same for a job that ended there: what was not cut is asked for again.
+#[test]
+fn a_job_that_ends_while_closing_gives_its_pieces_back() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    assert_eq!(w.on_disk("Rocket").left, Some(2));
+    let id = w.jobs()[0].id;
+    let s = w.s.clone();
+    step_until(&mut w.h, "the start check", |_| {
+        matches!(common::held::job(&s, id).state, JobState::Waiting(_))
+    });
+    let runner = common::held::runner(&s);
+    runner.cancel(id);
+    let start = std::time::Instant::now();
+    while runner.get(id).unwrap().state.is_active() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eframe::App::on_exit(app_mut(&mut w.h), None);
+    assert_eq!(w.on_disk("Rocket").left, None);
 }
 
 #[test]
@@ -668,6 +1023,28 @@ fn a_start_check_and_the_foot_both_fit() {
     assert_eq!(number(&h, "Rocket"), "8");
     let field = field(&h, "Rocket").rect();
     assert!(field.bottom() < all[1].1.top(), "the row is covered");
+}
+
+/// With the keyboard the line that shows the sheet looks like any other row
+/// that has the keys.
+#[test]
+fn the_line_with_the_keys_shows_it() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    let lit = |h: &AppHarness, name: &str, role: Role| {
+        let r = h.get_by_role_and_label(role, name).rect();
+        let fill = h.ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
+        common::painted(h).iter().any(
+            |s| matches!(s, egui::Shape::Rect(s) if s.fill == fill && s.rect.contains_rect(r.shrink(1.0))),
+        )
+    };
+    assert!(!lit(&w.h, SHOW_SHEET, Role::Button));
+    w.h.get_by_role_and_label(Role::ListItem, "Rocket").focus();
+    w.h.run_plan();
+    assert!(lit(&w.h, "Rocket", Role::ListItem));
+    button(&w.h, SHOW_SHEET.into()).focus();
+    w.h.run_plan();
+    assert!(lit(&w.h, SHOW_SHEET, Role::Button));
 }
 
 /// The preview follows the person: a tick shows the sheet, a click on a job

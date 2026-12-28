@@ -556,7 +556,7 @@ fn a_damaged_design_is_said_once() {
 
 // --------------------------------------------------------------- the jobs
 
-fn logged(id: &str, name: &str) -> CutEntry {
+pub(crate) fn logged(id: &str, name: &str) -> CutEntry {
     let line = json!({
         "id": id, "date": "2026-12-20T10:00:00Z", "document": name,
         "plotter_id": "test-machine", "plotter": "Test machine",

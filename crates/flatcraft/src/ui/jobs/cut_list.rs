@@ -384,19 +384,23 @@ impl CutListUi {
                 let text = format!("The new name \"{name}\" is not saved: {e}");
                 Some(Toast::error(text))
             }
-            Done::Mirrored(id, name, done) => match done {
-                Ok(_) => {
-                    let newer = |w: &Work| matches!(w, Work::Mirror(i, ..) if *i == id);
-                    if !self.writes.any(newer) {
+            Done::Mirrored(failed, written) => {
+                for id in written {
+                    let of = |rows: &[(EntryId, String)]| rows.iter().any(|(i, _)| *i == id);
+                    if !(self.writes).any(|w| matches!(w, Work::Mirror(rows, _) if of(rows))) {
                         self.mirrors.remove(&id);
                     }
-                    None
                 }
-                // The answer counts until FlatCraft closes.
-                Err(e) => Some(Toast::error(format!(
-                    "How to mirror {name} is not saved, so FlatCraft asks again next time: {e}"
-                ))),
-            },
+                // Those answers count until FlatCraft closes.
+                let (_, name, e) = failed.first()?;
+                let what = match failed.len() {
+                    1 => name.clone(),
+                    n => format!("{n} designs"),
+                };
+                Some(Toast::error(format!(
+                    "How to mirror {what} is not saved, so FlatCraft asks again next time: {e}"
+                )))
+            }
             Done::TakenOff(id, name, done) => {
                 self.leaving.remove(&id);
                 match done {
@@ -427,11 +431,15 @@ impl CutListUi {
     /// The person said how to mirror the designs `ids`: it counts at once
     /// and is written soon.
     pub(super) fn answer_mirror(&mut self, ids: Vec<EntryId>, mirror: Mirror) {
+        let mut rows = Vec::new();
         for id in ids {
             let entry = self.entries.iter().find(|e| e.id == id);
             let name = entry.map_or(id.0.as_str(), |e| self.name_of(e)).to_string();
             self.mirrors.insert(id.clone(), mirror);
-            self.writes.push(Work::Mirror(id, name, mirror));
+            rows.push((id, name));
+        }
+        if !rows.is_empty() {
+            self.writes.push(Work::Mirror(rows, mirror));
         }
         self.put_answers();
     }
@@ -920,6 +928,9 @@ impl FlatCraftApp {
     /// written yet is written now. Waits for that, but no longer than
     /// [`Writer::exit_wait`].
     pub(crate) fn close_cut_list(&mut self) {
+        // A minimised window ran no frame since these ended.
+        self.end_joined_jobs();
+        self.end_saved_sheet();
         let cut = &mut self.ui.jobs.cut;
         if let Some(ctx) = cut.ctx.clone() {
             cut.leave_fields(&ctx, true);

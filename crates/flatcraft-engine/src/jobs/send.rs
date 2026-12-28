@@ -31,7 +31,7 @@ use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
-use crate::session::{CommandError, Origin, Session};
+use crate::session::{CommandError, Origin, Session, UnlockedHook};
 use crate::unlocked::Planned;
 
 /// Failure of an instant job that was stopped or cancelled before it
@@ -465,6 +465,12 @@ impl Click {
     /// ([`JobRunner::submit_preparing`]). [`prepared_reply`] gives the
     /// reply once it is placed.
     pub fn queue_preparing(self) -> JobId {
+        self.queue_preparing_with(None)
+    }
+
+    /// [`Self::queue_preparing`] with the hook of a test, which runs before
+    /// the planning.
+    pub(crate) fn queue_preparing_with(self, hook: Option<UnlockedHook>) -> JobId {
         let runner = Arc::clone(&self.runner);
         // Named as the frozen job will be, so its row does not change name.
         let name = self.name.clone().unwrap_or_else(|| {
@@ -489,7 +495,12 @@ impl Click {
             machine,
             origin,
             self.joined.clone(),
-            Box::new(move || self.freeze(None).map(|r| r.job)),
+            Box::new(move || {
+                if let Some(hook) = hook {
+                    (hook.0)("job.send");
+                }
+                self.freeze(None).map(|r| r.job)
+            }),
         )
     }
 

@@ -2541,6 +2541,8 @@ impl FlatCraftApp {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
+                // Told with the ticks that come back (`end_joined_jobs`).
+                Err(_) if self.ui.jobs.together.made_here(pending.id) => {}
                 Err(e) => self.toast(Toast::error(person_text(&e))),
             }
         }
@@ -2550,6 +2552,7 @@ impl FlatCraftApp {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
+                Err(_) if self.ui.jobs.together.made_here(pending.id) => {}
                 Err(e) => {
                     let text = self.failed_text(&runner, pending.id, &e);
                     self.toast(Toast::error(text));

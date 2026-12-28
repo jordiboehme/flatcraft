@@ -52,8 +52,8 @@ pub fn queue(
     machine: &MachineId,
     origin: Origin,
 ) -> Result<JobId, CommandError> {
-    let (click, _) = click(session, sheet, designs, machine, origin, false)?;
-    Ok(click.queue_preparing())
+    let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
+    Ok(click.queue_preparing_with(hook))
 }
 
 /// The job of [`queue`] for [`crate::save_file::save`], planned but not

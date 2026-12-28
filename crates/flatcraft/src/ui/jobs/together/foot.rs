@@ -59,6 +59,8 @@ fn sum(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
         .filter(|m| tg.error().is_none() && !m.sheet.placed.is_empty()))
     .map(|m| size_text(m.sheet.used_mm, m.roll));
     let fresh = tg.fresh();
+    // Under the text, once it is known who has the pointer or the keys.
+    let back = ui.painter().add(egui::Shape::Noop);
     let r = ui
         .horizontal_wrapped(|ui| {
             let label = egui::Label::new(
@@ -90,6 +92,11 @@ fn sum(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
     let id = ui.scope_id().with("flatcraft-together-sum");
     let r = ui.interact(r.rect, id, egui::Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, SHOW_SHEET));
+    if r.hovered() || r.has_focus() {
+        let fill = ui.visuals().widgets.hovered.weak_bg_fill;
+        ui.painter()
+            .set(back, egui::Shape::rect_filled(r.rect, 0.0, fill));
+    }
     card(&r, "The packed sheet", SUM_CARD, None, false);
     if r.clicked() {
         st.together.view = true;

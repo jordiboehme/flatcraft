@@ -28,7 +28,7 @@ use flatcraft_engine::cut_list::fits::{self, Basis};
 use flatcraft_engine::cut_list::send::{self, NOTHING_FITS};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::JobState;
+use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::mirror;
 use flatcraft_engine::save_file;
 use flatcraft_engine::session::{Origin, Session};
@@ -44,7 +44,7 @@ use crate::ui::dialog::{Answer, Dialog, Kind};
 use crate::ui::groups::card;
 use crate::ui::save_file::SAVING_FILE;
 use crate::ui::sends::Pending;
-use crate::ui::toasts::Toast;
+use crate::ui::toasts::{Toast, failed_notice};
 use crate::ui::{Workspace, lock, person_text};
 
 // ---------------------------------------------------------------- texts
@@ -116,18 +116,33 @@ pub fn fit_text(fit: u32, of: u32, left: u32, roll: bool) -> String {
     }
 }
 
-/// The note when the ticks of the job `name` are back.
-pub fn back_note(name: &str, state: Option<&JobState>) -> String {
-    let what = match state {
-        Some(JobState::Failed(_)) => "failed",
-        Some(JobState::Cancelled) | None => "was cancelled",
-        Some(_) => {
-            return format!(
-                "{name} was stopped. Its designs are ticked again. Look at what is cut already before you cut them once more."
-            );
-        }
+/// The note when the ticks of the job `name` are back: what happened to it,
+/// and a warning when something of it may be cut already.
+pub fn back_note(name: &str, job: Option<&JobView>) -> String {
+    let what = match job.map(|j| &j.state) {
+        Some(JobState::Failed(why)) => failed_text(name, job, why),
+        Some(JobState::Cancelled) | None => format!("{name} was cancelled."),
+        Some(_) => format!("{name} was stopped."),
     };
-    format!("{name} {what}. Its designs are ticked again.")
+    let went_out = job.is_some_and(|j| {
+        matches!(j.state, JobState::Stopped | JobState::CancelledAtPlotter)
+            || j.steps.iter().any(|(_, step)| *step != StepState::Pending)
+    });
+    let look = match went_out {
+        true => " Look at what is cut already before you cut them once more.",
+        false => "",
+    };
+    format!("{what} Its designs are ticked again.{look}")
+}
+
+/// That the job `name` failed, and `why`, as a sentence.
+fn failed_text(name: &str, job: Option<&JobView>, why: &str) -> String {
+    let machine = job.map_or("your machine", |j| j.machine_name.as_str());
+    let text = failed_notice(name, machine, why);
+    match text.ends_with(['.', '!', '?']) {
+        true => text,
+        false => format!("{text}."),
+    }
 }
 
 // ---------------------------------------------------------------- state
@@ -182,8 +197,11 @@ struct Saving {
 #[derive(Default)]
 pub struct Together {
     pub packer: Packer,
-    /// The settings as the person has them, once read.
+    /// The gap and the turning as the preferences have them now, once read.
     settings: Option<(f64, bool)>,
+    /// What the person set here and FlatCraft could not write: it counts
+    /// until it is written.
+    unsaved: (Option<f64>, Option<bool>),
     /// The number of the newest request.
     asked: u64,
     /// What it is for, while something is ticked.
@@ -220,6 +238,19 @@ impl Together {
     /// How many sheets were asked for.
     pub fn requests(&self) -> u64 {
         self.asked
+    }
+
+    /// The job `id` was made here and is not over: its end is told here, with
+    /// the ticks.
+    pub fn made_here(&self, id: JobId) -> bool {
+        self.jobs.iter().any(|(job, _)| *job == id)
+    }
+
+    /// Reads the gap and the turning. Another window may have changed them.
+    fn read_settings(&mut self, s: &Session) {
+        let gap_mm = self.unsaved.0.unwrap_or_else(|| s.prefs.cut_list_gap());
+        let turn = self.unsaved.1.unwrap_or(s.prefs.cut_list_turn);
+        self.settings = Some((gap_mm, turn));
     }
 
     /// The question how to mirror is open.
@@ -398,6 +429,9 @@ impl FlatCraftApp {
         self.ui.jobs.together.take();
         let now = ticked(&self.ui.jobs);
         let tg = &mut self.ui.jobs.together;
+        if shown {
+            tg.read_settings(&lock(&self.session));
+        }
         let wants = match now {
             Ticked::Nothing => return tg.clear(),
             Ticked::Looking => {
@@ -417,9 +451,10 @@ impl FlatCraftApp {
         if !shown {
             return;
         }
+        let Some((gap_mm, turn)) = tg.settings else {
+            return;
+        };
         let s = lock(&self.session);
-        let (gap_mm, turn) =
-            *(tg.settings).get_or_insert((s.prefs.cut_list_gap(), s.prefs.cut_list_turn));
         let key = Key {
             wants,
             gap_mm,
@@ -448,7 +483,7 @@ impl FlatCraftApp {
     }
 
     /// The jobs made here that are over: what was not cut is ticked again.
-    fn end_joined_jobs(&mut self) {
+    pub(super) fn end_joined_jobs(&mut self) {
         if self.ui.jobs.together.jobs.is_empty() {
             return;
         }
@@ -459,25 +494,40 @@ impl FlatCraftApp {
         let free = st.picked_row().is_none_or(|r| r.live.is_none());
         let (cut, tg) = (&mut st.cut, &mut st.together);
         tg.jobs.retain(|(id, name)| {
-            let state = runner.get(*id).map(|j| j.state);
-            if state.as_ref().is_some_and(JobState::is_active) {
+            let job = runner.get(*id);
+            let state = job.as_ref().map(|j| &j.state);
+            if state.is_some_and(JobState::is_active) {
                 return true;
             }
-            if cut.ticks.ended(*id, state == Some(JobState::Done)) {
-                notes.push(back_note(name, state.as_ref()));
+            let failed = match state {
+                Some(JobState::Failed(why)) => Some(failed_text(name, job.as_ref(), why)),
+                _ => None,
+            };
+            if cut.ticks.ended(*id, state == Some(&JobState::Done)) {
+                let note = back_note(name, job.as_ref());
+                notes.push(match failed {
+                    Some(_) => Toast::error(note),
+                    None => Toast::warning(note),
+                });
                 tg.view |= free;
+            } else if let Some(text) = failed {
+                notes.push(Toast::error(text));
+            }
+            if state != Some(&JobState::Done) {
+                // The note says it.
+                self.sends.forget(*id);
             }
             cut.numbers_changed();
             false
         });
         for note in notes {
-            self.toast(Toast::warning(note));
+            self.toast(note);
         }
     }
 
     /// The sheet is saved as a file: it counts like a cut. A row that was
     /// changed meanwhile stays as the person has it.
-    fn end_saved_sheet(&mut self) {
+    pub(super) fn end_saved_sheet(&mut self) {
         if self.file_save.busy() {
             return;
         }
@@ -505,33 +555,39 @@ impl FlatCraftApp {
             let tg = &mut self.ui.jobs.together;
             match ask {
                 Ask::Gap(gap_mm) => {
-                    if let Some(s) = &mut tg.settings {
-                        s.0 = gap_mm;
-                    }
                     tg.view = true;
-                    self.keep_setting(|p| p.cut_list_gap_mm = gap_mm);
+                    let kept = self.keep_setting(|p| p.cut_list_gap_mm = gap_mm);
+                    self.ui.jobs.together.unsaved.0 = (!kept).then_some(gap_mm);
                 }
                 Ask::Turn(on) => {
-                    if let Some(s) = &mut tg.settings {
-                        s.1 = on;
-                    }
                     tg.view = true;
-                    self.keep_setting(|p| p.cut_list_turn = on);
+                    let kept = self.keep_setting(|p| p.cut_list_turn = on);
+                    self.ui.jobs.together.unsaved.1 = (!kept).then_some(on);
                 }
                 Ask::Go(go) => self.together_click(ctx, go),
                 Ask::Layout => self.sheet_in_layout(ctx),
             }
             ctx.request_repaint();
         }
+        // Drawn right after this.
+        if self.ui.jobs.together.settings.is_some() {
+            let s = lock(&self.session);
+            self.ui.jobs.together.read_settings(&s);
+        }
     }
 
-    fn keep_setting(&mut self, change: impl FnOnce(&mut flatcraft_engine::prefs::Preferences)) {
+    /// Writes a setting of the foot; false when that failed.
+    fn keep_setting(
+        &mut self,
+        change: impl FnOnce(&mut flatcraft_engine::prefs::Preferences),
+    ) -> bool {
         let kept = lock(&self.session).update_prefs(change);
-        if let Err(e) = kept {
+        if let Err(e) = &kept {
             self.toast(Toast::warning(format!(
                 "FlatCraft could not remember this setting: {e}"
             )));
         }
+        kept.is_ok()
     }
 
     /// Why nothing can be done with the sheet now.
