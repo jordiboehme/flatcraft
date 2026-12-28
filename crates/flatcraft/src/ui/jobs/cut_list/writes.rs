@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::take::{self, Taken};
 use flatcraft_engine::cut_list::ticks::{self, Unsaved};
-use flatcraft_engine::cut_list::{self as engine, EntryId, Removed};
+use flatcraft_engine::cut_list::{self as engine, EntryId, GivenBack, Removed};
 use flatcraft_engine::session::CommandError;
 use flatcraft_mcp::SharedSession;
 
@@ -41,6 +41,8 @@ pub(super) enum Work {
     PutBack(Arc<Removed>),
     /// A new design, with the name the note gives it.
     Put(Arc<Taken>, String),
+    /// The pieces a FlatCraft had out that is gone.
+    GiveBack,
 }
 
 /// What a write came to.
@@ -53,6 +55,7 @@ pub(super) enum Done {
     PutBack(Arc<Removed>, io::Result<()>),
     /// With its name.
     Put(String, Result<PutOn, CommandError>),
+    GivenBack(GivenBack),
 }
 
 /// A new design that is on the list.
@@ -101,6 +104,7 @@ impl Work {
                 }
                 Err(e) => Done::Put(name, Err(e)),
             },
+            Self::GiveBack => Done::GivenBack(engine::give_back(session)),
         }
     }
 
@@ -120,6 +124,8 @@ impl Work {
                 let why = "Something went wrong in FlatCraft. Try it again.";
                 Done::Put(name, Err(CommandError::Refused(why.into())))
             }
+            // The marks stay for the next start.
+            Self::GiveBack => Done::GivenBack(GivenBack::default()),
         }
     }
 }
@@ -172,6 +178,12 @@ impl Writes {
     /// Whether `is` holds for a write in line.
     pub fn any(&self, is: impl Fn(&Work) -> bool) -> bool {
         self.queue.iter().any(is)
+    }
+
+    /// Whether numbers of `id` are on their way to the disk.
+    pub fn saves(&self, id: &EntryId) -> bool {
+        let of = |w: &Work| matches!(w, Work::Save(rows) if rows.iter().any(|row| row.id == *id));
+        self.running.as_ref().is_some_and(|(w, _)| of(w)) || self.any(of)
     }
 
     /// Nothing runs and nothing is in line.
@@ -259,6 +271,8 @@ impl Writes {
     pub fn finish(&mut self, last: Vec<Unsaved>, writer: &Writer, session: &SharedSession) {
         let running = self.running.take();
         let mut work = std::mem::take(&mut self.queue);
+        // Nobody could be told: the next start does it.
+        work.retain(|w| !matches!(w, Work::GiveBack));
         work.push_back(Work::Save(last));
         let puts = Arc::new(Puts::of(running.iter().map(|(w, _)| w).chain(&work)));
         if let Some((Work::Put(..), _)) = &running {

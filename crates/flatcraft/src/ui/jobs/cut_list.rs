@@ -28,11 +28,14 @@ use flatcraft_core::document::Mirror;
 use flatcraft_engine::cut_list::fits::{self, Facts};
 use flatcraft_engine::cut_list::take::{self, Taken};
 use flatcraft_engine::cut_list::ticks::{Row, Ticks};
-use flatcraft_engine::cut_list::{CutList, Entry, EntryId, MAX_COUNT, Removed, store};
+use flatcraft_engine::cut_list::{CutList, Entry, EntryId, MAX_COUNT, Removed, out, store};
+use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::jobs::stored::NoDesign;
+use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 
-use fitting::Fitting;
+pub use fitting::Checker;
+use fitting::{Fitting, Following};
 use writes::{Done, Work, Writes};
 pub use writes::{Job, Writer};
 
@@ -116,6 +119,26 @@ fn not_read_note(files: &[String]) -> String {
     )
 }
 
+/// The row of a design the person removed while no thread can do that.
+pub const LEAVING: &str = "You removed this design. It goes as soon as FlatCraft can write the cut list again, and it is not cut any more.";
+
+/// The note about designs a FlatCraft had in a job when it was closed or
+/// crashed.
+fn closed_note(names: &[String]) -> Option<String> {
+    let (first, more) = names.split_first()?;
+    let what = match more.len() {
+        0 => first.clone(),
+        n => format!("{first} + {n} more"),
+    };
+    Some(format!("{what}: {}", out::CLOSED))
+}
+
+/// The line in the card of a ticked design that an agent has in the job
+/// `name` already.
+pub fn also_in(name: &str) -> String {
+    format!("Also in a job that waits: {name}.")
+}
+
 /// Narrower than this the rows have no picture, so the name keeps room.
 const PICTURE_FROM: f32 = 240.0;
 
@@ -178,7 +201,12 @@ pub struct CutListUi {
     revision: Option<u64>,
     /// The rows of Recent by the ids of their log entries.
     recent: Vec<String>,
+    /// What gives the checks their threads.
+    pub checker: Checker,
     fitting: Fitting,
+    following: Following,
+    /// The entries may have other numbers than the rows here.
+    unlike: bool,
     /// The number box that is typed into.
     typing: Option<(Row, Id)>,
     rename: Option<Rename>,
@@ -242,6 +270,9 @@ impl CutListUi {
     /// gone, or it differs from [`CutListUi::leader`]. `None` also while
     /// that is still being worked out.
     pub fn why_not(&self, row: &Row) -> Option<Unfit> {
+        if matches!(row, Row::Entry(id) if self.leaving.contains(id)) {
+            return Some(Unfit::Gone(LEAVING.into()));
+        }
         match self.fitting.facts(row)? {
             Err(why) => Some(Unfit::Gone(why.clone())),
             Ok(facts) => {
@@ -258,6 +289,7 @@ impl CutListUi {
     /// moment. Not while the writes wait for a thread that works.
     pub fn busy(&self) -> bool {
         self.fitting.busy()
+            || self.following.busy()
             || self.pictures.busy()
             || (!self.writes.stuck() && (self.due || !self.writes.idle()))
     }
@@ -272,7 +304,11 @@ impl CutListUi {
     pub(super) fn apply(&mut self, asks: Vec<CutAsk>) {
         for ask in asks {
             match ask {
-                CutAsk::Tick(row, on) => self.ticks.tick(row, on),
+                CutAsk::Tick(row, on) => {
+                    self.ticks.tick(row, on);
+                    // It can change what comes back from a job.
+                    self.due = true;
+                }
                 CutAsk::Count(row, count) => {
                     self.ticks.set_count(row, count);
                     self.due = true;
@@ -301,8 +337,35 @@ impl CutListUi {
                         self.take_typed(Some(&id));
                         self.queue_numbers();
                         self.writes.push(Work::TakeOff(id, name));
+                        // It is not cut any more, from this click on.
+                        self.show_rows();
                     }
                 }
+            }
+        }
+    }
+
+    /// Tells the ticks which rows there are. One on its way off the list is
+    /// not there: it is not cut and sets nothing. When the removal fails it
+    /// has its tick and its number again.
+    fn show_rows(&mut self) {
+        let stay = |e: &&Entry| !self.leaving.contains(&e.id);
+        let stay: Vec<Entry> = self.entries.iter().filter(stay).cloned().collect();
+        self.ticks.rows(&stay, &self.recent);
+        // One that came back may have a number that is not saved.
+        self.due = true;
+    }
+
+    /// Takes over the numbers that somebody else gave the entries, once no
+    /// number of the row is on its way to the disk: that one lands last.
+    fn follow_numbers(&mut self) {
+        if !std::mem::take(&mut self.unlike) {
+            return;
+        }
+        for e in self.entries.iter() {
+            match self.writes.saves(&e.id) {
+                true => self.unlike = true,
+                false => self.ticks.follow(e),
             }
         }
     }
@@ -420,9 +483,12 @@ impl CutListUi {
                         Some(note.with_action(ToastAction::UndoRemove { id }))
                     }
                     Ok(None) => Some(Toast::info(removed_note(&name))),
-                    Err(e) => Some(Toast::error(format!(
-                        "{name} is still on the cut list. Its file can't be deleted: {e}"
-                    ))),
+                    Err(e) => {
+                        self.show_rows();
+                        Some(Toast::error(format!(
+                            "{name} is still on the cut list. Its file can't be deleted: {e}"
+                        )))
+                    }
                 }
             }
             Done::PutBack(_, Ok(())) => None,
@@ -441,6 +507,13 @@ impl CutListUi {
                     text = format!("{text} {}", put_on_list::NO_MACHINE_YET);
                 }
                 Some(Toast::info(text).with_action(ToastAction::OpenJobs))
+            }
+            Done::GivenBack(back) => {
+                if let Some((name, e)) = back.failed {
+                    eprintln!("warning: the pieces of {name} on the cut list are not back: {e}");
+                }
+                // Until it is closed: the vinyl can lie there for days.
+                closed_note(&back.names).map(|text| Toast::warning(text).sticky())
             }
             Done::Put(name, Err(e)) => Some(Toast::error(put_on_list::failed_text(&name, &e))),
         }
@@ -494,16 +567,19 @@ impl CutListUi {
             self.pictures.retain(|id| ids.contains(id.as_str()));
             self.entries = Arc::new(entries);
             self.put_answers();
+            self.unlike = true;
+            let waits = self.writes.any(|w| matches!(w, Work::GiveBack));
+            if fresh.marks_of_others && !waits {
+                self.writes.push(Work::GiveBack);
+            }
         }
         self.recent = recent().cloned().collect();
-        self.ticks.rows(&self.entries, &self.recent);
+        self.show_rows();
         // The last word counts: an older number may still be on its way to
         // the disk, so this one is saved after it.
         for (id, count) in counts_set {
             self.ticks.set_count(Row::Entry(id), count);
         }
-        // One that came back may have a number that is not saved.
-        self.due = true;
     }
 }
 
@@ -513,6 +589,8 @@ struct Fresh {
     entries: Vec<Entry>,
     /// Numbers an agent gave ([`flatcraft_engine::cut_list::set`]).
     counts_set: Vec<(EntryId, u32)>,
+    /// Another run of FlatCraft had pieces out, and may be gone.
+    marks_of_others: bool,
 }
 
 impl Fresh {
@@ -522,6 +600,7 @@ impl Fresh {
             revision: list.revision(),
             entries: list.entries().to_vec(),
             counts_set: list.take_counts_set(),
+            marks_of_others: list.has_marks_of_others(),
         })
     }
 }
@@ -629,12 +708,9 @@ impl Cell {
         })
     }
 
-    /// "2 of 8 left · " in front of a second line.
-    pub fn line(&self, rest: &str) -> String {
-        match self.left {
-            Some(left) => format!("{} · {rest}", left_text(left, self.count)),
-            None => rest.to_string(),
-        }
+    /// "2 of 8 left", in front of a second line.
+    pub fn left_text(&self) -> Option<String> {
+        self.left.map(|left| left_text(left, self.count))
     }
 
     /// The tick box of the row `name`. One that is ticked can always be
@@ -704,11 +780,29 @@ pub(super) fn rows(
         if st.cut.leaving.contains(&e.id) && !st.cut.writes.stuck() {
             continue;
         }
+        let also = waits_with_an_agent(st, e);
         ui.push_id(("flatcraft-cut-row", &e.id.0), |ui| {
-            entry_row(ui, t, &mut st.cut, e, config_dir, tz, asks);
+            entry_row(ui, t, &mut st.cut, (e, also), config_dir, tz, asks);
         });
     }
     ui.add_space(metrics::SPACE_8);
+}
+
+/// The line for the card of the ticked design `e` while a job of an agent that
+/// waits has it too: the person would cut it twice.
+fn waits_with_an_agent(st: &JobsState, e: &Entry) -> Option<String> {
+    let ticked = |row: &Row| matches!(row, Row::Entry(id) if *id == e.id);
+    if !st.cut.ticks.ticked().iter().any(ticked) {
+        return None;
+    }
+    let has_it = |row: &&JobRow| {
+        let of_agent = row.live.as_ref().is_some_and(|j| {
+            j.origin == Origin::Agent && matches!(j.state, JobState::Queued | JobState::Waiting(_))
+        });
+        let mut designs = row.designs.iter();
+        of_agent && designs.any(|d| d.entry.as_deref() == Some(e.id.0.as_str()))
+    };
+    st.rows.iter().find(has_it).map(|row| also_in(&row.name))
 }
 
 /// The materials of `e`, each once.
@@ -745,7 +839,7 @@ fn entry_row(
     ui: &mut Ui,
     t: &Tokens,
     cut: &mut CutListUi,
-    e: &Entry,
+    (e, also): (&Entry, Option<String>),
     config_dir: &Path,
     tz: &jiff::tz::TimeZone,
     asks: &mut Vec<CutAsk>,
@@ -835,8 +929,7 @@ fn entry_row(
     let second = match &cell.why {
         Some(why) => why.clone(),
         None => {
-            let left = cell.left.map(|left| left_text(left, cell.count));
-            let parts: Vec<String> = left.into_iter().chain([size(e)]).collect();
+            let parts: Vec<String> = cell.left_text().into_iter().chain([size(e)]).collect();
             second_line(&sub, &parts, &materials(e))
         }
     };
@@ -855,6 +948,10 @@ fn entry_row(
         let what = match &cell.why {
             Some(_) if cell.says.is_some() => format!("{UNFIT_ENTRY_CARD}\n{}", row_card(e, tz)),
             _ => row_card(e, tz),
+        };
+        let what = match also {
+            Some(also) => format!("{also}\n{what}"),
+            None => what,
         };
         card(&r, &name, &what, cell.why.as_deref(), true);
     }
@@ -884,7 +981,7 @@ fn entry_row(
 
 /// The `parts` that have room, each of them whole, and then `last`, which is
 /// cut short: a size without its "mm" would say something else.
-fn second_line(ui: &Ui, parts: &[String], last: &str) -> String {
+pub(super) fn second_line(ui: &Ui, parts: &[String], last: &str) -> String {
     let room = ui.available_width();
     let fits = |text: String| {
         let ink = egui::Color32::PLACEHOLDER;
@@ -978,6 +1075,7 @@ impl FlatCraftApp {
         let done = st.cut.take_done();
         st.cut.pictures.take(ctx);
         st.cut.fitting.take();
+        st.cut.following.take();
         let (fresh, not_read) = {
             let list = &mut lock(&self.session).cut_list;
             let tell = !st.cut.told_not_read && !list.not_read().is_empty();
@@ -985,11 +1083,13 @@ impl FlatCraftApp {
             (Fresh::of(list, st.cut.revision), note)
         };
         st.cut.learn(fresh, &st.rows);
+        st.cut.follow_numbers();
         if shown {
-            let entries = Arc::clone(&st.cut.entries);
-            st.cut
-                .fitting
-                .update(&entries, &st.kept, &self.session, ctx);
+            let cut = &mut st.cut;
+            let session = &self.session;
+            cut.following.update(&cut.checker, session, ctx);
+            cut.fitting
+                .update(&cut.entries, &st.kept, &cut.checker, session, ctx);
         }
         let stuck = st.cut.work(&self.session, ctx);
         for note in done.into_iter().chain(stuck) {
@@ -1027,7 +1127,7 @@ impl FlatCraftApp {
         let st = &mut self.ui.jobs;
         let fresh = Fresh::of(&mut lock(&self.session).cut_list, st.cut.revision);
         st.cut.learn(fresh, &st.rows);
-        self.end_joined_jobs();
+        self.end_joined_jobs(super::together::Until::Gone);
         self.end_saved_sheet();
         let cut = &mut self.ui.jobs.cut;
         if let Some(ctx) = cut.ctx.clone() {
@@ -1035,5 +1135,7 @@ impl FlatCraftApp {
         }
         let last = cut.ticks.take_unsaved();
         cut.writes.finish(last, &cut.writer, &self.session);
+        // What is still marked is found at the next start.
+        lock(&self.session).cut_list.end_run();
     }
 }

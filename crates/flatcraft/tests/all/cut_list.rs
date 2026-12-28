@@ -681,8 +681,12 @@ fn done_step(name: &str) -> serde_json::Value {
         "name": name, "tool": Tool::Blade, "state": flatcraft_engine::jobs::StepState::Done,
         "material_id": "cardstock-light", "material": "Cardstock (light)",
         "speed": 5, "force": 10, "passes": 1,
+        "bounds": { "x0": 0.0, "y0": 0.0, "x1": 40.0, "y1": 30.0 },
     })
 }
+
+/// The machine of "Job fine", a long name.
+const GARAGE: &str = "The big one in the garage";
 
 /// Puts a job for each answer about its design into the log, and gives what
 /// reads those designs: "Job fine" has that of `head`.
@@ -691,6 +695,7 @@ fn past_jobs(dir: &tempfile::TempDir, head: Entry) -> kept::Files {
         let mut line = serde_json::to_value(logged(id, &format!("Job {id}"))).unwrap();
         if id == "fine" {
             line["steps"] = ["Cut", "Fold"].map(done_step).into();
+            line["plotter"] = GARAGE.into();
         }
         let line = serde_json::from_value(line).unwrap();
         cutlog::append(dir.path(), &line).unwrap();
@@ -1284,6 +1289,24 @@ fn no_size_is_cut_short() {
         "{narrow:?}"
     );
     assert!(narrow[2].starts_with("40 x 30 mm · "), "{narrow:?}");
+}
+
+/// The same in the rows of Recent.
+#[test]
+fn no_size_of_a_job_is_cut_short() {
+    let (_d, _s, mut h) = with_recent();
+    let line = |h: &AppHarness| -> String {
+        let row = row(h, "Job fine").rect();
+        let all = h.query_all_by_role(Role::Label);
+        let all = all.filter(|n| row.contains(n.rect().center()));
+        let mut all = all.filter_map(|n| n.accesskit_node().label().or(n.value()));
+        all.find(|t| t.contains(GARAGE)).unwrap_or_default()
+    };
+    let wide = line(&h);
+    assert!(wide.ends_with(" · 40 x 30 mm"), "{wide}");
+    narrowest(&mut h);
+    let narrow = line(&h);
+    assert_eq!(narrow, GARAGE);
 }
 
 /// Under each other the two buttons of the foot are as wide, with their
@@ -2047,4 +2070,49 @@ fn from_the_menu_bar() {
     assert_eq!(only(asks(&mut m, Workspace::Layout)), Some(vec![m.ids[1]]));
     assert_eq!(only(asks(&mut m, Workspace::Prepare)), None);
     assert!(asks(&mut m, Workspace::Jobs).is_none());
+}
+
+/// A check that finds no thread is tried again after a while, not in every
+/// frame.
+#[test]
+fn a_check_without_a_thread_waits_before_the_next_try() {
+    let (_dir, s, mut h) = window(&[put("Rocket", 1)]);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let count = tries.clone();
+    app_mut(&mut h).ui.jobs.cut.checker = list::Checker {
+        start: Arc::new(move |_| {
+            count.fetch_add(1, SeqCst);
+            Err(io::Error::other("no thread"))
+        }),
+        again_after: Duration::from_secs(600),
+    };
+    let id = s.lock().unwrap().cut_list.entries()[0].id.clone();
+    let turn = |e: &mut Entry| e.job.mirror_for_plain = !e.job.mirror_for_plain;
+    flatcraft_engine::cut_list::change(&s, &id, turn).unwrap();
+    for _ in 0..20 {
+        h.step();
+    }
+    // One for the check, one for the look at the folder.
+    let n = tries.load(SeqCst);
+    assert!((1..=2).contains(&n), "{n}");
+}
+
+/// Jobs is left while the list is read again: that ends too.
+#[test]
+fn a_look_at_the_folder_ends_after_jobs_is_left() {
+    let (_dir, s, mut h) = window(&[put("Rocket", 1)]);
+    let held: Arc<Mutex<Vec<Job>>> = Arc::default();
+    let jobs = Arc::clone(&held);
+    app_mut(&mut h).ui.jobs.cut.checker.start = Arc::new(move |job| {
+        jobs.lock().unwrap().push(job);
+        Ok(())
+    });
+    let id = s.lock().unwrap().cut_list.entries()[0].id.clone();
+    flatcraft_engine::cut_list::change(&s, &id, |e| e.count = 2).unwrap();
+    step_until(&mut h, "the look", |_| !held.lock().unwrap().is_empty());
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    steps(&mut h, 2);
+    let jobs = std::mem::take(&mut *held.lock().unwrap());
+    jobs.into_iter().for_each(|job| job());
+    step_until(&mut h, "the end of it", |h| !app(h).ui.jobs.cut.busy());
 }

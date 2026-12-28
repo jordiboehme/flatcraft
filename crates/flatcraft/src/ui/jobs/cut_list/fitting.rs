@@ -1,17 +1,21 @@
 //! What every row can be cut together with, worked out on a thread with a
 //! private copy of the session, and again only when something it depends on
-//! changed ([`fits::Basis`], [`fits::same_facts`]).
+//! changed ([`fits::Basis`], [`fits::same_facts`]). And the look at what
+//! another FlatCraft process did to the list ([`Following`]).
 
 use std::collections::HashMap;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
-use flatcraft_engine::cut_list::Entry;
 use flatcraft_engine::cut_list::fits::{self, Basis, Facts};
 use flatcraft_engine::cut_list::ticks::Row;
+use flatcraft_engine::cut_list::{self, Entry};
 use flatcraft_mcp::SharedSession;
 
+use super::Job;
 use crate::ui::jobs::kept::Kept;
 use crate::ui::lock;
 
@@ -27,10 +31,99 @@ struct Fit {
     facts: HashMap<Row, Result<Facts, String>>,
 }
 
+/// Gives each check of the rows, and each new look at the list, its thread.
+/// Tests put a failing one in.
+pub struct Checker {
+    pub start: Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>,
+    /// How long it waits when no thread could be started.
+    pub again_after: Duration,
+}
+
+impl Default for Checker {
+    fn default() -> Self {
+        Self {
+            start: Arc::new(|job| {
+                let name = "flatcraft-cut-list-fits".to_string();
+                std::thread::Builder::new().name(name).spawn(job).map(drop)
+            }),
+            again_after: Duration::from_secs(2),
+        }
+    }
+}
+
+/// When the next try is due after one that found no thread.
+#[derive(Default)]
+struct Again(Option<Instant>);
+
+impl Again {
+    /// Whether it is too early for a try. The window wakes up when it is due.
+    fn waits(&mut self, ctx: &egui::Context) -> bool {
+        let wait = self
+            .0
+            .and_then(|at| at.checked_duration_since(Instant::now()));
+        if let Some(wait) = wait.filter(|wait| !wait.is_zero()) {
+            ctx.request_repaint_after(wait);
+            return true;
+        }
+        self.0 = None;
+        false
+    }
+
+    fn failed(&mut self, after: Duration, ctx: &egui::Context) {
+        self.0 = Some(Instant::now() + after);
+        ctx.request_repaint_after(after);
+    }
+}
+
+/// Takes over what another FlatCraft process changed on the list
+/// ([`cut_list::follow`]), on a thread.
+#[derive(Default)]
+pub(super) struct Following {
+    running: Option<Receiver<()>>,
+    again: Again,
+}
+
+impl Following {
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Notes that the thread is done. In every frame, also when the list is
+    /// not shown any more.
+    pub fn take(&mut self) {
+        let done = |rx: &Receiver<()>| !matches!(rx.try_recv(), Err(TryRecvError::Empty));
+        if self.running.as_ref().is_some_and(done) {
+            self.running = None;
+        }
+    }
+
+    /// In every frame that shows the list.
+    pub fn update(&mut self, checker: &Checker, session: &SharedSession, ctx: &egui::Context) {
+        if self.running.is_some() {
+            return;
+        }
+        if self.again.waits(ctx) || !lock(session).cut_list.may_have_changed() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (mine, wake) = (Arc::clone(session), ctx.clone());
+        let started = (checker.start)(Box::new(move || {
+            cut_list::follow(&mine);
+            let _ = tx.send(());
+            wake.request_repaint();
+        }));
+        match started {
+            Ok(()) => self.running = Some(rx),
+            Err(_) => self.again.failed(checker.again_after, ctx),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Fitting {
     fit: Option<Fit>,
     running: Option<Receiver<Fit>>,
+    again: Again,
     /// How often it was worked out.
     pub runs: u64,
 }
@@ -66,10 +159,11 @@ impl Fitting {
         &mut self,
         entries: &Arc<Vec<Entry>>,
         kept: &Kept,
+        checker: &Checker,
         session: &SharedSession,
         ctx: &egui::Context,
     ) {
-        if self.running.is_some() {
+        if self.running.is_some() || self.again.waits(ctx) {
             return;
         }
         let s = lock(session);
@@ -89,28 +183,29 @@ impl Fitting {
             .filter_map(|(id, head)| Some((id.clone(), Arc::clone(head.as_ref().ok()?))))
             .collect();
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        let started = std::thread::Builder::new()
-            .name("flatcraft-cut-list-fits".into())
-            .spawn(move || {
-                // A design that crashes the check cannot be cut either.
-                let of = |e: &Entry| {
-                    catch_unwind(AssertUnwindSafe(|| fits::facts(&apart, e)))
-                        .unwrap_or_else(|_| Err(CANNOT_CHECK.into()))
-                };
-                let listed = entries.iter().map(|e| (Row::Entry(e.id.clone()), of(e)));
-                let recent = jobs.iter().map(|(id, e)| (Row::Recent(id.clone()), of(e)));
-                let facts = listed.chain(recent).collect();
-                let _ = tx.send(Fit {
-                    basis,
-                    entries,
-                    heads,
-                    facts,
-                });
-                ctx.request_repaint();
+        let wake = ctx.clone();
+        let started = (checker.start)(Box::new(move || {
+            // A design that crashes the check cannot be cut either.
+            let of = |e: &Entry| {
+                catch_unwind(AssertUnwindSafe(|| fits::facts(&apart, e)))
+                    .unwrap_or_else(|_| Err(CANNOT_CHECK.into()))
+            };
+            let listed = entries.iter().map(|e| (Row::Entry(e.id.clone()), of(e)));
+            let recent = jobs.iter().map(|(id, e)| (Row::Recent(id.clone()), of(e)));
+            let facts = listed.chain(recent).collect();
+            let _ = tx.send(Fit {
+                basis,
+                entries,
+                heads,
+                facts,
             });
+            wake.request_repaint();
+        }));
         self.runs += 1;
-        self.running = started.is_ok().then_some(rx);
+        match started {
+            Ok(()) => self.running = Some(rx),
+            Err(_) => self.again.failed(checker.again_after, ctx),
+        }
     }
 }
 

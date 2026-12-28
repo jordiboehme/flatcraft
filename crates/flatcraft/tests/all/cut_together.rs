@@ -19,6 +19,8 @@ use flatcraft::ui::rails::SidePanel;
 use flatcraft::ui::save_file::ITEM;
 use flatcraft::ui::{Action, Workspace, cut, cut_bar};
 use flatcraft_core::document::{Mirror, ObjectId};
+use flatcraft_device::ProfileStore;
+use flatcraft_device::link::fake::FakeFinder;
 use flatcraft_engine::cut_list::{CutDesign, CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutlog::{self, Target};
 use flatcraft_engine::jobs::JobId;
@@ -27,7 +29,7 @@ use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::mirror;
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::session::{Origin, UnlockedHook};
+use flatcraft_engine::session::{Origin, Session, UnlockedHook};
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -1498,4 +1500,384 @@ fn the_preview_shows_the_sheet_or_the_job() {
     name.click();
     w.h.run_plan();
     assert!(says(&w.h, "280 mm"));
+}
+
+// ------------------------------------------- removed, closed, two at once
+
+/// Lets the writes of the cut list wait until the test does them.
+fn hold_writes(h: &mut AppHarness) -> Held {
+    let (held, Packer(start)) = holding();
+    let writer = &mut app_mut(h).ui.jobs.cut.writer;
+    writer.start = start;
+    writer.again_after = std::time::Duration::from_millis(1);
+    held
+}
+
+fn remove(w: &mut Window, name: &str) {
+    let at = button(&w.h, list::remove_name(name)).rect().center();
+    quick_click(&mut w.h, at);
+}
+
+/// Remove counts at the click, not when the file is gone: nothing of the
+/// design is on the sheet any more, whatever is done with it.
+#[test]
+fn a_removed_design_is_not_cut() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    let held = hold_writes(&mut w.h);
+    remove(&mut w, "Star");
+    step_until(&mut w.h, "the sheet without it", |h| {
+        says(h, "2 designs, 5 pieces") && !dimmed(h, CUT)
+    });
+    let at = button(&w.h, CUT.into()).rect().center();
+    quick_click(&mut w.h, at);
+    steps(&mut w.h, 5);
+    let of = |name: &str, n: u32| (name.to_string(), n);
+    let made: Vec<_> = w.jobs().iter().map(made_of).collect();
+    assert_eq!(made, [[of("Rocket", 4), of("Moon", 1)]]);
+    while run_held(&held) > 0 {
+        steps(&mut w.h, 3);
+    }
+    assert!(
+        !CutList::load(w.dir.path())
+            .entries()
+            .iter()
+            .any(|e| e.name == "Star")
+    );
+}
+
+/// The first ticked design sets what fits. Once it is removed the next one
+/// does, and a removal that fails brings it back with its tick and number.
+#[test]
+fn a_removed_design_leads_no_more_and_comes_back() {
+    let mut w = window(ROLL, CARD, &THREE);
+    // Another speed: it does not fit with the others.
+    let other = EntryId("star".into());
+    let slow = |e: &mut Entry| e.job.steps[0].speed = Some(1);
+    flatcraft_engine::cut_list::change(&w.s, &other, slow).unwrap();
+    w.h.run_plan();
+    tick(&mut w.h, "Rocket");
+    let free = |h: &AppHarness| {
+        !crate::cut_list::tick_box(h, "Star")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!free(&w.h));
+    let held = hold_writes(&mut w.h);
+    remove(&mut w, "Rocket");
+    steps(&mut w.h, 3);
+    assert!(free(&w.h), "it still leads");
+    assert_eq!(w.ticked(), 0);
+    // Every try crashes.
+    step_until(&mut w.h, "the note", |h| {
+        held.lock().unwrap().clear();
+        notes(h, "Rocket is still on the cut list") == 1
+    });
+    assert_eq!(w.ticked(), 1);
+    assert_eq!(number(&w.h, "Rocket"), "4");
+    assert!(!free(&w.h));
+}
+
+/// What the note says after a crash, and after a stop while closing.
+const CLOSED: &str = "FlatCraft closed while this was being cut. Look at what is cut already before you cut it once more.";
+
+fn waits_at_its_check(w: &mut Window) -> JobId {
+    let id = w.jobs()[0].id;
+    let s = w.s.clone();
+    step_until(&mut w.h, "the start check", |_| {
+        matches!(common::held::job(&s, id).state, JobState::Waiting(_))
+    });
+    id
+}
+
+/// Another FlatCraft process on the config folder `dir`: a session that shares
+/// nothing with the first one but the files.
+fn another(dir: &std::path::Path) -> SharedSession {
+    let prefs = Preferences {
+        developer: true,
+        ..Preferences::load(dir)
+    };
+    Arc::new(Mutex::new(Session::with_finder(
+        ProfileStore::load(&dir.join("profiles")).unwrap(),
+        prefs,
+        true,
+        dir.to_path_buf(),
+        Arc::new(FakeFinder::new(Vec::new())),
+    )))
+}
+
+/// The window of the next start, on a copy of the config folder as it is
+/// now: nothing of the process before is alive there.
+fn next_start(dir: &std::path::Path) -> Window {
+    let copy = tempfile::tempdir().unwrap();
+    let mut folders = vec![(dir.to_path_buf(), copy.path().to_path_buf())];
+    while let Some((from, to)) = folders.pop() {
+        std::fs::create_dir_all(&to).unwrap();
+        for file in std::fs::read_dir(from).unwrap() {
+            let file = file.unwrap();
+            let to = to.join(file.file_name());
+            match file.file_type().unwrap().is_dir() {
+                true => folders.push((file.path(), to)),
+                false => drop(std::fs::copy(file.path(), to).unwrap()),
+            }
+        }
+    }
+    let s = another(copy.path());
+    let (mut h, clock) = harness_with_clock(&copy, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    Window {
+        dir: copy,
+        s,
+        h,
+        clock,
+    }
+}
+
+/// FlatCraft closes while the job waits at its start check: nothing was cut,
+/// so all of it is asked for again and nobody is warned.
+#[test]
+fn closing_with_a_waiting_job_gives_its_pieces_back() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    assert_eq!(w.on_disk("Rocket").left, Some(2));
+    eframe::App::on_exit(app_mut(&mut w.h), None);
+    assert_eq!(w.on_disk("Rocket").left, None);
+    let next = next_start(w.dir.path());
+    assert!(next.h.query_by_label_contains("of 8 left").is_none());
+    assert_eq!(notes(&next.h, CLOSED), 0);
+}
+
+/// FlatCraft closes while the job is cut: its pieces come back, and the next
+/// start says to look first.
+#[test]
+fn closing_while_a_job_is_cut_warns_at_the_next_start() {
+    let mut w = window(MAT, CARD, &LARGE);
+    let hold = common::held::Hold::default();
+    w.s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    let id = waits_at_its_check(&mut w);
+    let s = w.s.clone();
+    common::held::runner(&s)
+        .start(id, Origin::User, false)
+        .unwrap();
+    step_until(
+        &mut w.h,
+        "the job runs",
+        |_| matches!(common::held::job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    eframe::App::on_exit(app_mut(&mut w.h), None);
+    assert_eq!(w.on_disk("Rocket").left, None);
+    let mut next = next_start(w.dir.path());
+    hold.release();
+    assert_eq!(told(&next.h, CLOSED), [format!("Rocket: {CLOSED}")]);
+    // Said once: the start after that knows nothing of it.
+    eframe::App::on_exit(app_mut(&mut next.h), None);
+    assert_eq!(notes(&next_start(next.dir.path()).h, CLOSED), 0);
+}
+
+/// Killed, or no power any more: nothing was closed, and the pieces that were
+/// in the job are there again at the next start, with a warning.
+#[test]
+fn after_a_crash_the_pieces_are_there_again() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    let mut next = next_start(w.dir.path());
+    assert_eq!(told(&next.h, CLOSED), [format!("Rocket: {CLOSED}")]);
+    let row = next.on_disk("Rocket");
+    assert_eq!((row.count, row.left), (8, None));
+    assert!(next.h.query_by_label_contains("of 8 left").is_none());
+    next.tick_all(&LARGE);
+    assert!(says(&next.h, "1 design, 8 pieces"));
+
+    // Two jobs of one row: 6 are done, the other 2 were still to come.
+    let mut w = window(MAT, CARD, &LARGE);
+    let hold = common::held::Hold::default();
+    hold.release();
+    w.s.lock().unwrap().use_transports(Box::new(hold));
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    w.rest();
+    w.press(CUT);
+    let first = w.jobs()[0].id;
+    let runner = common::held::runner(&w.s);
+    runner.start(first, Origin::User, false).unwrap();
+    step_until(&mut w.h, "the first is done", |_| {
+        runner.get(first).unwrap().state == JobState::Done
+    });
+    w.h.run_plan();
+    assert_eq!(w.on_disk("Rocket").left, None);
+    let next = next_start(w.dir.path());
+    assert_eq!(next.on_disk("Rocket").left, Some(2));
+}
+
+/// Done is done: no mark stays that a later start could take for a crash.
+#[test]
+fn a_job_that_is_done_leaves_no_mark() {
+    let mut w = window(MAT, CARD, &LARGE);
+    let hold = common::held::Hold::default();
+    hold.release();
+    w.s.lock().unwrap().use_transports(Box::new(hold));
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    let id = waits_at_its_check(&mut w);
+    let runner = common::held::runner(&w.s);
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(&mut w.h, "it is done", |_| {
+        runner.get(id).unwrap().state == JobState::Done
+    });
+    w.h.run_plan();
+    let next = next_start(w.dir.path());
+    assert_eq!(notes(&next.h, CLOSED), 0);
+    assert_eq!(next.on_disk("Rocket").left, Some(2));
+}
+
+/// Another FlatCraft on the same folder starts while the job waits: the
+/// pieces are in that job, not lost.
+#[test]
+fn a_running_job_of_another_window_is_no_crash() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    let id = waits_at_its_check(&mut w);
+    let other = another(w.dir.path());
+    let (mut h, _) = harness_with_clock(&w.dir, other);
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    assert_eq!(notes(&h, CLOSED), 0);
+    assert_eq!(w.on_disk("Rocket").left, Some(2));
+    assert!(h.query_by_label_contains("2 of 8 left").is_some());
+
+    // The job is cancelled there, and this window sees that.
+    common::held::runner(&w.s).cancel(id);
+    w.h.run_plan();
+    assert_eq!(w.on_disk("Rocket").left, None);
+    step_until(&mut h, "all eight", |h| {
+        h.query_by_label_contains("of 8 left").is_none()
+    });
+}
+
+/// A headless `flatcraft mcp` on the same folder changes the list: the window
+/// shows it, and what the window writes later keeps it.
+#[test]
+fn a_change_of_another_process_is_seen_and_kept() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let other = another(w.dir.path());
+    let agent = |id: &str, params: Value| {
+        flatcraft_engine::unlocked::execute(&other, id, params, Origin::Agent).unwrap()
+    };
+    let row = |h: &AppHarness, name: &str| {
+        h.query_by_role_and_label(Role::ListItem, leak(name.into()))
+            .is_some()
+    };
+    tick(&mut w.h, "Rocket");
+    agent(
+        "cut_list.set",
+        json!({ "id": "rocket", "count": 20, "name": "Big rocket" }),
+    );
+    // Before the window had a frame: the name stays.
+    flatcraft_engine::cut_list::change(&w.s, &EntryId("rocket".into()), |e| {
+        e.job.steps[0].note = "x".into();
+    })
+    .unwrap();
+    let on_disk = w.on_disk("Big rocket");
+    assert_eq!(on_disk.count, 20);
+
+    step_until(&mut w.h, "the new name", |h| row(h, "Big rocket"));
+    w.h.run_plan();
+    assert_eq!(number(&w.h, "Big rocket"), "20");
+    assert!(says(&w.h, "1 design, 20 pieces"));
+    // The number of the person counts again.
+    type_into(&mut w.h, "Big rocket", "3");
+    w.h.key_press(Key::Enter);
+    w.h.run_plan();
+    assert_eq!(w.on_disk("Big rocket").count, 3);
+    let got = agent("cut_list.get", json!({}));
+    assert_eq!(got["entries"][0]["count"], 3, "{got}");
+
+    agent("cut_list.remove", json!({ "id": "star" }));
+    step_until(&mut w.h, "it is gone", |h| !row(h, "Star"));
+    assert!(row(&w.h, "Moon"));
+}
+
+/// The file of a ticked design is gone, and the window does not know yet.
+#[test]
+fn a_design_whose_file_is_gone_is_not_cut() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    assert!(!dimmed(&w.h, CUT));
+    let at = button(&w.h, CUT.into()).rect().center();
+    w.h.drag_at(at);
+    w.h.step();
+    std::fs::remove_file(store::path(w.dir.path(), &EntryId("star".into())).unwrap()).unwrap();
+    w.h.drop_at(at);
+    steps(&mut w.h, 3);
+    w.h.run_plan();
+    let made: Vec<_> = w.jobs().iter().map(made_of).collect();
+    assert!(made.is_empty(), "{made:?}");
+    step_until(&mut w.h, "the sheet without it", |h| {
+        says(h, "2 designs, 5 pieces") && !dimmed(h, CUT)
+    });
+}
+
+/// Nobody waits for a plan away from Jobs. Back there it is made again.
+#[test]
+fn leaving_jobs_stops_the_planning() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let held = hold_plans(&mut w.h);
+    w.tick_all(&THREE);
+    w.pause();
+    assert!(app(&w.h).ui.jobs.together.busy());
+    app_mut(&mut w.h).ui.workspace = Workspace::Layout;
+    steps(&mut w.h, 4);
+    assert!(!app(&w.h).ui.jobs.together.busy(), "it goes on");
+    run_held(&held);
+    app_mut(&mut w.h).ui.workspace = Workspace::Jobs;
+    steps(&mut w.h, 4);
+    w.pause();
+    assert_eq!(run_held(&held), 1);
+    steps(&mut w.h, 4);
+    assert!(!says(&w.h, PLANNING) && !dimmed(&w.h, CUT));
+}
+
+/// A row the person ticked is in a job of an agent already: its card says so.
+#[test]
+fn a_ticked_design_that_waits_in_a_job_of_an_agent() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let cut = json!({ "entries": [{ "id": "rocket", "count": 2 }] });
+    flatcraft_engine::unlocked::execute(&w.s, "cut_list.cut_together", cut, Origin::Agent).unwrap();
+    w.h.run_plan();
+    let hint = "Also in a job that waits: Rocket x 2.";
+    let at = |h: &AppHarness, name: &str| {
+        let row = h.get_all_by_role_and_label(Role::ListItem, leak(name.into()));
+        let top = row.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        top.unwrap().rect().left_bottom() + egui::vec2(120.0, -8.0)
+    };
+    let spot = at(&w.h, "Rocket");
+    assert!(!card_says(&mut w.h, spot, hint), "without a tick");
+    tick(&mut w.h, "Rocket");
+    tick(&mut w.h, "Star");
+    let spot = at(&w.h, "Rocket");
+    assert!(card_says(&mut w.h, spot, hint));
+    let spot = at(&w.h, "Star");
+    assert!(!card_says(&mut w.h, spot, "Also in a job"));
+}
+
+/// Only the designs that are ticked stay in memory.
+#[test]
+fn a_design_that_is_not_ticked_is_let_go() {
+    let mut w = window(ROLL, CARD, &THREE);
+    w.tick_all(&THREE);
+    w.h.run_plan();
+    let held = |w: &Window| app(&w.h).ui.jobs.together.designs_held();
+    assert_eq!(held(&w), 3);
+    tick(&mut w.h, "Moon");
+    w.h.run_plan();
+    assert_eq!(held(&w), 2);
 }

@@ -146,15 +146,36 @@ pub fn back_note(name: &str, job: Option<&JobView>) -> String {
         Some(JobState::Cancelled) | None => format!("{name} was cancelled."),
         Some(_) => format!("{name} was stopped."),
     };
-    let went_out = job.is_some_and(|j| {
-        matches!(j.state, JobState::Stopped | JobState::CancelledAtPlotter)
-            || j.steps.iter().any(|(_, step)| *step != StepState::Pending)
-    });
-    let look = match went_out {
+    let look = match job.is_some_and(went_out) {
         true => " Look at what is cut already before you cut them once more.",
         false => "",
     };
     format!("{what} Its designs are ticked again.{look}")
+}
+
+/// How long FlatCraft is still there when a job ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Until {
+    Later,
+    /// It quits: nobody reads a note any more, so the next start says what
+    /// may be cut.
+    Quits,
+    /// This is the last moment: a job that is not over counts as not done.
+    Gone,
+}
+
+/// Something of the job may be cut.
+fn went_out(job: &JobView) -> bool {
+    // One that runs has a step that does, or is just about to.
+    let runs = matches!(
+        job.state,
+        JobState::Running { .. } | JobState::Paused { .. }
+    );
+    runs || matches!(job.state, JobState::Stopped | JobState::CancelledAtPlotter)
+        || job
+            .steps
+            .iter()
+            .any(|(_, step)| *step != StepState::Pending)
 }
 
 /// That the job `name` failed, and `why`, as a sentence.
@@ -420,6 +441,19 @@ impl Together {
         designs.clear();
     }
 
+    /// Lets go of the designs that are not ticked any more.
+    fn keep_designs(&self, wants: &[Want]) {
+        let mut designs = self.designs.lock().unwrap_or_else(PoisonError::into_inner);
+        designs.retain(|row, _| wants.iter().any(|w| w.row == *row));
+    }
+
+    /// How many designs are held in memory; for tests.
+    #[doc(hidden)]
+    pub fn designs_held(&self) -> usize {
+        let designs = self.designs.lock();
+        designs.unwrap_or_else(PoisonError::into_inner).len()
+    }
+
     /// Asks for the sheet of `self.key` again.
     fn ask(&mut self, now: Instant) {
         self.stop_looking();
@@ -540,7 +574,9 @@ impl FlatCraftApp {
     /// Every frame after [`FlatCraftApp::pump_cut_list`], never while holding
     /// the session lock.
     pub(crate) fn pump_together(&mut self, ctx: &egui::Context) {
-        self.end_joined_jobs();
+        // "Quit anyway" stops the jobs, and the window goes right after that.
+        let quits = self.ui.closing || self.ui.quit_after_stop.is_some();
+        self.end_joined_jobs(if quits { Until::Quits } else { Until::Later });
         self.end_saved_sheet();
         self.follow_ticks(ctx);
         self.go_on_after_answer(ctx);
@@ -573,8 +609,11 @@ impl FlatCraftApp {
             }
             Ticked::All(wants) => wants,
         };
+        tg.keep_designs(&wants);
         tg.blocked = None;
         if !shown {
+            // Nobody waits for the plan. It is made again in Jobs.
+            tg.stop_looking();
             return;
         }
         let Some((gap_mm, turn)) = tg.settings else {
@@ -616,7 +655,8 @@ impl FlatCraftApp {
     }
 
     /// The jobs made here that are over: what was not cut is ticked again.
-    pub(super) fn end_joined_jobs(&mut self) {
+    pub(super) fn end_joined_jobs(&mut self, until: Until) {
+        let (closing, gone) = (until != Until::Later, until == Until::Gone);
         if self.ui.jobs.together.jobs.is_empty() {
             return;
         }
@@ -629,14 +669,19 @@ impl FlatCraftApp {
         tg.jobs.retain(|(id, name)| {
             let job = runner.get(*id);
             let state = job.as_ref().map(|j| &j.state);
-            if state.is_some_and(JobState::is_active) {
+            if state.is_some_and(JobState::is_active) && !gone {
                 return true;
             }
             let failed = match state {
                 Some(JobState::Failed(why)) => Some(failed_text(name, job.as_ref(), why)),
                 _ => None,
             };
-            if cut.ticks.ended(*id, state == Some(&JobState::Done)) {
+            let done = state == Some(&JobState::Done);
+            let back = match closing && !done && job.as_ref().is_some_and(went_out) {
+                true => cut.ticks.ended_untold(*id),
+                false => cut.ticks.ended(*id, done),
+            };
+            if back {
                 let note = back_note(name, job.as_ref());
                 notes.push(match failed {
                     Some(_) => Toast::error(note),

@@ -152,9 +152,13 @@ fn values_text((speed, force, passes): (u8, u8, u32)) -> String {
 /// A job row's line under its name: "<machine> · <size>", the size left
 /// out when it is not known.
 pub fn job_line(row: &JobRow) -> String {
+    job_parts(row).join(" · ")
+}
+
+fn job_parts(row: &JobRow) -> Vec<String> {
     let mut parts = vec![row.machine.clone()];
     parts.extend(row.bounds.map(size_text));
-    parts.join(" · ")
+    parts
 }
 
 /// A step row's line: "<machine> · <material> · <size>", each left out
@@ -974,14 +978,18 @@ fn job_row(
         self::word(&mut end, word);
         sub.max.x = end.min_rect().left() - metrics::SPACE_8;
     }
+    let mut sub_ui = child(ui, sub, egui::Layout::left_to_right(egui::Align::Center));
     let line = match cell {
         Some(Cell {
             says: Some(says), ..
         }) => says.clone(),
-        Some(cell) => cell.line(&job_line(row)),
-        None => job_line(row),
+        // The size is there whole or not at all, as in the cut list.
+        cell => {
+            let left = cell.as_ref().and_then(|cell| cell.left_text());
+            let parts: Vec<String> = left.into_iter().chain(job_parts(row)).collect();
+            cut_list::second_line(&sub_ui, &parts, "")
+        }
     };
-    let mut sub_ui = child(ui, sub, egui::Layout::left_to_right(egui::Align::Center));
     text(
         &mut sub_ui,
         RichText::new(line).font(metrics::small()).color(dim),
