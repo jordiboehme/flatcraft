@@ -626,6 +626,51 @@ fn jobs_with_different_tools_count_as_running() {
     assert_eq!(label(&w.h), "1 drawing");
 }
 
+/// A click on a dimmed button of a row does nothing: it does not pick the
+/// row under it.
+#[test]
+fn a_dimmed_button_keeps_the_click_from_its_row() {
+    let (mut w, first, second) = running_and_queued();
+    let h = &mut w.h;
+    app_mut(h).ui.jobs.picked = Some(Pick::new(job(first.0), None));
+    h.run_plan();
+    let mut wrong = Vec::new();
+    // The running job is picked, so its caret cannot close it.
+    let caret = panel::caret_name("Square", true);
+    let cancel = panel::action_name(panel::CANCEL, "Square");
+    let stop = panel::action_name(panel::STOP, "Square");
+    let pause = panel::action_name(panel::PAUSE, "Square");
+    for (name, nth, other) in [
+        (&caret, 0, second),
+        (&cancel, 0, second),
+        (&stop, 1, first),
+        (&pause, 1, first),
+    ] {
+        // Another row is picked, but for the caret, which is dimmed only
+        // while its own is.
+        let pick = match name == &caret {
+            true => Pick::new(job(first.0), Some(0)),
+            false => Pick::new(job(other.0), None),
+        };
+        app_mut(h).ui.jobs.picked = Some(pick.clone());
+        h.run_plan();
+        let at = {
+            let button = h
+                .query_all_by_role_and_label(Role::Button, name)
+                .nth(nth)
+                .unwrap();
+            assert!(button.accesskit_node().is_disabled(), "{name}");
+            button.rect().center()
+        };
+        common::click_at(h, at);
+        h.run_plan();
+        if app(h).ui.jobs.picked != Some(pick) {
+            wrong.push(name.clone());
+        }
+    }
+    assert!(wrong.is_empty(), "picked by {wrong:?}");
+}
+
 #[test]
 fn every_live_job_row_has_pause_stop_and_cancel() {
     let (mut w, first, second) = running_and_queued();

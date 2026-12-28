@@ -254,12 +254,16 @@ impl Writes {
     /// more is started. Without a thread it is done right here: a write
     /// that hangs on its thread holds it no longer than that either, only
     /// one that hangs right here cannot be left. No note can be shown any
-    /// more, so a new design that did not make it is named in a warning.
+    /// more, so a new design that did not make it is named in a warning, and
+    /// so is one whose write still runs then and may land after all.
     pub fn finish(&mut self, last: Vec<Unsaved>, writer: &Writer, session: &SharedSession) {
         let running = self.running.take();
         let mut work = std::mem::take(&mut self.queue);
         work.push_back(Work::Save(last));
         let puts = Arc::new(Puts::of(running.iter().map(|(w, _)| w).chain(&work)));
+        if let Some((Work::Put(..), _)) = &running {
+            puts.start();
+        }
         let (mine, warn) = (Arc::clone(&puts), Arc::clone(&writer.warn));
         let (tx, rx) = mpsc::channel();
         let session = Arc::clone(session);
@@ -289,6 +293,9 @@ impl Writes {
                 if Instant::now() >= until {
                     return;
                 }
+                if matches!(work, Work::Put(..)) {
+                    mine.start();
+                }
                 // One that crashes takes none of the others with it.
                 let once = || catch_unwind(AssertUnwindSafe(|| work.clone().run(&session))).ok();
                 let done = once().or_else(once);
@@ -315,16 +322,28 @@ impl Writes {
                 }
             }
         }
-        for name in puts.left() {
-            let why = "it was not written before FlatCraft closed";
-            (writer.warn)(&not_on_list(&name, why));
+        let (started, left) = puts.left();
+        for (i, name) in left.iter().enumerate() {
+            (writer.warn)(&match i == 0 && started {
+                true => format!(
+                    "the design '{name}' was not finished before FlatCraft closed, look at the list next time"
+                ),
+                false => not_on_list(name, "it was not written before FlatCraft closed"),
+            });
         }
     }
 }
 
 /// The new designs whose end is open while FlatCraft closes, by name and in
 /// their order: they are written one after the other.
-struct Puts(Mutex<VecDeque<String>>);
+struct Puts(Mutex<Open>);
+
+#[derive(Default)]
+struct Open {
+    names: VecDeque<String>,
+    /// The write of the first one was started.
+    started: bool,
+}
 
 impl Puts {
     fn of<'a>(work: impl Iterator<Item = &'a Work>) -> Self {
@@ -332,7 +351,19 @@ impl Puts {
             Work::Put(_, name) => Some(name.clone()),
             _ => None,
         });
-        Self(Mutex::new(names.collect()))
+        Self(Mutex::new(Open {
+            names: names.collect(),
+            started: false,
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Open> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The write of the first one starts.
+    fn start(&self) {
+        self.lock().started = true;
     }
 
     /// `done` is the end of the first one, if it is one of them at all: a
@@ -341,17 +372,20 @@ impl Puts {
         let Done::Put(name, end) = done else {
             return;
         };
-        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if open.pop_front().is_some()
+        let mut open = self.lock();
+        open.started = false;
+        if open.names.pop_front().is_some()
             && let Err(e) = end
         {
             warn(&not_on_list(name, &why_not_written(e)));
         }
     }
 
-    /// Takes the ones that are still open.
-    fn left(&self) -> VecDeque<String> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    /// Takes the ones that are still open, and whether the write of the
+    /// first one was started.
+    fn left(&self) -> (bool, VecDeque<String>) {
+        let open = std::mem::take(&mut *self.lock());
+        (open.started, open.names)
     }
 }
 

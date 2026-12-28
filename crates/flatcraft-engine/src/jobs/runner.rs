@@ -630,7 +630,7 @@ impl JobRunner {
 
     /// Wakes the waiting threads and tells the listeners. Never call it
     /// while holding the state lock.
-    fn changed(&self) {
+    pub(super) fn changed(&self) {
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.cv.notify_all();
@@ -749,17 +749,20 @@ impl JobRunner {
 
     /// Queues a frozen job on its machine.
     pub fn submit(&self, job: FrozenJob) -> JobId {
+        let id = self.queue(job);
+        self.changed();
+        id
+    }
+
+    /// [`Self::submit`] without telling anyone: the caller holds a lock that
+    /// a listener may need, and calls [`Self::changed`] once it is free.
+    pub(super) fn queue(&self, job: FrozenJob) -> JobId {
         let machine_name = self
             .machine(&job.machine)
             .map_or_else(|| job.profile.name.clone(), |m| m.name);
         let (name, machine) = (job.name.clone(), job.machine.clone());
         let entry = Self::entry_of(Some(Arc::new(job)), name, machine, machine_name);
-        let id = {
-            let mut g = self.lock();
-            self.push(&mut g, entry)
-        };
-        self.changed();
-        id
+        self.push(&mut self.lock(), entry)
     }
 
     /// Queues a job that is still to be planned: `prepare` (planning on a

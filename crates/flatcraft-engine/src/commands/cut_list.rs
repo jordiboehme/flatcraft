@@ -97,10 +97,32 @@ fn without_folder(text: &str, config_dir: &Path) -> String {
         let dir = dir.display().to_string();
         if !dir.is_empty() {
             text = text.replace(&format!("{dir}{MAIN_SEPARATOR}"), "");
-            text = text.replace(&dir, "FlatCraft's own folder");
+            text = without_name(&text, &dir);
         }
     }
     text
+}
+
+/// `text` with "FlatCraft's own folder" for each `dir` that ends there. One
+/// whose name goes on, as in "FlatCraft-old", is another folder.
+fn without_name(text: &str, dir: &str) -> String {
+    let mut parts = text.split(dir);
+    let mut told = parts.next().unwrap_or_default().to_string();
+    for rest in parts {
+        let mut next = rest.chars();
+        let goes_on = match next.next() {
+            Some('.') => next.next().is_some_and(char::is_alphanumeric),
+            Some(c) => c.is_alphanumeric() || matches!(c, '-' | '_'),
+            None => false,
+        };
+        told += if goes_on {
+            dir
+        } else {
+            "FlatCraft's own folder"
+        };
+        told += rest;
+    }
+    told
 }
 
 /// Runs `command` for a caller that holds the session lock. The list's own
@@ -606,7 +628,7 @@ impl Since {
             };
             if let Some(e) = self.entries.iter().find(of) {
                 return Err(CommandError::Refused(format!(
-                    "{} was just cut from the window: job {} \"{}\" has it. Nothing was sent. Look at jobs.list, and ask the person before you cut it once more.",
+                    "{} was just sent from the window: job {} \"{}\" has it. Nothing was sent. Look at jobs.list, and ask the person before you cut it once more.",
                     called(e),
                     job.id.0,
                     job.name
@@ -732,5 +754,29 @@ mod tests {
         let prefs = crate::prefs::Preferences::default();
         assert_eq!(p.gap_mm, prefs.cut_list_gap());
         assert_eq!(p.allow_turning, prefs.cut_list_turn);
+    }
+
+    /// Only the folder itself is FlatCraft's own, not one beside it whose
+    /// name begins the same.
+    #[test]
+    fn a_folder_beside_the_own_one_keeps_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        // On the Mac this one has another name when it is resolved.
+        let config = dir.path().join("FlatCraft");
+        std::fs::create_dir(&config).unwrap();
+        for at in [config.clone(), config.canonicalize().unwrap()] {
+            let own = at.display();
+            let less = |text: String| without_folder(&text, &config);
+            let beside = format!("{own}-old{MAIN_SEPARATOR}a, {own}2, {own}_b and {own}.bak: no");
+            assert_eq!(less(beside.clone()), beside);
+            assert_eq!(
+                less(format!("{own}{MAIN_SEPARATOR}cut-list: no")),
+                "cut-list: no"
+            );
+            for end in [": no", " is full", ". Try again", ", so", "'", ""] {
+                let told = less(format!("'{own}{end}"));
+                assert_eq!(told, format!("'FlatCraft's own folder{end}"));
+            }
+        }
     }
 }

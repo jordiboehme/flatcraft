@@ -871,7 +871,7 @@ fn a_design_the_person_cuts_meanwhile_is_not_cut_again() {
         let made = desk.try_agent("cut_list.cut_together", desk.cut(&id, 1));
         assert_eq!(desk.jobs(), 3, "{step}: {made:?}");
         let text = made.unwrap_err().to_string();
-        for part in ["Rocket", &id, "from the window", "jobs.list"] {
+        for part in ["Rocket", &id, "was just sent from the window", "jobs.list"] {
             assert!(text.contains(part), "{step}, {part}: {text}");
         }
 
@@ -885,6 +885,61 @@ fn a_design_the_person_cuts_meanwhile_is_not_cut_again() {
         });
         desk.agent("cut_list.cut_together", desk.cut(&id, 1));
         assert_eq!(desk.jobs(), 5, "{step}");
+    }
+}
+
+/// The listeners of the runner may take the session lock, so the thread that
+/// queues the job does not hold it when it calls them.
+#[test]
+fn the_listeners_are_told_without_the_session_lock() {
+    let desk = Arc::new(Desk::new(MAT));
+    desk.lock().has_ui = true;
+    let id = desk.put("Rocket", 20.0, 20.0);
+    let me = std::thread::current().id();
+    let free: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (at, seen) = (Arc::downgrade(&desk), Arc::clone(&free));
+    let jobs = Arc::clone(&desk.lock().jobs);
+    jobs.on_change(Box::new(move || {
+        // Other threads may meet the lock while someone else has it.
+        if std::thread::current().id() == me {
+            let desk = at.upgrade().unwrap();
+            seen.lock().unwrap().push(desk.s.try_lock().is_ok());
+        }
+    }));
+    desk.agent("cut_list.cut_together", desk.cut(&id, 1));
+    assert_eq!(*free.lock().unwrap(), [true]);
+}
+
+/// The reply of a machine that writes files says when the cut log could not
+/// be written, but not where FlatCraft keeps it.
+#[test]
+fn a_cut_log_that_cannot_be_written_names_no_folder() {
+    let desk = Desk::with(MAT, |_| {});
+    let config = desk.d.config.path().to_path_buf();
+    {
+        let mut s = desk.lock();
+        let out = desk.d.out.path().to_path_buf();
+        s.machines = flatcraft_engine::machines::Machines::seeded(Some(out));
+        s.machines.save(&config).unwrap();
+        let file = s.machines.file_output(&s.profiles).unwrap().clone();
+        run(&mut s, "job.set_plotter", json!({ "id": file.profile_id }));
+    }
+    let id = desk.put("Rocket", 20.0, 20.0);
+    let log = config.join(cutlog::FILE);
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir(&log).unwrap();
+    for (command, params) in [
+        ("cut_list.cut_together", desk.cut(&id, 1)),
+        ("job.send", json!({})),
+    ] {
+        let reply = desk.agent(command, params);
+        assert_eq!(reply["state"], "done", "{command}: {reply}");
+        let text = reply["cut_log_error"].as_str().unwrap();
+        assert!(text.contains("cut log"), "{command}: {text}");
+        for folder in [&config, &config.canonicalize().unwrap()] {
+            let folder = folder.to_str().unwrap();
+            assert!(!reply.to_string().contains(folder), "{command}: {reply}");
+        }
     }
 }
 

@@ -14,6 +14,8 @@
 //!
 //! Runner calls never happen under the session lock in the window or the
 //! MCP server (`crate::unlocked`): a runner listener may take that lock.
+//! `Ready::send_after` alone queues under it, and tells the listeners once
+//! it is free.
 //! [`Session::execute`] runs all four steps under it, for tests and
 //! callers without listeners that lock the session.
 
@@ -575,7 +577,8 @@ impl Ready {
 
     /// [`Self::send`] unless `check`, asked last of all, refuses: then
     /// nothing is queued. What it returns is held until the job is in the
-    /// queue, so a lock keeps true what it checked.
+    /// queue, so a lock keeps true what it checked; the listeners of the
+    /// runner are told after that.
     pub(crate) fn send_after<T>(
         self,
         check: impl FnOnce() -> Result<T, CommandError>,
@@ -591,8 +594,9 @@ impl Ready {
         let tests = job.tests_alone.clone();
         let plotter_id = job.profile.id.clone();
         let checked = check()?;
-        let id = runner.submit(job);
+        let id = runner.queue(job);
         drop(checked);
+        runner.changed();
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
         let view = if instant {
             runner.wait_settled(id)

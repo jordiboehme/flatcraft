@@ -1333,10 +1333,16 @@ impl Mat {
 
     /// Right-clicks the design `i` on the mat.
     fn menu_of(&mut self, i: usize) {
+        self.right_click(i, |h| {
+            h.run_plan();
+        });
+    }
+
+    fn right_click(&mut self, i: usize, wait: fn(&mut AppHarness)) {
         let at = kurbo::Point::new(40.0 + 60.0 * i as f64, 35.0);
         let at = app(&self.h).ui.prepare.view.mm_to_screen(at);
         self.h.hover_at(at);
-        self.h.run_plan();
+        wait(&mut self.h);
         for pressed in [true, false] {
             self.h.event(egui::Event::PointerButton {
                 pos: at,
@@ -1345,8 +1351,8 @@ impl Mat {
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        self.h.run_plan();
-        self.h.run_plan();
+        wait(&mut self.h);
+        wait(&mut self.h);
     }
 
     fn put(&mut self, i: usize) {
@@ -1841,7 +1847,7 @@ fn closing_warns_about_a_design_it_could_not_keep() {
         Refused,
         /// The disk refused it, and no frame ran since.
         RefusedBefore,
-        /// The write in line hangs.
+        /// Its write hangs, so the one of a second design never starts.
         Hangs,
         /// No thread can be started at all, and the disk refuses it.
         NoThread,
@@ -1886,12 +1892,24 @@ fn closing_warns_about_a_design_it_could_not_keep() {
         while starts.load(SeqCst) == 0 {
             m.h.step();
         }
+        if close == Close::Hangs {
+            m.right_click(1, |h| steps(h, 4));
+            item(&m.h).click();
+            m.h.step();
+        }
         assert!(warned.lock().unwrap().is_empty(), "{close:?}");
         eframe::App::on_exit(app_mut(&mut m.h), None);
         let warned = warned.lock().unwrap().clone();
         if close == Close::Fine {
             assert_eq!(names(&m.dir), ["Rocket"]);
             assert!(warned.is_empty(), "{warned:?}");
+        } else if close == Close::Hangs {
+            // The first one may still land, the second one cannot.
+            let says = [
+                "the design 'Rocket' was not finished before FlatCraft closed, look at the list next time",
+                "the design 'Star' is not on the cut list: it was not written before FlatCraft closed",
+            ];
+            assert_eq!(warned, says);
         } else {
             assert_eq!(warned.len(), 1, "{close:?}: {warned:?}");
             assert!(warned[0].contains("'Rocket'"), "{close:?}: {warned:?}");

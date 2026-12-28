@@ -5961,7 +5961,8 @@ pub fn small_icon_button(
 /// The one builder of [`icon_button`], [`icon_toggle`] and
 /// [`small_icon_button`]: an [`ICON_SIZE`] icon, or a `small`
 /// [`metrics::ICON_SMALL`] one in an [`metrics::ICON_BUTTON`] square; `on`
-/// is the pressed state of a toggle, `None` for a plain button.
+/// is the pressed state of a toggle, `None` for a plain button. A dimmed one
+/// keeps the click from what lies under it.
 #[allow(clippy::too_many_arguments)]
 fn icon_button_sized(
     ui: &mut egui::Ui,
@@ -6001,6 +6002,9 @@ fn icon_button_sized(
         })
         .inner
     };
+    if why.is_some() {
+        groups::keep_clicks(ui, r.rect, r.id);
+    }
     if let Some(on) = on {
         r.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Button, why.is_none(), on, name)
