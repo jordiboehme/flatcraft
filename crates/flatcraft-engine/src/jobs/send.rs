@@ -441,6 +441,12 @@ impl Click {
         })
     }
 
+    /// Where the job will lie and what it cuts, without the plan. Off the
+    /// lock like [`Self::freeze`], but quick. Only for a whole job.
+    pub fn draft(&self) -> Result<super::draft::Draft, CommandError> {
+        super::draft::draft(&self.snapshot, self.doc_id, &self.machine)
+    }
+
     /// Step 2 for a job built already (an offset series, the job the
     /// Simulator played): exactly `result` is sent.
     pub fn freeze_built(self, result: Arc<JobResult>) -> Result<Ready, CommandError> {

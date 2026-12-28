@@ -6,7 +6,8 @@
 //! project and to no file; it keeps the names and numbers of its designs
 //! ([`crate::jobs::FrozenJob::designs`]).
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Mirror};
 
@@ -15,6 +16,7 @@ use super::ticks::Row;
 use super::{CutDesign, fits};
 use crate::job::{MAX_NAME_LEN, display_name};
 use crate::jobs::Joined;
+use crate::jobs::draft::Draft;
 use crate::jobs::send::{self, Click};
 use crate::jobs::{FrozenJob, JobId};
 use crate::machines::MachineId;
@@ -70,12 +72,36 @@ pub fn freeze_for_file(
     Ok(ready.into_job())
 }
 
+/// The job of [`queue`] before it is planned, only to look at: what it cuts
+/// and where. What Send refuses at the click is refused here in the same
+/// words, but for the open question how to mirror, which is asked at the
+/// click: until then the job shows the right way round. `s` is a private
+/// session ([`super::fits::apart`]). Call it without the session lock.
+pub fn draft(s: &Session, sheet: &Sheet) -> Result<Draft, CommandError> {
+    unnamed(s, sheet)?.draft()
+}
+
 /// The job of [`queue`] as it would be planned right now, only to look at:
-/// it goes nowhere. What Send refuses is refused here in the same words, but
-/// for the open question how to mirror, which is asked at the click: until
-/// then the job shows the right way round. Its designs have no names. `s` is a private session
-/// ([`super::fits::apart`]). Slow: call it without the session lock.
+/// it goes nowhere. It refuses what [`draft`] refuses and what only the
+/// planning finds. Its designs have no names. Slow: call it without the
+/// session lock.
 pub fn look(s: &Session, sheet: &Sheet) -> Result<FrozenJob, CommandError> {
+    Ok(unnamed(s, sheet)?.freeze(None)?.into_job())
+}
+
+/// [`look`] that gives up soon after `stop` is set; `None` when it was.
+pub fn look_until(
+    s: &Session,
+    sheet: &Sheet,
+    stop: &Arc<AtomicBool>,
+) -> Option<Result<FrozenJob, CommandError>> {
+    let seen = flatcraft_path::stop::until(stop, || look(s, sheet));
+    (!stop.load(Ordering::Relaxed)).then_some(seen)
+}
+
+/// The send of `sheet` from the private session `s`, without the names of its
+/// designs.
+fn unnamed(s: &Session, sheet: &Sheet) -> Result<Click, CommandError> {
     let Some(machine) = sheet
         .first
         .machine
@@ -91,7 +117,6 @@ pub fn look(s: &Session, sheet: &Sheet) -> Result<FrozenJob, CommandError> {
     let own = s.for_sheet(document, machine);
     let doc_id = own.doc().id();
     let click = send::click(&own, doc_id, None, None, None, Origin::User)?;
-    let warnings = sheet.warnings.clone();
     let designs = (sheet.placed.iter())
         .map(|(_, count)| CutDesign {
             entry: None,
@@ -99,10 +124,8 @@ pub fn look(s: &Session, sheet: &Sheet) -> Result<FrozenJob, CommandError> {
             count: *count,
         })
         .collect();
-    let ready = click
-        .of_designs(Joined { designs, warnings })
-        .freeze(None)?;
-    Ok(ready.into_job())
+    let warnings = sheet.warnings.clone();
+    Ok(click.of_designs(Joined { designs, warnings }))
 }
 
 /// Opens `sheet`, as [`Sheet::for_layout`] gives it, in a new project that is

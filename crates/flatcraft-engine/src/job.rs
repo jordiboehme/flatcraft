@@ -2491,7 +2491,7 @@ pub(crate) fn build_planned_with(
                 warnings: warnings.clone(),
             }
         }
-        other @ PlanError::InvalidSettings { .. } => {
+        other @ (PlanError::InvalidSettings { .. } | PlanError::Stopped) => {
             CommandError::Refused(other.to_string()).into()
         }
     })?;
@@ -2585,6 +2585,24 @@ fn room_of_cuts(input: &JobInput, start: &Start) -> kurbo::Rect {
         crate::start::Edge::Bottom => r.y1 -= y,
     }
     r
+}
+
+impl JobInput {
+    /// The paths this input cuts where they lie, before anything is planned.
+    pub(crate) fn placed_cuts(&self) -> Vec<PlacedPath> {
+        let cut = self.cut_geometry();
+        let mut placed = Vec::new();
+        for o in &self.objects {
+            let is_cut = o.visible && o.cut_enabled && !o.cut_alone && o.overflow_of.is_none();
+            if is_cut && !crate::bridge::is_bridge(o) {
+                place_pieces(o.id, cut.pieces(o.id), &mut placed);
+            }
+        }
+        if let Some(start) = &self.start {
+            hold_inside(&mut placed, room_of_cuts(self, start));
+        }
+        placed
+    }
 }
 
 /// Pulls the points of straight lines that lie outside `room` by up to

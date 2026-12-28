@@ -31,6 +31,7 @@ pub mod redraw;
 pub mod rings;
 pub mod skeleton;
 pub mod speed;
+pub mod stop;
 pub mod strategy;
 pub mod touching;
 pub mod weed;

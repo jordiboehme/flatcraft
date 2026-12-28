@@ -22,6 +22,7 @@ flatcraft-engine/src/job.rs | pub cut_enabled: bool, | 1 | The JobObject field: 
 flatcraft-engine/src/job.rs | cut_enabled: crate::offset::links::is_cut(o, &left), | 1 | The JobObject derivation from object_is_cut's rule.
 flatcraft-engine/src/job.rs | && self.cut_enabled == other.cut_enabled | 1 | JobObject's PartialEq compares the derived value.
 flatcraft-engine/src/job.rs | if !o.cut_enabled { | 1 | The skipped warning reads the derived JobObject value, after the greyed case.
+flatcraft-engine/src/job.rs | let is_cut = o.visible && o.cut_enabled && !o.cut_alone && o.overflow_of.is_none(); | 1 | The pieces of a packed sheet before its plan (jobs/draft.rs): reads the derived JobObject value, as the plan does.
 flatcraft-engine/src/cutgeom.rs | cut_enabled: bool, | 1 | The cut geometry cache's Flags field, copied from a JobObject.
 flatcraft-engine/src/cutgeom.rs | cut_enabled: o.cut_enabled, | 1 | The cut geometry cache key reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | o.cut.mode == CutMode::MergedOutline && o.visible && o.cut_enabled | 1 | Merged outline welds only cut objects: reads the derived JobObject value.

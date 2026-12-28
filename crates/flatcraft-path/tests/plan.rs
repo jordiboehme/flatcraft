@@ -1329,3 +1329,19 @@ fn the_speed_work_of_a_text_is_small() {
         out.speed_work
     );
 }
+
+/// A plan is the same one or none at all, and the flag counts only for the
+/// work it was set for.
+#[test]
+fn a_plan_nobody_waits_for_ends() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let s = host_settings();
+    let whole = plan(&text(), &s).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let until = |stop| flatcraft_path::stop::until(stop, || plan(&text(), &s));
+    assert_eq!(until(&stop), Ok(whole.clone()));
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(until(&stop), Err(PlanError::Stopped));
+    assert_eq!(plan(&text(), &s), Ok(whole));
+}

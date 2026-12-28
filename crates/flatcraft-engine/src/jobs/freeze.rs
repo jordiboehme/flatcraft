@@ -56,6 +56,33 @@ pub(crate) fn holds_a_cut(
         .any(|o| o.step == step.id && o.bridge.is_none() && crate::offset::links::is_cut(o, left))
 }
 
+/// How a whole document lies on a machine.
+pub(super) struct Lies {
+    pub facts: crate::mirror::MirrorFacts,
+    /// The preset of the whole job.
+    pub placing: PlotterProfile,
+    pub place: crate::start::CutPlace,
+}
+
+/// Where `machine` with the preset `profile` cuts the whole document `doc`.
+pub(super) fn lies(
+    s: &Session,
+    doc: &Document,
+    profile: &PlotterProfile,
+    machine: &Machine,
+    knife: Knife,
+) -> Lies {
+    let facts = crate::mirror::MirrorFacts::from_session(doc, s);
+    let placing = s.plotter_of_job(doc, profile, Some(&machine.id));
+    let gap = s.prefs.roll_start_gap();
+    let place = crate::start::cut_place(doc, &facts, &placing, knife, gap);
+    Lies {
+        facts,
+        placing,
+        place,
+    }
+}
+
 /// The open document `doc_id` of `s` frozen as a job for `machine`: one
 /// [`FrozenStep`] per step of its job settings that holds an object that
 /// is cut, in cut order, each planned and checked on its own from the objects of
@@ -114,11 +141,13 @@ pub fn freeze(
     // before a one-off send narrows it, so a recut of a part lands where
     // the whole cut puts it. An export is written as Layout has it: the
     // other app mirrors it.
-    let facts = crate::mirror::MirrorFacts::from_session(&doc, s);
+    let Lies {
+        facts,
+        placing,
+        place,
+    } = lies(s, &doc, &profile, machine, knife);
     let export = matches!(profile.protocol, Protocol::Export { .. });
     let gap = s.prefs.roll_start_gap();
-    let placing = s.plotter_of_job(&doc, &profile, Some(&machine.id));
-    let place = crate::start::cut_place(&doc, &facts, &placing, knife, gap);
 
     // On a mirroring roll every step, and a one-off send, mirrors across
     // the roll of the whole document, so a recut of a part lands where

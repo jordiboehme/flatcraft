@@ -181,6 +181,9 @@ pub fn apply_rounded(
     };
     let mut heading = unit_or(start_heading, ASSUMED_START_HEADING);
     for t in paths.iter_mut() {
+        if crate::stop::asked() {
+            break;
+        }
         let (runs, end) = match t.kind {
             ToolpathKind::Alignment => {
                 let run = AxisRun {

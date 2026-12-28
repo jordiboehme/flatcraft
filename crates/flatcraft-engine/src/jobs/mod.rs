@@ -4,6 +4,7 @@
 
 pub mod again;
 pub mod check;
+pub mod draft;
 mod drawn;
 pub(crate) mod entry;
 pub mod freeze;

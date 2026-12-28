@@ -1,7 +1,8 @@
 //! One job from the packed designs: the same job as that of a project with
 //! the same sheet, and what is kept of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use flatcraft_core::document::{Document, Mirror};
 use flatcraft_core::project;
 use flatcraft_device::{PlotterProfile, Transport, TransportError};
 use flatcraft_engine::cut_list::send::{
-    NOTHING_FITS, freeze_for_file, job_name, look, open_in_layout, queue,
+    NOTHING_FITS, draft, freeze_for_file, job_name, look, look_until, open_in_layout, queue,
 };
 use flatcraft_engine::cut_list::sheet::{self, Pick, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
@@ -27,6 +28,8 @@ use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::{CommandError, DocState, Origin, Session, UnlockedHook};
 use flatcraft_engine::unlocked;
 use flatcraft_materials::resolved::NO_DATA;
+use flatcraft_path::{Toolpath, ToolpathKind};
+use kurbo::Rect;
 use serde_json::{Value, json};
 
 use crate::common::kept::{edit_json, entry, unpack};
@@ -153,8 +156,14 @@ fn values(shop: &mut Shop, step: &Value) {
 
 /// Two designs, 3 and 2 times, on `media`, with one step or two.
 fn packed(shop: &mut Shop, media: &str, steps: usize) -> Sheet {
+    packed_as(shop, media, steps, |_| {})
+}
+
+/// [`packed`] with the settings that `set` gives each design.
+fn packed_as(shop: &mut Shop, media: &str, steps: usize, set: impl Fn(&mut Shop)) -> Sheet {
     let picks = [("Rocket", 3, 20.0), ("Fox", 2, 30.0)].map(|(name, count, width)| {
         shop.empty(media);
+        set(shop);
         values(shop, &json!(1));
         shop.rect("base", [30.0, 40.0, width, 20.0]);
         if steps == 2 {
@@ -445,7 +454,13 @@ fn a_look_is_the_job_of_the_click() {
     assert_eq!(bytes_of(&seen), bytes_of(&job));
     assert_eq!(seen.warnings(), job.warnings());
 
-    let words = |sheet: &Sheet, b: &Bench| refused(look(&fits::apart(&b.lock()), sheet));
+    // The click refuses these, so they are known before anything is planned.
+    let words = |sheet: &Sheet, b: &Bench| {
+        let own = fits::apart(&b.lock());
+        let why = refused(look(&own, sheet));
+        assert_eq!(refused(draft(&own, sheet).map(|_| ())), why);
+        why
+    };
     let mut other = sheet.clone();
     other.document.job.media_id = "a-mat-nobody-has".into();
     assert_eq!(words(&other, &b), FALLBACK_MAT);
@@ -476,6 +491,99 @@ fn a_look_is_the_job_of_the_click() {
     let sheet = shop.join(&[pick], PLAIN);
     let seen = look(&shop.s, &sheet).unwrap();
     assert_eq!(seen.steps[0].mirror, Some(Mirror::Layout));
+}
+
+/// What the window shows before the plan lies where the plan has it, on every
+/// medium, from both ends of a roll, with and without the move to the origin,
+/// and mirrored.
+#[test]
+fn a_draft_lies_where_the_job_does() {
+    type Boxes = BTreeMap<u64, Rect>;
+    let boxes = |steps: Vec<&[Toolpath]>| {
+        let mut all = Boxes::new();
+        for t in steps.into_iter().flatten() {
+            if t.kind != ToolpathKind::Cut {
+                continue;
+            }
+            for p in &t.points {
+                let b = Rect::from_points(*p, *p);
+                let of = all.entry(t.source.object.0).or_insert(b);
+                *of = of.union(b);
+            }
+        }
+        all
+    };
+    let mut cases = Vec::new();
+    for (preset, media) in [(CAMEO, MAT), (CAMEO, ROLL), (JINKA, "roll")] {
+        for front in [false, true] {
+            for at_origin in [false, true] {
+                for mirror in ["layout", "each_group"] {
+                    for steps in [1, 2] {
+                        cases.push((preset, media, front, at_origin, mirror, steps));
+                    }
+                }
+            }
+        }
+    }
+    for case in cases {
+        let (preset, media, front, at_origin, mirror, steps) = case;
+        if (media == MAT && (front || at_origin)) || (preset == CAMEO && front) {
+            continue;
+        }
+        let d = dirs();
+        let own = match front {
+            true => "front",
+            false => preset,
+        };
+        if front {
+            write_preset(
+                &d,
+                own,
+                preset,
+                "[axis]\nmirror_x = false\nmirror_y = false\n",
+            );
+        }
+        let s = session(&d);
+        let mut shop = Shop::on(d, s, own, media);
+        let sheet = packed_as(&mut shop, media, steps, |shop| {
+            if media != MAT {
+                shop.run("job.set_start_at_origin", json!({ "on": at_origin }));
+            }
+            let film = json!({ "id": "heat-transfer-vinyl" });
+            shop.run("job.set_material", film);
+            shop.run("job.set_mirror", json!({ "mirror": mirror }));
+        });
+        let seen = draft(&shop.s, &sheet).unwrap();
+        let job = look(&shop.s, &sheet).unwrap();
+        let lines = seen.steps.iter().map(|s| &s.toolpaths[..]).collect();
+        let planned = job.steps.iter().map(|s| s.toolpaths().unwrap().0).collect();
+        let (before, after) = (boxes(lines), boxes(planned));
+        assert!(before.len() > 1, "{case:?}");
+        assert!(before.keys().eq(after.keys()), "{case:?}");
+        for (id, a) in &before {
+            let b = after[id];
+            let off = [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1];
+            assert!(off.iter().all(|o| o.abs() < 0.02), "{case:?}: {a:?} {b:?}");
+        }
+        let result = job.steps[0].result.as_ref().unwrap();
+        assert_eq!(seen.start, result.start, "{case:?}");
+        assert_eq!(seen.media.as_ref(), Some(&result.media), "{case:?}");
+        assert_eq!((&seen.mat_id, &seen.profile), (&job.mat_id, &job.profile));
+    }
+}
+
+/// Nobody waits for it any more: it ends without an answer, and the next one
+/// is not stopped.
+#[test]
+fn a_look_can_be_stopped() {
+    let (b, sheet) = cameo(1);
+    let own = fits::apart(&b.lock());
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = look_until(&own, &sheet, &stop).unwrap().unwrap();
+    assert_eq!(bytes_of(&seen), bytes_of(&look(&own, &sheet).unwrap()));
+    stop.store(true, Ordering::Relaxed);
+    assert!(look_until(&own, &sheet, &stop).is_none());
+    assert_eq!(bytes_of(&seen), bytes_of(&look(&own, &sheet).unwrap()));
 }
 
 /// "Edit in Layout": a new project, active and not saved, without a pick of a
