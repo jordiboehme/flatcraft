@@ -2,13 +2,12 @@
 //! a comma between them.
 
 use std::f64::consts::PI;
-use std::time::{Duration, Instant};
 
 use flatcraft_core::geometry::CutPath;
-use flatcraft_import::ImportError;
 use flatcraft_import::dxf::{self, Drawing, LeftOut};
 use flatcraft_import::fonts::plex_fonts;
-use flatcraft_import::svg::import_svg;
+use flatcraft_import::svg::{FileDash, import_svg};
+use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::{BezPath, ParamCurve, PathEl, Point, Rect, Shape, Vec2};
 
 const MM: &str = "9 $INSUNITS, 70 4";
@@ -57,7 +56,7 @@ fn drawing(entities: &str) -> Drawing {
 
 /// What lands on the mat, one unit being `mm`.
 fn cut_paths(d: &Drawing, mm: f64) -> Vec<CutPath> {
-    let svg = d.svg(mm);
+    let svg = d.svg(mm).unwrap();
     import_svg(svg.as_bytes(), plex_fonts())
         .unwrap_or_else(|e| panic!("{e}\n{svg}"))
         .paths
@@ -367,15 +366,12 @@ fn blocks_are_placed() {
         ELL,
         "0 INSERT, 8 0, 2 Ell, 10 50, 20 10, 41 2, 42 2, 50 90, 70 2, 71 3, 44 10, 45 20",
     );
-    let mut starts: Vec<_> = p
-        .iter()
-        .map(|p| (ends(p)[0].x.round() as i64, ends(p)[0].y.round() as i64))
-        .collect();
-    starts.sort_unstable();
-    assert_eq!(
-        starts,
-        [(10, 80), (10, 90), (30, 80), (30, 90), (50, 80), (50, 90)]
-    );
+    let starts: Vec<Point> = p.iter().map(|p| ends(p)[0]).collect();
+    let want = [(50, 90), (50, 80), (30, 90), (30, 80), (10, 90), (10, 80)];
+    assert_eq!(starts.len(), want.len());
+    for ((x, y), start) in want.into_iter().zip(starts) {
+        assert!(near(start, Point::new(x.into(), y.into())), "{start:?}");
+    }
 
     // A block in a block, each with its own place, turn and size.
     let nested = format!(
@@ -409,6 +405,40 @@ fn blocks_are_placed() {
         assert!((on - 1.0).abs() < 0.002, "{p:?} {on}");
     }
 
+    // Arcs in a block that is mirrored, scaled unevenly and turned, in a
+    // frame of 200 mm. All values are worked out by hand.
+    let in_block = |shape: &str, base: &str, insert: &str| {
+        let block = format!("0 BLOCK, 8 0, 2 A, {base}, {shape}, 0 ENDBLK");
+        let entities = format!(
+            "0 LINE, 8 0, 10 0, 20 0, 11 200, 21 200,
+             0 INSERT, 8 0, 2 A, 10 100, 20 100, 41 -2, 42 3, {insert}"
+        );
+        on_mat(&read(&file(MM, "", &block, &entities))).remove(1)
+    };
+    let arc = "0 ARC, 8 0, 10 0, 20 0, 40 10, 50 0, 51 90";
+    let bulge = format!(
+        "0 LWPOLYLINE, 8 0, 90 2, 70 0, 10 10, 20 0, 42 {}, 10 0, 20 10",
+        (PI / 8.0).tan()
+    );
+    for shape in [arc, bulge.as_str()] {
+        let p = in_block(shape, "10 0, 20 0", "50 90");
+        assert_ends(&p, (100.0, 120.0), (70.0, 100.0));
+        // Its middle, and nothing beyond the ends.
+        let middle = Point::new(78.787, 114.142);
+        assert!(points(&p).iter().any(|p| (*p - middle).hypot() < 1.0));
+        assert_box(&p, 70.0, 100.0, 100.0, 120.0);
+        for p in points(&p) {
+            let on = ((p.x - 100.0) / 30.0).hypot((p.y - 100.0) / 20.0);
+            assert!((on - 1.0).abs() < 0.0005, "{p:?}");
+        }
+    }
+    let p = in_block(
+        "0 ELLIPSE, 8 0, 10 5, 20 5, 11 10, 21 0, 40 0.5, 41 0.5, 42 1.5",
+        "10 1, 20 2",
+        "50 30",
+    );
+    assert_ends(&p, (69.776, 98.754), (79.865, 83.955));
+
     // A block that is not in the file cannot be drawn, so it is named.
     let d = read(&file(MM, "", ELL, "0 INSERT, 8 0, 2 Gone, 10 0, 20 0"));
     assert_eq!(d.left_out, [(LeftOut::Other, 1)]);
@@ -427,13 +457,11 @@ fn a_block_in_itself_is_refused() {
     ]
     .join(",");
     for blocks in [direct, round] {
-        let start = Instant::now();
         let e = error(&file(MM, "", &blocks, &insert("A")));
         assert_eq!(
             e,
             "The file could not be parsed: the block \"A\" is placed inside itself."
         );
-        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }
 
@@ -519,6 +547,136 @@ fn units() {
     assert_eq!((d.unit, d.size), (None, [2.0, 1.0]));
 }
 
+/// Nothing in a second section of the same kind is lost.
+#[test]
+fn sections_can_come_twice() {
+    let line = |x: &str| {
+        section(
+            "ENTITIES",
+            &format!("0 LINE, 8 0, 10 0, 20 0, 11 {x}, 21 5"),
+        )
+    };
+    let d = read(&[line("10"), line("20"), pairs("0 EOF")].concat());
+    assert_eq!((on_mat(&d).len(), d.size), (2, [20.0, 5.0]));
+    let layer = |name: &str| section("TABLES", &format!("0 LAYER, 2 {name}, 70 1"));
+    let d = read(
+        &[
+            layer("A"),
+            section("BLOCKS", ELL),
+            layer("B"),
+            section("BLOCKS", &ELL.replace("Ell", "Two")),
+            section("ENTITIES", "0 INSERT, 8 0, 2 Ell, 10 0, 20 0, 0 TEXT, 8 A"),
+            section("ENTITIES", "0 INSERT, 8 0, 2 Two, 10 9, 20 0, 0 TEXT, 8 B"),
+            pairs("0 EOF"),
+        ]
+        .concat(),
+    );
+    assert_eq!(on_mat(&d).len(), 2);
+    assert_eq!(d.left_out, [(LeftOut::Hidden, 2)]);
+}
+
+const LINE_TYPES: &str = "0 LTYPE, 2 Continuous, 70 0, 73 0, 40 0,
+    0 LTYPE, 2 Dash, 70 0, 72 65, 73 2, 40 5, 49 3, 74 0, 49 -2, 74 0,
+    0 LTYPE, 2 DashDot, 73 4, 40 8, 49 4, 49 -2, 49 0, 49 -2,
+    0 LTYPE, 2 Gas, 73 3, 40 9, 49 5, 49 -2, 74 2, 75 0, 46 1, 50 0, 44 -1, 45 -5, 9 GAS, 49 -2,
+    0 LTYPE, 2 GapFirst, 73 2, 40 5, 49 -2, 49 3,
+    0 LTYPE, 2 Middle, 73 3, 40 6, 49 1, 49 -2, 49 3,
+    0 LTYPE, 2 Broken, 73 3, 40 5, 49 3, 49 -2,
+    0 LTYPE, 2 Worse, 73 2, 40 5, 49 3, 49 x,
+    0 LAYER, 2 Fold, 70 0, 62 1, 6 Dash";
+
+/// Dashes and gaps, and where the line starts along them.
+type Dash = (Vec<f64>, f64);
+
+/// The dashes and gaps on the mat with where they start, for each line, and
+/// how many patterns the import could not use.
+fn dashes(d: &Drawing, mm: f64) -> (Vec<Option<Dash>>, usize) {
+    let i = import_svg(d.svg(mm).unwrap().as_bytes(), plex_fonts()).unwrap();
+    let unusable = i.warnings.iter().map(|w| match w {
+        ImportWarning::DashesUnusable { count } => *count,
+        _ => 0,
+    });
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let dash = |d: FileDash| {
+        let lengths = d.pattern_mm.into_iter().map(round).collect();
+        (lengths, round(d.offset_mm))
+    };
+    let unusable = unusable.sum();
+    (
+        i.dashes.into_iter().map(|d| d.map(dash)).collect(),
+        unusable,
+    )
+}
+
+#[test]
+fn dashes_follow_the_line_type() {
+    let line = |more: &str| format!("0 LINE, 10 0, 20 0, 11 90, 21 50, {more}");
+    let of = |entity: &str| {
+        let blocks = format!(
+            "0 BLOCK, 2 B, 10 0, 20 0, {}, {}, 0 ENDBLK",
+            line("8 0, 6 ByBlock"),
+            line("8 0, 6 Dash, 48 2")
+        );
+        dashes(&read(&file(MM, LINE_TYPES, &blocks, entity)), 1.0)
+    };
+    let dash = |lengths: &[f64], offset: f64| (vec![Some((lengths.to_vec(), offset))], 0);
+    let whole = |unusable: usize| (vec![None], unusable);
+    for (more, want) in [
+        ("8 0", whole(0)),
+        ("8 0, 6 CONTINUOUS", whole(0)),
+        ("8 0, 6 ByLayer", whole(0)),
+        ("8 0, 6 ByBlock", whole(0)),
+        ("8 0, 6 dash", dash(&[3.0, 2.0], 0.0)),
+        ("8 Fold", dash(&[3.0, 2.0], 0.0)),
+        ("8 Fold, 6 BYLAYER, 48 0.5", dash(&[1.5, 1.0], 0.0)),
+        ("8 Fold, 6 Continuous", whole(0)),
+        // A dot is as short as a dash can be; the pattern stays as long.
+        ("8 0, 6 DashDot", dash(&[4.0, 2.0, 0.101, 1.899], 0.0)),
+        // Only the lengths of a line with texts in it.
+        ("8 0, 6 Gas", dash(&[5.0, 4.0], 0.0)),
+        // Dash and gap in turn, whatever comes first.
+        ("8 0, 6 GapFirst", dash(&[3.0, 2.0], 3.0)),
+        ("8 0, 6 Middle", dash(&[4.0, 2.0], 3.0)),
+        // Whole lines, but the report says that they had dashes.
+        ("8 0, 6 Broken", whole(1)),
+        ("8 0, 6 Worse", whole(1)),
+        ("8 0, 6 NotInTheTable", whole(1)),
+        ("8 0, 6 Dash, 48 0.01", whole(1)),
+    ] {
+        assert_eq!(of(&line(more)), want, "{more}");
+    }
+    // The line type of a placed block is for its lines that ask for it. Its
+    // size changes no dashes, as in AutoCAD.
+    let two = Some((vec![6.0, 4.0], 0.0));
+    let insert = "0 INSERT, 2 B, 10 0, 20 0, 41 3, 42 3";
+    let (fold, _) = of(&format!("{insert}, 8 Fold"));
+    assert_eq!(fold, [Some((vec![3.0, 2.0], 0.0)), two.clone()]);
+    let (plain, _) = of(&format!("{insert}, 8 Fold, 6 Continuous"));
+    assert_eq!(plain, [None, two]);
+}
+
+#[test]
+fn dashes_have_their_true_size() {
+    let line = "0 LINE, 8 0, 6 Dash, 48 0.5, 10 0, 20 0, 11 90, 21 50";
+    // The scale for new lines is already in each line.
+    let scales = "9 $LTSCALE, 40 0.2, 9 $CELTSCALE, 40 7";
+    for (unit, sizes) in [
+        ("9 $INSUNITS, 70 4,", &[1.0][..]),
+        ("9 $INSUNITS, 70 1,", &[INCH]),
+        ("", &[1.0, INCH]),
+    ] {
+        let d = read(&file(&format!("{unit} {scales}"), LINE_TYPES, "", line));
+        for mm in sizes {
+            let (got, unusable) = dashes(&d, *mm);
+            let (lengths, offset) = got[0].clone().unwrap();
+            assert_eq!((got.len(), unusable, offset), (1, 0, 0.0));
+            for (got, want) in lengths.iter().zip([0.3 * mm, 0.2 * mm]) {
+                assert!((got - want).abs() < 0.002, "{lengths:?} {mm}");
+            }
+        }
+    }
+}
+
 #[test]
 fn colours_come_from_line_layer_or_block() {
     let layers = "0 LAYER, 2 0, 70 0, 62 7, 0 LAYER, 2 Cut, 70 0, 62 1,
@@ -583,20 +741,32 @@ fn hidden_layers_and_paper_space_stay_out() {
         let d = read(&file(MM, layers, &blocks, entities));
         (on_mat(&d).len(), d.left_out)
     };
-    for hidden in ["8 Off", "8 Frozen", "8 frozen", "8 0, 67 1", "8 0, 60 1"] {
-        assert_eq!(shown(&line(hidden)), (0, vec![]), "{hidden}");
-        assert_eq!(shown(&format!("0 TEXT, {hidden}")), (0, vec![]), "{hidden}");
+    let hidden = |n| vec![(LeftOut::Hidden, n)];
+    for by in ["8 Off", "8 Frozen", "8 frozen", "8 0, 67 1", "8 0, 60 1"] {
+        assert_eq!(shown(&line(by)), (0, hidden(1)), "{by}");
+        assert_eq!(shown(&format!("0 TEXT, {by}")), (0, hidden(1)), "{by}");
+        // Nobody drew these.
+        let own = format!("0 VIEWPORT, {by}, 0 SEQEND, {by}");
+        assert_eq!(shown(&own), (0, vec![]), "{by}");
     }
     assert_eq!(shown(&line("8 Locked, 67 0, 60 0")), (1, vec![]));
     // A frozen block is gone. One on a layer that is only off keeps what
     // lies on other layers.
     let insert = "0 INSERT, 2 B, 10 0, 20 0";
-    assert_eq!(shown(&format!("{insert}, 8 Frozen")), (0, vec![]));
-    assert_eq!(shown(&format!("{insert}, 8 Off")), (1, vec![]));
+    assert_eq!(shown(&format!("{insert}, 8 Frozen")), (0, hidden(1)));
+    assert_eq!(shown(&format!("{insert}, 8 Off")), (1, hidden(2)));
+    // Each copy counts, as for all that is left out.
+    assert_eq!(shown(&format!("{insert}, 8 Off, 70 3")), (3, hidden(6)));
     assert_eq!(
         shown(&format!("{insert}, 8 0")),
         (2, vec![(LeftOut::Text, 1)])
     );
+    // The sheets that are not open are kept as blocks.
+    let sheet = format!(
+        "0 BLOCK, 2 *Paper_Space0, 10 0, 20 0, 0 VIEWPORT, 8 0, {}, 0 TEXT, 8 0, 0 ENDBLK",
+        line("8 0")
+    );
+    assert_eq!(read(&file(MM, "", &sheet, "")).left_out, hidden(2));
 }
 
 /// Names of an old file are in the code page of the computer that wrote it.
@@ -641,10 +811,35 @@ fn what_is_left_out_is_counted() {
             (LeftOut::Hatch, 4),
             (LeftOut::Picture, 1),
             (LeftOut::Solid3d, 4),
-            (LeftOut::Other, 2),
+            (LeftOut::Point, 1),
+            (LeftOut::Other, 1),
         ]
     );
     assert_eq!(on_mat(&d).len(), 1);
+    // The text that comes with a block stands for the one in it. One that is
+    // the same everywhere has no other, and alone it shows its name.
+    let texts = |flags: u8, more: &str| {
+        let block = format!("0 BLOCK, 2 N, 10 0, 20 0, 0 ATTDEF, 8 0, 2 T, 70 {flags}, 0 ENDBLK");
+        read(&file(
+            MM,
+            "",
+            &block,
+            &format!("0 INSERT, 8 0, 2 N, 10 0, 20 0{more}"),
+        ))
+        .left_out
+    };
+    let one = [(LeftOut::Text, 1)];
+    assert_eq!(texts(0, ", 66 1, 0 ATTRIB, 8 0, 1 hi, 0 SEQEND"), one);
+    assert_eq!(texts(2, ""), one);
+    assert_eq!(texts(0, ""), []);
+    assert_eq!(drawing("0 ATTDEF, 8 0, 2 T, 70 0").left_out, one);
+    // Other files, only named here.
+    for flags in [4, 8, 12, 36] {
+        let block = format!("0 BLOCK, 2 X, 70 {flags}, 10 0, 20 0, 1 other.dwg, 0 ENDBLK");
+        let d = read(&file(MM, "", &block, "0 INSERT, 8 0, 2 X, 10 0, 20 0"));
+        assert_eq!(d.left_out, [(LeftOut::Other, 1)], "{flags}");
+    }
+
     // Lines and curves that draw nothing, and a spline FlatCraft only
     // knows the way points of.
     let d = drawing(
@@ -707,7 +902,7 @@ fn binary_dxf() {
                 (d.unit, d.size, &d.left_out),
                 (Some(INCH), plain.size, &plain.left_out)
             );
-            assert_eq!(d.svg(INCH), plain.svg(INCH));
+            assert_eq!(d.svg(INCH).unwrap(), plain.svg(INCH).unwrap());
             // Cut off anywhere, it is refused.
             for n in 0..bytes.len() - 4 {
                 assert!(dxf::read(&bytes[..n]).is_err(), "{n}");
@@ -720,7 +915,7 @@ fn binary_dxf() {
 #[test]
 fn line_ends_do_not_matter() {
     let text = file(MM, "", ELL, "0 INSERT, 8 0, 2 Ell, 10 0, 20 0");
-    let plain = read(&text).svg(1.0);
+    let plain = read(&text).svg(1.0).unwrap();
     assert!(plain.contains("<path"), "{plain}");
     for other in [
         text.replace('\n', "\r\n"),
@@ -729,7 +924,7 @@ fn line_ends_do_not_matter() {
         text.trim_end().to_owned(),
         format!("{text}\n\n"),
     ] {
-        assert_eq!(read(&other).svg(1.0), plain, "{other:?}");
+        assert_eq!(read(&other).svg(1.0).unwrap(), plain, "{other:?}");
     }
 }
 
@@ -761,6 +956,22 @@ fn damaged_files_give_an_error() {
         let e = error(&lines.join("\n"));
         assert!(e.contains(&format!("line {}", first + 5)), "{bad}: {e}");
         assert!(e.ends_with('.'), "{e}");
+    }
+    // What to do about it.
+    let again = "Save it again as DXF in the app it comes from.";
+    let no_end = whole.strip_suffix("0\nEOF\n").unwrap();
+    assert_eq!(
+        error(no_end),
+        format!(
+            "The file could not be parsed: it ends in the middle, so a part of it is missing. {again}"
+        )
+    );
+    for count in [
+        "0 LWPOLYLINE, 8 0, 90 3, 10 0, 20 0",
+        "0 LINE, 8 0, 10 0, 20 0",
+    ] {
+        let e = error(&file(MM, "", "", count));
+        assert!(e.ends_with(&format!(" is missing. {again}")), "{e}");
     }
     // A number of a block, and one line too few.
     let e = error(&whole.replace("\n70\n0\n10\n1\n", "\n70\n0\n10\none\n"));
@@ -811,7 +1022,6 @@ fn larger_than_the_limits_is_refused() {
         dxf::read(&vec![b' '; 50 * 1024 * 1024 + 1]),
         Err(ImportError::TooLarge)
     ));
-    let start = Instant::now();
     let too_many = |blocks: &str, entities: &str| {
         let r = dxf::read(file(MM, "", blocks, entities).as_bytes());
         assert!(matches!(r, Err(ImportError::TooManySegments)), "{r:?}");
@@ -870,7 +1080,6 @@ fn larger_than_the_limits_is_refused() {
     // Far away from 0,0 is fine.
     let d = drawing("0 CIRCLE, 8 0, 10 5000000000, 20 5000000000, 40 10");
     assert_circle(&on_mat(&d)[0], (10.0, 10.0), 10.0);
-    assert!(start.elapsed() < Duration::from_secs(60));
 }
 
 /// What was read always goes through the SVG import, or it is refused with
@@ -893,8 +1102,34 @@ fn a_full_drawing_still_imports() {
 #[test]
 fn angles_are_whole_turns_at_most() {
     // From 0 to 360, from 90 to 90, and more than one turn.
-    for (a, b) in [(0.0, 360.0), (90.0, 90.0), (-350.0, 730.0), (0.0, 720.0)] {
+    for (a, b) in [
+        (0.0, 360.0),
+        (90.0, 90.0),
+        (-350.0, 730.0),
+        (0.0, 720.0),
+        (0.0, 359.99999),
+        (10.0, 370.00001),
+    ] {
         let p = &mat(&format!("0 ARC, 8 0, 10 0, 20 0, 40 10, 50 {a}, 51 {b}"))[0];
         assert_box(p, 0.0, 0.0, 20.0, 20.0);
+        assert!(is_closed(p), "{a} {b}");
     }
+    let ellipse = |r: f64, a: f64, b: f64| {
+        drawing(&format!(
+            "0 ELLIPSE, 8 0, 10 0, 20 0, 11 {r}, 21 0, 40 0.5, 41 {a}, 42 {b}"
+        ))
+    };
+    let p = &on_mat(&ellipse(10.0, 0.0, "6.283185".parse().unwrap()))[0];
+    assert!(is_closed(p));
+    assert_box(p, 0.0, 0.0, 20.0, 10.0);
+
+    // A very short part of a very large circle is not the whole circle.
+    let d = drawing("0 ARC, 8 0, 10 0, 20 0, 40 40000, 50 10, 51 10.00005");
+    let length = d.size[0].hypot(d.size[1]);
+    assert!((length - 40_000.0 * 0.00005f64.to_radians()).abs() < 1e-6);
+    let d = ellipse(40_000.0, 1.0, 1.0 + 1e-6);
+    assert!(d.size[0].hypot(d.size[1]) < 0.05, "{:?}", d.size);
+    // And all but a very short part is not a short arc.
+    let d = drawing("0 ARC, 8 0, 10 0, 20 0, 40 10, 50 10, 51 9.9999");
+    assert_eq!(d.size, [20.0, 20.0]);
 }

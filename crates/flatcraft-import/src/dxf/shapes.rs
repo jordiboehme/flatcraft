@@ -6,7 +6,8 @@ use std::fmt::{self, Write};
 use kurbo::{Affine, CubicBez, ParamCurveExtrema, Point, QuadBez, Rect, Vec2};
 
 use super::colours::{BLACK, Rgb};
-use super::pairs::{MAX_NUMBER, damaged};
+use super::lines::LineType;
+use super::pairs::damaged;
 use crate::ImportError;
 use crate::svg::MAX_SEGMENTS;
 
@@ -20,6 +21,16 @@ const STEPS: f64 = 100.0;
 /// How far a curve may be off that cannot be written as it is, in units of
 /// the SVG: 0.002 mm.
 const TOLERANCE: f64 = 0.1;
+
+/// The largest place and radius, in tolerances. Up to here the rounding of
+/// a number is less than a quarter of the tolerance. In mm it is 2 million
+/// kilometres.
+const FAR: f64 = 1e15;
+
+/// The most the points of a spline may lie apart, in tolerances: 20 km, or
+/// 790 m for a drawing without a unit that is read in mm. That is more than
+/// a drawing may measure and few enough steps to cut any curve in pieces.
+const WIDE: f64 = 1e10;
 
 /// The highest degree of a spline that is drawn. Drawing apps make 3, and
 /// up to this when asked.
@@ -61,13 +72,12 @@ impl Arc {
 
     /// The arc from `a` to `b` that bulges out by `bulge`: the tangent of a
     /// quarter of its angle, positive when it turns left. `None` for one
-    /// that is as good as straight.
-    fn bulged(a: Point, b: Point, bulge: f64) -> Option<Arc> {
-        // 100 m long, it would be 0.0005 mm off the straight line.
-        if bulge.abs() < 1e-8 {
+    /// that is off the straight line by `flat` or less.
+    fn bulged(a: Point, b: Point, bulge: f64, flat: f64) -> Option<Arc> {
+        let chord = b - a;
+        if chord.hypot() * bulge.abs() / 2.0 <= flat {
             return None;
         }
-        let chord = b - a;
         let left = Vec2::new(-chord.y, chord.x);
         let centre = a.midpoint(b) + left * ((1.0 / bulge - bulge) / 4.0);
         let u = a - centre;
@@ -158,15 +168,16 @@ fn point([x, y, w]: Weighted) -> Point {
 
 impl Spline {
     /// The curve between the knots `k` and `k + 1`, `degree + 1` points
-    /// long. Every point is the spline's polar form with the start of the
-    /// span for some of its arguments and the end for the others.
-    fn span(&self, k: usize, to: Affine, out: &mut Vec<Weighted>) {
+    /// long, as seen from `origin`. Every point is the spline's polar form
+    /// with the start of the span for some of its arguments and the end for
+    /// the others.
+    fn span(&self, k: usize, to: Affine, origin: Vec2, out: &mut Vec<Weighted>) {
         let p = self.degree;
         let first = k - p;
         let mut around = [[0.0; 3]; MAX_DEGREE + 1];
         for (i, a) in (first..=k).zip(&mut around) {
             let w = self.weights.get(i).copied().unwrap_or(1.0);
-            let at = to * self.points[i];
+            let at = to * self.points[i] - origin;
             *a = [at.x * w, at.y * w, w];
         }
         let (start, end) = (self.knots[k], self.knots[k + 1]);
@@ -218,6 +229,15 @@ impl Shape {
         }
     }
 
+    /// How much work one of its pieces was: the higher the degree of a
+    /// spline, the more it takes to bring it into form.
+    fn piece_weight(&self) -> usize {
+        match self {
+            Shape::Spline(s) => (s.degree * s.degree / 4).max(1),
+            _ => 1,
+        }
+    }
+
     /// The shape piece by piece after `to`. Curves that need it are brought
     /// into form with `tolerance`, in the units after `to`.
     pub fn draw(&self, to: Affine, tolerance: f64, each: &mut dyn FnMut(Piece) -> Done) -> Done {
@@ -236,7 +256,9 @@ impl Shape {
                 each(Piece::Close)
             }
             Shape::Polyline { corners, closed } => {
-                let side = |a: Point, b: Point, bulge| match Arc::bulged(a, b, bulge) {
+                let [a, b, c, d, ..] = to.as_coeffs();
+                let flat = tolerance / 2.0 / (a.hypot(b) + c.hypot(d));
+                let side = |a: Point, b: Point, bulge| match Arc::bulged(a, b, bulge, flat) {
                     Some(arc) => Piece::Arc(arc.placed(to), to * b),
                     None => Piece::Line(to * b),
                 };
@@ -267,15 +289,40 @@ fn draw_spline(
     tolerance: f64,
     each: &mut dyn FnMut(Piece) -> Done,
 ) -> Done {
+    // Before anything is cut: rounding would keep the pieces of a curve like
+    // this from ever fitting.
+    let mut around: Option<Rect> = None;
+    for p in &s.points {
+        let p = to * *p;
+        close_enough(p, tolerance)?;
+        around = Some(around.map_or(Rect::from_points(p, p), |r| r.union_pt(p)));
+    }
+    let around = around.unwrap_or_default();
+    if around.width().max(around.height()) > WIDE * tolerance {
+        return Err(too_far());
+    }
+    // Seen from close by, the numbers are as exact as they can be.
+    let origin = around.origin().to_vec2();
     let near = |a: Point, b: Point| (a - b).hypot() <= tolerance;
+    let mut each = |piece| {
+        each(match piece {
+            Piece::Move(p) => Piece::Move(p + origin),
+            Piece::Line(p) => Piece::Line(p + origin),
+            Piece::Quad(a, b) => Piece::Quad(a + origin, b + origin),
+            Piece::Cubic(a, b, c) => Piece::Cubic(a + origin, b + origin, c + origin),
+            Piece::Arc(..) | Piece::Close => piece,
+        })
+    };
     let mut ends: Option<(Point, Point)> = None;
     let mut span = Vec::with_capacity(s.degree + 1);
     for k in s.degree..s.points.len() {
         if s.knots[k] >= s.knots[k + 1] {
             continue;
         }
-        s.span(k, to, &mut span);
-        span.iter().try_for_each(|w| finite(point(*w)))?;
+        s.span(k, to, origin, &mut span);
+        if span.iter().any(|w| !point(*w).is_finite()) {
+            return Err(too_far());
+        }
         let (from, end) = (point(span[0]), point(span[s.degree]));
         // It goes on where it was, but for enough knots on one spot.
         let start = match ends {
@@ -285,7 +332,7 @@ fn draw_spline(
                 from
             }
         };
-        draw_span(&span, tolerance, 20, each)?;
+        draw_span(&span, tolerance, MAX_HALVINGS, &mut each)?;
         ends = Some((start, end));
     }
     match ends {
@@ -293,6 +340,10 @@ fn draw_spline(
         _ => Ok(()),
     }
 }
+
+/// How often one curve of a spline may be halved. With [`WIDE`] and the
+/// weights that are read, about 20 are enough for any.
+const MAX_HALVINGS: usize = 40;
 
 /// One curve of a spline: as it is when an SVG knows its kind, otherwise in
 /// curves of degree 3 that leave it by `tolerance` at most.
@@ -322,16 +373,27 @@ fn draw_span(
         p(last),
     );
     // The two are compared at the same parameter, so they are at least as
-    // close as this says. Half the tolerance is for what lies between.
-    let fits = (1..8).all(|i| {
-        let t = f64::from(i) / 8.0;
-        let u = 1.0 - t;
-        let on = (curve.p0.to_vec2() * u + curve.p1.to_vec2() * (3.0 * t)) * (u * u)
-            + (curve.p2.to_vec2() * (3.0 * u) + curve.p3.to_vec2() * t) * (t * t);
-        (point(on_span(span, t)).to_vec2() - on).hypot() <= tolerance / 2.0
-    });
-    if fits || halvings == 0 {
+    // close as this says. Half the tolerance is for what lies between. With
+    // weights far apart too much could, so these are always halved, which
+    // brings the weights together.
+    let (least, most) = span
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(least, most), w| {
+            (least.min(w[2]), most.max(w[2]))
+        });
+    let fits = most <= 4.0 * least
+        && (1..8).all(|i| {
+            let t = f64::from(i) / 8.0;
+            let u = 1.0 - t;
+            let on = (curve.p0.to_vec2() * u + curve.p1.to_vec2() * (3.0 * t)) * (u * u)
+                + (curve.p2.to_vec2() * (3.0 * u) + curve.p3.to_vec2() * t) * (t * t);
+            (point(on_span(span, t)).to_vec2() - on).hypot() <= tolerance / 2.0
+        });
+    if fits {
         return each(Piece::Cubic(curve.p1, curve.p2, curve.p3));
+    }
+    if halvings == 0 {
+        return Err(too_far());
     }
     let (a, b) = halve(span);
     draw_span(&a, tolerance, halvings - 1, each)?;
@@ -364,23 +426,28 @@ fn halve(span: &[Weighted]) -> (Vec<Weighted>, Vec<Weighted>) {
 }
 
 /// The box around everything drawn, in the units it is given.
-#[derive(Default)]
 pub(super) struct Extent {
     pub all: Option<Rect>,
+    /// How much more may be measured. This comes before the pen, which
+    /// counts too, so it has to stop on its own.
+    work: usize,
 }
 
 impl Extent {
+    pub fn new(work: usize) -> Self {
+        Extent { all: None, work }
+    }
+
     /// Adds `shape`, placed by `to`. `false` when it draws nothing: it has
     /// no points, or all of them on one spot.
     pub fn add(&mut self, shape: &Shape, to: Affine, tolerance: f64) -> Result<bool, ImportError> {
         let mut own: Option<Rect> = None;
         let mut at = Point::ZERO;
+        let (work, each) = (&mut self.work, shape.piece_weight());
         shape.draw(to, tolerance, &mut |piece| {
+            *work = work.checked_sub(each).ok_or(ImportError::TooManySegments)?;
             let mut reach = |p: Point| {
-                // Also refuses what is no number.
-                if !(p.x.abs() <= MAX_NUMBER && p.y.abs() <= MAX_NUMBER) {
-                    return Err(damaged("it draws something far too far away"));
-                }
+                close_enough(p, tolerance)?;
                 own = Some(own.map_or(Rect::from_points(p, p), |r| r.union_pt(p)));
                 Ok(())
             };
@@ -391,20 +458,28 @@ impl Extent {
                     at = p;
                 }
                 Piece::Quad(b, c) => {
-                    [b, c].into_iter().try_for_each(finite)?;
+                    [b, c]
+                        .into_iter()
+                        .try_for_each(|p| close_enough(p, tolerance))?;
                     let r = QuadBez::new(at, b, c).bounding_box();
                     reach(r.origin())?;
                     reach(Point::new(r.x1, r.y1))?;
                     at = c;
                 }
                 Piece::Cubic(b, c, d) => {
-                    [b, c, d].into_iter().try_for_each(finite)?;
+                    [b, c, d]
+                        .into_iter()
+                        .try_for_each(|p| close_enough(p, tolerance))?;
                     let r = CubicBez::new(at, b, c, d).bounding_box();
                     reach(r.origin())?;
                     reach(Point::new(r.x1, r.y1))?;
                     at = d;
                 }
                 Piece::Arc(arc, end) => {
+                    // Its places are as exact as its centre and radius.
+                    let radius = arc.u.hypot() + arc.v.hypot();
+                    close_enough(arc.centre, tolerance)?;
+                    close_enough(Point::new(radius, 0.0), tolerance)?;
                     arc.reach().chain([end]).try_for_each(reach)?;
                     at = end;
                 }
@@ -421,6 +496,15 @@ impl Extent {
     }
 }
 
+/// How a line looks.
+#[derive(Clone, Copy)]
+pub(super) struct Look<'a> {
+    pub colour: Rgb,
+    pub line: &'a LineType,
+    /// How long a dash of 1 is, in units of the drawing.
+    pub line_scale: f64,
+}
+
 /// Writes shapes as SVG paths and counts their lines and curves the way the
 /// SVG import does.
 pub(super) struct Pen<W> {
@@ -430,8 +514,16 @@ pub(super) struct Pen<W> {
     start: [i64; 2],
     /// Whether the path has been written up to `at`.
     drawing: bool,
-    colour: Rgb,
+    /// Units of the SVG in one of the drawing.
+    scale: f64,
     segments: usize,
+}
+
+/// A path being written.
+struct Path<'a> {
+    look: Look<'a>,
+    /// Whether anything of it is written yet.
+    begun: bool,
 }
 
 /// A number of [`STEPS`] in units, without a space where none is needed.
@@ -460,12 +552,12 @@ fn full(_: fmt::Error) -> ImportError {
 }
 
 impl<W: Write> Pen<W> {
-    /// Starts an SVG of `size` in mm; everything drawn later is in
-    /// [`UNITS_PER_MM`].
-    pub fn new(mut out: W, size: [f64; 2]) -> Result<Self, ImportError> {
+    /// Starts an SVG for a drawing of `size` units, each `mm_per_unit`;
+    /// everything drawn later is in [`UNITS_PER_MM`].
+    pub fn new(mut out: W, size: [f64; 2], mm_per_unit: f64) -> Result<Self, ImportError> {
         // An SVG without a width or height is refused. A single level line
         // has none.
-        let [w, h] = size.map(|mm| mm.max(0.01));
+        let [w, h] = size.map(|side| (side * mm_per_unit).max(0.01));
         // 96 px are an inch in SVG.
         let px = 96.0 / 25.4 / UNITS_PER_MM;
         write!(
@@ -479,7 +571,7 @@ impl<W: Write> Pen<W> {
             at: [0; 2],
             start: [0; 2],
             drawing: false,
-            colour: BLACK,
+            scale: mm_per_unit * UNITS_PER_MM,
             segments: 0,
         })
     }
@@ -490,10 +582,9 @@ impl<W: Write> Pen<W> {
     }
 
     /// Writes `shape`, placed by `to`, as one path.
-    pub fn add(&mut self, shape: &Shape, to: Affine, colour: Rgb) -> Done {
+    pub fn add(&mut self, shape: &Shape, to: Affine, look: Look) -> Done {
         self.drawing = false;
-        self.colour = colour;
-        let mut any = false;
+        let mut path = Path { look, begun: false };
         shape.draw(to, TOLERANCE, &mut |piece| {
             match piece {
                 Piece::Move(p) => {
@@ -501,10 +592,10 @@ impl<W: Write> Pen<W> {
                     self.start = self.at;
                     self.drawing = false;
                 }
-                Piece::Line(p) => self.piece('l', &[p], &mut any)?,
-                Piece::Quad(b, c) => self.piece('q', &[b, c], &mut any)?,
-                Piece::Cubic(b, c, d) => self.piece('c', &[b, c, d], &mut any)?,
-                Piece::Arc(arc, end) => self.arc(&arc, end, &mut any)?,
+                Piece::Line(p) => self.piece('l', &[p], &mut path)?,
+                Piece::Quad(b, c) => self.piece('q', &[b, c], &mut path)?,
+                Piece::Cubic(b, c, d) => self.piece('c', &[b, c, d], &mut path)?,
+                Piece::Arc(arc, end) => self.arc(&arc, end, &mut path)?,
                 Piece::Close => {
                     if self.drawing {
                         self.count(1)?;
@@ -515,7 +606,7 @@ impl<W: Write> Pen<W> {
             }
             Ok(())
         })?;
-        if any {
+        if path.begun {
             self.out.write_str("\"/>").map_err(full)?;
         }
         Ok(())
@@ -530,33 +621,36 @@ impl<W: Write> Pen<W> {
     }
 
     /// Writes where the path starts, unless that is done.
-    fn begin(&mut self, any: &mut bool) -> Done {
+    fn begin(&mut self, path: &mut Path) -> Done {
         if self.drawing {
             return Ok(());
         }
         self.count(1)?;
-        if !*any {
+        if !path.begun {
             self.out.write_str("<path ").map_err(full)?;
-            if self.colour != BLACK {
-                let [r, g, b] = self.colour;
+            let look = path.look;
+            if look.colour != BLACK {
+                let [r, g, b] = look.colour;
                 write!(self.out, "stroke=\"#{r:02x}{g:02x}{b:02x}\" ").map_err(full)?;
             }
+            let dashes = look.line.attributes(look.line_scale * self.scale);
+            self.out.write_str(&dashes).map_err(full)?;
             self.out.write_str("d=\"").map_err(full)?;
         }
         let [x, y] = self.at.map(Steps);
         write!(self.out, "M{x}{y}").map_err(full)?;
-        *any = true;
+        path.begun = true;
         self.drawing = true;
         Ok(())
     }
 
     /// Writes `points` one after the other, each from where the pen is.
     /// These distances are between rounded places, so nothing adds up.
-    fn piece(&mut self, letter: char, points: &[Point], any: &mut bool) -> Done {
+    fn piece(&mut self, letter: char, points: &[Point], path: &mut Path) -> Done {
         if points.iter().all(|p| steps(*p) == self.at) {
             return Ok(());
         }
-        self.begin(any)?;
+        self.begin(path)?;
         self.count(1)?;
         self.out.write_char(letter).map_err(full)?;
         let from = self.at;
@@ -575,7 +669,7 @@ impl<W: Write> Pen<W> {
     /// Writes an arc in parts of up to 72 degrees. With larger ones, the
     /// centre an SVG reader finds depends too much on rounding, and with
     /// quarters it often needs two curves where one is enough.
-    fn arc(&mut self, arc: &Arc, end: Point, any: &mut bool) -> Done {
+    fn arc(&mut self, arc: &Arc, end: Point, path: &mut Path) -> Done {
         let (radii, angle) = arc.axes();
         let (long, short) = (radii.x, radii.y);
         let parts = (arc.sweep.abs() / (TAU / 5.0) - 1e-9).ceil().max(1.0);
@@ -603,13 +697,13 @@ impl<W: Write> Pen<W> {
                 arc.at(from + sweep)
             };
             if straight {
-                self.piece('l', &[to], any)?;
+                self.piece('l', &[to], path)?;
             } else if safe {
                 let before = self.at;
                 if steps(to) == before {
                     continue;
                 }
-                self.begin(any)?;
+                self.begin(path)?;
                 self.count(curves)?;
                 write!(
                     self.out,
@@ -629,7 +723,7 @@ impl<W: Write> Pen<W> {
                     } else {
                         arc.at(start + step)
                     };
-                    self.piece('c', &[b, c, d], any)?;
+                    self.piece('c', &[b, c, d], path)?;
                 }
             }
         }
@@ -637,11 +731,17 @@ impl<W: Write> Pen<W> {
     }
 }
 
-fn finite(p: Point) -> Done {
-    if p.is_finite() {
+fn too_far() -> ImportError {
+    damaged("it draws something too large or too far away to be exact")
+}
+
+/// Refuses a place that is too far away, and one that is no number.
+fn close_enough(p: Point, tolerance: f64) -> Done {
+    let far = FAR * tolerance;
+    if p.x.abs() <= far && p.y.abs() <= far {
         Ok(())
     } else {
-        Err(damaged("it draws something far too far away"))
+        Err(too_far())
     }
 }
 
@@ -652,5 +752,131 @@ impl Write for Room {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.0 = self.0.checked_sub(s.len()).ok_or(fmt::Error)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A spline that goes from side to side, `size` wide.
+    fn zigzag(degree: usize, size: f64, weights: Vec<f64>) -> Shape {
+        let n = degree + 3;
+        Shape::Spline(Box::new(Spline {
+            degree,
+            closed: false,
+            knots: (0..n + degree + 1).map(|k| k as f64).collect(),
+            points: (0..n)
+                .map(|i| Point::new(size * (i % 2) as f64, size * (i * 7 % 5) as f64))
+                .collect(),
+            weights,
+        }))
+    }
+
+    fn pieces(shape: &Shape, tolerance: f64) -> (Done, usize) {
+        let mut n = 0;
+        let done = shape.draw(Affine::IDENTITY, tolerance, &mut |_| {
+            n += 1;
+            Ok(())
+        });
+        (done, n)
+    }
+
+    /// A curve whose numbers are too large to ever be exact is refused
+    /// before it is cut, not after a million pieces.
+    #[test]
+    fn a_spline_too_large_to_be_exact_is_not_cut() {
+        for shape in [
+            zigzag(4, 1e14, vec![]),
+            zigzag(3, 1e14, vec![1.0, 2.0, 1.0, 2.0, 1.0, 2.0]),
+        ] {
+            let (done, n) = pieces(&shape, 0.002);
+            assert!(done.is_err());
+            assert_eq!(n, 0);
+        }
+        // 100 m wide is fine and takes few pieces.
+        let (done, n) = pieces(&zigzag(4, 1e4, vec![]), 0.002);
+        assert!(done.is_ok() && n < 2000, "{n}");
+    }
+
+    /// The pieces are counted while the size is measured, before anything
+    /// is written.
+    #[test]
+    fn measuring_stops_at_the_limit() {
+        let shape = zigzag(4, 1000.0, vec![]);
+        let (_, n) = pieces(&shape, 0.002);
+        let work = n * 4;
+        let mut enough = Extent::new(work);
+        assert!(enough.add(&shape, Affine::IDENTITY, 0.002).unwrap());
+        let mut less = Extent::new(work - 1);
+        let e = less.add(&shape, Affine::IDENTITY, 0.002).unwrap_err();
+        assert!(matches!(e, ImportError::TooManySegments));
+    }
+
+    /// The largest distance from a spline of one span, taken at many
+    /// places, to the curves it is drawn with.
+    fn off(degree: usize, weights: &[f64], tolerance: f64) -> f64 {
+        use kurbo::ParamCurveNearest;
+        let mut knots = vec![0.0; degree + 1];
+        knots.resize(2 * degree + 2, 1.0);
+        let points: Vec<Point> = (0..=degree)
+            .map(|i| Point::new(40.0 * i as f64, 300.0 * (i % 2) as f64))
+            .collect();
+        let span: Vec<Weighted> = points
+            .iter()
+            .zip(weights)
+            .map(|(p, w)| [p.x * w, p.y * w, *w])
+            .collect();
+        let shape = Shape::Spline(Box::new(Spline {
+            degree,
+            closed: false,
+            knots,
+            points,
+            weights: weights.to_vec(),
+        }));
+        let mut at = Point::ZERO;
+        let mut curves = Vec::new();
+        shape
+            .draw(Affine::IDENTITY, tolerance, &mut |piece| {
+                match piece {
+                    Piece::Move(p) => at = p,
+                    Piece::Cubic(b, c, d) => {
+                        curves.push(CubicBez::new(at, b, c, d));
+                        at = d;
+                    }
+                    _ => panic!("no curve"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        // Close together at both ends, where uneven weights move fast.
+        let places = (0..=400).flat_map(|i| {
+            let t = 10f64.powf(-f64::from(i) / 50.0) / 2.0;
+            [t, 1.0 - t]
+        });
+        places
+            .map(|t| {
+                let p = point(on_span(&span, t));
+                curves
+                    .iter()
+                    .map(|c| c.nearest(p, 1e-9).distance_sq)
+                    .fold(f64::INFINITY, f64::min)
+                    .sqrt()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn uneven_weights_stay_exact() {
+        // Every mix of small, middle and large weights.
+        let sizes = [1.0, 30.0, 1e4];
+        let mixes = (0..3usize.pow(4)).map(|mix| {
+            let weights = (0..4).map(|i| sizes[mix / 3usize.pow(i) % 3]);
+            weights.collect::<Vec<f64>>()
+        });
+        for weights in mixes.filter(|w| w.iter().any(|v| *v != w[0])) {
+            let off = off(weights.len() - 1, &weights, 0.002);
+            assert!(off <= 0.002, "{weights:?}: {off}");
+        }
     }
 }

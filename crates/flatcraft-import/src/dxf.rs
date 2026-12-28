@@ -2,11 +2,9 @@
 //! written from the public description of the format. It turns them into an
 //! SVG for the SVG import.
 //!
-//! Left out without a word: what the drawing itself hides (layers that are
-//! off or frozen, parts that are switched off, paper space) and blocks that
-//! are placed nowhere. Everything else that is not drawn is counted in
-//! [`Drawing::left_out`]. Line types and line widths are not looked at:
-//! every line is a whole, thin one.
+//! Everything that is not drawn is counted in [`Drawing::left_out`], also
+//! what the drawing itself hides. Only blocks that are placed nowhere are
+//! not. The width of a line is not looked at: every line is a thin one.
 
 use std::collections::BTreeMap;
 
@@ -17,13 +15,16 @@ use crate::svg::{MAX_INPUT_BYTES, MAX_SEGMENTS};
 
 mod colours;
 mod entities;
+mod lines;
 mod pairs;
 mod shapes;
 
 use colours::{BLACK, Colour, Rgb};
-use entities::{Contents, Insert, Kind, LAYER_0, Layer, Parts};
+use entities::{
+    Contents, Entity, Insert, Kind, LAYER_0, LINE_OF_BLOCK, LINE_OF_LAYER, Layer, Parts, WHOLE_LINE,
+};
 use pairs::damaged;
-use shapes::{Extent, Pen, Room, Shape, UNITS_PER_MM};
+use shapes::{Extent, Look, Pen, Room, Shape, UNITS_PER_MM};
 
 /// The most levels of blocks in blocks.
 pub const MAX_DEPTH: usize = 50;
@@ -52,7 +53,12 @@ pub enum LeftOut {
     Hatch,
     Picture,
     Solid3d,
-    /// Points, endless lines, filled areas and all kinds FlatCraft does not
+    Point,
+    /// What the drawing itself hides: on a layer that is off or frozen,
+    /// switched off on its own, or on a sheet of paper space. A placed
+    /// block that is hidden as a whole is one part.
+    Hidden,
+    /// Endless lines, filled areas and all kinds FlatCraft does not
     /// know. Also a part that draws nothing (a line without a length), a
     /// block that is not in the file and a spline that only has points it
     /// goes through.
@@ -94,7 +100,7 @@ pub fn read(bytes: &[u8]) -> Result<Drawing, ImportError> {
         let finest = units.iter().copied().fold(0.0, f64::max);
         let mut measure = Measure {
             tolerance: 0.1 / (finest * UNITS_PER_MM),
-            extent: Extent::default(),
+            extent: Extent::new(MAX_SEGMENTS),
             left_out: BTreeMap::new(),
         };
         walk(&contents, FLIP, &mut measure)?;
@@ -124,14 +130,16 @@ impl Drawing {
     /// The drawing as an SVG with its true size, one unit being
     /// `mm_per_unit`, its upper left corner at 0,0. Every line and curve of
     /// the file is one path with its colour.
-    pub fn svg(&self, mm_per_unit: f64) -> String {
-        // `read` has written it once already, so nothing is too large here.
-        self.write(String::new(), mm_per_unit).unwrap_or_default()
+    ///
+    /// An error only for a unit [`read`] has not tried, with which it is
+    /// over the limits.
+    pub fn svg(&self, mm_per_unit: f64) -> Result<String, ImportError> {
+        self.write(String::new(), mm_per_unit)
     }
 
     fn write<W: std::fmt::Write>(&self, out: W, mm_per_unit: f64) -> Result<W, ImportError> {
         let to = Affine::scale(mm_per_unit * UNITS_PER_MM) * Affine::translate(-self.corner) * FLIP;
-        let mut pen = Pen::new(out, self.size.map(|side| side * mm_per_unit))?;
+        let mut pen = Pen::new(out, self.size, mm_per_unit)?;
         walk(&self.contents, to, &mut pen)?;
         pen.finish()
     }
@@ -139,7 +147,7 @@ impl Drawing {
 
 /// What is done with every part of a drawing.
 trait Visit {
-    fn shape(&mut self, shape: &Shape, to: Affine, colour: Rgb) -> Result<(), ImportError>;
+    fn shape(&mut self, shape: &Shape, to: Affine, look: Look) -> Result<(), ImportError>;
     fn left_out(&mut self, what: LeftOut, times: usize);
 }
 
@@ -150,7 +158,7 @@ struct Measure {
 }
 
 impl Visit for Measure {
-    fn shape(&mut self, shape: &Shape, to: Affine, _: Rgb) -> Result<(), ImportError> {
+    fn shape(&mut self, shape: &Shape, to: Affine, _: Look) -> Result<(), ImportError> {
         if !self.extent.add(shape, to, self.tolerance)? {
             self.left_out(LeftOut::Other, 1);
         }
@@ -164,8 +172,8 @@ impl Visit for Measure {
 }
 
 impl<W: std::fmt::Write> Visit for Pen<W> {
-    fn shape(&mut self, shape: &Shape, to: Affine, colour: Rgb) -> Result<(), ImportError> {
-        self.add(shape, to, colour)
+    fn shape(&mut self, shape: &Shape, to: Affine, look: Look) -> Result<(), ImportError> {
+        self.add(shape, to, look)
     }
 
     fn left_out(&mut self, _: LeftOut, _: usize) {}
@@ -175,9 +183,28 @@ impl<W: std::fmt::Write> Visit for Pen<W> {
 #[derive(Clone, Copy)]
 struct Placed {
     to: Affine,
-    /// The layer and the colour of the placed block.
+    /// The layer, the colour and the line type of the placed block.
     layer: usize,
     colour: Rgb,
+    line: usize,
+}
+
+/// The colour of `entity` on `layer`, with what it takes from its block.
+fn colour(entity: &Entity, layer: Layer, placed: Placed) -> Rgb {
+    match (entity.colour, layer.colour) {
+        (Colour::Own(rgb), _) | (Colour::Layer, Colour::Own(rgb)) => rgb,
+        (Colour::Block, _) => placed.colour,
+        (Colour::Layer, _) => BLACK,
+    }
+}
+
+/// The same for the number of its line type.
+fn line(entity: &Entity, layer: Layer, placed: Placed) -> usize {
+    match (entity.line, layer.line) {
+        (LINE_OF_BLOCK, _) => placed.line,
+        (LINE_OF_LAYER, LINE_OF_LAYER | LINE_OF_BLOCK) => WHOLE_LINE,
+        (LINE_OF_LAYER, line) | (line, _) => line,
+    }
 }
 
 struct Walk<'a, V> {
@@ -200,6 +227,7 @@ fn walk<V: Visit>(contents: &Contents, to: Affine, visit: &mut V) -> Result<(), 
         to,
         layer: LAYER_0,
         colour: BLACK,
+        line: WHOLE_LINE,
     };
     walk.parts(&contents.drawing, top)
 }
@@ -221,37 +249,43 @@ impl<V: Visit> Walk<'_, V> {
     fn parts(&mut self, parts: &Parts, placed: Placed) -> Result<(), ImportError> {
         self.work(1 + parts.left_out.len())?;
         for ((layer, what), times) in &parts.left_out {
-            let (_, layer) = self.layer(*layer, placed);
-            if !layer.off && !layer.frozen {
-                self.visit.left_out(*what, *times);
-            }
+            let hidden = self.layer(*layer, placed).1.hidden();
+            let what = if hidden { LeftOut::Hidden } else { *what };
+            self.visit.left_out(what, *times);
         }
         for entity in &parts.entities {
             let (number, layer) = self.layer(entity.layer, placed);
-            let colour = match (entity.colour, layer.colour) {
-                (Colour::Own(rgb), _) | (Colour::Layer, Colour::Own(rgb)) => rgb,
-                (Colour::Block, _) => placed.colour,
-                (Colour::Layer, _) => BLACK,
+            let own = Placed {
+                to: placed.to,
+                layer: number,
+                colour: colour(entity, layer, placed),
+                line: line(entity, layer, placed),
             };
             match &entity.kind {
                 Kind::Shape(shape) => {
                     self.work(shape.weight())?;
-                    if !layer.off && !layer.frozen {
-                        self.visit.shape(shape, placed.to, colour)?;
+                    if layer.hidden() {
+                        self.visit.left_out(LeftOut::Hidden, 1);
+                        continue;
                     }
+                    let contents = self.contents;
+                    // As AutoCAD does it, the size of a placed block changes
+                    // its dashes not at all.
+                    let look = Look {
+                        colour: own.colour,
+                        line: contents.line(own.line),
+                        line_scale: contents.line_scale * entity.line_scale,
+                    };
+                    self.visit.shape(shape, own.to, look)?;
                 }
                 Kind::Insert(insert) => {
                     self.work(1)?;
                     // A layer that is only off hides what lies on it, not
                     // the parts of the block that are on other layers.
-                    if !layer.frozen {
-                        let to = placed.to;
-                        let placed = Placed {
-                            to,
-                            layer: number,
-                            colour,
-                        };
-                        self.insert(insert, placed, layer.off)?;
+                    if layer.frozen {
+                        self.visit.left_out(LeftOut::Hidden, 1);
+                    } else {
+                        self.insert(insert, own, layer.off)?;
                     }
                 }
             }
@@ -263,9 +297,8 @@ impl<V: Visit> Walk<'_, V> {
         let contents = self.contents;
         let block = contents.block(insert.block).filter(|b| !b.elsewhere);
         let Some(block) = block else {
-            if !off {
-                self.visit.left_out(LeftOut::Other, 1);
-            }
+            let what = if off { LeftOut::Hidden } else { LeftOut::Other };
+            self.visit.left_out(what, 1);
             return Ok(());
         };
         if self.open.contains(&insert.block) {
@@ -294,5 +327,60 @@ impl<V: Visit> Walk<'_, V> {
         }
         self.open.pop();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts the lines it is shown.
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl Visit for Count {
+        fn shape(&mut self, _: &Shape, _: Affine, _: Look) -> Result<(), ImportError> {
+            self.0 += 1;
+            Ok(())
+        }
+
+        fn left_out(&mut self, _: LeftOut, _: usize) {}
+    }
+
+    /// The lines seen before `blocks` with a placed "A" are refused.
+    fn seen(blocks: &str) -> usize {
+        let text = format!(
+            "0 SECTION,2 BLOCKS,{blocks},0 ENDSEC,0 SECTION,2 ENTITIES,\
+             0 INSERT,2 A,10 0,20 0,70 50,71 50,0 ENDSEC,0 EOF"
+        );
+        let text = text.replace([',', ' '], "\n");
+        let contents = entities::contents(text.as_bytes()).unwrap();
+        let mut count = Count::default();
+        walk(&contents, FLIP, &mut count).unwrap_err();
+        count.0
+    }
+
+    /// A block in itself is found on the way down, before any copy.
+    #[test]
+    fn a_block_in_itself_is_found_at_once() {
+        let line = "0 LINE,10 0,20 0,11 1,21 1";
+        let holds = |name: &str| format!("{line},0 INSERT,2 {name},10 0,20 0,70 50,71 50");
+        let block = |name: &str, holds: &str| format!("0 BLOCK,2 {name},{holds},0 ENDBLK");
+        assert_eq!(seen(&block("A", &holds("A"))), 1);
+        let blocks = [
+            block("A", &holds("B")),
+            block("B", &holds("C")),
+            block("C", &holds("A")),
+        ];
+        assert_eq!(seen(&blocks.join(",")), 3);
+    }
+
+    /// Copies beyond the limit are refused before the first one.
+    #[test]
+    fn too_many_copies_are_refused_before_the_first() {
+        let block = "0 BLOCK,2 A,0 LINE,10 0,20 0,11 1,21 1,\
+                     0 INSERT,2 B,10 0,20 0,70 99999,71 99999,0 ENDBLK,\
+                     0 BLOCK,2 B,0 LINE,10 0,20 0,11 1,21 1,0 ENDBLK";
+        assert_eq!(seen(block), 1);
     }
 }

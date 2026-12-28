@@ -7,7 +7,7 @@ use crate::ImportError;
 
 /// A detail for `ImportError::Parse`.
 pub(super) const NOT_A_DXF: &str = "it is not a DXF drawing FlatCraft can read";
-const CUT_OFF: &str = "it ends in the middle, so a part of it is missing";
+const CUT_OFF: &str = "it ends in the middle, so a part of it is missing. Save it again as DXF in the app it comes from";
 
 /// How a binary file starts.
 const SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
@@ -34,6 +34,11 @@ impl fmt::Display for Place {
 
 pub(super) fn damaged(detail: impl Into<String>) -> ImportError {
     ImportError::Parse(detail.into())
+}
+
+/// [`damaged`] for a file that has lost something, with what to do.
+pub(super) fn broken(detail: String) -> ImportError {
+    damaged(detail + ". Save it again as DXF in the app it comes from")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,11 +80,11 @@ impl<'a> Pair<'a> {
         };
         match number {
             Some(n) if n.abs() <= MAX_NUMBER => Ok(n),
-            Some(n) if !n.is_nan() => Err(damaged(format!(
+            Some(n) if !n.is_nan() => Err(broken(format!(
                 "the number at {} is far too large",
                 self.at
             ))),
-            _ => Err(damaged(format!(
+            _ => Err(broken(format!(
                 "{} holds no number, but one belongs there",
                 self.at
             ))),
@@ -90,7 +95,7 @@ impl<'a> Pair<'a> {
     pub fn whole(&self) -> Result<i64, ImportError> {
         let n = self.number()?;
         if n.fract() != 0.0 {
-            return Err(damaged(format!(
+            return Err(broken(format!(
                 "{} holds a fraction where a whole number belongs",
                 self.at
             )));
@@ -180,7 +185,7 @@ impl<'a> Pairs<'a> {
             .ok()
             .and_then(|t| t.trim().parse().ok());
         let Some(code) = code else {
-            return Err(damaged(format!(
+            return Err(broken(format!(
                 "line {} does not say what comes next",
                 self.line
             )));
@@ -252,9 +257,7 @@ impl<'a> Pairs<'a> {
                 Value::Bytes
             }
             _ => {
-                return Err(damaged(format!(
-                    "byte {start} does not say what comes next"
-                )));
+                return Err(broken(format!("byte {start} does not say what comes next")));
             }
         };
         Ok(Pair { code, value, at })

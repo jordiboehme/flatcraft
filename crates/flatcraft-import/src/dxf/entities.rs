@@ -6,7 +6,8 @@ use kurbo::{Affine, Point, Vec2};
 
 use super::LeftOut;
 use super::colours::Colour;
-use super::pairs::{NOT_A_DXF, Pair, Pairs, Place, damaged};
+use super::lines::LineType;
+use super::pairs::{NOT_A_DXF, Pair, Pairs, Place, broken, damaged};
 use super::shapes::{Arc, MAX_DEGREE, Shape, Spline};
 use crate::ImportError;
 use crate::svg::MAX_SEGMENTS;
@@ -14,6 +15,11 @@ use crate::svg::MAX_SEGMENTS;
 /// The layer things without one are on. In a block it stands for the layer
 /// the block is placed on. The first name, so its number is 0.
 pub(super) const LAYER_0: usize = 0;
+
+/// The numbers of the line types that are always there.
+pub(super) const WHOLE_LINE: usize = 0;
+pub(super) const LINE_OF_LAYER: usize = 1;
+pub(super) const LINE_OF_BLOCK: usize = 2;
 
 /// Numbers for names, so that things keep a small number each. Upper and
 /// lower case are the same.
@@ -43,12 +49,20 @@ impl Names {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Layer {
     pub colour: Colour,
+    pub line: usize,
     pub off: bool,
     pub frozen: bool,
 }
 
+impl Layer {
+    pub fn hidden(&self) -> bool {
+        self.off || self.frozen
+    }
+}
+
 const PLAIN_LAYER: Layer = Layer {
     colour: Colour::Layer,
+    line: WHOLE_LINE,
     off: false,
     frozen: false,
 };
@@ -57,6 +71,9 @@ const PLAIN_LAYER: Layer = Layer {
 pub(super) struct Entity {
     pub layer: usize,
     pub colour: Colour,
+    /// The number of its line type, and its own scale for that.
+    pub line: usize,
+    pub line_scale: f64,
     pub kind: Kind,
 }
 
@@ -80,11 +97,34 @@ pub(super) struct Insert {
 }
 
 /// What a block or the drawing holds.
+///
+/// Its entities have no limit of their own, only the size of the file: the
+/// shortest one that is kept takes 26 bytes there and about 100 here. A
+/// file of 50 MB with nothing else took about 560 MB. Points, which can be
+/// many in one entity, are counted before they are kept.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Parts {
     pub entities: Vec<Entity>,
     /// What is not drawn, by layer.
     pub left_out: BTreeMap<(usize, LeftOut), usize>,
+}
+
+impl Parts {
+    fn leave_out(&mut self, layer: usize, what: LeftOut) {
+        *self.left_out.entry((layer, what)).or_default() += 1;
+    }
+
+    /// How many entities it has, also those that are not drawn.
+    fn count(&self) -> usize {
+        self.entities.len() + self.left_out.values().sum::<usize>()
+    }
+
+    fn append(&mut self, mut more: Parts) {
+        self.entities.append(&mut more.entities);
+        for (what, times) in more.left_out {
+            *self.left_out.entry(what).or_default() += times;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -95,10 +135,17 @@ pub(super) struct Block {
     pub parts: Parts,
 }
 
+/// The least weight of a point of a spline, as a part of the largest one.
+const MIN_WEIGHT: f64 = 1e-4;
+
 /// All of a DXF that is drawn or named.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct Contents {
     pub unit: Option<f64>,
+    /// `$LTSCALE`, for the line types of the whole drawing.
+    pub line_scale: f64,
+    line_names: Names,
+    lines: HashMap<usize, LineType>,
     layer_names: Names,
     layers: HashMap<usize, Layer>,
     block_names: Names,
@@ -107,6 +154,30 @@ pub(super) struct Contents {
 }
 
 impl Contents {
+    fn new() -> Self {
+        let mut contents = Contents {
+            unit: None,
+            line_scale: 1.0,
+            line_names: Names::default(),
+            lines: HashMap::from([(WHOLE_LINE, LineType::Whole)]),
+            layer_names: Names::default(),
+            layers: HashMap::new(),
+            block_names: Names::default(),
+            blocks: HashMap::new(),
+            drawing: Parts::default(),
+        };
+        // In the order of their numbers.
+        contents.layer_names.number(b"0");
+        for name in ["CONTINUOUS", "BYLAYER", "BYBLOCK"] {
+            contents.line_names.number(name.as_bytes());
+        }
+        contents
+    }
+
+    pub fn line(&self, number: usize) -> &LineType {
+        self.lines.get(&number).unwrap_or(&LineType::Unusable)
+    }
+
     pub fn layer(&self, number: usize) -> Layer {
         self.layers.get(&number).copied().unwrap_or(PLAIN_LAYER)
     }
@@ -166,6 +237,7 @@ struct Fields<'a> {
     layer: usize,
     colour: Option<i64>,
     rgb: Option<i64>,
+    line: usize,
     /// On a sheet of paper space, or switched off on its own.
     hidden: bool,
     name: Option<&'a [u8]>,
@@ -192,7 +264,7 @@ impl Fields<'_> {
     }
 
     fn not_whole(&self) -> ImportError {
-        damaged(format!("a part of what starts at {} is missing", self.at))
+        broken(format!("a part of what starts at {} is missing", self.at))
     }
 
     fn side(&self) -> Side {
@@ -247,10 +319,9 @@ struct Reader<'a> {
 pub(super) fn contents(bytes: &[u8]) -> Result<Contents, ImportError> {
     let mut reader = Reader {
         pairs: Pairs::new(bytes),
-        contents: Contents::default(),
+        contents: Contents::new(),
         points: 0,
     };
-    reader.contents.layer_names.number(b"0");
     match reader.pairs.next() {
         Ok(pair) if pair.is(0, b"SECTION") => reader.pairs.put_back(pair),
         _ => return Err(damaged(NOT_A_DXF)),
@@ -268,14 +339,14 @@ pub(super) fn contents(bytes: &[u8]) -> Result<Contents, ImportError> {
 }
 
 fn unexpected(pair: &Pair) -> ImportError {
-    damaged(format!(
+    broken(format!(
         "{} holds something that does not belong there",
         pair.at
     ))
 }
 
 fn no_fit(at: Place) -> ImportError {
-    damaged(format!(
+    broken(format!(
         "the numbers of the curve at {at} do not fit together"
     ))
 }
@@ -291,7 +362,8 @@ impl<'a> Reader<'a> {
             b"TABLES" => self.tables(),
             b"BLOCKS" => self.blocks(),
             b"ENTITIES" => {
-                self.contents.drawing = self.parts(b"ENDSEC")?;
+                let more = self.parts(b"ENDSEC")?;
+                self.contents.drawing.append(more);
                 Ok(())
             }
             _ => self.skip_section(),
@@ -314,12 +386,15 @@ impl<'a> Reader<'a> {
     }
 
     fn header(&mut self) -> Result<(), ImportError> {
-        let mut of_unit = false;
+        let mut variable: &[u8] = b"";
         while let Some(pair) = self.in_section()? {
-            if pair.code == 9 {
-                of_unit = pair.is(9, b"$INSUNITS");
-            } else if of_unit && pair.code == 70 {
-                self.contents.unit = unit_mm(pair.whole()?);
+            match (variable, pair.code) {
+                (_, 9) => variable = pair.text(),
+                (b"$INSUNITS", 70) => self.contents.unit = unit_mm(pair.whole()?),
+                // $CELTSCALE is not one of these: it is for lines yet to be
+                // drawn, and every line has its own in group 48.
+                (b"$LTSCALE", 40) => self.contents.line_scale = pair.number()?.abs(),
+                _ => {}
             }
         }
         Ok(())
@@ -327,6 +402,10 @@ impl<'a> Reader<'a> {
 
     fn tables(&mut self) -> Result<(), ImportError> {
         while let Some(pair) = self.in_section()? {
+            if pair.is(0, b"LTYPE") {
+                self.line_type()?;
+                continue;
+            }
             if !pair.is(0, b"LAYER") {
                 continue;
             }
@@ -335,10 +414,44 @@ impl<'a> Reader<'a> {
             let number = self.contents.layer_names.number(name);
             let layer = Layer {
                 colour: Colour::new(f.colour, f.rgb),
+                line: f.line,
                 off: f.colour.is_some_and(|c| c < 0),
                 frozen: f.flags() & 1 != 0,
             };
-            self.contents.layers.insert(number, layer);
+            // The first one with a name counts, as for blocks.
+            self.contents.layers.entry(number).or_insert(layer);
+        }
+        Ok(())
+    }
+
+    /// A line type. A damaged one is no reason to refuse the drawing.
+    fn line_type(&mut self) -> Result<(), ImportError> {
+        let (mut name, mut promised, mut whole) = (None, None, true);
+        let mut lengths = Vec::new();
+        loop {
+            let pair = self.pairs.next()?;
+            match pair.code {
+                0 => {
+                    self.pairs.put_back(pair);
+                    break;
+                }
+                2 => name = Some(pair.text()),
+                73 => promised = pair.whole().ok(),
+                49 => match pair.number() {
+                    Ok(n) => lengths.push(n),
+                    Err(_) => whole = false,
+                },
+                _ => {}
+            }
+        }
+        let line = if whole && promised.is_none_or(|n| n == lengths.len() as i64) {
+            LineType::new(&lengths)
+        } else {
+            LineType::Unusable
+        };
+        if let Some(name) = name {
+            let number = self.contents.line_names.number(name);
+            self.contents.lines.entry(number).or_insert(line);
         }
         Ok(())
     }
@@ -352,10 +465,19 @@ impl<'a> Reader<'a> {
             let name = f.name.ok_or_else(|| f.not_whole())?;
             let block = Block {
                 base: Vec2::new(f.or(10, 0.0), f.or(20, 0.0)),
-                elsewhere: f.flags() & 4 != 0,
+                elsewhere: f.flags() & (4 | 8) != 0,
                 parts: self.parts(b"ENDBLK")?,
             };
             self.fields(pair.at, false, |_, _| Ok(()))?;
+            // The sheets of paper space. Only what is on the open one is
+            // with the drawing, marked by group 67.
+            if name.to_ascii_uppercase().starts_with(b"*PAPER_SPACE") {
+                let hidden = block.parts.count();
+                if hidden > 0 {
+                    let left_out = &mut self.contents.drawing.left_out;
+                    *left_out.entry((LAYER_0, LeftOut::Hidden)).or_default() += hidden;
+                }
+            }
             let number = self.contents.block_names.number(name);
             // The first one with a name counts.
             self.contents.blocks.entry(number).or_insert(block);
@@ -377,6 +499,7 @@ impl<'a> Reader<'a> {
             layer: LAYER_0,
             colour: None,
             rgb: None,
+            line: LINE_OF_LAYER,
             hidden: false,
             name: None,
             numbers: [None; 80],
@@ -402,6 +525,9 @@ impl<'a> Reader<'a> {
                 2 => f.name = Some(pair.text()),
                 8 => f.layer = self.contents.layer_names.number(pair.text()),
                 60 | 67 => f.hidden |= pair.whole()? != 0,
+                6 if !pair.text().is_empty() => {
+                    f.line = self.contents.line_names.number(pair.text());
+                }
                 62 => f.colour = Some(pair.whole()?),
                 420 => f.rgb = Some(pair.whole()?),
                 70 => f.numbers[70] = Some(pair.whole()? as f64),
@@ -457,15 +583,15 @@ impl<'a> Reader<'a> {
                         }
                     };
                     match kind {
-                        _ if f.hidden => {}
+                        _ if f.hidden => parts.leave_out(f.layer, LeftOut::Hidden),
                         Ok(kind) => parts.entities.push(Entity {
                             layer: f.layer,
                             colour: Colour::new(f.colour, f.rgb),
+                            line: f.line,
+                            line_scale: f.or(48, 1.0).abs(),
                             kind,
                         }),
-                        Err(left_out) => {
-                            *parts.left_out.entry((f.layer, left_out)).or_default() += 1;
-                        }
+                        Err(left_out) => parts.leave_out(f.layer, left_out),
                     }
                     continue;
                 }
@@ -488,11 +614,19 @@ impl<'a> Reader<'a> {
                 b"3DSOLID" | b"3DFACE" | b"BODY" | b"REGION" | b"MESH" | b"SURFACE"
                 | b"PLANESURFACE" | b"EXTRUDEDSURFACE" | b"LOFTEDSURFACE" | b"REVOLVEDSURFACE"
                 | b"SWEPTSURFACE" | b"NURBSURFACE" => Some(LeftOut::Solid3d),
+                b"POINT" => Some(LeftOut::Point),
                 _ => Some(LeftOut::Other),
             };
+            // In a block, only the place for a text: the text itself comes
+            // with each placed block. One that is always the same (2) does
+            // not.
+            let place_for_text = pair.is(0, b"ATTDEF") && end == b"ENDBLK";
             let f = self.fields(at, false, |_, _| Ok(()))?;
-            if let Some(left_out) = left_out.filter(|_| !f.hidden) {
-                *parts.left_out.entry((f.layer, left_out)).or_default() += 1;
+            match left_out {
+                None => {}
+                Some(_) if place_for_text && f.flags() & 2 == 0 => {}
+                Some(_) if f.hidden => parts.leave_out(f.layer, LeftOut::Hidden),
+                Some(left_out) => parts.leave_out(f.layer, left_out),
             }
         }
     }
@@ -631,17 +765,18 @@ impl<'a> Reader<'a> {
         }
         // Weights far apart or below zero make curves without an end.
         let most = weights.iter().copied().fold(0.0, f64::max);
-        let kind = if degree > MAX_DEGREE || weights.iter().any(|w| *w < most * 1e-6 || *w <= 0.0) {
-            Err(LeftOut::Other)
-        } else {
-            Ok(Kind::Shape(Shape::Spline(Box::new(Spline {
-                degree,
-                closed: f.flags() & 1 != 0,
-                knots,
-                points,
-                weights,
-            }))))
-        };
+        let kind =
+            if degree > MAX_DEGREE || weights.iter().any(|w| *w < most * MIN_WEIGHT || *w <= 0.0) {
+                Err(LeftOut::Other)
+            } else {
+                Ok(Kind::Shape(Shape::Spline(Box::new(Spline {
+                    degree,
+                    closed: f.flags() & 1 != 0,
+                    knots,
+                    points,
+                    weights,
+                }))))
+            };
         Ok((f, kind))
     }
 
@@ -695,15 +830,18 @@ fn line(f: &Fields) -> Result<Drawable, ImportError> {
     Ok(Ok(Kind::Shape(Shape::Line(a, b))))
 }
 
-/// The way from one angle to another, always to the left. The same angle
-/// twice is a whole turn, and so is one that only rounding keeps open.
-fn sweep(start: f64, end: f64) -> f64 {
+/// The way in radians from one angle to another, always to the left, for
+/// angles that are `more` apart and `whole` for a turn. Exactly the same
+/// angle is a whole turn, and so is any number of turns but for rounding. A
+/// difference near zero is a short way.
+fn sweep(more: f64, whole: f64) -> f64 {
     use std::f64::consts::TAU;
-    let sweep = (end - start).rem_euclid(TAU);
-    if (1e-6..TAU - 1e-6).contains(&sweep) {
-        sweep
-    } else {
+    let turns = (more / whole).round();
+    let rest = (more - turns * whole) / whole * TAU;
+    if more == 0.0 || (turns != 0.0 && rest.abs() < 5e-7) {
         TAU
+    } else {
+        rest.rem_euclid(TAU)
     }
 }
 
@@ -711,7 +849,7 @@ fn sweep(start: f64, end: f64) -> f64 {
 fn round(f: &Fields, arc: bool) -> Result<Drawable, ImportError> {
     let (centre, r) = (f.need_point(10)?, f.need(40)?.abs());
     let (start, end) = if arc {
-        (turn(f.need(50)?), turn(f.need(51)?))
+        (f.need(50)?, f.need(51)?)
     } else {
         (0.0, 0.0)
     };
@@ -724,8 +862,8 @@ fn round(f: &Fields, arc: bool) -> Result<Drawable, ImportError> {
         centre: Point::new(centre.x * x, centre.y),
         u: Vec2::new(r * x, 0.0),
         v: Vec2::new(0.0, r),
-        start,
-        sweep: sweep(start, end),
+        start: turn(start),
+        sweep: sweep(end - start, 360.0),
     })))))
 }
 
@@ -745,7 +883,7 @@ fn ellipse(f: &Fields) -> Result<Drawable, ImportError> {
         u,
         v,
         start: start % TAU,
-        sweep: sweep(start, end),
+        sweep: sweep(end - start, TAU),
     })))))
 }
 
