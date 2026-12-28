@@ -1,9 +1,10 @@
-//! Packs the ticked designs onto one sheet, on a thread with a private copy
-//! of the session.
+//! Packs the ticked designs onto one sheet and plans its cut, each on a
+//! thread with a private copy of the session.
 
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::Document;
@@ -12,6 +13,7 @@ use flatcraft_engine::cut_list::send;
 use flatcraft_engine::cut_list::sheet::{self, Options, Pick as Piece, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{Entry, store};
+use flatcraft_engine::jobs::draft::Draft;
 use flatcraft_engine::jobs::{FrozenJob, stored};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::session::Session;
@@ -21,7 +23,7 @@ use crate::ui::jobs::cut_list::Job;
 use crate::ui::jobs::preview;
 use crate::ui::person_text;
 
-/// Gives each packing its thread. Tests put their own in.
+/// Gives each packing, or each planning, its thread. Tests put their own in.
 pub struct Packer(pub Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>);
 
 impl Default for Packer {
@@ -67,15 +69,44 @@ pub(in crate::ui::jobs) struct Made {
     pub sheet: Sheet,
     /// For Edit in Layout.
     pub layout: Document,
-    /// The job as it would be planned now, for the preview, with its fills,
-    /// or why there is none.
-    pub job: Result<Arc<FrozenJob>, String>,
-    pub fills: Vec<Vec<MaterialFill>>,
+    /// The pieces where the job will cut them, for the preview, with their
+    /// fills, or why Send refuses the sheet at the click.
+    pub draft: Result<Draft, String>,
+    pub fills: Vec<MaterialFill>,
     pub roll: bool,
     /// The rows nobody said yet of how to mirror them.
     pub asks: Vec<Row>,
     pub machine: MachineId,
     pub machine_name: String,
+}
+
+/// A sheet as its job would be planned now, for the preview.
+pub(in crate::ui::jobs) struct Look {
+    /// The job, or why the planning refuses the sheet.
+    pub job: Result<Arc<FrozenJob>, String>,
+    /// Its fills by step.
+    pub fills: Vec<Vec<MaterialFill>>,
+}
+
+impl Look {
+    pub fn refused(why: String) -> Self {
+        Self {
+            job: Err(why),
+            fills: Vec::new(),
+        }
+    }
+}
+
+/// Plans the cut of `sheet` with the private session `s`; `None` once `stop`
+/// is set. Slow: seconds for a few hundred pieces.
+pub(super) fn plan(s: &Session, sheet: &Sheet, stop: &Arc<AtomicBool>) -> Option<Look> {
+    Some(match send::look_until(s, sheet, stop)? {
+        Err(e) => Look::refused(person_text(&e)),
+        Ok(job) => Look {
+            fills: preview::fills_by_step(&job),
+            job: Ok(Arc::new(job)),
+        },
+    })
 }
 
 /// The answer to one request.
@@ -88,7 +119,7 @@ pub(super) struct Packed {
 /// The designs of the ticked rows once they are read. They never change.
 pub(super) type Designs = Arc<Mutex<HashMap<Row, Arc<Document>>>>;
 
-/// Packs `key` with the private session `s`.
+/// Packs `key` with the private session `s`. Quick: nothing is planned.
 pub(super) fn pack(
     s: &Session,
     config_dir: &Path,
@@ -140,14 +171,13 @@ pub(super) fn pack(
         let media = p.media.iter().find(|m| m.id == settings.media_id);
         media.is_some_and(|m| m.is_roll())
     });
-    let job = send::look(s, &sheet).map(Arc::new);
-    let job = job.map_err(|e| person_text(&e));
+    let draft = send::draft(s, &sheet).map_err(|e| person_text(&e));
     Ok(Made {
         layout: sheet.clone().for_layout(),
-        fills: job
+        fills: draft
             .as_ref()
-            .map_or_else(|_| Vec::new(), |job| preview::fills_by_step(job)),
-        job,
+            .map_or_else(|_| Vec::new(), preview::draft_fills),
+        draft,
         roll,
         asks: (key.wants.iter())
             .filter(|w| fits::asks_mirror(s, &w.entry))

@@ -8,6 +8,12 @@
 //! the last one stays, dimmed, and nothing can be cut: what is cut is always
 //! what is shown ([`Together::fresh`]).
 //!
+//! The packed sheet shows its pieces at once, and it can be cut. How its job
+//! would be planned (the order, the weeding and the warnings of the planning)
+//! comes later, since it takes seconds for a few hundred pieces: one planning
+//! at a time, only for the newest sheet, and only after nothing changed for
+//! [`PAUSE`]. One for an older sheet is stopped, and its result is dropped.
+//!
 //! A click makes the job and takes the ticks at once
 //! ([`Ticks::sent`](flatcraft_engine::cut_list::ticks::Ticks::sent)). When the job
 //! is cancelled or fails, also while it is still planned, the ticks come back
@@ -18,8 +24,10 @@ mod packing;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use flatcraft_core::document::Mirror;
 use flatcraft_engine::CommandError;
@@ -35,7 +43,7 @@ use flatcraft_engine::session::{Origin, Session};
 
 pub(super) use foot::{foot_height, foot_ui};
 pub use packing::Packer;
-use packing::{Designs, Key, Made, Packed, Want, pack};
+use packing::{Designs, Key, Look, Made, Packed, Want, pack, plan};
 
 use super::again::JUST_RUN;
 use super::{FlatCraftApp, JobsState};
@@ -68,6 +76,9 @@ pub const SHOW_SHEET: &str = "Show the packed sheet";
 pub const PACKING: &str = "FlatCraft is packing the ticked designs. This is ready in a moment.";
 /// What the preview says until the first sheet is there.
 pub const PACKING_NOTE: &str = "Packing the ticked designs...";
+/// The quiet line of the foot while the cut is planned.
+pub const PLANNING: &str = "Planning the cut...";
+pub const PLANNING_CARD: &str = "FlatCraft works out in which order it cuts the pieces. You can cut the sheet already. If the plan has something to watch out for, it shows here when it is ready.";
 /// The body of the mirror question, under the question itself.
 pub const ANSWER_NOTE: &str = "Your answer goes into all ticked designs.";
 /// The note when the answer changed what fits.
@@ -151,10 +162,10 @@ fn failed_text(name: &str, job: Option<&JobView>, why: &str) -> String {
 pub(super) struct SheetView<'a> {
     /// The sheet, or what stands there without one.
     pub shown: Result<&'a Made, &'a str>,
+    /// Its cut, once it is planned.
+    pub look: Option<&'a Look>,
     /// A newer one is on its way.
     pub old: bool,
-    /// Another one for every sheet.
-    pub number: u64,
 }
 
 /// What a click does with the sheet.
@@ -193,10 +204,26 @@ struct Saving {
     left: Counts,
 }
 
+/// The planning that runs.
+struct Looking {
+    /// The sheet it is for.
+    number: u64,
+    stop: Arc<AtomicBool>,
+    rx: Receiver<Option<Look>>,
+}
+
+impl Looking {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
 /// The ticked designs as one sheet.
 #[derive(Default)]
 pub struct Together {
     pub packer: Packer,
+    /// Gives the plannings their threads.
+    pub planner: Packer,
     /// The gap and the turning as the preferences have them now, once read.
     settings: Option<(f64, bool)>,
     /// What the person set here and FlatCraft could not write: it counts
@@ -209,6 +236,11 @@ pub struct Together {
     basis: Option<Basis>,
     packing: Vec<(u64, Receiver<Packed>)>,
     shown: Option<Arc<Packed>>,
+    looking: Option<Looking>,
+    /// The planned cut of the sheet with this number.
+    look: Option<(u64, Look)>,
+    /// When the newest request was made.
+    changed: Option<Instant>,
     /// Older answers than this are for ticks that are gone.
     floor: u64,
     /// Why the ticked rows cannot be packed at all.
@@ -229,10 +261,13 @@ pub struct Together {
 /// Packings that run at once: the newest and one that is out of date.
 const AT_ONCE: usize = 2;
 
+/// How long nothing changes before the cut of the sheet is planned.
+pub const PAUSE: Duration = Duration::from_millis(500);
+
 impl Together {
-    /// A sheet is being packed.
+    /// A sheet is being packed, or its cut is being planned.
     pub fn busy(&self) -> bool {
-        !self.packing.is_empty()
+        !self.packing.is_empty() || self.looking.as_ref().is_some_and(|l| !l.stopped())
     }
 
     /// How many sheets were asked for.
@@ -267,6 +302,27 @@ impl Together {
         self.shown.as_ref()?.made.as_ref().ok()
     }
 
+    /// The planned cut of the sheet that is shown.
+    fn look(&self) -> Option<&Look> {
+        let number = self.shown.as_ref()?.number;
+        let look = self.look.as_ref();
+        look.filter(|(n, _)| *n == number).map(|(_, look)| look)
+    }
+
+    /// The sheet of what is ticked now is there, and the plan of its cut is
+    /// still to come.
+    fn planning(&self) -> bool {
+        let sheet = self.made().is_some_and(|m| m.draft.is_ok());
+        self.fresh() && self.blocked.is_none() && sheet && self.look().is_none()
+    }
+
+    /// Nobody waits for the planning that runs any more.
+    fn stop_looking(&self) {
+        if let Some(looking) = &self.looking {
+            looking.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Why the ticked designs make no sheet.
     fn error(&self) -> Option<&str> {
         let wrong = || self.shown.as_ref()?.made.as_ref().err();
@@ -285,8 +341,8 @@ impl Together {
         };
         Some(SheetView {
             shown,
+            look: self.look(),
             old: !self.fresh(),
-            number: self.shown.as_ref().map_or(0, |p| p.number),
         })
     }
 
@@ -320,10 +376,28 @@ impl Together {
                 self.shown = Some(Arc::new(packed));
             }
         }
+        self.take_look();
+    }
+
+    fn take_look(&mut self) {
+        let Some(looking) = &self.looking else {
+            return;
+        };
+        let look = match looking.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(look) => look,
+            Err(TryRecvError::Disconnected) => Some(Look::refused(CRASHED.into())),
+        };
+        if let Some(look) = look.filter(|_| !looking.stopped()) {
+            self.look = Some((looking.number, look));
+        }
+        self.looking = None;
     }
 
     /// Nothing is ticked.
     fn clear(&mut self) {
+        self.stop_looking();
+        self.look = None;
         self.key = None;
         self.basis = None;
         self.shown = None;
@@ -336,7 +410,9 @@ impl Together {
     }
 
     /// Asks for the sheet of `self.key` again.
-    fn ask(&mut self) {
+    fn ask(&mut self, now: Instant) {
+        self.stop_looking();
+        self.changed = Some(now);
         self.asked += 1;
         self.basis = None;
     }
@@ -359,6 +435,42 @@ impl Together {
                 wants: key.wants,
                 made: made.unwrap_or_else(|_| Err(CRASHED.into())),
             });
+            ctx.request_repaint();
+        }))
+    }
+}
+
+impl Together {
+    /// Starts to plan the cut of the sheet that is shown, once nothing changed
+    /// for [`PAUSE`] and no other planning runs.
+    fn start_look(
+        &mut self,
+        s: &Session,
+        ctx: &egui::Context,
+        now: Instant,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        if !self.planning() || self.looking.is_some() {
+            return None;
+        }
+        let packed = Arc::clone(self.shown.as_ref()?);
+        let wait = (self.changed? + PAUSE).saturating_duration_since(now);
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return None;
+        }
+        let (apart, ctx) = (fits::apart(s), ctx.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.looking = Some(Looking {
+            number: packed.number,
+            stop: Arc::clone(&stop),
+            rx,
+        });
+        Some(Box::new(move || {
+            let look = catch_unwind(AssertUnwindSafe(|| {
+                plan(&apart, &packed.made.as_ref().ok()?.sheet, &stop)
+            }));
+            let _ = tx.send(look.unwrap_or_else(|_| Some(Look::refused(CRASHED.into()))));
             ctx.request_repaint();
         }))
     }
@@ -426,6 +538,7 @@ impl FlatCraftApp {
     /// Brings the request up to what is ticked at this moment.
     fn follow_ticks(&mut self, ctx: &egui::Context) {
         let shown = self.ui.workspace == Workspace::Jobs;
+        let clock = (self.clock)();
         self.ui.jobs.together.take();
         let now = ticked(&self.ui.jobs);
         let tg = &mut self.ui.jobs.together;
@@ -435,11 +548,13 @@ impl FlatCraftApp {
         let wants = match now {
             Ticked::Nothing => return tg.clear(),
             Ticked::Looking => {
+                tg.stop_looking();
                 tg.key = None;
                 tg.blocked = None;
                 return;
             }
             Ticked::Unfit(why) => {
+                tg.stop_looking();
                 tg.key = None;
                 tg.after = None;
                 tg.blocked = Some(why);
@@ -462,11 +577,12 @@ impl FlatCraftApp {
         };
         let same = tg.key.as_ref() == Some(&key) && tg.basis.as_ref().is_some_and(|b| b.holds(&s));
         if !same {
-            tg.ask();
+            tg.ask(clock);
             tg.key = Some(key);
             tg.basis = Some(Basis::of(&s));
         }
         let work = tg.start(&s, ctx);
+        let look = tg.start_look(&s, ctx, clock);
         drop(s);
         if let Some(work) = work
             && let Err(e) = (tg.packer.0)(work)
@@ -479,6 +595,13 @@ impl FlatCraftApp {
                     "FlatCraft can't pack these designs right now: {e}."
                 )),
             }));
+        }
+        if let Some(look) = look
+            && let Err(e) = (tg.planner.0)(look)
+        {
+            let why = format!("FlatCraft can't plan this cut right now: {e}.");
+            tg.looking = None;
+            tg.look = Some((tg.asked, Look::refused(why)));
         }
     }
 
@@ -611,16 +734,20 @@ impl FlatCraftApp {
         if let Some(why) = Self::together_why(st) {
             return Some(why);
         }
-        let job = match &st.together.made()?.job {
+        let profile = match &st.together.made()?.draft {
             Err(why) => return Some(why.clone()),
-            Ok(job) => job,
+            Ok(draft) => &draft.profile,
         };
+        // What only the planning finds, once it did.
+        if let Some(Err(why)) = st.together.look().map(|look| &look.job) {
+            return Some(why.clone());
+        }
         if st.file_busy {
             return Some(SAVING_FILE.into());
         }
         match go {
             Go::Cut => st.rest_until.map(|_| JUST_RUN.into()),
-            Go::Save => save_file::can_save(&job.profile).err().map(Into::into),
+            Go::Save => save_file::can_save(profile).err().map(Into::into),
         }
     }
 
@@ -680,7 +807,8 @@ impl FlatCraftApp {
             Ok(id) => id,
             Err(e) => {
                 // Something changed that the sheet was packed with.
-                self.ui.jobs.together.ask();
+                let now = (self.clock)();
+                self.ui.jobs.together.ask(now);
                 self.toast(Toast::error(person_text(&e)));
                 return;
             }
@@ -759,10 +887,10 @@ impl FlatCraftApp {
         // An agent took the design off the list, or somebody answered.
         let (asks, exports) = match self.ui.jobs.together.made() {
             Some(made) => {
-                let job = made.job.as_ref();
+                let draft = made.draft.as_ref();
                 (
                     !made.asks.is_empty(),
-                    job.is_ok_and(|j| cut::exports(&j.profile)),
+                    draft.is_ok_and(|d| cut::exports(&d.profile)),
                 )
             }
             None => (false, false),

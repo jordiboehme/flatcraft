@@ -7,8 +7,9 @@ use flatcraft_engine::cut_list::sheet::GAP_MM;
 
 use super::packing::Made;
 use super::{
-    Ask, CUT, CUT_MENU, CUT_MENU_CARD, Counts, GAP, GAP_CARD, Go, LAYOUT, LAYOUT_CARD, SHOW_SHEET,
-    SUM_CARD, TURN, TURN_CARD, Together, cut_card, fit_text, size_text, sum_text,
+    Ask, CUT, CUT_MENU, CUT_MENU_CARD, Counts, GAP, GAP_CARD, Go, LAYOUT, LAYOUT_CARD, PLANNING,
+    PLANNING_CARD, SHOW_SHEET, SUM_CARD, TURN, TURN_CARD, Together, cut_card, fit_text, size_text,
+    sum_text,
 };
 use crate::ui::groups::{self, card};
 use crate::ui::jobs::JobsState;
@@ -38,13 +39,16 @@ pub(in crate::ui::jobs) fn foot_ui(ui: &mut Ui, t: &Tokens, st: &mut JobsState, 
     ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
     let top = ui.cursor().top();
     sum(&mut ui, t, st);
+    planning(&mut ui, t, st);
     messages(&mut ui, t, st);
     settings(&mut ui, st);
     buttons(&mut ui, t, st);
     let height = ui.min_rect().bottom() - top;
     if (height - st.together.height).abs() > 0.5 {
         st.together.height = height;
-        ui.ctx().request_repaint();
+        // Laid out again at once: the buttons never show in another place.
+        ui.ctx()
+            .request_discard("the foot of the cut list changed height");
     }
 }
 
@@ -104,6 +108,23 @@ fn sum(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
     }
 }
 
+/// That the cut is still being planned. The line keeps its room when it is
+/// empty, so nothing moves when it comes and goes.
+fn planning(ui: &mut Ui, t: &Tokens, st: &JobsState) {
+    let font = metrics::small();
+    let size = vec2(ui.available_width(), metrics::line_height(ui, &font));
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if !st.together.planning() {
+        return;
+    }
+    let text = ui
+        .painter()
+        .layout_no_wrap(PLANNING.into(), font, t.text_dim);
+    ui.painter().galley(rect.min, text, t.text_dim);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, PLANNING));
+    card(&r, "The plan of the cut", PLANNING_CARD, None, false);
+}
+
 /// What does not fit, what is wrong and what to watch out for.
 fn lines(tg: &Together) -> Vec<String> {
     if let Some(why) = tg.error() {
@@ -129,17 +150,22 @@ fn lines(tg: &Together) -> Vec<String> {
         let want = packed.wants.iter().find(|w| w.row == large.row);
         lines.push(large.text(want.map_or("One design", |w| &w.name)));
     }
-    match &made.job {
-        Ok(job) => {
-            for warning in job.warnings() {
-                if !lines.contains(&warning) {
-                    lines.push(warning);
-                }
-            }
+    let job = tg.look().map(|look| &look.job);
+    // The job has those of the sheet too.
+    let warnings = match job {
+        Some(Ok(job)) => job.warnings(),
+        _ => sheet.warnings.clone(),
+    };
+    for warning in warnings {
+        if !lines.contains(&warning) {
+            lines.push(warning);
         }
-        // The sentences above say it already.
-        Err(_) if sheet.placed.is_empty() => {}
-        Err(why) => lines.push(why.clone()),
+    }
+    let refused = made.draft.as_ref().err();
+    let refused = refused.or_else(|| job?.as_ref().err());
+    // The sentences above say it already.
+    if let Some(why) = refused.filter(|_| !sheet.placed.is_empty()) {
+        lines.push(why.clone());
     }
     lines
 }
@@ -287,7 +313,7 @@ fn split(
             .style(theme::tight_menu)
             .show(|ui| {
                 let r = ui.add_enabled(save_why.is_none(), egui::Button::new(SAVE_ITEM));
-                let plotter = made.and_then(|m| Some(&m.job.as_ref().ok()?.profile));
+                let plotter = made.and_then(|m| Some(&m.draft.as_ref().ok()?.profile));
                 let what = card_of(SAVE_CARD, plotter);
                 card(&r, SAVE_ITEM, &what, save_why.as_deref(), true);
                 if r.clicked() {

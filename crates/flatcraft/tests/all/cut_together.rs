@@ -11,8 +11,8 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs::again;
 use flatcraft::ui::jobs::cut_list as list;
 use flatcraft::ui::jobs::together::{
-    CUT, CUT_MENU, GAP, LAYOUT, MIRROR_CHANGED, PACKING, Packer, SHOW_SHEET, TURN, back_note,
-    sum_text,
+    CUT, CUT_MENU, GAP, LAYOUT, MIRROR_CHANGED, PACKING, PAUSE, PLANNING, Packer, SHOW_SHEET, TURN,
+    back_note, sum_text,
 };
 use flatcraft::ui::jobs::tree::RowKey;
 use flatcraft::ui::rails::SidePanel;
@@ -58,6 +58,8 @@ const THREE: [Design; 3] = [
     ("Star", 49.0, 37.0, 3),
     ("Moon", 49.0, 37.0, 1),
 ];
+/// The design with a hole no plotter can cut.
+const DOTTED: &str = "Dotted";
 /// Six of them fill the mat.
 const LARGE: [Design; 1] = [("Rocket", 140.0, 90.0, 8)];
 
@@ -75,8 +77,13 @@ fn fill(s: &SharedSession, machine: &MachineId, media: &str, material: &str, des
     let values = json!({ "id": step, "speed": 5, "force": 10, "passes": 1 });
     run(s, "steps.set", values);
     for (i, (name, w, h, count)) in designs.iter().enumerate() {
+        // A hole smaller than a step of the plotter.
+        let hole = match *name {
+            DOTTED => r#"<path d="M5 5h.01v.01h-.01z"/>"#,
+            _ => "",
+        };
         let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}"/></svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="M0 0h{w}v{h}h-{w}z"/>{hole}</svg>"#
         );
         let made = run(s, "object.import_svg", json!({ "svg": svg, "name": name }));
         let id = made["id"].as_u64().unwrap();
@@ -135,6 +142,12 @@ impl Window {
     fn rest(&mut self) {
         *self.clock.lock().unwrap() += cut::SEND_REST;
         self.h.run_plan();
+    }
+
+    /// Long enough without a change that the cut of the sheet is planned.
+    fn pause(&mut self) {
+        *self.clock.lock().unwrap() += PAUSE;
+        steps(&mut self.h, 4);
     }
 
     fn jobs(&self) -> Vec<JobView> {
@@ -450,14 +463,34 @@ fn a_waiting_job_stays_as_it_was() {
 
 type Held = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
 
-fn hold(h: &mut AppHarness) -> Held {
+fn holding() -> (Held, Packer) {
     let held = Held::default();
     let jobs = Arc::clone(&held);
-    app_mut(h).ui.jobs.together.packer = Packer(Arc::new(move |job| {
+    let packer = Packer(Arc::new(move |job| {
         jobs.lock().unwrap().push(job);
         Ok(())
     }));
+    (held, packer)
+}
+
+fn hold(h: &mut AppHarness) -> Held {
+    let (held, packer) = holding();
+    app_mut(h).ui.jobs.together.packer = packer;
     held
+}
+
+/// Holds the plannings; the packing goes on.
+fn hold_plans(h: &mut AppHarness) -> Held {
+    let (held, planner) = holding();
+    app_mut(h).ui.jobs.together.planner = planner;
+    held
+}
+
+fn run_held(held: &Held) -> usize {
+    let jobs = std::mem::take(&mut *held.lock().unwrap());
+    let n = jobs.len();
+    jobs.into_iter().for_each(|job| job());
+    n
 }
 
 #[test]
@@ -506,6 +539,268 @@ fn an_old_result_never_wins() {
     assert!(w.h.query_by_label_contains("mm of the roll").is_none());
 }
 
+// --------------------------------------------------------- the planning
+
+/// The sheet shows and can be cut while its cut is still planned, and nothing
+/// in the foot moves when the plan is there.
+#[test]
+fn the_sheet_never_waits_for_its_plan() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let held = hold_plans(&mut w.h);
+    w.tick_all(&THREE);
+    let places = |h: &AppHarness| {
+        let mut all = Vec::new();
+        for name in [SHOW_SHEET, LAYOUT, CUT, CUT_MENU] {
+            all.push((name, button(h, name.into()).rect()));
+        }
+        all.push((GAP, h.get_by_role_and_label(Role::TextInput, GAP).rect()));
+        all
+    };
+    let ready = |h: &AppHarness| {
+        for text in ["265 x 79 mm of the roll", "265 mm", "79 mm"] {
+            assert!(says(h, text), "{text}: {:?}", common::painted_texts(h));
+        }
+        assert!(!dimmed(h, CUT) && !dimmed(h, LAYOUT));
+    };
+    ready(&w.h);
+    assert!(held.lock().unwrap().is_empty(), "it waits for a pause");
+    let before = places(&w.h);
+    w.pause();
+    assert_eq!(held.lock().unwrap().len(), 1);
+    assert!(says(&w.h, PLANNING));
+    ready(&w.h);
+    assert_eq!(run_held(&held), 1);
+    for _ in 0..5 {
+        w.h.step();
+        assert_eq!(places(&w.h), before);
+    }
+    assert!(!says(&w.h, PLANNING));
+    ready(&w.h);
+}
+
+/// A warning only the plan knows comes with it, above the buttons.
+#[test]
+fn a_warning_of_the_plan_comes_with_it() {
+    let mut w = window(MAT, CARD, &[(DOTTED, 49.0, 37.0, 2)]);
+    let held = hold_plans(&mut w.h);
+    tick(&mut w.h, DOTTED);
+    w.pause();
+    let place = |h: &AppHarness| button(h, CUT.into()).rect().left_top();
+    let before = (common::painted_texts(&w.h), place(&w.h));
+    let small = |texts: &[String]| {
+        texts
+            .iter()
+            .any(|t| t.contains("has no area or is thinner"))
+    };
+    assert!(says(&w.h, PLANNING) && !small(&before.0), "{before:?}");
+    assert_eq!(run_held(&held), 1);
+    for _ in 0..5 {
+        w.h.step();
+        assert_eq!(place(&w.h), before.1, "the button moved");
+    }
+    let after = common::painted_texts(&w.h);
+    assert!(small(&after), "{after:?}");
+    assert!(!dimmed(&w.h, CUT));
+}
+
+/// One planning at a time, only after a pause and only for the newest sheet;
+/// what an old one found is never shown.
+#[test]
+fn only_the_newest_sheet_is_planned() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let held = hold_plans(&mut w.h);
+    let waiting = |held: &Held| held.lock().unwrap().len();
+    // Each a bit before the pause is over.
+    for name in ["Rocket", "Star"] {
+        tick(&mut w.h, name);
+        *w.clock.lock().unwrap() += PAUSE - std::time::Duration::from_millis(1);
+        steps(&mut w.h, 4);
+        assert_eq!(waiting(&held), 0, "{name}");
+    }
+    w.pause();
+    w.pause();
+    assert_eq!(waiting(&held), 1);
+
+    // Another sheet while that one is planned: it waits for its end.
+    tick(&mut w.h, "Moon");
+    w.pause();
+    assert_eq!(waiting(&held), 1, "two at once");
+    let old = held.lock().unwrap().pop().unwrap();
+    old();
+    w.h.step();
+    assert!(says(&w.h, PLANNING), "the old plan is taken");
+    steps(&mut w.h, 4);
+    assert!(says(&w.h, PLANNING) && says(&w.h, "3 designs, 8 pieces"));
+    assert_eq!(run_held(&held), 1, "the newest");
+    steps(&mut w.h, 4);
+    assert!(!says(&w.h, PLANNING));
+    w.pause();
+    assert_eq!(waiting(&held), 0, "once");
+
+    // Its plan is not that of the next sheet.
+    tick(&mut w.h, "Moon");
+    assert!(says(&w.h, PLANNING));
+    w.pause();
+    // Done, and then something changed in the same moment.
+    assert_eq!(run_held(&held), 1);
+    button_tick(&mut w.h, "Star");
+    steps(&mut w.h, 2);
+    w.h.run_plan();
+    assert!(says(&w.h, PLANNING));
+}
+
+/// The pieces lie where the planned cut has them, on every medium.
+#[test]
+fn nothing_jumps_when_the_plan_is_there() {
+    let jinka = |s: &SharedSession| {
+        let id = common::held::add_machine(s, "jinka-xl-pro-721", "Kitchen", None);
+        run(s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+        id
+    };
+    for (media, front_right) in [(MAT, false), (ROLL, false), ("roll", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let machine = match front_right {
+            true => jinka(&s),
+            false => test_machine(&s),
+        };
+        fill(&s, &machine, media, "adhesive-vinyl-permanent", &THREE);
+        let (mut h, clock) = harness_with_clock(&dir, s);
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        let held = hold_plans(&mut h);
+        for (name, ..) in THREE {
+            tick(&mut h, name);
+        }
+        h.run_plan();
+        *clock.lock().unwrap() += PAUSE;
+        steps(&mut h, 4);
+        assert!(says(&h, PLANNING), "{media}");
+        let seen = |h: &AppHarness| {
+            let over = app(h).ui.jobs.preview.rect.unwrap();
+            // The arrows and what stands above the media.
+            let texts: Vec<_> = (h.query_all_by_role(Role::Label))
+                .filter(|n| over.contains_rect(n.rect()))
+                .map(|n| (n.accesskit_node().value(), n.rect()))
+                .collect();
+            assert_eq!(texts.len(), 3, "{media}: {texts:?}");
+            let mut lines: Vec<egui::Rect> = (common::painted(h).iter())
+                .filter(|s| matches!(s, egui::Shape::Path(_)))
+                .map(egui::Shape::visual_bounding_rect)
+                .filter(|r| over.contains_rect(*r) && r.width() > 20.0)
+                .collect();
+            lines.sort_by(|a, b| {
+                (a.top(), a.left())
+                    .partial_cmp(&(b.top(), b.left()))
+                    .unwrap()
+            });
+            (app(h).ui.jobs.preview.view, texts, lines)
+        };
+        let before = seen(&h);
+        assert!(before.2.len() >= 8, "{media}: {:?}", before.2);
+        assert_eq!(run_held(&held), 1);
+        steps(&mut h, 4);
+        assert!(!says(&h, PLANNING), "{media}");
+        let after = seen(&h);
+        assert_eq!((before.0, before.1), (after.0, after.1), "{media}");
+        for line in &before.2 {
+            let near = |r: &egui::Rect| {
+                (r.min - line.min).length() < 1.0 && (r.max - line.max).length() < 1.0
+            };
+            assert!(after.2.iter().any(near), "{media}: {line:?} {:?}", after.2);
+        }
+    }
+}
+
+/// The job of a click that did not wait is the same.
+#[test]
+fn a_click_before_the_plan_is_there() {
+    let job_of = |early: bool| {
+        let mut w = window(MAT, CARD, &LARGE);
+        let held = hold_plans(&mut w.h);
+        w.tick_all(&LARGE);
+        w.pause();
+        assert!(says(&w.h, PLANNING));
+        if !early {
+            run_held(&held);
+            steps(&mut w.h, 4);
+            assert!(!says(&w.h, PLANNING));
+        }
+        w.press(CUT);
+        let (id, s) = (w.jobs()[0].id, w.s.clone());
+        step_until(&mut w.h, "the start check", |_| {
+            matches!(common::held::job(&s, id).state, JobState::Waiting(_))
+        });
+        // The one nobody waits for ends, and is not taken for what is left.
+        run_held(&held);
+        steps(&mut w.h, 4);
+        assert_eq!((w.jobs().len(), w.ticked()), (1, 1));
+        assert!(says(&w.h, "1 design, 2 pieces"));
+        let job = common::held::runner(&s).frozen(id).unwrap();
+        format!("{:?} {:?}", job.designs, job.steps[0].payload)
+    };
+    assert_eq!(job_of(true), job_of(false));
+}
+
+/// What only the planning refuses: an early click comes back with its ticks
+/// and one note, and once it is known the button says why.
+#[test]
+fn a_refusal_of_the_planning() {
+    let mut w = window(MAT, CARD, &LARGE);
+    let entry = w.on_disk("Rocket");
+    let mut steps_of = entry.job.clone();
+    steps_of.steps[0].passes = Some(99);
+    let design = store::design(w.dir.path(), &entry.id).unwrap();
+    let hard = Entry {
+        id: EntryId("hard".into()),
+        name: "Hard".into(),
+        job: steps_of,
+        ..entry
+    };
+    (w.s.lock().unwrap().cut_list)
+        .add(hard, &design, b"")
+        .unwrap();
+    w.h.run_plan();
+    let held = hold_plans(&mut w.h);
+    tick(&mut w.h, "Hard");
+    w.pause();
+    assert!(!dimmed(&w.h, CUT));
+    // No waiting for the workers: one is held.
+    button(&w.h, CUT.into()).click();
+    let s = w.s.clone();
+    step_until(&mut w.h, "the job fails", |_| {
+        let jobs = common::held::runner(&s).jobs();
+        jobs.first()
+            .is_some_and(|j| matches!(j.state, JobState::Failed(_)))
+    });
+    steps(&mut w.h, 8);
+    let why = "asks for 99 passes";
+    let all = told(&w.h, "Hard");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].contains(why) && all[0].contains("ticked again"));
+    assert_eq!(w.ticked(), 1);
+
+    // The planning from before the click still counts if the job failed at
+    // once: it is the same sheet. Else there is a new one.
+    *w.clock.lock().unwrap() += cut::SEND_REST;
+    steps(&mut w.h, 4);
+    assert!(!dimmed(&w.h, CUT) && says(&w.h, PLANNING));
+    // The note and the row of the job say it already.
+    let named = |h: &AppHarness| h.query_all_by_label_contains(why).count();
+    let place = |h: &AppHarness| button(h, CUT.into()).rect().left_top();
+    let before = (named(&w.h), place(&w.h));
+    run_held(&held);
+    w.pause();
+    run_held(&held);
+    for _ in 0..6 {
+        w.h.step();
+        assert_eq!(place(&w.h), before.1, "the button moved");
+    }
+    assert!(dimmed(&w.h, CUT) && !dimmed(&w.h, LAYOUT));
+    assert_eq!(named(&w.h), before.0 + 1, "the foot says it");
+    assert!(says(&w.h, "285 mm"), "the pieces stay");
+}
+
 fn button_tick(h: &mut AppHarness, name: &str) {
     let name = leak(list::tick_name(name));
     h.get_by_role_and_label(Role::CheckBox, name).click();
@@ -535,6 +830,23 @@ fn packing_that_fails_is_said() {
             > 0
     );
     assert!(dimmed(&w.h, CUT));
+
+    // The same for the planning, once for each sheet.
+    let tries = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&tries);
+    let together = &mut app_mut(&mut w.h).ui.jobs.together;
+    together.packer = Packer::default();
+    together.planner = Packer(Arc::new(move |_| {
+        *count.lock().unwrap() += 1;
+        Err(std::io::Error::other("no thread is free"))
+    }));
+    tick(&mut w.h, "Moon");
+    assert!(!dimmed(&w.h, CUT));
+    w.pause();
+    w.pause();
+    assert!(dimmed(&w.h, CUT) && says(&w.h, "265 mm"));
+    let why = "FlatCraft can't plan this cut right now: no thread is free.";
+    assert!(says(&w.h, why) && *tries.lock().unwrap() == 1);
 }
 
 #[test]
