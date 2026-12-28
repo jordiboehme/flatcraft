@@ -35,7 +35,7 @@ use hayro_svg::hayro_syntax::content::TypedIter;
 use hayro_svg::hayro_syntax::content::ops::{Transform, TypedInstruction};
 use hayro_svg::hayro_syntax::object::dict::keys::{
     ANNOTS, AP, AS, BBOX, CHAR_PROCS, CONTENTS, DIFFERENCES, ENCODING, F, FONT, FORM, G, GROUP,
-    IMAGE, MASK, MATRIX, N, RESOURCES, SMASK, SUBTYPE, TYPE3,
+    IMAGE, MASK, MATRIX, N, PAINT_TYPE, RESOURCES, SMASK, SUBTYPE, TYPE3,
 };
 use hayro_svg::hayro_syntax::object::{Array, Dict, Name, Number, Object, Rect, Stream};
 use hayro_svg::hayro_syntax::page::{Page, Resources};
@@ -169,7 +169,9 @@ struct State<'a> {
     /// count there.
     shape: Option<Rc<Shape<'a>>>,
     font: Option<Rc<GlyphFont<'a>>>,
-    /// Text may have been added to the clip (`Tr` 4 to 7).
+    /// Text is added to the clip when it is shown (`Tr` 4 to 7).
+    clip_mode: bool,
+    /// Text was added to the clip: it counts from the next `ET` on.
     text_clips: bool,
 }
 
@@ -360,6 +362,7 @@ impl<'a> Drawn<'a, '_> {
             stroke: Ink::default(),
             shape: None,
             font: None,
+            clip_mode: false,
             text_clips: false,
         }
     }
@@ -562,6 +565,7 @@ impl<'a> Drawn<'a, '_> {
             root: place,
             shape,
             font: None,
+            clip_mode: false,
             text_clips: false,
             ..state.clone()
         };
@@ -761,14 +765,20 @@ impl<'a> Drawn<'a, '_> {
                 Op::TextFont(t) => {
                     state.font = resources.get_font(t.0).and_then(|f| self.font(&f));
                 }
-                Op::ShowText(t) => self.text(t.0.as_bytes(), resources, &state, depth)?,
+                Op::ShowText(t) => {
+                    state.text_clips |= state.clip_mode;
+                    self.text(t.0.as_bytes(), resources, &state, depth)?;
+                }
                 Op::NextLineAndShowText(t) => {
-                    self.text(t.0.as_bytes(), resources, &state, depth)?
+                    state.text_clips |= state.clip_mode;
+                    self.text(t.0.as_bytes(), resources, &state, depth)?;
                 }
                 Op::ShowTextWithParameters(t) => {
+                    state.text_clips |= state.clip_mode;
                     self.text(t.2.as_bytes(), resources, &state, depth)?;
                 }
                 Op::ShowTexts(t) => {
+                    state.text_clips |= state.clip_mode;
                     for o in t.0.iter::<Object<'_>>() {
                         if let Object::String(s) = o {
                             self.text(s.as_bytes(), resources, &state, depth)?;
@@ -776,9 +786,13 @@ impl<'a> Drawn<'a, '_> {
                     }
                 }
                 Op::TextRenderingMode(m) => {
-                    state.text_clips |= (4..=7).contains(&m.0.as_i64());
+                    state.clip_mode = (4..=7).contains(&m.0.as_i64());
                 }
-                Op::EndText(_) if state.text_clips => state.clip = self.id(),
+                Op::EndText(_) => {
+                    if std::mem::take(&mut state.text_clips) {
+                        state.clip = self.id();
+                    }
+                }
                 Op::ClipNonZero(_) | Op::ClipEvenOdd(_) => self.clip_waits = true,
                 _ => {}
             }
@@ -808,10 +822,18 @@ fn tile<'a>(
     ink: &Ink<'a>,
     depth: u32,
 ) -> Option<Tile<'a>> {
+    let stream = resources.get_pattern(name?)?.into_stream()?;
+    // One with colours of its own takes neither from outside: hayro draws
+    // it once for all of them.
+    let own_colours = stream.dict().get::<u8>(PAINT_TYPE) == Some(1);
+    let (colour, space) = match own_colours {
+        true => Default::default(),
+        false => (numbers(colour), ink.space.clone()),
+    };
     Some(Tile {
-        stream: resources.get_pattern(name?)?.into_stream()?,
-        colour: numbers(colour),
-        space: ink.space.clone(),
+        stream,
+        colour,
+        space,
         depth,
     })
 }

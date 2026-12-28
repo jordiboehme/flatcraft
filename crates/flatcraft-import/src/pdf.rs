@@ -48,6 +48,10 @@ pub const MAX_OPEN_SAVES: usize = 65_536;
 /// The longest side a page can have: 100 m.
 pub const MAX_PAGE_MM: f64 = 100_000.0;
 
+/// The shortest side a page can have. FlatCraft is exact to this, so there
+/// is nothing to cut on a smaller one.
+pub const MIN_PAGE_MM: f64 = 0.01;
+
 /// The largest `UserUnit`: "Acrobat 7.0 supports a maximum UserUnit value
 /// of 75,000" (PDF Reference 1.6 and 1.7, appendix C).
 const MAX_USER_UNIT: f64 = 75_000.0;
@@ -107,7 +111,7 @@ pub struct Sheet {
 const MM_PER_POINT: f64 = 25.4 / 72.0;
 
 /// The size of every page, in order; `None` for a page without a size that
-/// makes sense (see [`MAX_PAGE_MM`]), which [`page_svg`] refuses. No page is
+/// makes sense (see [`MIN_PAGE_MM`] and [`MAX_PAGE_MM`]), which [`page_svg`] refuses. No page is
 /// converted, so a page it refuses for another reason is in the list. The
 /// errors for the whole file are those of [`page_svg`], and more than
 /// [`MAX_LISTED_PAGES`] give `ImportError::TooManyPages`.
@@ -124,7 +128,7 @@ pub fn sheets(bytes: &[u8]) -> Result<Vec<Option<Sheet>>, ImportError> {
 fn sheet(page: &Page<'_>, unit: f64) -> Option<Sheet> {
     let (w, h) = page.render_dimensions();
     let [width_mm, height_mm] = [w, h].map(|v| f64::from(v) * unit * MM_PER_POINT);
-    let makes_sense = |mm: f64| mm > 0.0 && mm <= MAX_PAGE_MM;
+    let makes_sense = |mm: f64| (MIN_PAGE_MM..=MAX_PAGE_MM).contains(&mm);
     (makes_sense(width_mm) && makes_sense(height_mm)).then_some(Sheet {
         width_mm,
         height_mm,
@@ -1118,6 +1122,48 @@ mod tests {
                 matches!(r, Err(ImportError::PdfDrawsTooMuch { page: 0 })),
                 "{what}: {r:?}"
             );
+        }
+    }
+
+    /// A pattern with colours of its own is the same one whatever colour
+    /// space is set: hayro draws it once, so it counts once.
+    #[test]
+    fn a_pattern_with_its_own_colours_counts_once_in_every_colour_space() {
+        let pdf = testing::pdf(
+            "<< /Pattern << /P 5 0 R >> /ColorSpace << /G [/Pattern /DeviceGray] /C [/Pattern /DeviceRGB] >> >>",
+            b"/G cs 0.5 /P scn 0 0 9 9 re f /C cs 1 0 0 /P scn 0 0 9 9 re f /Pattern cs /P scn 0 0 9 9 re f",
+            &[(TILE, b"0 0 9 9 re f")],
+        );
+        let page = first_page_svg_within(&pdf, &few_draws(2)).unwrap();
+        assert_eq!(page.svg.matches("<pattern ").count(), 1, "{}", page.svg);
+        is_too_much(first_page_svg_within(&pdf, &few_draws(1)));
+    }
+
+    /// Text clips once, at its `ET`. A later `BT ET` without such text
+    /// changes no clip, so a mask set again there is the same one. The mode
+    /// itself stays set: text shown later clips again.
+    #[test]
+    fn text_clips_only_where_it_is_shown() {
+        let resources = "<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let group = format!("{FORM} /Group << /S /Transparency >>");
+        let cases: [(&[u8], u64); 3] = [
+            (
+                b"BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f BT ET /M gs 0 0 9 9 re f",
+                1,
+            ),
+            (b"/M gs 0 0 9 9 re f BT 7 Tr ET /M gs 0 0 9 9 re f", 1),
+            (
+                b"BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f BT 3 3 Td (a) Tj ET /M gs 0 0 9 9 re f",
+                2,
+            ),
+        ];
+        for (content, masks) in cases {
+            let what = String::from_utf8_lossy(content);
+            let pdf = testing::pdf(resources, content, &[(&group, b"0 0 9 9 re f")]);
+            let page = first_page_svg_within(&pdf, &few_draws(1 + masks));
+            let page = page.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(page.svg.matches("<mask ").count() as u64, masks, "{what}");
+            is_too_much(first_page_svg_within(&pdf, &few_draws(masks)));
         }
     }
 

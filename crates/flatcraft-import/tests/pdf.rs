@@ -322,6 +322,34 @@ fn a_page_of_an_absurd_size_is_refused() {
     near(drawn_at(&pdf, 5), [10.0, 70.0, 30.0, 90.0], 0.05);
 }
 
+/// A unit so small that nothing is left of the page: it has no usable
+/// size. Saved objects do not count the unit and still read it.
+#[test]
+fn a_page_that_shrinks_to_nothing_is_refused() {
+    let square: &[u8] = b"10 10 20 20 re S";
+    let units = [
+        format!("0.{}1", "0".repeat(50)),
+        format!("0.{}1", "0".repeat(20)),
+        "0.0001".into(),
+    ];
+    let entries = units.map(|u| format!("/MediaBox [0 0 100 100] /UserUnit {u}"));
+    let mut pages: Vec<(&str, &[u8])> = entries.iter().map(|e| (&e[..], square)).collect();
+    pages.push(("/MediaBox [0 0 100 100] /UserUnit 0.01", square));
+    let pdf = pages_pdf(&pages, &[]);
+    let sheets = sizes(&pdf);
+    for (page, entry) in entries.iter().enumerate() {
+        assert_eq!(sheets[page], None, "{entry}");
+        let err = page_svg(&pdf, page).unwrap_err();
+        assert!(
+            matches!(&err, ImportError::Parse(t) if t == NO_PAGE_SIZE),
+            "{entry}: {err:?}"
+        );
+        let old = page_svg_without_unit(&pdf, page).unwrap();
+        near(svg_size(&old), [100.0 * MM_PER_POINT; 2], 0.01);
+    }
+    near(sheets[3].unwrap(), [MM_PER_POINT; 2], 0.001);
+}
+
 #[test]
 fn a_list_of_very_many_pages_is_refused() {
     let page: (&str, &[u8]) = ("/MediaBox [0 0 9 9]", b"1 1 2 2 re S");
