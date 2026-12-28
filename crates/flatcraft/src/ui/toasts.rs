@@ -14,8 +14,8 @@
 //! a USB job) has a button for it and stays until it is answered or
 //! closed, at the bottom of the stack, below newer toasts. The thanks
 //! note after a one-tap rating keeps its Change... and fades like a
-//! success toast. The note after the X of a hint keeps its Undo and fades
-//! like a warning. A notice that must not be missed (shape changes a reload
+//! success toast. The note after the X of a hint and that of a design taken
+//! off the cut list keep their Undo and fade like a warning. A notice that must not be missed (shape changes a reload
 //! reset) stays until closed, also once its Undo is gone. With reduced
 //! motion the ring is not drawn;
 //! the lifetime stays the same.
@@ -202,6 +202,12 @@ pub enum ToastAction {
         doc_id: u64,
         hint: super::inspector::hide::HintRef,
     },
+    /// Puts the design `id` back on the cut list
+    /// ([`super::FlatCraftApp::undo_remove`]). Keeps a lifetime too, unless
+    /// the toast says that an earlier Undo failed.
+    UndoRemove {
+        id: flatcraft_engine::cut_list::EntryId,
+    },
     /// Shows `file` in the file manager; the toast stays. `card` is the
     /// button's hover card.
     ShowFile { file: PathBuf, card: String },
@@ -243,7 +249,8 @@ impl ToastAction {
             | Self::ToolBack { .. }
             | Self::RestoreEntries { .. }
             | Self::ShowTip { .. }
-            | Self::ShowHint { .. } => UNDO,
+            | Self::ShowHint { .. }
+            | Self::UndoRemove { .. } => UNDO,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
         }
@@ -262,6 +269,7 @@ impl ToastAction {
             | Self::ToolBack { card, .. } => card,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
+            Self::UndoRemove { .. } => super::jobs::cut_list::UNDO_CARD,
             Self::Rate { .. } => super::outcome::RATE_TAP_CARD,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP_CARD,
         }
@@ -380,10 +388,16 @@ impl Toast {
     pub fn lifetime(&self) -> Option<Duration> {
         // The note after an X asks nothing; it stays as long as a warning,
         // to leave time for its Undo.
+        // So does the note of a removal from the cut list.
         if matches!(
             self.action,
-            Some(ToastAction::ShowTip { .. } | ToastAction::ShowHint { .. })
-        ) {
+            Some(
+                ToastAction::ShowTip { .. }
+                    | ToastAction::ShowHint { .. }
+                    | ToastAction::UndoRemove { .. }
+            )
+        ) && self.kind != ToastKind::Error
+        {
             return Some(WARNING_LIFETIME);
         }
         let asks = self

@@ -21,6 +21,7 @@ mod common;
 mod context_menu;
 mod cut;
 mod cut_bar;
+mod cut_list;
 mod cut_log;
 mod cut_mirror;
 mod debug_panel;

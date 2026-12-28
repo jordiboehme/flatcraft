@@ -55,6 +55,7 @@ pub mod materials_window;
 pub mod menu;
 pub mod menu_model;
 pub mod metrics;
+pub mod number_box;
 pub mod objects;
 pub mod offset_card;
 pub mod offset_preview;
@@ -6066,6 +6067,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_journal(&ctx);
     app.pump_manage(&ctx);
     app.pump_kept_jobs(&ctx);
+    app.pump_cut_list(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
     // A cut's "How did it go?" waits until no other dialog is open;
@@ -6632,6 +6634,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 if let Err(e) = put {
                     app.toast(Toast::error(format!("{}{e}", journal::PUT_BACK_FAILED)));
                 }
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(toast, toasts::ToastAction::UndoRemove { id }) => {
+                app.undo_remove(toast, &id);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
@@ -7466,6 +7472,7 @@ impl eframe::App for FlatCraftApp {
         self.ui.settings.handwriting.close(&self.config_dir);
         // The system may end FlatCraft without a close request.
         self.save_typed_notes(&mut Vec::new());
+        self.close_cut_list();
         self.autosave.exit();
     }
 

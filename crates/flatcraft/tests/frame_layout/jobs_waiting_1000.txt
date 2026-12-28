@@ -23,17 +23,17 @@ Button	Undo clear	434 58 496 104
 Button	Open the journal	500 58 590 104
 Button	List actions	390 115 590 129
 Button	Collapse the Jobs panel	958 147 980 169
-ListItem	Untitled 1	645 204 980 246
-Button	Cancel Untitled 1	950 207 972 229
-Button	Stop Untitled 1	920 207 942 229
-Button	Pause Untitled 1	890 207 912 229
-Button	Hide the steps of Untitled 1	645 207 667 229
-ListItem	Step 1	645 246 980 289
-CheckBox	Machine	670 369 737 389
-CheckBox	Mat	670 413 710 433
-Image	The mat with the job's shapes	790 432 938 592
-CheckBox	Material	670 600 736 620
-CheckBox	Blade	670 661 722 681
+ListItem	Untitled 1	645 262 980 304
+Button	Cancel Untitled 1	950 265 972 287
+Button	Stop Untitled 1	920 265 942 287
+Button	Pause Untitled 1	890 265 912 287
+Button	Hide the steps of Untitled 1	645 265 667 287
+ListItem	Step 1	645 304 980 347
+CheckBox	Machine	670 427 737 447
+CheckBox	Mat	670 471 710 491
+Image	The mat with the job's shapes	790 490 938 650
+CheckBox	Material	670 658 736 678
+CheckBox	Blade	670 719 722 739
 Button	Not now	645 859 710 884
 Button	Start cutting	718 859 806 884
 Splitter	Resize panel	629 136 635 892

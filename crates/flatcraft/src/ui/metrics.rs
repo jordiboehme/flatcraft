@@ -58,6 +58,8 @@ pub const FONT_LIST_H: f32 = 10.0 * ROW;
 pub const FONT_NAME: f32 = TEXT_TITLE;
 /// A compact icon button (a panel's small actions, the Objects toggles).
 pub const ICON_BUTTON: f32 = 22.0;
+/// The field of a number with minus and plus: three digits.
+pub const NUMBER_FIELD: f32 = 36.0;
 /// A section header in a panel.
 pub const SECTION_HEADER: f32 = 28.0;
 /// The header of a section's Advanced part.

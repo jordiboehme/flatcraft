@@ -212,7 +212,7 @@ pub fn settle(h: &mut AppHarness) {
 /// check, the Offset card's preview, the bridge preview, the handwriting,
 /// the check and the sample of a handwriting model, Home's pictures,
 /// the clipboard worker, the look for the last save folder, the reads of
-/// the stored jobs in Recent, the look for the project file of a job in
+/// the stored jobs in Recent, the writes and checks of the cut list, the look for the project file of a job in
 /// the Journal and the pictures of jobs. Each one asks for a frame when it ends (the
 /// clipboard worker not for a look that found the same), and the window
 /// takes its result on every frame, whatever workspace shows.
@@ -238,6 +238,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("clipboard", app.sysclip.busy()),
         ("save folder", app.ui.start_check.looking()),
         ("stored jobs", app.ui.jobs.kept.looking()),
+        ("cut list", app.ui.jobs.cut.busy()),
         ("run again", app.ui.jobs.running_again.is_some()),
         ("journal files", app.ui.journal.looks_for_files()),
         ("job pictures", reads_job_pictures(app)),
@@ -250,7 +251,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 /// The workers whose results land in the window (the plan, the step
 /// estimates, the simulation, the kept mask, a long command, the hints, the canvas's cut
 /// geometry, the stencil check, the Offset card's preview, the bridge
-/// preview, the clipboard worker): a test waits for them before it reads
+/// preview, the clipboard worker, the cut list): a test waits for them before it reads
 /// what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
@@ -268,6 +269,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.sysclip.busy()
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()
+        || app.ui.jobs.cut.busy()
         || app.ui.journal.looks_for_files()
         || reads_job_pictures(app)
 }

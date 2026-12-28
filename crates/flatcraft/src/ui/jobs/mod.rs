@@ -12,6 +12,7 @@
 
 pub mod again;
 pub mod bar;
+pub mod cut_list;
 pub mod kept;
 pub mod panel;
 pub mod preview;
@@ -418,6 +419,8 @@ pub struct JobsState {
     pub(crate) cache: Cache,
     /// What the disk says about the jobs of Recent.
     pub kept: kept::Kept,
+    /// The cut list above Now, and the ticks of Recent.
+    pub cut: cut_list::CutListUi,
     /// The entry that is read to run again, and the one step of it that
     /// was asked for.
     pub running_again: Option<(String, Option<usize>)>,

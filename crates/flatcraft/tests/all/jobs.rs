@@ -202,6 +202,19 @@ fn to_jobs(h: &mut AppHarness) {
 /// A window with a 40 x 30 mm rectangle on the test machine: the person
 /// sent it, its start check waits as a card, and Jobs shows. Hover cards
 /// show at once.
+/// Clicks the `nth` row called `name`, scrolled into view first: the cut
+/// list stands above the jobs.
+fn click_row(h: &mut AppHarness, name: &str, nth: usize) {
+    let find = |h: &AppHarness| {
+        let mut rows = h.query_all_by_role_and_label(Role::ListItem, name);
+        rows.nth(nth).map(|n| n.scroll_to_me())
+    };
+    find(h).unwrap_or_else(|| panic!("no row {nth} of {name}"));
+    h.run_plan();
+    let mut rows = h.query_all_by_role_and_label(Role::ListItem, name);
+    rows.nth(nth).unwrap().click();
+}
+
 fn waiting_window() -> (
     tempfile::TempDir,
     SharedSession,
@@ -316,6 +329,11 @@ fn a_sent_job_shows_under_now_with_its_swatch_and_size() {
     // The card of the square names the colour, the row has its material.
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.query_all_by_role_and_label(Role::ListItem, "Rect")
+        .last()
+        .unwrap()
+        .scroll_to_me();
+    h.run_plan();
     let square = h
         .query_all_by_role(Role::Image)
         .find(|n| {
@@ -361,10 +379,7 @@ fn the_current_job_is_open_and_the_others_closed() {
         1
     );
     // Picking the second opens it; the first stays open while it waits.
-    h.query_all_by_role_and_label(Role::ListItem, "Rect")
-        .nth(1)
-        .unwrap()
-        .click();
+    click_row(&mut h, "Rect", 1);
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked,
@@ -1104,10 +1119,7 @@ fn a_coloured_step_fills_its_shapes() {
     );
     send(&s, &machine);
     h.run_plan();
-    h.query_all_by_role_and_label(Role::ListItem, "Rect")
-        .nth(1)
-        .unwrap()
-        .click();
+    click_row(&mut h, "Rect", 1);
     h.run_plan();
     let frozen = match &app(&h).ui.jobs.rows[1].source {
         Source::Live(f) => Arc::clone(f),
@@ -1331,23 +1343,11 @@ fn a_picked_step_shows_its_own_box_also_after_an_empty_step() {
     let f = live_frozen(&h);
     assert_eq!(f.steps.len(), 2, "the empty step is left out");
     // Open the job and pick its second step row.
-    h.query_all_by_role_and_label(Role::ListItem, "Untitled 1")
-        .next()
-        .unwrap()
-        .click();
+    click_row(&mut h, "Untitled 1", 0);
     h.run_plan();
     // The job's second run is the document's step 3: "Step 2 Step 3".
     let name = format!("Step 2 {}", f.steps[1].step.name);
-    h.query_all_by_role(Role::ListItem)
-        .find(|n| n.accesskit_node().label().is_some_and(|l| l == name))
-        .unwrap_or_else(|| {
-            let rows: Vec<String> = h
-                .query_all_by_role(Role::ListItem)
-                .filter_map(|n| n.accesskit_node().label())
-                .collect();
-            panic!("no row {name} in {rows:?}")
-        })
-        .click();
+    click_row(&mut h, &name, 0);
     h.run_plan();
     assert_eq!(
         app(&h).ui.jobs.picked.as_ref().and_then(|p| p.step),

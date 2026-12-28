@@ -69,7 +69,7 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
-pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs. For each that can run again, FlatCraft keeps a file: lines, picture, settings, names, notes and where your project file is. No agent and no debug report gets that file. A job that leaves the list, also by a smaller number, loses it for good. The journal keeps every job with its name and where its project file is, and a debug report has the newest 20.";
+pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs. For each that can run again, FlatCraft keeps a file: lines, picture, settings, names, notes and where your project file is. Next to it lies the design with the files you imported, so you can put the job together with others. No agent and no debug report gets that file or the design. A job that leaves the list, also by a smaller number, loses both for good. The journal keeps every job with its name and where its project file is, and a debug report has the newest 20.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";

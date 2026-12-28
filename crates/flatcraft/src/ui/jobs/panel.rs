@@ -1,8 +1,9 @@
-//! The Jobs panel on the right of Jobs: its header, then the jobs as a
-//! tree in a scroll area, grouped Now, Next and Recent (an empty group is
-//! left out). A plotter over USB that needs the person and has no job
-//! (a reset, Eject, "Is it done?") gets a machine row at the top of Now
-//! with the line and the button the Machines panel shows.
+//! The Jobs panel on the right of Jobs: its header, then in a scroll area
+//! the cut list ([`super::cut_list`]) and the jobs as a tree, grouped Now,
+//! Next and Recent (an empty group is left out). A plotter over USB that
+//! needs the person and has no job (a reset, Eject, "Is it done?") gets a
+//! machine row at the top of Now with the line and the button the Machines
+//! panel shows.
 //!
 //! A job row: its caret, the material colours of its steps (small squares
 //! with a thin edge), its name and, right-aligned, its state word, with
@@ -27,6 +28,7 @@ use egui::{RichText, Ui};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
+use super::cut_list::{self, Cell, CutAsk};
 use super::tree::{
     Earlier, End, Group, JobRow, RowKey, Source, StepRow, Swatch, mark_text, size_text,
 };
@@ -59,7 +61,7 @@ pub const NOW_CARD: &str = "Jobs on a machine right now: running, paused, or wai
 pub const NEXT_TITLE: &str = "NEXT";
 pub const NEXT_CARD: &str = "Jobs that wait their turn behind another job on the same machine.";
 pub const RECENT_TITLE: &str = "RECENT";
-pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says. For each job that can run again, FlatCraft keeps the data to run it again, until the job is too old for this list. The journal keeps every job with its settings.";
+pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says. For each job that can run again, FlatCraft keeps the data to run it again and its design, until the job is too old for this list. The journal keeps every job with its settings.";
 /// The state words of a row.
 pub const WAITS: &str = "Waits for you";
 pub const PICK_FOLDER: &str = "Pick a folder";
@@ -335,6 +337,8 @@ struct Out {
     pick: Option<Pick>,
     toggle: Option<RowKey>,
     reveal: Option<std::path::PathBuf>,
+    /// Of the cut list and the tick boxes of Recent.
+    cut: Vec<CutAsk>,
 }
 
 /// Draws the panel: the header with its chevron, then the rows.
@@ -347,19 +351,13 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let fold = rails::header_held(ui, SidePanel::Jobs, Side::Right, title, held);
     ui.add_space(metrics::SPACE_8);
     let marked = cx.app.marked_idle();
-    let keyboard = crate::ui::lock(&cx.app.session).prefs.keyboard_start;
+    let (keyboard, config_dir) = {
+        let s = crate::ui::lock(&cx.app.session);
+        (s.prefs.keyboard_start, s.config_dir.clone())
+    };
     let now = (cx.app.clock)();
     let mut out = Out::default();
-    if cx.app.ui.jobs.rows.is_empty() && marked.is_empty() {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(EMPTY)
-                    .font(metrics::secondary())
-                    .color(t.text_dim),
-            )
-            .wrap(),
-        );
-    } else {
+    {
         // Looked up once a frame, for the dates in the cards.
         let tz = jiff::tz::TimeZone::system();
         let state = &mut cx.app.ui;
@@ -384,8 +382,19 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             .auto_shrink([false, true])
             .max_height((room.height() - foot_h).max(0.0))
             .show(ui, |ui| {
+                let spacing = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                cut_list::rows(ui, &t, st, &config_dir, &tz, &mut out.cut);
+                ui.spacing_mut().item_spacing.y = spacing;
+                if st.rows.is_empty() && marked.is_empty() {
+                    let line = RichText::new(EMPTY)
+                        .font(metrics::secondary())
+                        .color(t.text_dim);
+                    ui.add(egui::Label::new(line).wrap());
+                }
                 tree(ui, &t, st, &mut cards, &marked, &tz, &mut out)
             });
+        st.cut.pictures.ask(ui.ctx());
         st.foot.all = shown.content_size.y + foot_h;
         if let Some(foot) = cards.foot {
             let at = egui::pos2(room.left(), room.bottom() - foot_h + metrics::SPACE_8);
@@ -403,6 +412,11 @@ pub fn content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     }
     let st = &mut cx.app.ui.jobs;
     st.asked.extend(out.asks);
+    if !out.cut.is_empty() {
+        st.cut.apply(out.cut);
+        // The next frame writes it.
+        ui.ctx().request_repaint();
+    }
     if let Some(p) = out.pick {
         st.picked = Some(p);
         // The next frame reads the job of the pick.
@@ -532,8 +546,9 @@ fn tree(
                 save_why: again::save_why(st, row),
                 save: again::ask_to_save(st),
             });
+            let cell = Cell::of_job(st, row);
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
-                job_row(ui, t, row, open, stays, job_picked, tz, out);
+                job_row(ui, t, row, cell.as_ref(), open, stays, job_picked, tz, out);
                 // Also while one of its steps is picked.
                 if let Some(e) = &ended {
                     ended_actions(ui, t, row, e, out);
@@ -672,6 +687,12 @@ fn indented(ui: &mut Ui, left: f32, spacing: f32, add: impl FnOnce(&mut Ui)) {
 
 /// A group's heading, in caption type, with its card.
 fn heading(ui: &mut Ui, t: &Tokens, title: &str, what: &str) {
+    heading_with(ui, t, title, what, None);
+}
+
+/// [`heading`] with a `note` at the right end, left out where it does not
+/// fit.
+pub(super) fn heading_with(ui: &mut Ui, t: &Tokens, title: &str, what: &str, note: Option<&str>) {
     let r = ui.add(
         egui::Label::new(
             RichText::new(title)
@@ -682,6 +703,24 @@ fn heading(ui: &mut Ui, t: &Tokens, title: &str, what: &str) {
         .sense(egui::Sense::hover()),
     );
     card(&r, title, what, None, false);
+    if let Some(note) = note {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(note.into(), metrics::small(), t.text_dim);
+        let rect = r.rect;
+        let right = ui.max_rect().right() - metrics::SPACE_8;
+        let at = egui::pos2(
+            right - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        if at.x >= rect.right() + metrics::SPACE_8 {
+            // In a child, so the heading keeps its height.
+            let at = egui::Rect::from_min_size(at, galley.size());
+            let mut end = child(ui, at, egui::Layout::left_to_right(egui::Align::Center));
+            let r = end.add(egui::Label::new(galley).selectable(false));
+            card(&r, title, what, None, false);
+        }
+    }
     ui.add_space(metrics::SPACE_4);
 }
 
@@ -718,14 +757,16 @@ fn row_area(ui: &mut Ui, name: &str, picked: bool) -> (egui::Response, egui::Rec
 }
 
 /// A child ui in `rect`, laid out `layout`.
-fn child(ui: &mut Ui, rect: egui::Rect, layout: egui::Layout) -> Ui {
+pub(super) fn child(ui: &mut Ui, rect: egui::Rect, layout: egui::Layout) -> Ui {
     ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout))
 }
 
 /// A text that is cut short with "..." when it does not fit, and lets
-/// clicks through to its row.
-fn text(ui: &mut Ui, text: RichText) {
-    ui.add(egui::Label::new(text).truncate().selectable(false));
+/// clicks through to its row. The card of the row has the whole text, so
+/// it gets no tip of its own, which would hide that card.
+pub(super) fn text(ui: &mut Ui, text: RichText) {
+    let label = egui::Label::new(text).truncate().selectable(false);
+    ui.add(label.show_tooltip_when_elided(false));
 }
 
 /// A short text that lets clicks through to its row.
@@ -788,12 +829,14 @@ fn word_ink(t: &Tokens, picked: bool, alert: bool) -> egui::Color32 {
     }
 }
 
-/// One job row.
+/// One job row. With a `cell`, a row of Recent, it starts with a tick box
+/// and ends with a number, and its state word stands in the second line.
 #[allow(clippy::too_many_arguments)]
 fn job_row(
     ui: &mut Ui,
     t: &Tokens,
     row: &JobRow,
+    cell: Option<&Cell>,
     open: bool,
     stays: Option<&str>,
     picked: bool,
@@ -812,8 +855,13 @@ fn job_row(
     if let Some(j) = &row.live {
         live_buttons(&mut right, j, &row.name, out);
     }
+    if let Some(cell) = cell {
+        cell.number(&mut right, &row.name, &mut out.cut);
+    }
     let buttons = right.min_rect();
-    self::word(&mut right, RichText::new(&word).color(ink));
+    if cell.is_none() {
+        self::word(&mut right, RichText::new(&word).color(ink));
+    }
     let used = right.min_rect().width() + metrics::SPACE_8;
     let left_rect =
         egui::Rect::from_min_max(line.min, egui::pos2(line.right() - used, line.bottom()));
@@ -822,6 +870,7 @@ fn job_row(
         left_rect,
         egui::Layout::left_to_right(egui::Align::Center),
     );
+    let tick = cell.map(|cell| cell.tick(&mut left, &row.name, &mut out.cut).rect);
     let caret = caret_name(&row.name, open);
     let icon = if open {
         Icon::ChevronDown
@@ -836,6 +885,7 @@ fn job_row(
     // One card at a time: a button's own while the pointer is on it.
     let on_button = [caret_r.rect, buttons]
         .into_iter()
+        .chain(tick)
         .any(|b| b.is_positive() && ui.rect_contains_pointer(b));
     let shown = row.swatches.len().min(MAX_SWATCHES);
     let mut on_square = false;
@@ -861,14 +911,25 @@ fn job_row(
         );
     }
     // The caption line starts under the name, past the caret.
-    let indent = metrics::ICON_BUTTON + ui.spacing().item_spacing.x;
-    let sub = egui::Rect::from_min_max(egui::pos2(below.left() + indent, below.top()), below.max);
+    let from = caret_r.rect.right() + ui.spacing().item_spacing.x;
+    let mut sub = egui::Rect::from_min_max(egui::pos2(from, below.top()), below.max);
+    if cell.is_some() {
+        let mut end = child(ui, below, egui::Layout::right_to_left(egui::Align::Center));
+        let word = RichText::new(&word).font(metrics::small()).color(ink);
+        self::word(&mut end, word);
+        sub.max.x = end.min_rect().left() - metrics::SPACE_8;
+    }
+    let line = match cell {
+        Some(Cell {
+            says: Some(says), ..
+        }) => says.clone(),
+        Some(cell) => cell.line(&job_line(row)),
+        None => job_line(row),
+    };
     let mut sub_ui = child(ui, sub, egui::Layout::left_to_right(egui::Align::Center));
     text(
         &mut sub_ui,
-        RichText::new(job_line(row))
-            .font(metrics::small())
-            .color(dim),
+        RichText::new(line).font(metrics::small()).color(dim),
     );
 }
 

@@ -1,5 +1,6 @@
 //! What the disk says about the jobs of Recent: whether the data of each
-//! entry is there ([`stored::look`]), and the whole job of the picked one
+//! entry is there ([`stored::look`]), the head of its design for the cut
+//! list ([`stored::design_head`]), and the whole job of the picked one
 //! ([`engine_again::read`]) for the preview, with its picture and its
 //! material colour fills.
 //!
@@ -28,8 +29,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use flatcraft_engine::cutlog::CutLog;
-use flatcraft_engine::jobs::stored::{self, StoredJob, Unusable};
+use flatcraft_engine::cut_list::Entry;
+use flatcraft_engine::cutlog::{CutEntry, CutLog};
+use flatcraft_engine::jobs::stored::{self, NoDesign, StoredJob, Unusable};
 use flatcraft_engine::jobs::{FrozenJob, again as engine_again};
 use flatcraft_engine::unlocked;
 
@@ -45,6 +47,11 @@ pub type Look = Arc<dyn Fn(&Path, &str) -> Result<(), Unusable> + Send + Sync>;
 /// The whole job of an entry.
 pub type ReadJob = Arc<dyn Fn(&Path, &str) -> Result<StoredJob, Unusable> + Send + Sync>;
 
+/// The head of the design of an entry, for the cut list.
+pub type DesignHead = Arc<dyn Fn(&Path, &CutEntry) -> Result<Entry, NoDesign> + Send + Sync>;
+/// The heads of the designs of entries, by their ids.
+type Designs = HashMap<String, Result<Arc<Entry>, NoDesign>>;
+
 /// The material colour fills of a job, by step.
 type StepFills = Vec<Vec<MaterialFill>>;
 /// Makes the fills of a job from a file.
@@ -54,6 +61,7 @@ pub type MakeFills = Arc<dyn Fn(&FrozenJob) -> StepFills + Send + Sync>;
 #[derive(Clone)]
 pub struct Files {
     pub look: Look,
+    pub design: DesignHead,
     pub read: ReadJob,
     pub fills: MakeFills,
     /// Whether a job's project file is there.
@@ -69,6 +77,7 @@ impl Default for Files {
     fn default() -> Self {
         Self {
             look: Arc::new(stored::look),
+            design: Arc::new(stored::design_head),
             read: Arc::new(engine_again::read),
             fills: Arc::new(preview::fills_by_step),
             there: Arc::new(|file| file.exists()),
@@ -102,13 +111,14 @@ type JobFills = (Arc<FrozenJob>, StepFills);
 
 /// What to do on the thread.
 enum Task {
-    Look(Vec<String>),
+    /// Entries, and the log that has them.
+    Look(Vec<String>, Arc<CutLog>),
     /// The entry, and the file of its picture in the log.
     Read(String, Option<PathBuf>),
 }
 
 enum Answer {
-    Looked(HashMap<String, Result<(), Unusable>>),
+    Looked(HashMap<String, Result<(), Unusable>>, Designs),
     Read(Picked, Result<(), Unusable>),
 }
 
@@ -127,6 +137,10 @@ pub struct Kept {
     pub files: Files,
     /// The answer for each entry looked at.
     pub(super) looks: HashMap<String, Result<(), Unusable>>,
+    /// The design of each entry looked at, or why it has none.
+    pub(super) designs: Designs,
+    /// Goes up with every change of `designs`.
+    pub(super) heads: u64,
     /// The entries a read found unusable though a look finds nothing: it
     /// reads only the head of the file. Until a read says otherwise.
     found: HashMap<String, Unusable>,
@@ -136,6 +150,8 @@ pub struct Kept {
     looked_at: Option<LookedAt>,
     /// The entries that just ended and have no data yet.
     waiting: HashSet<String>,
+    /// The ones that have data but no design yet: it is written after it.
+    design_due: HashSet<String>,
     /// When they are looked at again.
     due: Option<Instant>,
     /// How often each was looked at for that.
@@ -237,7 +253,12 @@ impl Kept {
     }
 
     /// Takes what a look said at `now`; true when a row changes.
-    fn take_looks(&mut self, looks: HashMap<String, Result<(), Unusable>>, now: i64) -> bool {
+    fn take_looks(
+        &mut self,
+        looks: HashMap<String, Result<(), Unusable>>,
+        mut designs: Designs,
+        now: i64,
+    ) -> bool {
         let mut changed = false;
         // The ones whose data may still come.
         let entries = self.looked_at.iter().flat_map(|l| &l.entries);
@@ -251,10 +272,17 @@ impl Kept {
             if look == Err(Unusable::Missing) && may_come {
                 self.tries.insert(id.clone(), tried + 1);
                 changed |= self.looks.remove(&id).is_some();
+                designs.remove(&id);
                 self.waiting.insert(id);
                 continue;
             }
             self.waiting.remove(&id);
+            self.design_due.remove(&id);
+            if matches!(designs.get(&id), Some(Err(NoDesign::Missing))) && may_come {
+                self.tries.insert(id.clone(), tried + 1);
+                designs.remove(&id);
+                self.design_due.insert(id.clone());
+            }
             if look.is_ok() {
                 if let Some(why) = self.found.get(&id) {
                     look = Err(*why);
@@ -269,7 +297,14 @@ impl Kept {
             changed |= self.looks.get(&id) != Some(&look);
             self.looks.insert(id, look);
         }
-        self.due = (!self.waiting.is_empty()).then(|| Instant::now() + self.files.again_after);
+        for (id, design) in designs {
+            if self.designs.get(&id) != Some(&design) {
+                self.designs.insert(id, design);
+                self.heads += 1;
+            }
+        }
+        let again = !self.waiting.is_empty() || !self.design_due.is_empty();
+        self.due = again.then(|| Instant::now() + self.files.again_after);
         changed
     }
 
@@ -299,8 +334,8 @@ impl Kept {
         match running.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {}
-            Ok(Answer::Looked(looks)) => {
-                if self.take_looks(looks, now) {
+            Ok(Answer::Looked(looks, designs)) => {
+                if self.take_looks(looks, designs, now) {
                     self.answers += 1;
                 }
             }
@@ -340,7 +375,8 @@ impl Kept {
         }
         if self.due.is_some_and(|due| due <= Instant::now()) {
             self.due = None;
-            return Some(Task::Look(self.waiting.iter().cloned().collect()));
+            let ids = self.waiting.union(&self.design_due).cloned().collect();
+            return Some(Task::Look(ids, Arc::clone(log)));
         }
         let (id, picture) = pick?;
         if self.waiting.contains(id) {
@@ -380,13 +416,15 @@ impl Kept {
         self.found.retain(|id, _| ids.contains(id));
         self.tries.retain(|id, _| ids.contains(id));
         self.waiting.retain(|id| ids.contains(id));
+        self.design_due.retain(|id| ids.contains(id));
+        self.designs.retain(|id, _| ids.contains(id));
         self.due = None;
         self.looked_at = Some(LookedAt {
             log: Arc::clone(log),
             finished: finished.clone(),
             entries,
         });
-        (!ids.is_empty()).then(|| Task::Look(ids.into_iter().collect()))
+        (!ids.is_empty()).then(|| Task::Look(ids.into_iter().collect(), Arc::clone(log)))
     }
 
     /// Starts `task` on a thread of its own. Without a thread there is no
@@ -410,6 +448,7 @@ impl Kept {
         self.looked_at = None;
         self.build = None;
         self.waiting.clear();
+        self.design_due.clear();
         self.due = None;
         if self.picked.as_ref().is_some_and(|p| p.job.is_none()) {
             self.picked = None;
@@ -422,14 +461,20 @@ impl Kept {
 /// Does `task`. A crash over a file is a file that cannot be used.
 fn work(files: &Files, task: Task, config_dir: &Path) -> Answer {
     match task {
-        Task::Look(ids) => Answer::Looked(
-            ids.into_iter()
-                .map(|id| {
-                    let look = catch_unwind(AssertUnwindSafe(|| (files.look)(config_dir, &id)));
-                    (id, look.unwrap_or(Err(Unusable::Damaged)))
-                })
-                .collect(),
-        ),
+        Task::Look(ids, log) => {
+            let design = |id: &String| {
+                let entry = log.get(id)?;
+                let head = catch_unwind(AssertUnwindSafe(|| (files.design)(config_dir, entry)));
+                let head = head.unwrap_or(Err(NoDesign::Damaged)).map(Arc::new);
+                Some((id.clone(), head))
+            };
+            let designs = ids.iter().filter_map(design).collect();
+            let looks = ids.into_iter().map(|id| {
+                let look = catch_unwind(AssertUnwindSafe(|| (files.look)(config_dir, &id)));
+                (id, look.unwrap_or(Err(Unusable::Damaged)))
+            });
+            Answer::Looked(looks.collect(), designs)
+        }
         Task::Read(id, picture) => {
             let read = catch_unwind(AssertUnwindSafe(|| {
                 let frozen = (files.read)(config_dir, &id)?.frozen;
@@ -590,6 +635,34 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// The design of a job that just ended may come after its data: it is
+    /// looked for again, a few times, and an old job's is not.
+    #[test]
+    fn a_design_that_comes_late_is_looked_for_again() {
+        let now = 1_000_000;
+        let mut kept = Kept {
+            looked_at: Some(LookedAt {
+                log: Arc::default(),
+                finished: HashSet::new(),
+                entries: vec![
+                    ("new".into(), now),
+                    ("old".into(), now - JUST_ENDED_S as i64 - 1),
+                ],
+            }),
+            ..Kept::default()
+        };
+        let look = |id: &str| HashMap::from([(id.to_string(), Ok(()))]);
+        let missing = |id: &str| HashMap::from([(id.to_string(), Err(NoDesign::Missing))]);
+        kept.take_looks(look("old"), missing("old"), now);
+        assert!(kept.due.is_none() && kept.designs.contains_key("old"));
+        for _ in 0..LOOKS_AGAIN {
+            kept.take_looks(look("new"), missing("new"), now);
+            assert!(kept.due.is_some() && !kept.designs.contains_key("new"));
+        }
+        kept.take_looks(look("new"), missing("new"), now);
+        assert!(kept.due.is_none() && kept.designs.contains_key("new"));
+    }
+
     /// A file that crashes what reads it is one that cannot be used, and
     /// the picture in the log still shows.
     #[test]
@@ -601,7 +674,8 @@ mod tests {
             ..Files::default()
         };
         let ids = vec!["bad".to_string(), "good".to_string()];
-        let Answer::Looked(looks) = work(&files, Task::Look(ids), dir.path()) else {
+        let look = Task::Look(ids, Arc::default());
+        let Answer::Looked(looks, _) = work(&files, look, dir.path()) else {
             panic!("a look");
         };
         assert_eq!(looks["bad"], Err(Unusable::Damaged));
