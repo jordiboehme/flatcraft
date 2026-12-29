@@ -35,6 +35,8 @@ const MAX_SAMPLES: usize = 400;
 const LINES: [f64; 5] = [0.25, 0.375, 0.5, 0.625, 0.75];
 /// The cell of the grid of component edges, mm.
 const CELL_MM: f64 = 5.0;
+/// An edge over more cells than this is not put into the grid.
+const MAX_CELLS: i64 = 4096;
 /// How far inside the sides of a bridge its end corners are tested, mm:
 /// a corner on the edge of a component counts as inside.
 const EDGE_SLACK_MM: f64 = 0.01;
@@ -348,6 +350,8 @@ struct Edges {
     /// Each edge: its component and its two points.
     segs: Vec<(usize, P, P)>,
     cells: BTreeMap<(i64, i64), Vec<usize>>,
+    /// The edges over too many cells, near every place.
+    huge: Vec<usize>,
 }
 
 impl Edges {
@@ -355,6 +359,7 @@ impl Edges {
         let mut out = Self {
             segs: Vec::new(),
             cells: BTreeMap::new(),
+            huge: Vec::new(),
         };
         for (k, shape) in kept.iter().enumerate() {
             for c in shape {
@@ -363,8 +368,13 @@ impl Edges {
                     let e = out.segs.len();
                     out.segs.push((k, a, b));
                     let r = Rect::from_points((a[0], a[1]), (b[0], b[1]));
-                    for cell in cells_of(r) {
-                        out.cells.entry(cell).or_default().push(e);
+                    match cells_of(r) {
+                        Some(cells) => {
+                            for cell in cells {
+                                out.cells.entry(cell).or_default().push(e);
+                            }
+                        }
+                        None => out.huge.push(e),
                     }
                 }
             }
@@ -372,11 +382,16 @@ impl Edges {
         out
     }
 
-    /// The edges whose cells meet `r`, each once, in order.
+    /// The edges whose cells meet `r`, each once, in order, and the huge
+    /// ones. All edges when `r` itself is huge.
     fn near(&self, r: Rect) -> Vec<usize> {
-        let mut out: Vec<usize> = cells_of(r)
+        let Some(cells) = cells_of(r) else {
+            return (0..self.segs.len()).collect();
+        };
+        let mut out: Vec<usize> = cells
             .filter_map(|c| self.cells.get(&c))
             .flatten()
+            .chain(&self.huge)
             .copied()
             .collect();
         out.sort_unstable();
@@ -385,11 +400,15 @@ impl Edges {
     }
 }
 
-/// The grid cells `r` meets.
-fn cells_of(r: Rect) -> impl Iterator<Item = (i64, i64)> {
+/// The grid cells `r` meets, `None` when they are more than [`MAX_CELLS`].
+fn cells_of(r: Rect) -> Option<impl Iterator<Item = (i64, i64)>> {
     let c = |v: f64| (v / CELL_MM).floor() as i64;
     let (x0, y0, x1, y1) = (c(r.x0), c(r.y0), c(r.x1), c(r.y1));
-    (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+    // Checked: the cell numbers of a huge coordinate saturate.
+    let wide = x1.checked_sub(x0)?.checked_add(1)?;
+    let high = y1.checked_sub(y0)?.checked_add(1)?;
+    (wide.checked_mul(high)? <= MAX_CELLS)
+        .then(|| (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y))))
 }
 
 fn dot(a: P, b: P) -> f64 {
@@ -694,6 +713,25 @@ pub(crate) mod tests {
     const O_THIN_LEFT: &str = include_str!("../../tests/fixtures/o_thin_left.svg");
     /// An O, 20 mm wide, with a 2 mm stroke round a 16 mm counter.
     const THIN_O: &str = include_str!("../../tests/fixtures/thin_o.svg");
+
+    /// One wrong number in a file makes a shape kilometres long. It must
+    /// not fill a cell for every 5 mm of its box, and it is still found.
+    #[test]
+    fn a_huge_shape_does_not_fill_the_grid() {
+        let huge: Shape = vec![vec![[0.0, 0.0], [4000.0, 4000.0], [0.0, 4000.0]]];
+        let small: Shape = vec![vec![[10.0, 0.0], [12.0, 0.0], [12.0, 2.0]]];
+        let edges = Edges::of(&[huge, small]);
+        let filled: usize = edges.cells.values().map(Vec::len).sum();
+        assert!(filled <= 6 * MAX_CELLS as usize, "{filled}");
+        let of = |r: Rect| -> Vec<usize> {
+            let mut out: Vec<usize> = (edges.near(r).iter().map(|e| edges.segs[*e].0)).collect();
+            out.dedup();
+            out
+        };
+        assert_eq!(of(Rect::new(9.0, 0.0, 13.0, 3.0)), [0, 1]);
+        assert_eq!(of(Rect::new(2000.0, 2000.0, 2001.0, 2001.0)), [0]);
+        assert_eq!(of(Rect::new(-1e9, -1e9, 1e9, 1e9)), [0, 1]);
+    }
 
     fn session(dir: &std::path::Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(dir).unwrap();
