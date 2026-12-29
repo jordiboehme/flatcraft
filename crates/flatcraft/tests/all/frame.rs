@@ -158,7 +158,7 @@ fn the_workspaces_are_called_home_layout_and_prepare() {
     );
     assert_eq!(
         switcher::HOME_BAND_LINE,
-        "Drop an SVG, a PDF, an image or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux)."
+        "Drop an SVG, PDF, Illustrator or DXF file, a picture or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux)."
     );
 }
 

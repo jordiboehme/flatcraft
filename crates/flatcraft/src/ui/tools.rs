@@ -455,7 +455,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Import,
         G::Files,
         Big,
-        "Bring a design or a picture onto the mat. A design is an SVG file (the drawing format most design apps save), a PDF, an Illustrator file or a DXF file (the drawing format CAD programs save). A picture gets traced into cut lines. You can pick several files at once. When a PDF or an Illustrator file has several pages, a window asks which ones you want.",
+        "Bring a design or a picture onto the mat. A design is an SVG file (the drawing format most design apps save), a PDF, an Illustrator file or a DXF file (the drawing format CAD programs save). A picture gets traced into cut lines. You can pick several files at once. When a PDF or an Illustrator file has several pages, a window asks which ones you want. When a DXF file does not say if it is in millimetres or inches, a window asks how big the drawing is.",
     ),
     tool(
         "trace",

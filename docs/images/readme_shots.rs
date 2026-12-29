@@ -3125,6 +3125,88 @@ fn save_site_crop(h: &mut AppHarness, name: &str, theme: Theme, crop: egui::Rect
         .unwrap();
 }
 
+/// The website's `drawing-size` slot: the window that asks how big a DXF is
+/// which names no unit, over Layout, at 2x. The drawing is a rocket of
+/// 120 x 180 made here.
+fn drawing_size_card(theme: Theme) {
+    use flatcraft::ui::import_ask::pages::Pic;
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let path = dir.path().join("rocket.dxf");
+    std::fs::write(&path, rocket_dxf()).unwrap();
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Layout;
+    twice_as_sharp(&mut h);
+    h.input_mut().dropped_files.push(Arc::new(Dropped(path)));
+    common::wait_for_long(&mut h);
+    // The next frame asks for the picture.
+    h.step();
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.is_none_or(|a| {
+            let mut pics = a.files.iter().flat_map(|f| f.pics());
+            pics.any(|p| !matches!(p, Pic::Ready(_)))
+        })
+    });
+    h.get_by_label("How big is this drawing?");
+    // Off every control, so no card shows.
+    h.hover_at(egui::pos2(30.0, 880.0));
+    settle(&mut h);
+    let middle = egui::pos2(WINDOW[0] / 2.0, WINDOW[1] / 2.0) + egui::Vec2::splat(MARGIN as f32);
+    let crop = egui::Rect::from_center_size(middle, egui::vec2(CARD[0], CARD[1]));
+    save_site_crop(&mut h, "drawing-size", theme, crop);
+}
+
+/// A file dropped on the window.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// A rocket of 120 x 180 without a unit: hull and window, fins and flame.
+fn rocket_dxf() -> String {
+    // x, y and the bulge to the next corner.
+    let outline = |colour: u8, corners: &[(f64, f64, f64)]| {
+        let mut e = format!(
+            "0\nLWPOLYLINE\n8\n0\n62\n{colour}\n90\n{}\n70\n1\n",
+            corners.len()
+        );
+        for (x, y, bulge) in corners {
+            e += &format!("10\n{x}\n20\n{y}\n42\n{bulge}\n");
+        }
+        e
+    };
+    let hull = [
+        (84.0, 40.0, 0.0),
+        (84.0, 110.0, 0.2),
+        (60.0, 180.0, 0.2),
+        (36.0, 110.0, 0.0),
+        (36.0, 40.0, 0.0),
+    ];
+    let right = [(84.0, 90.0, 0.0), (84.0, 45.0, 0.0), (120.0, 25.0, 0.2)];
+    let left = [(36.0, 90.0, 0.2), (0.0, 25.0, 0.0), (36.0, 45.0, 0.0)];
+    let flame = [(48.0, 34.0, 0.3), (60.0, 0.0, 0.3), (72.0, 34.0, 0.0)];
+    let shapes = [
+        outline(5, &hull),
+        outline(1, &right),
+        outline(1, &left),
+        outline(1, &flame),
+        "0\nCIRCLE\n8\n0\n62\n5\n10\n60\n20\n115\n40\n12\n".to_string(),
+    ];
+    format!(
+        "0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+        shapes.concat()
+    )
+}
+
 /// Line styles: a gift box net (`docs/images/box-net.svg`) imported as
 /// one object. Its outline is cut, the folds between the sides and of the
 /// flaps are Fold, the two edges of the tear strip are Tear-off and the
@@ -3597,6 +3679,7 @@ fn site_shots() {
         roll_card(theme);
         machines(theme, Out::Site("machines"));
         trace(theme, Out::Site("trace"));
+        drawing_size_card(theme);
         weeding(theme, Out::Site("weeding"));
         materials_card(theme);
         for (id, slot) in SAMPLE_CARDS {
