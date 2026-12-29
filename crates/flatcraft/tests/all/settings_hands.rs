@@ -480,6 +480,9 @@ fn every_page_waits_after_a_failed_store() {
     d.click("OK");
     locked(&d, false);
     assert!(app(&d.h).ui.show_settings && says_not_saved(&d) && d.on("Apply"));
+    // Plain words first, those of the system behind them.
+    let why = format!("{NOT_SAVED} FlatCraft may not write there: Permission denied");
+    assert!(d.h.query_all_by_label_contains(&why).count() > 0);
     assert_eq!(d.s.lock().unwrap().prefs.auto_reload, was);
     // Taken back by hand, nothing waits any more.
     d.click(reload);
@@ -491,6 +494,38 @@ fn every_page_waits_after_a_failed_store() {
 }
 
 /// One that was never stored has nothing to wait for.
+/// Agents lose the permission at once. Given back, it waits for Apply.
+#[cfg(unix)]
+#[test]
+fn a_permission_taken_from_agents_is_gone_at_once() {
+    let allow = "Allow agents to start jobs";
+    let mut d = desk();
+    let may = |d: &Desk| d.s.lock().unwrap().prefs.allow_agent_cuts;
+    let stored = |d: &Desk| Preferences::load(d.dir.path()).allow_agent_cuts;
+    (d.s.lock().unwrap())
+        .update_prefs(|p| p.allow_agent_cuts = true)
+        .unwrap();
+    d.open();
+    d.tab("Agents");
+    d.click(allow);
+    if !locked(&d, true) {
+        locked(&d, false);
+        return;
+    }
+    d.click("Apply");
+    locked(&d, false);
+    assert!(says_not_saved(&d) && d.on("Apply"));
+    assert!(!may(&d) && stored(&d));
+    // Nothing happens before Apply, also with the second thoughts.
+    d.click(allow);
+    assert!(d.on("Apply") && !may(&d));
+    d.click("Apply");
+    assert!(may(&d) && stored(&d) && !d.on("Apply"));
+    d.click(allow);
+    d.click("Apply");
+    assert!(!may(&d) && !stored(&d));
+}
+
 #[test]
 fn a_new_hand_that_is_removed_goes_at_once() {
     let mut d = desk();

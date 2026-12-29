@@ -220,7 +220,8 @@ fn make(
     if old.is_none() && no_room && whole {
         return Err(full());
     }
-    let there = model_of(config_dir, &id);
+    // Only the name: one model is large enough while the new one is measured.
+    let there = model_of(config_dir, &id).map(|m| m.name().to_owned());
     if old.is_none()
         && !no_room
         && there.is_some()
@@ -235,7 +236,7 @@ fn make(
     }
     // Made anew, a copy is what it was.
     let letters = match (&there, old) {
-        (Some(model), _) => model.name(),
+        (Some(letters), _) => letters,
         (None, Some(hand)) => &hand.letters_from,
         (None, None) => name,
     };

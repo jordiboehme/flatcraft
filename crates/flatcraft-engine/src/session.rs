@@ -973,6 +973,10 @@ pub struct Session {
     /// The last [`Session::update_prefs`] could not write: `prefs` may name
     /// hands that no stored list has.
     prefs_not_stored: bool,
+    /// A person switched "Allow agents to start jobs" off, and the file
+    /// still has it on ([`Session::store_prefs`]): it stays off until a
+    /// store works.
+    agents_off: bool,
     /// The last warning about a broken or unreadable preferences file that
     /// nobody showed yet (see [`Session::take_prefs_warning`]).
     prefs_warning: Option<String>,
@@ -1181,6 +1185,7 @@ impl Session {
             coalesce: None,
             prefs_watch: None,
             prefs_not_stored: false,
+            agents_off: false,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
@@ -1256,6 +1261,7 @@ impl Session {
             coalesce: None,
             prefs_watch: None,
             prefs_not_stored: false,
+            agents_off: false,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
@@ -1763,6 +1769,7 @@ impl Session {
                 w.stamp = stamp;
                 w.warned = None;
                 self.prefs = prefs;
+                self.prefs.allow_agent_cuts &= !self.agents_off;
                 self.prefs_not_stored = false;
                 self.follow_hand();
                 true
@@ -1805,14 +1812,37 @@ impl Session {
     /// stored meanwhile is kept. The session keeps the new preferences even
     /// when writing failed. For the GUI; no registry command calls this.
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
-        let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
+        let (fresh, written) = self.write_prefs(change);
         self.follow_prefs(fresh, written)
     }
 
+    /// Stores the preferences with `change`, and with the permission of the
+    /// agents that could not be taken away in the file before.
+    fn write_prefs(
+        &self,
+        change: impl FnOnce(&mut Preferences),
+    ) -> (Preferences, std::io::Result<Option<String>>) {
+        Preferences::update(&self.config_dir, &self.prefs, |p| {
+            p.allow_agent_cuts &= !self.agents_off;
+            change(p);
+        })
+    }
+
+    /// Whether agents may start no jobs here although the file with the
+    /// preferences says they may: that could not be stored.
+    pub fn agents_off_not_stored(&self) -> bool {
+        self.agents_off
+    }
+
     /// [`Session::update_prefs`] for a window that keeps the change and can
-    /// try again: when writing fails, the session keeps what it had.
+    /// try again: when writing fails, the session keeps what it had. Only a
+    /// permission the person took from the agents is gone at once.
     pub fn store_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
-        let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
+        let (fresh, written) = self.write_prefs(change);
+        if written.is_err() {
+            self.agents_off |= self.prefs.allow_agent_cuts && !fresh.allow_agent_cuts;
+            self.prefs.allow_agent_cuts &= fresh.allow_agent_cuts;
+        }
         let warning = written?;
         self.follow_prefs(fresh, Ok(warning))
     }
@@ -1824,6 +1854,7 @@ impl Session {
     ) -> std::io::Result<()> {
         self.prefs = fresh;
         self.prefs_not_stored = written.is_err();
+        self.agents_off &= written.is_err();
         self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.

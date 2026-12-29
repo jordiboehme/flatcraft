@@ -574,16 +574,22 @@ fn folder_missing(dir: &Path) -> String {
     )
 }
 
+/// Why the system did not let FlatCraft write, in plain words and as a
+/// clause. `None` for a rare reason: then only the system can say it.
+pub fn plain(e: &io::Error) -> Option<&'static str> {
+    Some(match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full",
+        ErrorKind::ReadOnlyFilesystem => "the disk is write protected",
+        ErrorKind::PermissionDenied => "FlatCraft may not write there",
+        ErrorKind::NotFound => "its folder is not there any more",
+        _ => return None,
+    })
+}
+
 /// Why `path` could not be written. With `left`, something of it could not
 /// be taken away again.
 fn unwritable(path: &Path, e: &io::Error, left: bool) -> String {
-    let why = match e.kind() {
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".to_string(),
-        ErrorKind::ReadOnlyFilesystem => "the disk is write protected".to_string(),
-        ErrorKind::PermissionDenied => "FlatCraft may not write there".to_string(),
-        ErrorKind::NotFound => "its folder is not there any more".to_string(),
-        _ => e.to_string(),
-    };
+    let why = plain(e).map_or_else(|| e.to_string(), str::to_owned);
     let end = match left {
         true => "An unfinished file may be left there, so do not cut from it.",
         false => "Nothing was saved.",

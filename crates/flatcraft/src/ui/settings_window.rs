@@ -955,6 +955,11 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         if *now != base.handwriting {
             (st.handwriting).follow(now, &mut draft.handwriting, &mut base.handwriting);
         }
+        if s.agents_off_not_stored() {
+            // Off here and on in the file: both choices still have to be
+            // stored.
+            base.allow_agent_cuts = !draft.allow_agent_cuts && st.failed.is_some();
+        }
     }
     if let Some(end) = end
         && (st.handwriting).take(end, &mut draft.handwriting, env.samples)
@@ -1090,7 +1095,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
         });
         (result, s.prefs.clone())
     };
-    st.failed = result.err().map(|e| e.to_string());
+    st.failed = result.err().map(|e| store_failed(&e));
     if st.failed.is_some() {
         return false;
     }
@@ -1116,6 +1121,18 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     app.follows_system = fresh.theme == Theme::System;
     theme::apply(ctx, &app.tokens, app.follows_system);
     true
+}
+
+/// Why the settings could not be stored: plain words, and behind them those
+/// of the system.
+fn store_failed(e: &std::io::Error) -> String {
+    match flatcraft_engine::save_file::plain(e) {
+        Some(why) => {
+            let (first, rest) = why.split_at(1);
+            format!("{}{rest}: {e}", first.to_uppercase())
+        }
+        None => e.to_string(),
+    }
 }
 
 /// The line in the footer after a store that failed, for the reason `why`.
@@ -2440,6 +2457,26 @@ mod tests {
     use flatcraft_engine::handwriting::hands;
 
     use super::*;
+
+    #[test]
+    fn a_failed_store_says_why_in_plain_words() {
+        use std::io::{Error, ErrorKind};
+        for (kind, plain) in [
+            (ErrorKind::PermissionDenied, "FlatCraft may not write there"),
+            (ErrorKind::StorageFull, "The disk is full"),
+            (ErrorKind::QuotaExceeded, "The disk is full"),
+            (ErrorKind::ReadOnlyFilesystem, "The disk is write protected"),
+            (ErrorKind::NotFound, "Its folder is not there any more"),
+        ] {
+            let system = Error::from(kind).to_string();
+            let line = not_saved(&store_failed(&kind.into()));
+            assert!(
+                line.ends_with(&format!("again. {plain}: {system}")),
+                "{line}"
+            );
+        }
+        assert_eq!(store_failed(&Error::other("odd")), "odd");
+    }
 
     fn own_hand() -> flatcraft_engine::prefs::HandwritingPrefs {
         let id = hands::HandId::parse("0123456789ab");
