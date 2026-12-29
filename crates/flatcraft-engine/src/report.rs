@@ -1187,6 +1187,31 @@ pub fn check_until(
     Some(report)
 }
 
+thread_local! {
+    /// Inside [`checks_later`].
+    static LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, and in it the commands leave out the checks of the objects they
+/// add or move: their reports have only what reading the files found. The
+/// caller checks the objects once when all is done
+/// ([`crate::unlocked::import_side_by_side`]).
+pub(crate) fn checks_later<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LATER.set(self.0);
+        }
+    }
+    let _reset = Reset(LATER.replace(true));
+    f()
+}
+
+/// Whether the checks come later ([`checks_later`]).
+pub(crate) fn are_checks_later() -> bool {
+    LATER.get()
+}
+
 /// [`check`] of the objects `ids` without comparing the pairs `skip` names.
 pub(crate) fn check_but(
     input: &JobInput,
@@ -1214,6 +1239,8 @@ fn check_light_until(
     skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
+    #[cfg(test)]
+    tests::slow_step("check");
     let limits = Limits::of(input);
     let mut report = Report::default();
     let mut seen: Vec<(Code, Vec<u64>)> = Vec::new();
@@ -4375,9 +4402,22 @@ pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    type SlowStep = Box<dyn Fn(&str)>;
+
     thread_local! {
         /// How many pairs of boxes the pair check compared on this thread.
         pub(crate) static PAIR_BOX_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Called on this thread before each check ("check") and before an
+        /// object is cut ("cut").
+        pub(crate) static SLOW_STEPS: std::cell::RefCell<Option<SlowStep>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn slow_step(what: &str) {
+        SLOW_STEPS.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f(what);
+            }
+        });
     }
 
     use super::*;

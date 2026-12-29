@@ -935,6 +935,8 @@ pub fn rebases(id: &str) -> bool {
 /// - `own_places`: `[id, dx, dy]` of each object that was moved, what moves
 ///   it back to the place its file gives it ([`to_own_places`]).
 /// - `revision`: the document's revision with it.
+///
+/// The objects land first and are checked then, once and off the lock.
 pub fn import_side_by_side(
     session: &Mutex<Session>,
     doc: Option<u64>,
@@ -943,7 +945,7 @@ pub fn import_side_by_side(
     let id = "object.import";
     let command = crate::commands::import::ImportSideBySide::new(files)?;
     let what = stale_policy(id).unwrap_or_default();
-    rebase(
+    let mut reply = rebase(
         session,
         doc,
         id,
@@ -951,7 +953,59 @@ pub fn import_side_by_side(
         Origin::User,
         what,
         Some(&command),
-    )
+    )?;
+    let checked = compute(id, None, || {
+        check_landed(session, &mut reply);
+        Ok(())
+    });
+    if checked.is_err()
+        && let Some(warnings) = reply["warnings"].as_array_mut()
+    {
+        // The import is in the document, so it is no error.
+        warnings.push("I could not check the new objects for problems.".into());
+    }
+    Ok(reply)
+}
+
+/// Adds the checks of the objects that landed with `reply` to its report.
+/// The lock is held only to take the document as it is now and to give the
+/// cut geometry back.
+fn check_landed(session: &Mutex<Session>, reply: &mut Value) {
+    let list = |v: &Value| -> Vec<ObjectId> {
+        let ids = v.as_array().into_iter().flatten();
+        ids.filter_map(Value::as_u64).map(ObjectId).collect()
+    };
+    let (ids, doc_id) = (list(&reply["imported"]), reply["doc_id"].as_u64());
+    let Some(doc_id) = doc_id.filter(|_| !ids.is_empty()) else {
+        return;
+    };
+    let scratch = {
+        let s = lock(session);
+        // Closed meanwhile: nobody can look at them.
+        let Ok(index) = s.doc_index(doc_id) else {
+            return;
+        };
+        s.scratch_of(index)
+    };
+    let Ok(mut input) = crate::job::JobInput::unbuilt(&scratch) else {
+        return;
+    };
+    let st = scratch.doc();
+    if input.plotter.id == st.document.job.plotter_id {
+        // The canvas builds the same: one waits for the other.
+        input = input.shared((
+            doc_id,
+            st.revision(),
+            scratch.profiles.revision(),
+            scratch.materials_revision(),
+        ));
+    }
+    let checks = crate::report::check(&input, Some(&ids));
+    lock(session).offer_cut_geometry(doc_id, st.revision(), &input);
+    let mut report: crate::report::Report =
+        serde_json::from_value(reply["report"].clone()).unwrap_or_default();
+    report.extend(checks);
+    reply["report"] = report.to_json();
 }
 
 /// Moves objects of the open document `doc_id` back by the `own_places` of
@@ -1698,6 +1752,90 @@ mod tests {
     use std::sync::Arc;
 
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="50" height="30"/></svg>"#;
+
+    fn empty_session(dir: &std::path::Path) -> Arc<Mutex<Session>> {
+        let config = dir.join("config");
+        let profiles = flatcraft_device::ProfileStore::load(&config).unwrap();
+        std::fs::create_dir_all(dir.join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.join("output")))
+            .save(&config)
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
+        Arc::new(Mutex::new(Session::new(profiles, prefs, false, config)))
+    }
+
+    /// An import of pages is checked once, at the final places, and never
+    /// while the window waits for the session: not when the document changed
+    /// meanwhile either.
+    #[test]
+    fn pages_are_checked_once_and_never_under_the_lock() {
+        use crate::report::tests::SLOW_STEPS;
+        let dir = tempfile::tempdir().unwrap();
+        // Something tiny, so the check has something to say about each page.
+        let page: (&str, &[u8]) = (
+            "/MediaBox [0 0 200 200]",
+            b"20 20 50 30 re S 100 100 1 1 re f",
+        );
+        let pdf = dir.path().join("a.pdf");
+        let bytes = flatcraft_import::pdf::testing::pages_pdf(&[page; 3], &[]);
+        std::fs::write(&pdf, bytes).unwrap();
+        let svg = dir.path().join("b.svg");
+        std::fs::write(&svg, SVG).unwrap();
+        for files in [
+            serde_json::json!([{ "path": pdf, "pages": [1, 2, 3] }, { "path": svg }]),
+            serde_json::json!([{ "path": pdf, "pages": [2] }]),
+        ] {
+            let mut replies = Vec::new();
+            for nudged in [false, true] {
+                let folder = dir.path().join(format!("{nudged}{}", files[0]["pages"]));
+                std::fs::create_dir(&folder).unwrap();
+                let s = empty_session(&folder);
+                let old = serde_json::json!({ "svg": SVG, "name": "old" });
+                let old = execute(&s, "object.import_svg", old, Origin::User).unwrap();
+                let nudge = move |s: &Mutex<Session>| {
+                    let by = serde_json::json!({ "ids": [old["id"]], "dx_mm": 1.0 });
+                    let mut s = s.lock().unwrap();
+                    s.execute("object.move", by, Origin::User).unwrap();
+                };
+                if nudged {
+                    let weak = Arc::downgrade(&s);
+                    s.lock().unwrap().unlocked_hook =
+                        Some(UnlockedHook(Arc::new(move |_: &str| {
+                            nudge(&weak.upgrade().unwrap());
+                        })));
+                } else {
+                    nudge(&s);
+                }
+                let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let (log, session) = (steps.clone(), s.clone());
+                SLOW_STEPS.set(Some(Box::new(move |what| {
+                    let held = session.try_lock().is_err();
+                    log.borrow_mut().push((what.to_string(), held));
+                })));
+                let mut r = import_side_by_side(&s, None, files.clone()).unwrap();
+                SLOW_STEPS.set(None);
+                let steps = steps.borrow();
+                assert!(steps.iter().all(|(_, held)| !held), "{nudged}: {steps:?}");
+                let checks = steps.iter().filter(|(what, _)| what == "check").count();
+                assert_eq!(checks, 1, "{nudged}: {steps:?}");
+                assert!(
+                    s.lock().unwrap().current_cut_geometry().is_some(),
+                    "the window does not cut it again"
+                );
+                // The same as a check now, after what the files had.
+                let ids = serde_json::json!({ "ids": r["imported"] });
+                let mut now = s.lock().unwrap();
+                let now = now.execute("document.check", ids, Origin::User).unwrap();
+                assert_eq!(r["report"], now, "{nudged}");
+                assert!(!now["issues"].as_array().unwrap().is_empty(), "{now}");
+                for own in ["doc_id", "revision"] {
+                    r.as_object_mut().unwrap().remove(own);
+                }
+                replies.push(r);
+            }
+            assert_eq!(replies[0], replies[1]);
+        }
+    }
 
     /// The apply step on a changed document cuts only what changed: the
     /// new object's pieces come from the snapshot run.

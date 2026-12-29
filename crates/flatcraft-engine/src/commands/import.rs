@@ -623,7 +623,9 @@ impl Imported {
 }
 
 /// `object.import` and `arrange.side_by_side` in one undo step, for
-/// [`crate::unlocked::import_side_by_side`]. No agent reaches it.
+/// [`crate::unlocked::import_side_by_side`]. No agent reaches it. Its report
+/// has only what reading the files found: the checks of the new objects take
+/// long, and this may run under the session lock, so the caller makes them.
 pub(crate) struct ImportSideBySide(Vec<ImportFile>);
 
 impl ImportSideBySide {
@@ -650,7 +652,7 @@ impl ImportSideBySide {
                 object.map(|o| o.transform.center_mm)
             };
             let before: Vec<_> = all.ids.iter().map(|id| place(s, *id)).collect();
-            let arranged = super::arrange::side_by_side(s, &all.ids)?;
+            super::arrange::side_by_side(s, &all.ids)?;
             for (id, before) in all.ids.iter().zip(before) {
                 if let (Some(a), Some(b)) = (before, place(s, *id))
                     && a != b
@@ -658,9 +660,6 @@ impl ImportSideBySide {
                     own_places.push(json!([id.0, a.x - b.x, a.y - b.y]));
                 }
             }
-            let mut report = arranged;
-            report.issues.splice(0..0, import_only_issues(&out));
-            out["report"] = report.to_json();
         }
         out["own_places"] = own_places.into();
         add_colours(s, &mut out);
@@ -685,7 +684,8 @@ impl crate::registry::Command for ImportSideBySide {
         true
     }
     fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
-        crate::memo::keep_pdf_open(|| self.import(s)).map(|v| super::landed(s, v))
+        let import = || report::checks_later(|| self.import(s));
+        crate::memo::keep_pdf_open(import).map(|v| super::landed(s, v))
     }
 }
 
@@ -776,6 +776,12 @@ command!(
 /// every pair would overlap, and finding that takes minutes for a large
 /// file.
 fn import_report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Report {
+    if report::are_checks_later() {
+        return Report {
+            shapes: 0,
+            issues: found,
+        };
+    }
     // The page of each object, and its file by the shared bytes.
     let pages: std::collections::BTreeMap<ObjectId, (*const u8, u32)> = ids
         .iter()

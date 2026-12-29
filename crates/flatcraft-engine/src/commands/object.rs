@@ -341,6 +341,12 @@ fn import_report(s: &Session, id: ObjectId, found: Vec<Issue>) -> Report {
 /// relink, retrace): `found` (what the files had), then the geometry
 /// checks of `ids`.
 pub(crate) fn report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Report {
+    if report::are_checks_later() {
+        return Report {
+            shapes: 0,
+            issues: found,
+        };
+    }
     let mut report = crate::job::JobInput::of(s)
         .map(|input| report::check(&input, Some(ids)))
         .unwrap_or_default();

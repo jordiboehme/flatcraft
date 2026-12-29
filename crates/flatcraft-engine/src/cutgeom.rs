@@ -254,7 +254,10 @@ pub(crate) struct Solo {
 impl Solo {
     fn cut(o: &JobObject, tol: f64, min_width_mm: f64) -> Self {
         #[cfg(test)]
-        tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+        {
+            tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+            crate::report::tests::slow_step("cut");
+        }
         if let Some(b) = &o.bridge {
             // A bridge cuts nothing of its own: it changes the cuts of the
             // shapes under it (`bridges::apply`). Its box is its band's.

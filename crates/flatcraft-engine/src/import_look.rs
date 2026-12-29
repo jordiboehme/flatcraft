@@ -190,15 +190,27 @@ pub fn look(path: &Path, usable: Option<Usable>, stop: &AtomicBool) -> Option<Lo
     }
     // Before the file is read: a change after it is always noticed.
     let version = crate::thumbnails::project_version(path);
-    let look = guarded(|| look_into(path, usable, &stopped))
+    let there = version.is_some();
+    let look = guarded(|| look_into(path, there, usable, &stopped))
         .unwrap_or_else(|| Some(Look::Failed(broke_off())))?;
     (!stopped()).then_some(Looked { look, version })
 }
 
-fn look_into(path: &Path, usable: Option<Usable>, stopped: &dyn Fn() -> bool) -> Option<Look> {
+fn look_into(
+    path: &Path,
+    there: bool,
+    usable: Option<Usable>,
+    stopped: &dyn Fn() -> bool,
+) -> Option<Look> {
     let failed = |why: String| Some(Look::Failed(clip(why)));
     let kind = match file_kind(path) {
-        Ok(FileKind::Svg | FileKind::Raster) => return Some(Look::Plain),
+        // These are not read here, but one that is not there is no import.
+        Ok(FileKind::Svg | FileKind::Raster) => {
+            return match there {
+                true => Some(Look::Plain),
+                false => failed(sentence(ReadError::NotFound.text())),
+            };
+        }
         Ok(kind) => kind,
         Err(e) => return failed(sentence(e.to_string())),
     };
