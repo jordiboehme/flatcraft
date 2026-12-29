@@ -185,6 +185,9 @@ pub enum PanelUser {
 }
 
 /// Unknown keys in the file are ignored.
+///
+/// A field with `serde(skip)` would be lost in [`Preferences::update`] when
+/// two windows store at once: `carried_over` compares what is in the file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -751,9 +754,13 @@ impl Preferences {
         current: &Preferences,
         change: impl FnOnce(&mut Preferences),
     ) -> (Preferences, io::Result<Option<String>>) {
-        // Somebody else writes a small file at most.
-        let gate = |dir: &Path| own::gate_to_store(dir, Duration::from_secs(2));
-        Self::update_with(config_dir, current, change, &gate, &Self::save)
+        Self::update_with(
+            config_dir,
+            current,
+            change,
+            &own::gate_to_store,
+            &Self::save,
+        )
     }
 
     /// [`Preferences::update`] with another way to get the gate of the
@@ -762,23 +769,22 @@ impl Preferences {
         config_dir: &Path,
         current: &Preferences,
         change: impl FnOnce(&mut Preferences),
-        gate: &dyn Fn(&Path) -> Option<File>,
+        gate: &dyn Fn(&Path, Duration) -> Option<File>,
         save: &dyn Fn(&Preferences, &Path) -> io::Result<Option<String>>,
     ) -> (Preferences, io::Result<Option<String>>) {
+        // Two that store at once would lose a hand, or bring a removed one
+        // back.
+        let mut lock = gate(config_dir, WAIT);
         let there = || config_dir.join(FILE_NAME).try_exists().unwrap_or(false);
         let stored = there().then(|| Self::read(config_dir).ok()).flatten();
         let base = stored.unwrap_or_else(|| current.clone());
         let mut fresh = base.clone();
         change(&mut fresh);
-        if fresh.handwriting == base.handwriting {
-            // Nobody waits for the lock for another setting.
-            let written = save(&fresh, config_dir);
-            return (fresh, written);
+        if lock.is_none() && fresh.handwriting != base.handwriting {
+            lock = gate(config_dir, WAIT_FOR_HANDS);
         }
-        // Two that change the list of hands at once would lose one.
-        let _gate = gate(config_dir);
         let mut before = base.handwriting.clone();
-        // It may have waited, and another window stored something.
+        // Without the lock another window may have stored something.
         if there()
             && let Ok(now) = Self::read(config_dir)
             && now != base
@@ -792,9 +798,17 @@ impl Preferences {
             Ok(_) => own::wanted(config_dir, fresh.handwriting.hands.iter().map(|h| &h.id)),
             Err(_) => own::wanted(config_dir, &given_up),
         }
+        drop(lock);
         (fresh, written)
     }
 }
+
+/// How long a store waits for another FlatCraft that has the lock of the
+/// handwriting models. The window stands still meanwhile, and the other one
+/// writes a small file at most.
+const WAIT: Duration = Duration::from_millis(50);
+/// The same for a change of the hands: a model may be somebody's only copy.
+const WAIT_FOR_HANDS: Duration = Duration::from_secs(2);
 
 /// What made `fresh` out of `base`, done to `now`: field by field, and hand
 /// by hand in the list of hands.
@@ -803,6 +817,7 @@ fn carried_over(base: &Preferences, fresh: Preferences, mut now: Preferences) ->
     let hands = now.handwriting.clone();
     let table = |p: &Preferences| toml::Table::try_from(p);
     let (Ok(old), Ok(new), Ok(mut to)) = (table(base), table(&fresh), table(&now)) else {
+        eprintln!("warning: cannot compare the preferences with what another FlatCraft stored");
         return Preferences {
             handwriting: hands,
             ..fresh
@@ -816,7 +831,10 @@ fn carried_over(base: &Preferences, fresh: Preferences, mut now: Preferences) ->
             };
         }
     }
-    let carried = Preferences::deserialize(to).unwrap_or(fresh);
+    let carried = Preferences::deserialize(to).unwrap_or_else(|e| {
+        eprintln!("warning: a preference another FlatCraft stored is lost: {e}");
+        fresh
+    });
     // With the samples, which are in no file.
     Preferences {
         handwriting: hands,
@@ -934,55 +952,89 @@ mod tests {
         dir.join("handwriting").join(format!("{ONE}.gone")).exists()
     }
 
-    fn free(dir: &Path) -> Option<File> {
+    fn free(dir: &Path, _: Duration) -> Option<File> {
         own::gate_to_store(dir, Duration::ZERO)
     }
 
-    #[test]
-    fn only_a_change_of_the_hands_asks_for_their_lock() {
-        let (dir, p) = with_one();
-        let asked = Cell::new(0);
-        let gate = |dir: &Path| {
-            asked.set(asked.get() + 1);
-            free(dir)
-        };
-        let save = &Preferences::save;
-        let (_, r) =
-            Preferences::update_with(dir.path(), &p, |p| p.auto_reload = true, &gate, save);
-        r.unwrap();
-        assert_eq!(asked.get(), 0);
-        let add = |p: &mut Preferences| p.handwriting.add(hand(TWO));
-        Preferences::update_with(dir.path(), &p, add, &gate, save)
-            .1
-            .unwrap();
-        assert_eq!(asked.get(), 1);
-        let p = Preferences::read(dir.path()).unwrap();
-        assert!(p.auto_reload && p.handwriting.hands.len() == 2);
+    /// Another window stores this, whoever has the lock.
+    fn theirs(dir: &Path, change: impl FnOnce(&mut Preferences)) {
+        let mut p = Preferences::read(dir).unwrap();
+        change(&mut p);
+        p.save(dir).unwrap();
     }
 
-    /// Another window stores its own things until this one has the lock.
+    /// Stores `change` here, and gives what the file says then.
+    fn store(dir: &Path, p: &Preferences, change: impl FnOnce(&mut Preferences)) -> Preferences {
+        let (fresh, r) = Preferences::update_with(dir, p, change, &free, &Preferences::save);
+        r.unwrap();
+        assert_eq!(Preferences::read(dir).unwrap(), fresh);
+        fresh
+    }
+
+    /// Which times each store waits for the lock at most.
     #[test]
-    fn what_was_stored_while_it_waited_stays() {
+    fn only_a_change_of_the_hands_waits_long_for_the_lock() {
         let (dir, p) = with_one();
-        let gate = |dir: &Path| {
-            let mut theirs = Preferences::read(dir).unwrap();
-            theirs.theme = Theme::Light;
-            theirs.last_save_folder = Some("/theirs".into());
-            theirs.handwriting.add(hand(TWO));
-            theirs.save(dir).unwrap();
-            free(dir)
+        let waits = |busy: bool, change: fn(&mut Preferences)| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let gate = |dir: &Path, wait: Duration| {
+                asked.borrow_mut().push(wait);
+                free(dir, wait).filter(|_| !busy)
+            };
+            Preferences::update_with(dir.path(), &p, change, &gate, &Preferences::save)
+                .1
+                .unwrap();
+            asked.into_inner()
         };
-        let mine = |p: &mut Preferences| {
+        let other = |p: &mut Preferences| p.auto_reload = !p.auto_reload;
+        assert_eq!(waits(false, other), [WAIT]);
+        assert_eq!(waits(true, other), [WAIT]);
+        assert_eq!(waits(false, |p| p.handwriting.add(hand(TWO))), [WAIT]);
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(TWO).id);
+        assert_eq!(waits(true, remove), [WAIT, WAIT_FOR_HANDS]);
+        assert!(WAIT <= Duration::from_millis(50));
+        assert_eq!(Preferences::read(dir.path()).unwrap(), p);
+    }
+
+    /// The other window did not get the lock and stores between the read and
+    /// the write of this one.
+    #[test]
+    fn a_setting_loses_no_hand_of_another_window() {
+        let (dir, p) = with_one();
+        let fresh = store(dir.path(), &p, |p| {
+            p.auto_reload = true;
+            theirs(dir.path(), |p| {
+                p.theme = Theme::Light;
+                p.handwriting.add(hand(TWO));
+            });
+        });
+        assert_eq!(fresh.handwriting.hands, [hand(ONE), hand(TWO)]);
+        assert!(fresh.auto_reload && fresh.theme == Theme::Light);
+    }
+
+    #[test]
+    fn a_setting_brings_no_removed_hand_back() {
+        let (dir, p) = with_one();
+        let fresh = store(dir.path(), &p, |p| {
+            p.auto_reload = true;
+            theirs(dir.path(), |p| p.handwriting.remove(&hand(ONE).id));
+        });
+        assert!(fresh.auto_reload && fresh.handwriting.hands.is_empty());
+    }
+
+    #[test]
+    fn a_new_hand_meets_what_another_window_stored() {
+        let (dir, p) = with_one();
+        let fresh = store(dir.path(), &p, |p| {
             p.auto_reload = true;
             p.handwriting.add(hand("333333333333"));
-        };
-        let (fresh, r) = Preferences::update_with(dir.path(), &p, mine, &gate, &Preferences::save);
-        r.unwrap();
-        assert_eq!(Preferences::read(dir.path()).unwrap(), fresh);
-        let ids: Vec<&str> = fresh
-            .handwriting
-            .hands
-            .iter()
+            theirs(dir.path(), |p| {
+                p.theme = Theme::Light;
+                p.last_save_folder = Some("/theirs".into());
+                p.handwriting.add(hand(TWO));
+            });
+        });
+        let ids: Vec<&str> = (fresh.handwriting.hands.iter())
             .map(|h| h.id.as_str())
             .collect();
         assert_eq!(ids, [ONE, TWO, "333333333333"]);
@@ -992,31 +1044,22 @@ mod tests {
 
     /// Two windows of a new install, and the other one is first.
     #[test]
-    fn a_file_that_came_while_it_waited_stays() {
+    fn a_file_that_came_meanwhile_stays() {
         let (dir, _) = with_one();
         fs::remove_file(dir.path().join(FILE_NAME)).unwrap();
-        let gate = |dir: &Path| {
-            let mut theirs = Preferences::default();
-            theirs.handwriting.add(hand(ONE));
-            theirs.save(dir).unwrap();
-            free(dir)
-        };
-        let add = |p: &mut Preferences| p.handwriting.add(hand(TWO));
-        let none = Preferences::default();
-        let save = &Preferences::save;
-        Preferences::update_with(dir.path(), &none, add, &gate, save)
-            .1
-            .unwrap();
-        let stored = Preferences::read(dir.path()).unwrap().handwriting;
-        assert_eq!(stored.hands, [hand(ONE), hand(TWO)]);
+        let fresh = store(dir.path(), &Preferences::default(), |p| {
+            p.handwriting.add(hand(TWO));
+            theirs(dir.path(), |p| p.handwriting.add(hand(ONE)));
+        });
+        assert_eq!(fresh.handwriting.hands, [hand(ONE), hand(TWO)]);
     }
 
     /// Somebody has the lock and does not give it back.
     #[test]
     fn the_wait_for_the_lock_ends() {
         let (dir, p) = with_one();
-        let held = free(dir.path()).expect("nobody has it");
-        assert!(free(dir.path()).is_none());
+        let held = free(dir.path(), WAIT).expect("nobody has it");
+        assert!(free(dir.path(), WAIT).is_none());
         let remove = |p: &mut Preferences| p.handwriting.remove(&hand(ONE).id);
         let save = &Preferences::save;
         Preferences::update_with(dir.path(), &p, remove, &free, save)

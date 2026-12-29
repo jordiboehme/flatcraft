@@ -308,9 +308,13 @@ fn keep(
     let kept = fs::create_dir_all(config_dir.join(FOLDER)).and_then(|()| {
         // The hold comes first, so no sweep sees the file without it. Then
         // the mark: until a list has the hand, nobody wants the file. One
-        // that was there before may be the only copy, and gets none.
+        // that was there before may be the only copy, and gets none. Nor does
+        // one of the stored list whose file was lost: the list stays the
+        // same then, so nobody would take the mark away.
         let hold = hold(config_dir, &hand.id);
-        if !path.exists() {
+        let listed =
+            Preferences::read(config_dir).map_or(true, |p| p.handwriting.find(&hand.id).is_some());
+        if !listed && !path.exists() {
             mark(config_dir, &hand.id)?;
         }
         write(&path, bytes)?;
@@ -489,8 +493,8 @@ fn gate(folder: &Path, wait: Duration) -> Option<File> {
 
 const SHORT: Duration = Duration::from_millis(200);
 
-/// Keeps other FlatCrafts from storing their list while this one changes
-/// it, and from sweeping. `None` when there are no models, or it cannot be
+/// Keeps other FlatCrafts from storing their preferences while this one
+/// does, and from sweeping. `None` when there are no models, or it cannot be
 /// had: then it goes on without.
 pub(crate) fn gate_to_store(config_dir: &Path, wait: Duration) -> Option<File> {
     let folder = config_dir.join(FOLDER);
@@ -610,10 +614,12 @@ fn sweep_with(config_dir: &Path, remove: &Remove<'_>) {
     let Ok(prefs) = Preferences::read(config_dir) else {
         return;
     };
+    // Also of those somebody uses. A mark that stayed would cost the person
+    // the model once the list is lost.
+    wanted(config_dir, prefs.handwriting.hands.iter().map(|h| &h.id));
     for (id, lock) in free {
         let file = |ending| beside(config_dir, &id, ending);
         if prefs.handwriting.find(&id).is_some() {
-            delete(&file(GONE));
             continue;
         }
         if !is_gone(&file(ENDING)) && !file(GONE).exists() {

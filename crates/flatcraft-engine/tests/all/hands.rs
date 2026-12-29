@@ -702,6 +702,61 @@ fn a_list_that_cannot_be_read_deletes_no_model() {
     }
 }
 
+/// FlatCraft holds the hand it writes with as long as it runs, and the
+/// preferences are lost at the end of it.
+fn is_safe(d: &Dirs, hand: &Hand, hold: Option<own::Hold>) {
+    let config = d.config.path();
+    own::sweep(config);
+    fs::remove_file(config.join("preferences.toml")).unwrap();
+    drop(hold);
+    own::sweep(config);
+    assert_eq!(models(d), [hand.id.file()]);
+}
+
+/// A crash came between the mark and the list without the hand.
+#[test]
+fn the_sweep_clears_the_mark_of_a_hand_in_use() {
+    let d = dirs();
+    let hand = add(&d, "mine.fchw", &other(1));
+    let hold = own::hold(d.config.path(), &hand.id);
+    assert!(hold.is_some());
+    fs::write(folder(&d).join(format!("{}.gone", hand.id)), b"").unwrap();
+    own::sweep(d.config.path());
+    assert!(files(&d, ".gone").is_empty());
+    is_safe(&d, &hand, hold);
+}
+
+/// Its file is lost and the person picks it again: the list stays the same,
+/// so nothing is stored.
+#[test]
+fn a_lost_model_picked_again_is_wanted() {
+    let d = dirs();
+    let hand = add(&d, "mine.fchw", &other(1));
+    let hold = own::hold(d.config.path(), &hand.id);
+    assert!(hold.is_some());
+    fs::remove_file(own::path(d.config.path(), &hand.id)).unwrap();
+    let again = take(&d, &list(&d), &put(&d, "mine.fchw", &other(1))).unwrap();
+    assert_eq!(again.hand, hand);
+    assert!(files(&d, ".gone").is_empty());
+    drop(again);
+    is_safe(&d, &hand, hold);
+}
+
+/// It is only in the list of a window that never stored it.
+#[test]
+fn a_draft_does_not_keep_a_model() {
+    let d = dirs();
+    let file = put(&d, "mine.fchw", &other(1));
+    let new = take(&d, &list(&d), &file).unwrap();
+    let mut draft = list(&d);
+    draft.add(new.hand.clone());
+    fs::remove_file(own::path(d.config.path(), &new.hand.id)).unwrap();
+    drop(new);
+    drop(take(&d, &draft, &file).unwrap());
+    own::sweep(d.config.path());
+    assert!(models(&d).is_empty());
+}
+
 /// Two Settings windows with the same list open, each with a new hand.
 #[test]
 fn two_windows_add_at_once() {
