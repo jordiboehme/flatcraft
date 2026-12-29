@@ -12,7 +12,7 @@ use flatcraft_engine::{outlines, unlocked};
 use serde_json::{Value, json};
 
 use crate::cut_list_sheet::Shop;
-use crate::earlier::{cut, frozen, key, now};
+use crate::earlier::{cut, frozen, key, now, pick, window};
 use crate::earlier_bridges::steered;
 use crate::earlier_place::{agent, beside, off_lock, read};
 use crate::stored_jobs::{Ends, finished, until};
@@ -241,4 +241,113 @@ fn no_room_for_the_warm_up_cut_names_the_earlier_cuts() {
     read(&mut shop.s);
     let r = job::build(&shop.s).unwrap();
     assert!(r.warnings.iter().any(|w| w == NO_ROOM_TO_ALIGN));
+}
+
+/// The start check that waits now.
+fn waits(s: &Session, id: JobId) -> (u64, Vec<String>) {
+    let info = check_of(s, id);
+    match s.jobs.get(id).unwrap().state {
+        JobState::Waiting(c) => (c.number, info),
+        _ => unreachable!(),
+    }
+}
+
+/// Another check than `number` comes, and nothing was sent.
+fn asks_again(s: &Session, id: JobId, number: u64) -> (u64, Vec<String>) {
+    until("no other start check", || {
+        match s.jobs.get(id).unwrap().state {
+            JobState::Waiting(c) => c.number != number,
+            JobState::Queued | JobState::Preparing => false,
+            other => panic!("the job went on: {other:?}"),
+        }
+    });
+    waits(s, id)
+}
+
+/// A job is ticked while the start check of the next one waits: that check is
+/// built again, and a go for the one before does not count.
+#[test]
+fn ticks_set_while_the_start_check_waits_are_said() {
+    let mut shop = beside(&[BOX]);
+    let sheet = key(&shop.s);
+    let ticks = now(&shop.s).jobs;
+    earlier::new_sheet(&mut shop.s, &sheet).unwrap();
+    shop.rect("fox", [40.0, 45.0, 30.0, 30.0]);
+    let id = shop.s.jobs.submit(frozen(&shop.s));
+    let (number, info) = waits(&shop.s, id);
+    assert!(earlier_ones(&info).is_empty());
+    // In this window: at once.
+    pick(&mut shop.s, &sheet, &ticks);
+    let (number, info) = asks_again(&shop.s, id, number);
+    assert_eq!(earlier_ones(&info), [ON_IT]);
+    assert_eq!(shop.s.jobs.get(id).unwrap().warnings, [ON_IT]);
+    // In another window and in the folder: when the person says go.
+    let mut other = window(&shop);
+    earlier::new_sheet(&mut other, &sheet).unwrap();
+    shop.s.jobs.start(id, Origin::User, false).unwrap();
+    let (number, info) = asks_again(&shop.s, id, number);
+    assert!(earlier_ones(&info).is_empty());
+    pick(&mut other, &sheet, &ticks);
+    std::fs::remove_file(outlines::path(shop.d.config.path(), &ticks[0]).unwrap()).unwrap();
+    shop.s.jobs.start(id, Origin::User, false).unwrap();
+    let (_, info) = asks_again(&shop.s, id, number);
+    assert!(
+        earlier_ones(&info)[0].contains("I do not know where"),
+        "{info:?}"
+    );
+    // Nothing changed since: it goes.
+    shop.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(finished(&shop.s, id).state, JobState::Done);
+}
+
+/// The lines about earlier cuts are easy to notice in the start check.
+#[test]
+fn the_lines_about_earlier_cuts_are_highlighted() {
+    let mut shop = beside(&[BOX]);
+    let notes = |shop: &mut Shop| {
+        let id = shop.s.jobs.submit(frozen(&shop.s));
+        check_of(&shop.s, id);
+        let state = shop.s.jobs.get(id).unwrap().state;
+        shop.s.jobs.cancel(id);
+        let JobState::Waiting(c) = state else {
+            unreachable!()
+        };
+        (c.info, c.tool_notes)
+    };
+    let fox = shop.rect("fox", [150.0, 150.0, 30.0, 30.0]);
+    let (_, before) = notes(&mut shop);
+    shop.run(
+        "object.move",
+        json!({ "ids": [fox], "x_mm": 40.0, "y_mm": 45.0 }),
+    );
+    let (info, now) = notes(&mut shop);
+    assert_eq!(info[0], ON_IT);
+    assert_eq!(now, before + 1);
+}
+
+/// The offset series blames the earlier cuts when only they are in the way of
+/// its warm-up cut.
+#[test]
+fn an_offset_series_names_the_earlier_cuts() {
+    use flatcraft_engine::calibrate;
+    use flatcraft_engine::earlier::around::Around;
+    let mut shop = steered(&[[200.0, 200.0, 10.0, 10.0]]);
+    // Not read yet: they may be anywhere.
+    let anywhere = Around::of(&shop.s, shop.s.doc()).no_go();
+    read(&mut shop.s);
+    let mut input = calibrate::prepare(&shop.s, &[0.2, 0.3], false, Origin::User).unwrap();
+    let warm_up = |r: &calibrate::Series| {
+        let all = r.job.warnings.iter();
+        all.filter(|w| w.contains("warm-up"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warm_up(&calibrate::build(&input).unwrap()),
+        [] as [String; 0]
+    );
+    input.input.no_go = anywhere;
+    let r = calibrate::build(&input).unwrap();
+    assert_eq!(warm_up(&r), [job::NO_ROOM_BESIDE_EARLIER]);
+    assert!(r.job.earlier_cuts_in_the_way());
 }

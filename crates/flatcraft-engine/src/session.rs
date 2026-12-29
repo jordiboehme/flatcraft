@@ -1479,9 +1479,17 @@ impl Session {
         if let Some(watch) = &mut self.machines_watch {
             watch.session_has(&self.config_dir, &new);
         }
+        let earlier = |all: &Machines, m: &crate::machines::Machine| {
+            let known = all.get(&m.id).map(|m| m.remembered.earlier.clone());
+            known.unwrap_or_default()
+        };
+        let ticked = (new.list.iter()).any(|m| earlier(&self.machines, m) != m.remembered.earlier);
         self.machines = new;
         if differs {
             self.materials.revision += 1;
+        }
+        if ticked {
+            self.jobs.ticks_changed();
         }
     }
 

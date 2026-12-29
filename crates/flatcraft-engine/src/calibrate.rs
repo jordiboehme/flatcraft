@@ -25,7 +25,7 @@ use flatcraft_core::transform::Transform;
 use flatcraft_device::{JobEnd, KnifeCompensation, TransportSpec};
 use flatcraft_path::feed::BAND_MM;
 use flatcraft_path::{
-    AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, OtherStep,
+    Alignment, AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, OtherStep,
     PipelineSettings, PlacedPath, Toolpath, plan,
 };
 use flatcraft_sim::{Grade, JobMetrics, SimSettings, measure_kept, simulate};
@@ -497,13 +497,16 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     // later one begins with the heading the tile before left. The cut keeps
     // clear of the document and of the other tiles, on the used part of a
     // roll and in the feed band of the row.
-    let mut others = crate::sheet::others(job_input, used, false);
-    others.push(OtherStep::of(
-        &placed(&objects[1..], &cut),
-        &row,
-        &Default::default(),
-        used,
-    ));
+    let others = |job_input: &JobInput| {
+        let mut others = crate::sheet::others(job_input, used, false);
+        others.push(OtherStep::of(
+            &placed(&objects[1..], &cut),
+            &row,
+            &Default::default(),
+            used,
+        ));
+        others
+    };
     let near = if base.monotonic_feed {
         let from_end = job_input
             .start
@@ -515,14 +518,16 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         used
     };
     let first = PipelineSettings {
-        other_steps: others.into(),
+        other_steps: others(job_input).into(),
         cutting_area: near,
         ..row.clone()
     };
     let later = PipelineSettings {
         align: false,
-        ..row
+        ..row.clone()
     };
+    let step = job_input.job.primary().id;
+    let mut earlier_in_the_way = false;
     let mut tiles = Vec::with_capacity(n);
     let (mut home, mut heading) = (base.home, base.start_heading);
     for (o, &offset_mm) in objects.iter().zip(&input.offsets_mm) {
@@ -534,6 +539,17 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             ..if tiles.is_empty() { &first } else { &later }.clone()
         };
         let p = plan(&placed, &settings).map_err(|e| CommandError::Refused(e.to_string()))?;
+        // Rare, so it may take a second plan to say why, as for a job.
+        if p.alignment == Alignment::NoRoom && job_input.no_go.takes_room(step) {
+            let mut without = job_input.clone();
+            without.no_go = Default::default();
+            let settings = PipelineSettings {
+                other_steps: others(&without).into(),
+                ..settings
+            };
+            earlier_in_the_way =
+                plan(&placed, &settings).is_ok_and(|p| p.alignment == Alignment::Cut);
+        }
         let left = origin + Vec2::new(TILE_PITCH_MM * tiles.len() as f64, 0.0);
         tiles.push(Tile {
             offset_mm,
@@ -564,7 +580,12 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         &merged, &objects, &cut, &emit_for, &media.id, &settings, end,
     )?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
-    warnings.extend(job::plan_warnings(&merged, false, false, false));
+    warnings.extend(job::plan_warnings(
+        &merged,
+        false,
+        false,
+        earlier_in_the_way,
+    ));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));

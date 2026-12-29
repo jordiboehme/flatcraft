@@ -52,7 +52,7 @@ pub const OTHER_CHECK: &str =
 
 /// Refusal of an agent's start without the number of the check
 /// ([`JobRunner::start_numbered`]) when the job asks again.
-pub const ASKS_AGAIN: &str = "This machine changed while the check was open, so the job asks again. Read its new check with jobs.get, tell the person what it says, and start it with the number of that check.";
+pub const ASKS_AGAIN: &str = "This machine or what is ticked as cut on its sheets changed while the check was open, so the job asks again. Read its new check with jobs.get, tell the person what it says, and start it with the number of that check.";
 
 /// Refusal of a plain start while [`super::state::Check::changed_since`]
 /// has lines, whoever asks, and of [`JobRunner::start_as_then`] from an
@@ -447,6 +447,9 @@ struct Inner {
     /// whose job this process sends. The Eject mark "end not seen" in
     /// `machines.toml` covers a restart and other processes.
     unconfirmed: HashSet<MachineId>,
+    /// Goes up when other jobs may be ticked as earlier cuts
+    /// ([`JobRunner::ticks_changed`]).
+    ticks: u64,
 }
 
 impl Inner {
@@ -574,6 +577,9 @@ enum Go {
     Changed(Vec<String>),
     /// Another tool is in the machine than the check said: it asks again.
     OtherTool,
+    /// The job lies otherwise to the earlier cuts than the check said: other
+    /// jobs are ticked, or an outline is gone. It asks again.
+    OtherTicks,
 }
 
 /// The text of a command error without its kind.
@@ -637,6 +643,13 @@ impl JobRunner {
 
     fn wait<'a>(&self, g: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
         self.cv.wait(g).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Other jobs may be ticked as earlier cuts, or the distance to them is
+    /// another one: a job that waits at its start check looks again. Quick.
+    pub(crate) fn ticks_changed(&self) {
+        self.lock().ticks += 1;
+        self.cv.notify_all();
     }
 
     /// Wakes the waiting threads and tells the listeners. Never call it
@@ -1975,9 +1988,13 @@ impl JobRunner {
         let before = self.is_in(&named, i);
         let asked = check::hand_actions(&before, &named, i);
         // The job before it may have been ticked since it was planned.
-        let earlier = (self.config_dir.as_deref())
-            .filter(|_| i == 0 && !folder)
-            .and_then(|dir| Ahead::now(job, dir));
+        let ahead = || {
+            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder);
+            dir.and_then(|dir| Ahead::now(job, dir))
+        };
+        let mut ticks = self.lock().ticks;
+        let earlier = ahead();
+        let said_earlier;
         let unconfirmed;
         let failure;
         {
@@ -2019,10 +2036,10 @@ impl JobRunner {
             if earlier.is_some() {
                 e.earlier = earlier;
             }
+            said_earlier = e.earlier.clone().unwrap_or(job.earlier.said.clone());
             if i == 0 {
-                let said = e.earlier.as_ref().unwrap_or(&job.earlier.said);
-                c.info.splice(0..0, said.iter().cloned());
-                c.tool_notes += said.len();
+                c.info.splice(0..0, said_earlier.iter().cloned());
+                c.tool_notes += said_earlier.len();
             }
             c.blocked = plotter.blocked.clone();
             c.changed_since = lines.to_vec();
@@ -2070,9 +2087,25 @@ impl JobRunner {
             e.state = JobState::Waiting(c);
         }
         self.changed();
+        // A look that cannot read the files says nothing new.
+        let other_ticks = || ahead().is_some_and(|now| now != said_earlier);
+        let keep_failure = |why: Option<String>| {
+            if let Some(why) = why {
+                self.lock().after_failure.insert(job.machine.clone(), why);
+            }
+        };
         {
             let mut g = self.lock();
             loop {
+                if g.ticks != ticks && i == 0 && !folder {
+                    ticks = g.ticks;
+                    drop(g);
+                    if other_ticks() {
+                        keep_failure(failure);
+                        return Ok(Go::OtherTicks);
+                    }
+                    g = self.lock();
+                }
                 let Some(e) = g.entry(id) else {
                     return Ok(Go::Cancelled);
                 };
@@ -2094,9 +2127,7 @@ impl JobRunner {
         if !folder {
             let now = self.changes(id, job, i);
             if !matches!(&now, Ok(Some(now)) if now == lines) {
-                if let Some(why) = failure {
-                    self.lock().after_failure.insert(job.machine.clone(), why);
-                }
+                keep_failure(failure);
                 return now.map(|n| n.map_or(Go::Cancelled, Go::Changed));
             }
             // So may the tool in the machine: another window cut, or the
@@ -2104,11 +2135,13 @@ impl JobRunner {
             if machines::kind(&job.profile).moves_a_knife() {
                 let named = self.as_said(job);
                 if check::hand_actions(&self.is_in(&named, i), &named, i) != asked {
-                    if let Some(why) = failure {
-                        self.lock().after_failure.insert(job.machine.clone(), why);
-                    }
+                    keep_failure(failure);
                     return Ok(Go::OtherTool);
                 }
+            }
+            if other_ticks() {
+                keep_failure(failure);
+                return Ok(Go::OtherTicks);
             }
         }
         if unconfirmed {
@@ -2240,6 +2273,8 @@ impl JobRunner {
                         Ok(Go::Yes) => break,
                         Ok(Go::Changed(now)) => lines = now,
                         Ok(Go::OtherTool) => other_tool = true,
+                        // The first step of a knife always waits.
+                        Ok(Go::OtherTicks) => {}
                         Ok(Go::Cancelled) => {
                             self.changed();
                             return;
