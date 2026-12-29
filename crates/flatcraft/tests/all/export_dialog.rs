@@ -512,6 +512,58 @@ fn what_was_shown_at_the_click_is_written() {
     assert_eq!(written_layers(&svg), ExportLayers::Steps);
 }
 
+/// A save dialog during which an agent selects other objects.
+struct SelectingPicker {
+    s: SharedSession,
+    selects: u64,
+    answer: PathBuf,
+}
+
+impl FilePicker for SelectingPicker {
+    fn pick_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_files(&mut self, _: &FileRequest) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn save_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        exec(&self.s, "object.select", json!({ "ids": [self.selects] }));
+        Some(self.answer.clone())
+    }
+
+    fn pick_folder(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn the_objects_selected_at_the_click_are_written() {
+    let out = tempfile::tempdir().unwrap();
+    let (svg, expected) = (out.path().join("x.svg"), out.path().join("e.svg"));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let one = put_square(&s, 20, 10.0);
+    let two = put_square(&s, 30, 100.0);
+    exec(&s, "object.select", json!({ "ids": [one] }));
+    let params =
+        json!({ "path": expected, "format": "svg", "scope": "selected", "layers": "objects" });
+    exec(&s, "document.export", params);
+    let picker = SelectingPicker {
+        s: s.clone(),
+        selects: two,
+        answer: svg.clone(),
+    };
+    let mut h = harness_with(&dir, s, move |app| app.with_file_picker(picker));
+    to_layout(&mut h);
+    h.run_plan();
+    open_from_app_bar(&mut h);
+    click_export(&mut h);
+    let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
+    assert_eq!(read(&svg), read(&expected));
+}
+
 /// The card of "One per object" is true for each format.
 #[test]
 fn the_card_of_one_per_object_names_every_format() {

@@ -5254,6 +5254,13 @@ impl FlatCraftApp {
             file_name: Some(name),
             directory: dir,
         };
+        // Before the save dialog: the selection can change while it is open.
+        let selected: Vec<u64> = {
+            let s = lock(&self.session);
+            let doc = s.doc_index(d.doc_id).ok().map(|i| &s.docs[i]);
+            let ids = doc.into_iter().flat_map(|d| d.selection.iter());
+            ids.map(|id| id.0).collect()
+        };
         let Some(path) = self.files.save_file(&req) else {
             return;
         };
@@ -5265,6 +5272,7 @@ impl FlatCraftApp {
             "path": path,
             "format": ext,
             "scope": scope,
+            "selected": selected,
             "include_skipped": d.include_skipped,
             // Always what the window showed: the command counts the steps by
             // the lines it writes, which the window does not know.

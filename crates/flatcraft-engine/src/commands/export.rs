@@ -26,6 +26,10 @@ pub struct ExportParams {
     pub include_skipped: bool,
     /// "steps" (one layer per step in the colour of the step, named "<n> <step name>") or "objects" (one layer per object, all in black). Default: "steps" when the exported objects lie on more than one step, else "objects".
     pub layers: Option<ExportLayers>,
+    /// What "selected" means instead of the selection as it is now. The
+    /// window gives what was selected at the click; no agent is told of it.
+    #[schemars(skip)]
+    pub selected: Option<Vec<u64>>,
 }
 
 /// The warning of an exported object that reaches past the mat grid.
@@ -87,7 +91,10 @@ pub(crate) fn prepare_export(
     p: ExportParams,
     origin: Origin,
 ) -> Result<PreparedExport, CommandError> {
-    let selection: Vec<ObjectId> = s.doc().selection.iter().copied().collect();
+    let selection: Vec<ObjectId> = match &p.selected {
+        Some(ids) => ids.iter().copied().map(ObjectId).collect(),
+        None => s.doc().selection.iter().copied().collect(),
+    };
     let scope = p
         .scope
         .unwrap_or_else(|| ExportScope::default_for(!selection.is_empty()));
