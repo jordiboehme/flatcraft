@@ -419,7 +419,7 @@ fn network(built_in: Option<&Path>, name: &str, files: &[Vec<u8>]) -> Result<Mod
 fn why(e: &ModelError) -> &'static str {
     match e {
         ModelError::NotAModel | ModelError::NotACheckpoint => {
-            "This is not a model file from Ductus or Notedown."
+            "This is not a model file from Notedown, Gargot or Ductus."
         }
         ModelError::ReadsOnly => "This file reads writing, it does not write. Pick the other one.",
         ModelError::WritesOnly => {

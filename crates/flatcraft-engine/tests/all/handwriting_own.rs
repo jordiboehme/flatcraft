@@ -250,7 +250,7 @@ fn refused_files_change_nothing() {
         path
     };
     let writer = fs::read(fixture("writer.pth")).unwrap();
-    let not_ductus = "This is not a model file from Ductus or Notedown.";
+    let not_ductus = "This is not a model file from Notedown, Gargot or Ductus.";
     let tiny = fs::read(fixture("tiny.fchw")).unwrap();
     let cases = [
         (file("text.pth", b"Dear Ductus"), not_ductus),

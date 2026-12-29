@@ -136,6 +136,13 @@ fn the_page_lists_every_hand() {
         assert!(d.card_says(name, card), "{name}");
     }
     assert!(RENAME_CARD.contains("project holds the name"));
+    // Each program a model can come from is named, and what FlatCraft does not do.
+    for text in [ADD_CARD, ADD_NOTE, HOW_TO_CARD] {
+        for from in ["Notedown", "Gargot", "Ductus"] {
+            assert!(text.contains(from), "{from}: {text}");
+        }
+    }
+    assert!(HOW_TO_CARD.contains("does not make a model from a photo or a scan"));
 }
 
 /// Every row is as high as the others, also the first one, which has no
@@ -222,8 +229,7 @@ fn add_takes_fchw_and_pth() {
     d.add();
     d.checked();
     assert_eq!(rows(&d), ["Sunday", "Sunday 2"]);
-    let why =
-        "diary.pth: This is not a model file from Ductus or Notedown. The list stays as it is.";
+    let why = "diary.pth: This is not a model file from Notedown, Gargot or Ductus. The list stays as it is.";
     assert!(d.has(why) && d.has(REPORT));
     d.click("Apply");
     assert_eq!(d.names(), ["Sunday", "Sunday 2"]);

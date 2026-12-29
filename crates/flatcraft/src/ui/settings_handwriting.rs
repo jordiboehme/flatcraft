@@ -95,9 +95,8 @@ pub const STAY: &str = "Keep open";
 pub const STAY_HINT: &str = "Go back to Settings, so you can press Apply once more.";
 
 pub const ADD: &str = "Add handwriting...";
-pub const ADD_CARD: &str = "Takes a model of a handwriting: a .fchw file from Notedown, or a .pth file you trained on your own writing with Ductus. You can pick several files at once. FlatCraft checks each one and keeps a copy, so you can move or delete the original. It only reads numbers from the file and never runs anything in it. This is new: if your file is refused, please report it with the message you see.";
-pub const ADD_NOTE: &str =
-    "A file from Notedown (.fchw) or Ductus (.pth). FlatCraft keeps a copy on this computer.";
+pub const ADD_CARD: &str = "Takes a model of a handwriting: a .fchw file from Notedown or Gargot, or a .pth file you trained on your own writing with Ductus. You can pick several files at once. FlatCraft checks each one and keeps a copy, so you can move or delete the original. It only reads numbers from the file and never runs anything in it. This is new: if your file is refused, please report it with the message you see.";
+pub const ADD_NOTE: &str = "A file from Notedown or Gargot (.fchw), or from Ductus (.pth). FlatCraft keeps a copy on this computer.";
 /// Why Add is dimmed.
 pub const CHECK_RUNS: &str =
     "FlatCraft is checking a file already. Wait until it is done, or press Stop.";
@@ -107,7 +106,7 @@ pub const NO_ROOM: &str = "The list is full now, so the other files were not add
 /// Why OK is dimmed: it would throw the check away.
 pub const OK_WAITS: &str = "FlatCraft is still checking your file for handwriting. Wait until it is done, or press Stop on the Handwriting page.";
 pub const HOW_TO: &str = "How to make your own";
-pub const HOW_TO_CARD: &str = "Opens the page of Ductus in your browser. Ductus is a free program by Daniel Yordanov: it records your writing and trains a model on it, a .pth file. A .fchw file comes from Notedown, which learns your handwriting too.";
+pub const HOW_TO_CARD: &str = "Opens the page of Ductus in your browser. Ductus is a free program by Daniel Yordanov: it records your writing and trains a model on it, a .pth file. A .fchw file comes from Notedown, which learns your handwriting too, or from Gargot on the command line. FlatCraft itself does not make a model from a photo or a scan.";
 pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";
 pub const REPORT: &str = "Report this file";
 pub const REPORT_CARD: &str = "Opens the form for a bug report in your browser, with the message filled in. The file itself and its name are not sent, and nothing is sent before you press the button there.";
@@ -122,7 +121,7 @@ pub const SAMPLE_CARD: &str = "One line written with this hand, so you see what 
 pub const SAMPLE_WRITES: &str = "Writing the sample...";
 pub const SAMPLE_WAITS: &str = "The sample comes in a moment.";
 /// Words search finds each row of the page by.
-pub const SEARCH: &str = "handwriting hand model notedown ductus own fchw pth letters pen font train sample rename remove add";
+pub const SEARCH: &str = "handwriting hand model notedown gargot ductus own fchw pth letters pen font train sample rename remove add";
 
 /// What the check said, under the name.
 pub fn result(m: &Hand) -> String {
@@ -154,8 +153,8 @@ pub fn not_saved(names: &[&str]) -> String {
 /// The line over the progress, for the file `file`, the `n`th of `of`.
 pub fn checking(file: &str, n: usize, of: usize) -> String {
     match of {
-        1 => format!("Checking {file}. This takes about a minute."),
-        _ => format!("Checking {file}, file {n} of {of}. Each one takes about a minute."),
+        1 => format!("Checking {file}. This can take a minute."),
+        _ => format!("Checking {file}, file {n} of {of}. Each one can take a minute."),
     }
 }
 

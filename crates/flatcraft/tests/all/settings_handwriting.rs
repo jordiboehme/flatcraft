@@ -408,7 +408,7 @@ fn stop_ends_the_check() {
     let mut d = desk();
     d.open();
     d.pick_held();
-    assert!(d.has("Checking mine.pth. This takes about a minute.") && d.has(PROGRESS));
+    assert!(d.has("Checking mine.pth. This can take a minute.") && d.has(PROGRESS));
     assert!(!d.on(ADD) && d.card_says(ADD, CHECK_RUNS));
     assert!(!d.on("OK") && d.card_says("OK", OK_WAITS));
     d.click(STOP);
@@ -473,7 +473,7 @@ fn a_refused_file_says_why_and_can_be_reported() {
     std::fs::write(&file, b"Dear diary").unwrap();
     d.pick_this(&file);
     d.checked();
-    let why = "Secret name.pth: This is not a model file from Ductus or Notedown. The list stays as it is.";
+    let why = "Secret name.pth: This is not a model file from Notedown, Gargot or Ductus. The list stays as it is.";
     assert!(d.has(why));
     assert!(!d.on("Apply"));
     let urls = capture(&mut d.h, |h| {
@@ -797,6 +797,7 @@ fn search_finds_the_page() {
         "model",
         "ductus",
         "notedown",
+        "gargot",
         "fchw",
         "rename",
     ] {

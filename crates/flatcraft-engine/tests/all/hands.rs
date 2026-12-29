@@ -494,7 +494,7 @@ fn a_damaged_file_changes_nothing() {
         (
             "something else",
             b"Dear diary".to_vec(),
-            "This is not a model file from Ductus or Notedown.",
+            "This is not a model file from Notedown, Gargot or Ductus.",
         ),
     ] {
         let r = take(&d, &list(&d), &put(&d, "bad.fchw", &bytes));
