@@ -25,7 +25,7 @@ pub const ONE_COLOUR: &str = "This design has only one colour, so there is nothi
 pub const ONLY_MIXED: &str =
     "This design has only gradients and patterns, so there is nothing to split.";
 /// Refused: the object does not come from a file with colours.
-pub const NO_COLOURS: &str = "Only designs from an SVG or PDF file bring their colours along.";
+pub const NO_COLOURS: &str = "Only designs from an SVG, PDF or DXF file bring their colours along.";
 /// Refused: more than [`MAX_COLOURS`] colours.
 pub const TOO_MANY_COLOURS: &str = "This design has more than 64 colours, more a photo than a poster. Use fewer colours in your drawing app, then import it again.";
 /// Refused: the project has no place for at least two colours.

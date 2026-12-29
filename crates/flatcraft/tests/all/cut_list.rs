@@ -2085,6 +2085,7 @@ fn a_check_without_a_thread_waits_before_the_next_try() {
             Err(io::Error::other("no thread"))
         }),
         again_after: Duration::from_secs(600),
+        ..list::Checker::default()
     };
     let id = s.lock().unwrap().cut_list.entries()[0].id.clone();
     let turn = |e: &mut Entry| e.job.mirror_for_plain = !e.job.mirror_for_plain;

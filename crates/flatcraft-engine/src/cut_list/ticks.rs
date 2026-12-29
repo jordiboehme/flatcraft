@@ -339,6 +339,17 @@ impl Ticks {
         self.ended(job, false)
     }
 
+    /// FlatCraft stays open after all, so the person was told about the jobs
+    /// that ended with [`Self::ended_untold`]: no entry needs a mark for
+    /// them. True when one had one.
+    pub fn told(&mut self) -> bool {
+        let mut any = false;
+        for state in self.rows.values_mut() {
+            any |= std::mem::take(&mut state.look);
+        }
+        any
+    }
+
     /// The pieces that [`Self::ended`] would give back to `row` if every job
     /// that runs were cancelled; `None` when nothing of it is in a job.
     fn out(&self, row: &Row, state: &State) -> Option<u32> {

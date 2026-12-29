@@ -46,6 +46,7 @@ mod handwriting_worker;
 mod help;
 mod hide_hints;
 mod home;
+mod import_ask;
 mod import_dialog;
 mod import_placing;
 mod import_report;

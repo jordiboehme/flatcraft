@@ -15,6 +15,7 @@ use flatcraft_core::document::{
     CutMode, CutOptions, HiddenIssue, KeepMode, ObjectId, StepId, Tool,
 };
 use flatcraft_import::ImportWarning;
+use flatcraft_import::dxf::LeftOut;
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,6 +60,9 @@ pub enum Code {
     /// Dashed strokes whose pattern cannot be cut, so they are cut as
     /// whole lines.
     DashesUnusable,
+    /// Parts of a DXF drawing that are not cut: texts, dimensions, points,
+    /// what the drawing hides and more. One issue for each kind.
+    PartsLeftOut,
     /// The object has no visible paths.
     NoPaths,
     /// Tracing found no shape.
@@ -134,6 +138,8 @@ pub enum Code {
     /// A line style whose cuts are shorter than the blade cuts cleanly:
     /// they are cut at the minimum dash length.
     DashTooShort,
+    /// A line with a style that has so many dashes that it is cut whole.
+    TooManyDashes,
     /// Per-line styles of an object in Merged or Visible outline, which
     /// cut only the object's own style. Information only.
     LineStylesUnused,
@@ -146,7 +152,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 41] = [
+    pub const ALL: [Code; 43] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -159,6 +165,7 @@ impl Code {
         Code::ClipIgnored,
         Code::ImagesSkipped,
         Code::DashesUnusable,
+        Code::PartsLeftOut,
         Code::NoPaths,
         Code::NothingTraced,
         Code::TraceDownscaled,
@@ -185,6 +192,7 @@ impl Code {
         Code::BridgeThin,
         Code::BridgeUnused,
         Code::DashTooShort,
+        Code::TooManyDashes,
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
         Code::HandwritingBlade,
@@ -205,6 +213,7 @@ impl Code {
             Code::ClipIgnored => "clip_ignored",
             Code::ImagesSkipped => "images_skipped",
             Code::DashesUnusable => "dashes_unusable",
+            Code::PartsLeftOut => "parts_left_out",
             Code::NoPaths => "no_paths",
             Code::NothingTraced => "nothing_traced",
             Code::TraceDownscaled => "trace_downscaled",
@@ -231,6 +240,7 @@ impl Code {
             Code::BridgeThin => "bridge_thin",
             Code::BridgeUnused => "bridge_unused",
             Code::DashTooShort => "dash_too_short",
+            Code::TooManyDashes => "too_many_dashes",
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
             Code::HandwritingBlade => "handwriting_blade",
@@ -252,6 +262,7 @@ impl Code {
             Code::ClipIgnored => "Clip or mask ignored",
             Code::ImagesSkipped => "Pictures skipped",
             Code::DashesUnusable => "Dashes FlatCraft cannot cut",
+            Code::PartsLeftOut => "Parts left out",
             Code::NoPaths => "No paths",
             Code::NothingTraced => "Nothing traced",
             Code::TraceDownscaled => "Traced at a lower resolution",
@@ -278,6 +289,7 @@ impl Code {
             Code::BridgeThin => "Thin bridge",
             Code::BridgeUnused => "Bridge does nothing",
             Code::DashTooShort => "Dashes too short",
+            Code::TooManyDashes => "Too many dashes",
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
             Code::HandwritingBlade => "Handwriting under a blade",
@@ -293,6 +305,7 @@ impl Code {
                 | Code::ClipIgnored
                 | Code::ImagesSkipped
                 | Code::DashesUnusable
+                | Code::PartsLeftOut
                 | Code::NoPaths
                 | Code::NothingTraced
                 | Code::TraceDownscaled
@@ -338,6 +351,7 @@ impl Code {
             | Code::OffsetVanished
             | Code::OffsetPartsLost
             | Code::ShapesHidden
+            | Code::TooManyDashes
             | Code::AutoArrangeOverflow
             | Code::AutoCopyOverflow
             | Code::LinesCutNowhere
@@ -346,6 +360,7 @@ impl Code {
             | Code::ClipIgnored
             | Code::ImagesSkipped
             | Code::DashesUnusable
+            | Code::PartsLeftOut
             | Code::NoPaths
             | Code::NothingTraced
             | Code::TraceDownscaled
@@ -682,6 +697,45 @@ fn ids_value(ids: &[u64]) -> Value {
 
 // ---------------------------------------------------------------- import-time issues
 
+/// How much it matters that parts of a DXF drawing are not cut, and what to
+/// do about it.
+fn left_out_hint(what: LeftOut) -> (Severity, &'static str) {
+    match what {
+        LeftOut::Text => (
+            Severity::Warning,
+            "Turn the text into lines in your drawing app and import the file again, or write it here with Text.",
+        ),
+        LeftOut::Dimension => (
+            Severity::Info,
+            "Dimensions and their arrows only explain a drawing. If you want to cut them, turn them into lines in your drawing app and import the file again.",
+        ),
+        LeftOut::Hatch => (
+            Severity::Info,
+            "The lines that fill an area are not cut, only the lines around it. If those are missing, draw them in your drawing app and import the file again.",
+        ),
+        LeftOut::Picture => (
+            Severity::Info,
+            "Pictures inside a DXF are not traced. Import the picture file on its own to trace it into outlines.",
+        ),
+        LeftOut::Solid3d => (
+            Severity::Warning,
+            "FlatCraft cuts only flat lines. Save a flat view of the part as DXF in your CAD app and import that.",
+        ),
+        LeftOut::Point => (
+            Severity::Info,
+            "A point has no length, so there is nothing to cut. If you need the mark, draw a small circle or a cross there.",
+        ),
+        LeftOut::Hidden => (
+            Severity::Info,
+            "The drawing hides these parts, most often on a layer that is switched off or frozen. If you want to cut them, show them in your drawing app, save the file and reload it here.",
+        ),
+        LeftOut::Other => (
+            Severity::Warning,
+            "FlatCraft does not know these parts, or they have no lines of their own. Turn them into lines or polylines in your drawing app and import the file again.",
+        ),
+    }
+}
+
 /// The issues an SVG import found in the file itself. Their messages are
 /// the import warnings (`warning_text`), as sentences.
 pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<Issue> {
@@ -690,7 +744,7 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
         .map(|w| {
             let text = sentence(&crate::commands::object::warning_text(w));
             let message = match w {
-                ImportWarning::DashesUnusable { .. } => format!("{}: {text}", quoted(name)),
+                ImportWarning::DashesUnusable { .. } | ImportWarning::LeftOut { .. } => format!("{}: {text}", quoted(name)),
                 _ => text,
             };
             let (code, severity, paths, hint) = match w {
@@ -718,6 +772,10 @@ pub fn svg_issues(id: ObjectId, name: &str, warnings: &[ImportWarning]) -> Vec<I
                     *count,
                     "Give each dash and gap 0.1 to 100 mm, with at most 16 lengths, in your drawing app, or pick a line style here.",
                 ),
+                ImportWarning::LeftOut { what, count } => {
+                    let (severity, hint) = left_out_hint(*what);
+                    (Code::PartsLeftOut, severity, *count, hint)
+                }
                 ImportWarning::NoPaths => (
                     Code::NoPaths,
                     Severity::Warning,
@@ -1130,9 +1188,46 @@ pub fn check_until(
     ids: Option<&[ObjectId]>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
-    let mut report = check_light_until(input, ids, stop)?;
+    let mut report = check_light_until(input, ids, &|_, _| false, stop)?;
     add_bridges_fixes(input, &mut report.issues);
     Some(report)
+}
+
+thread_local! {
+    /// Inside [`checks_later`].
+    static LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, and in it the commands leave out the checks of the objects they
+/// add or move: their reports have only what reading the files found. The
+/// caller checks the objects once when all is done
+/// ([`crate::unlocked::import_side_by_side`]).
+pub(crate) fn checks_later<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LATER.set(self.0);
+        }
+    }
+    let _reset = Reset(LATER.replace(true));
+    f()
+}
+
+/// Whether the checks come later ([`checks_later`]).
+pub(crate) fn are_checks_later() -> bool {
+    LATER.get()
+}
+
+/// [`check`] of the objects `ids` without comparing the pairs `skip` names.
+pub(crate) fn check_but(
+    input: &JobInput,
+    ids: &[ObjectId],
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
+) -> Report {
+    let mut report = check_light_until(input, Some(ids), skip, &|| false)
+        .expect("a check that is never stopped ends");
+    add_bridges_fixes(input, &mut report.issues);
+    report
 }
 
 /// [`check`] without the "Add bridges" fix of `floating_islands`: that
@@ -1140,14 +1235,18 @@ pub fn check_until(
 /// the waste of the whole cut. For a check in a frame; the window offers
 /// the fix on the stencil hint card, whose check runs on a worker.
 pub fn check_light(input: &JobInput, ids: Option<&[ObjectId]>) -> Report {
-    check_light_until(input, ids, &|| false).expect("a check that is never stopped ends")
+    check_light_until(input, ids, &|_, _| false, &|| false)
+        .expect("a check that is never stopped ends")
 }
 
 fn check_light_until(
     input: &JobInput,
     ids: Option<&[ObjectId]>,
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Report> {
+    #[cfg(test)]
+    tests::slow_step("check");
     let limits = Limits::of(input);
     let mut report = Report::default();
     let mut seen: Vec<(Code, Vec<u64>)> = Vec::new();
@@ -1192,7 +1291,7 @@ fn check_light_until(
     report.issues.extend(overflow_issues(input, ids));
     report
         .issues
-        .extend(pair_issues(input, ids, &limits, stop)?);
+        .extend(pair_issues(input, ids, &limits, skip, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
     report.issues.extend(handwriting_under_a_blade(input, ids));
     mark_hidden(input, &mut report.issues);
@@ -1583,6 +1682,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
+    issues.extend(too_many_dashes(input, o, &shared));
     issues.extend(dash_too_short(input, o, &shared));
     issues.extend(line_styles_unused(input, o, limits, &shared));
     if !input.material.backing {
@@ -1625,6 +1725,22 @@ fn has_exceptions(o: &JobObject) -> bool {
         .is_some_and(|s| s.per_path.iter().flatten().any(|(_, st)| *st != s.object))
 }
 
+/// `too_many_dashes`: the lines of `o` that are cut whole because no line has
+/// so many dashes.
+fn too_many_dashes(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
+    let lines = input.cut_geometry().whole.get(&o.id)?.lines;
+    Some(Issue {
+        code: Code::TooManyDashes,
+        severity: Severity::Warning,
+        hidden: false,
+        object_ids: shared.to_vec(),
+        paths: lines,
+        message: cutgeom::whole_warning(&o.name, lines),
+        hint: "Use longer dashes and gaps, or cut the line in shorter parts.".into(),
+        fixes: Vec::new(),
+    })
+}
+
 /// `dash_too_short`: the shortest cut of the styles `o` cuts with (its own
 /// style, the styles of its lines, a pattern from its file) when it is
 /// below [`min_dash_mm`]. In Merged and Visible outline only the object's
@@ -1647,12 +1763,21 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
     } else {
         styles.per_path.iter().flatten().map(|(_, st)| st).collect()
     };
+    // A line that is cut whole has no dash.
+    let geometry = input.cut_geometry();
+    let whole = geometry.whole.get(&o.id);
+    let has_dashes =
+        |st: &flatcraft_core::line_style::LineStyle| whole.is_none_or(|w| w.dashed.contains(st));
     let shortest = used
         .into_iter()
+        .filter(|st| has_dashes(st))
         .filter_map(cut_of)
         .filter(|v| *v < min && mm(*v) != mm(min))
         .reduce(f64::min)?;
-    let own_too_short = cut_of(&styles.object).is_some_and(|v| v < min && mm(v) != mm(min));
+    let own_too_short = Some(&styles.object)
+        .filter(|st| has_dashes(st))
+        .and_then(cut_of)
+        .is_some_and(|v| v < min && mm(v) != mm(min));
     let fix = match &styles.object {
         flatcraft_core::line_style::LineStyle::Fold { gap_mm, .. }
         | flatcraft_core::line_style::LineStyle::TearOff { gap_mm, .. }
@@ -3440,7 +3565,8 @@ fn drawn(input: &JobInput, o: &JobObject) -> bool {
 type GroupPair = ([ObjectId; 2], bool);
 
 /// The hints about pairs of objects that nearly touch or overlap, for
-/// the pairs with at least one object of `ids` (every pair when `None`).
+/// the pairs with at least one object of `ids` (every pair when `None`),
+/// but not the pairs `skip` names.
 /// Only objects that are cut count: a hidden or skipped object is not on
 /// the sheet. Objects on two different sheets are no pair ([`on_one_sheet`]),
 /// and of the objects a pen draws in one step only an overlap is named: a
@@ -3455,6 +3581,7 @@ fn pair_issues(
     input: &JobInput,
     ids: Option<&[ObjectId]>,
     limits: &Limits,
+    skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Vec<Issue>> {
     let cut = input.cut_geometry();
@@ -3518,7 +3645,7 @@ fn pair_issues(
             return None;
         }
         let (a, b) = (cuttable[i].0, cuttable[j].0);
-        if !wanted(a) && !wanted(b) {
+        if (!wanted(a) && !wanted(b)) || skip(a.id, b.id) {
             continue;
         }
         if follows(a, b) || follows(b, a) || !on_one_sheet(input, &cutting, a, b) {
@@ -4307,9 +4434,22 @@ pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    type SlowStep = Box<dyn Fn(&str)>;
+
     thread_local! {
         /// How many pairs of boxes the pair check compared on this thread.
         pub(crate) static PAIR_BOX_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Called on this thread before each check ("check") and before an
+        /// object is cut ("cut").
+        pub(crate) static SLOW_STEPS: std::cell::RefCell<Option<SlowStep>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn slow_step(what: &str) {
+        SLOW_STEPS.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f(what);
+            }
+        });
     }
 
     use super::*;
@@ -4608,7 +4748,24 @@ pub(crate) mod tests {
                 Code::MissingFont
             ]
         );
-        for i in svg_issues(ObjectId(1), "o", &all) {
+        let kinds = [
+            LeftOut::Text,
+            LeftOut::Dimension,
+            LeftOut::Hatch,
+            LeftOut::Picture,
+            LeftOut::Solid3d,
+            LeftOut::Point,
+            LeftOut::Hidden,
+            LeftOut::Other,
+        ];
+        let left_out = kinds.map(|what| ImportWarning::LeftOut { what, count: 4 });
+        let issues = svg_issues(ObjectId(1), "o", &left_out);
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.code == Code::PartsLeftOut && i.paths == 4)
+        );
+        for i in svg_issues(ObjectId(1), "o", &all).iter().chain(&issues) {
             assert!(i.code.import_only());
             assert!(!i.message.contains('\u{2014}') && !i.hint.contains('\u{2014}'));
         }

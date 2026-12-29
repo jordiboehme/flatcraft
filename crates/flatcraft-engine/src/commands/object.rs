@@ -1,25 +1,26 @@
-//! Object commands: import, select, show, delete, duplicate, copies,
+//! Object commands: select, show, delete, duplicate, copies,
 //! transform and cut options.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
 use flatcraft_core::document::{
-    CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StrokeMode, TraceSettings,
+    CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StepId, StrokeMode,
+    TraceSettings,
 };
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::{GroupNode, Tree};
 use flatcraft_core::test_pattern::{
     LADDER_AVAILABLE, Ladder, PatternSize, PatternTest, Preset, TestPattern,
 };
-use flatcraft_import::trace::TraceResult;
+use flatcraft_core::units::LengthUnit;
+use flatcraft_import::dxf::LeftOut;
 use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::{Point, Rect, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::sources::{FileKind, ReadError, absolute, clip, file_kind, new_link};
+use super::sources::clip;
 use super::{
     PieceKind, check_exists, check_node, command, common_box, cutting_area, ids_json, inside,
     knife_of, object_mut, pieces, placed_bounds, rect_json, refuse_auto_pieces, refuse_members,
@@ -56,12 +57,39 @@ pub(crate) fn warning_text(w: &ImportWarning) -> String {
         ImportWarning::TextSkipped => {
             "text uses a font that isn't installed, so it was skipped".into()
         }
+        ImportWarning::LeftOut { what, count } => {
+            let (one, many) = left_out_names(*what);
+            match count {
+                1 => format!("1 {one} was left out, so it is not cut"),
+                n => format!("{n} {many} were left out, so they are not cut"),
+            }
+        }
+    }
+}
+
+/// What parts of a DXF drawing are called: one, and many.
+fn left_out_names(what: LeftOut) -> (&'static str, &'static str) {
+    match what {
+        LeftOut::Text => ("text", "texts"),
+        LeftOut::Dimension => ("dimension", "dimensions"),
+        LeftOut::Hatch => ("hatched area", "hatched areas"),
+        LeftOut::Picture => ("picture", "pictures"),
+        LeftOut::Solid3d => ("3D part", "3D parts"),
+        LeftOut::Point => ("point", "points"),
+        LeftOut::Hidden => ("hidden part", "hidden parts"),
+        LeftOut::Other => ("other part", "other parts"),
     }
 }
 
 /// Import errors are sentences; a parse error carries foreign detail, so
 /// it is clipped.
 pub(crate) fn import_error(e: ImportError) -> CommandError {
+    if let ImportError::DxfWithoutUnit { size } = e {
+        return CommandError::UnitMissing {
+            text: e.to_string(),
+            size,
+        };
+    }
     CommandError::Failed(clip(e.to_string()))
 }
 
@@ -105,6 +133,10 @@ pub(crate) fn limit_offset_in(profiles: &flatcraft_device::ProfileStore, plotter
         .unwrap_or(0.25)
 }
 
+/// The error of a file, or of pasted data, whose shapes no place on any mat
+/// can hold.
+const ENDLESS: &str = "This drawing is over 1 km in size. Check its size in the app you made it with, then try again.";
+
 /// Adds an object to the active document and selects it. It keeps its
 /// position from the source page if it lies inside the cutting area;
 /// otherwise its top-left corner goes to the top-left of the cutting area.
@@ -118,6 +150,13 @@ fn add_object(
     paths: std::sync::Arc<Vec<CutPath>>,
     frame: Rect,
 ) -> Result<ObjectId, CommandError> {
+    // Refused below in any place. Its bounds with the knife take very long,
+    // so this comes first.
+    let most = 2.0 * flatcraft_core::transform::MAX_PLACEMENT_MM;
+    let fits = |r: Rect| r.width() <= most && r.height() <= most;
+    if !(fits(frame) && flatcraft_core::geometry::bounds(&paths).is_none_or(fits)) {
+        return Err(CommandError::Refused(ENDLESS.into()));
+    }
     let area = cutting_area(s).ok();
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
@@ -131,6 +170,11 @@ fn add_object(
         if !inside {
             translate(o, Point::new(area.x0, area.y0) - Point::new(b.x0, b.y0));
         }
+    }
+    if !o.placement_is_valid() {
+        // The session would refuse the whole command, with the good pages.
+        doc.objects.retain(|o| o.id != id);
+        return Err(CommandError::Refused(ENDLESS.into()));
     }
     let st = s.doc_mut();
     st.selection.clear();
@@ -147,6 +191,9 @@ pub(crate) fn bounds_json(s: &Session, id: ObjectId) -> Value {
         .map(rect_json)
         .unwrap_or(Value::Null)
 }
+
+/// The error of an Illustrator file that holds no PDF.
+pub const NO_PDF_INSIDE: &str = "This Illustrator file has no PDF inside. In Illustrator, save it again with \"Create PDF Compatible File\" switched on, or save it as SVG or PDF.";
 
 /// The warning of a PDF with more than one page; `{n}` is the count.
 pub const PDF_PAGES: &str = "This PDF has {n} pages. FlatCraft took the first one.";
@@ -179,8 +226,8 @@ pub(crate) fn add_svg(
 }
 
 /// Adds a PDF object named `name` to the active document and selects it:
-/// its first page, turned into SVG. Its source is named `source_name`. A
-/// PDF of more pages says so in `warnings`.
+/// its first page. Its source is named `source_name`. A PDF of more pages
+/// says so in `warnings`.
 pub(crate) fn add_pdf(
     s: &mut Session,
     name: String,
@@ -188,20 +235,78 @@ pub(crate) fn add_pdf(
     bytes: std::sync::Arc<[u8]>,
     from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let page = crate::memo::pdf(&bytes).map_err(|e| from.error(e))?;
-    let import = crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::System)
-        .map_err(|e| from.error(e))?;
-    let extra = pages_warning(page.pages).into_iter().collect();
-    add_vector(
-        s,
+    crate::memo::keep_pdf_open(|| {
+        let units = crate::memo::pdf_units(&bytes).map_err(|e| from.error(e))?;
+        let read = crate::memo::pdf(&bytes, 0, true).map_err(|e| from.error(e))?;
+        if read.without_drawing {
+            return Err(CommandError::Failed(NO_PDF_INSIDE.into()));
+        }
+        let extra = pages_warning(units.len()).into_iter().collect();
+        let source = pdf_source(source_name, bytes, 0, &read);
+        add_vector(s, name, source, read.import.clone(), extra)
+    })
+}
+
+/// Adds a DXF object named `name` to the active document and selects it.
+/// `unit` is what the drawing is made in when the file does not say; the
+/// file knows better, and `warnings` has it when both differ.
+pub(super) fn add_dxf(
+    s: &mut Session,
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+    unit: Option<LengthUnit>,
+) -> Result<(ObjectId, Value), CommandError> {
+    let read = crate::memo::dxf(&bytes, unit).map_err(import_error)?;
+    let (unit, extra) = match (read.unit, unit) {
+        (Some(file), Some(given)) if file != given.mm() => (
+            None,
+            vec![format!(
+                "The file says it is drawn in {}, so the unit you gave ({}) was not used.",
+                unit_name(file),
+                unit_name(given.mm())
+            )],
+        ),
+        (Some(_), _) => (None, Vec::new()),
+        (None, given) => (given, Vec::new()),
+    };
+    let source = Source::Dxf {
+        name: name.clone(),
+        bytes,
+        unit,
+    };
+    add_vector(s, name, source, read.import.clone(), extra)
+}
+
+/// What the unit of `mm` millimetres a drawing is made in is called.
+pub(super) fn unit_name(mm: f64) -> String {
+    let names = [
+        (1.0, "mm"),
+        (10.0, "cm"),
+        (1000.0, "m"),
+        (flatcraft_core::units::MM_PER_INCH, "inches"),
+        (12.0 * flatcraft_core::units::MM_PER_INCH, "feet"),
+    ];
+    match names.iter().find(|(length, _)| (length - mm).abs() < 1e-9) {
+        Some((_, name)) => (*name).into(),
+        None => format!("units of {mm} mm"),
+    }
+}
+
+/// The source of a new object of the page `page` (from 0), read in its real
+/// size. It remembers that only when the page has a unit: without one there
+/// is no other size, and an older FlatCraft can still open the project.
+pub(super) fn pdf_source(
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+    page: u32,
+    read: &crate::memo::PdfRead,
+) -> Source {
+    Source::Pdf {
         name,
-        Source::Pdf {
-            name: source_name,
-            bytes,
-        },
-        import,
-        extra,
-    )
+        bytes,
+        page,
+        real_size: read.user_unit != 1.0,
+    }
 }
 
 /// Adds an object made by the SVG import `import` (set with the fonts of
@@ -214,13 +319,7 @@ fn add_vector(
     import: crate::memo::Svg,
     extra_warnings: Vec<String>,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let (import, paths) = import;
-    let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
-    warnings.extend(extra_warnings);
-    let id = add_object(s, name.clone(), source, paths, import.page_frame_mm)?;
-    crate::line_styles::from_file(object_mut(&mut s.doc_mut().document, id)?, &import.dashes);
-    warnings.extend(larger_than_area(s, id));
-    let found = report::svg_issues(id, &name, &import.warnings);
+    let (id, warnings, found) = place_vector(s, name, source, import, extra_warnings)?;
     let out = json!({
         "id": id.0,
         "bounds_mm": bounds_json(s, id),
@@ -228,6 +327,24 @@ fn add_vector(
         "report": import_report(s, id, found).to_json(),
     });
     Ok((id, out))
+}
+
+/// [`add_vector`] without the reply: the object, its warnings, and what the
+/// import found, for a report of several objects.
+pub(super) fn place_vector(
+    s: &mut Session,
+    name: String,
+    source: Source,
+    (import, paths): crate::memo::Svg,
+    extra_warnings: Vec<String>,
+) -> Result<(ObjectId, Vec<String>, Vec<Issue>), CommandError> {
+    let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
+    warnings.extend(extra_warnings);
+    let id = add_object(s, name.clone(), source, paths, import.page_frame_mm)?;
+    crate::line_styles::from_file(object_mut(&mut s.doc_mut().document, id)?, &import.dashes);
+    warnings.extend(larger_than_area(s, id));
+    let found = report::svg_issues(id, &name, &import.warnings);
+    Ok((id, warnings, found))
 }
 
 /// The report of a new object: what the import found in the file, then
@@ -240,6 +357,12 @@ fn import_report(s: &Session, id: ObjectId, found: Vec<Issue>) -> Report {
 /// relink, retrace): `found` (what the files had), then the geometry
 /// checks of `ids`.
 pub(crate) fn report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Report {
+    if report::are_checks_later() {
+        return Report {
+            shapes: 0,
+            issues: found,
+        };
+    }
     let mut report = crate::job::JobInput::of(s)
         .map(|input| report::check(&input, Some(ids)))
         .unwrap_or_default();
@@ -278,9 +401,12 @@ impl Found {
 
 /// What a trace found that is worth a warning: the code, how many shapes
 /// it is about and the warning text.
-pub(crate) fn trace_findings(t: &TraceResult, invert: bool) -> Vec<(Code, usize, String)> {
+pub(crate) fn trace_findings(
+    (t, paths): &crate::memo::Traced,
+    invert: bool,
+) -> Vec<(Code, usize, String)> {
     let mut out = Vec::new();
-    if t.paths.is_empty() {
+    if paths.is_empty() {
         let shape = if invert { "light" } else { "dark" };
         out.push((
             Code::NothingTraced,
@@ -327,8 +453,9 @@ pub(crate) fn trace_findings(t: &TraceResult, invert: bool) -> Vec<(Code, usize,
 }
 
 /// Warnings and numbers that describe a trace, for people and agents.
-pub(crate) fn trace_report(t: &TraceResult, invert: bool) -> (Vec<String>, Value) {
-    let warnings = trace_findings(t, invert)
+pub(crate) fn trace_report(traced: &crate::memo::Traced, invert: bool) -> (Vec<String>, Value) {
+    let t = &traced.0;
+    let warnings = trace_findings(traced, invert)
         .into_iter()
         .map(|(_, _, text)| text)
         .collect();
@@ -352,10 +479,11 @@ pub(crate) fn add_raster(
     from: Bytes,
 ) -> Result<(ObjectId, Value), CommandError> {
     let settings = TraceSettings::default();
-    let (t, paths) =
+    let traced =
         crate::memo::trace(&bytes, &settings, limit_offset_mm(s)).map_err(|e| from.error(e))?;
-    let (warnings, numbers) = trace_report(&t, settings.invert);
-    let findings = trace_findings(&t, settings.invert);
+    let (warnings, numbers) = trace_report(&traced, settings.invert);
+    let findings = trace_findings(&traced, settings.invert);
+    let (t, paths) = traced;
     let id = add_object(
         s,
         name,
@@ -383,25 +511,43 @@ pub(crate) fn add_raster(
     Ok((id, out))
 }
 
-/// A warning if the shapes of object `id` do not fit the cutting area in
-/// width or height, so no move can bring them inside.
-fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
-    let mw = knife_of(s);
+/// What a design of one step may be as large as.
+pub(crate) enum Room {
+    /// The cutting area.
+    Area(Rect),
+    /// On a roll where only the size counts
+    /// ([`crate::start::only_size_counts`]).
+    Roll(crate::start::Largest),
+}
+
+/// The room of the active document for what `step` cuts, `None` without a
+/// cutting area.
+pub(crate) fn room(s: &Session, step: StepId) -> Option<Room> {
     let area = cutting_area(s).ok()?;
     let doc = &s.doc().document;
-    let o = doc.get(id)?;
-    let b = placed_bounds(o, mw)?;
     let to = s.destination(s.doc().id()).ok()?;
-    let step = doc.job.step(o.step);
+    let step = doc.job.step(step);
     let plotter = step.map_or_else(
         || to.plotter.clone(),
         |step| s.plotter_of_step(step, &to.plotter, to.machine_id()),
     );
     let blade = step.is_some_and(|step| step.tool == flatcraft_core::document::Tool::Blade);
-    if let Some(largest) = crate::start::largest(&plotter, &doc.job, blade) {
-        let t = largest.too_large(b.size())?;
-        return Some(format!("{} {}", t.of_object("The design"), t.advice()));
-    }
+    let largest = crate::start::largest(&plotter, &doc.job, blade);
+    Some(largest.map_or(Room::Area(area), Room::Roll))
+}
+
+/// A warning if the shapes of object `id` do not fit the cutting area in
+/// width or height, so no move can bring them inside.
+fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
+    let o = s.doc().document.get(id)?;
+    let b = placed_bounds(o, knife_of(s))?;
+    let area = match room(s, o.step)? {
+        Room::Area(area) => area,
+        Room::Roll(largest) => {
+            let t = largest.too_large(b.size())?;
+            return Some(format!("{} {}", t.of_object("The design"), t.advice()));
+        }
+    };
     const EPS: f64 = 1e-6;
     (b.width() > area.width() + EPS || b.height() > area.height() + EPS).then(|| {
         format!(
@@ -414,267 +560,11 @@ fn larger_than_area(s: &Session, id: ObjectId) -> Option<String> {
     })
 }
 
-fn merge(into: &mut Value, from: Value) {
+pub(super) fn merge(into: &mut Value, from: Value) {
     if let (Some(a), Value::Object(b)) = (into.as_object_mut(), from) {
         a.extend(b);
     }
 }
-
-// ---------------------------------------------------------------- import
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ImportParams {
-    /// Path of the file to import. Supported: .svg, .svgz, .pdf, .png, .jpg, .jpeg, .webp and .gif. Give path or paths.
-    pub path: Option<PathBuf>,
-    /// Several files to import in one undo step. A file that cannot be imported is listed in failed; the others are still imported, and the call never fails because of a file. Give path or paths.
-    #[serde(default)]
-    pub paths: Vec<PathBuf>,
-    /// Where the new objects go: as_in_file (default, where the file puts them) or beside (moved as one block to the free spot nearest to where they landed, clear of the design).
-    #[serde(default)]
-    pub place: ImportPlace,
-}
-
-/// Where `object.import` puts the new objects.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportPlace {
-    /// Where the file puts them.
-    #[default]
-    AsInFile,
-    /// Moved as one block to the free spot nearest to where they landed,
-    /// as `object.place_beside` moves them.
-    Beside,
-}
-
-/// Imports one file into the active document and selects it. A failure
-/// changes nothing.
-fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandError> {
-    let kind = file_kind(path)?;
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Imported")
-        .to_string();
-    let file = crate::memo::read(path).map_err(|e| match e {
-        ReadError::NotFound => CommandError::NotFound(format!("file {}", path.display())),
-        ReadError::TooLarge | ReadError::NotAFile => {
-            CommandError::InvalidParams(format!("cannot import {}: {}", path.display(), e.text()))
-        }
-        ReadError::Io(io) => CommandError::Failed(format!("cannot read {}: {io}", path.display())),
-    })?;
-    let abs = absolute(path);
-    let link = new_link(&abs, s.doc().path.as_deref(), &file);
-    let (id, out) = match kind {
-        FileKind::Raster => add_raster(s, name.clone(), name, file.bytes, Bytes::File),
-        FileKind::Svg => add_svg(s, name.clone(), name, file.bytes, Bytes::File),
-        FileKind::Pdf => add_pdf(s, name.clone(), name, file.bytes, Bytes::File),
-    }
-    .map_err(|e| with_path(e, path))?;
-    object_mut(&mut s.doc_mut().document, id)?.link = link;
-    Ok(out)
-}
-
-/// An import error that names the file, unless it does already.
-fn with_path(e: CommandError, path: &std::path::Path) -> CommandError {
-    let shown = path.display().to_string();
-    let add = |m: String| {
-        if m.contains(&shown) {
-            m
-        } else {
-            format!("{shown}: {m}")
-        }
-    };
-    match e {
-        CommandError::InvalidParams(m) => CommandError::InvalidParams(add(m)),
-        CommandError::NotFound(m) => CommandError::NotFound(add(m)),
-        CommandError::Refused(m) => CommandError::Refused(add(m)),
-        CommandError::Failed(m) => CommandError::Failed(add(m)),
-        other => other,
-    }
-}
-
-fn run_import(s: &mut Session, p: ImportParams, origin: Origin) -> Result<Value, CommandError> {
-    run_import_here(s, p, origin).map(|v| super::landed(s, v))
-}
-
-fn run_import_here(s: &mut Session, p: ImportParams, _: Origin) -> Result<Value, CommandError> {
-    let mut out = match (p.path, p.paths.is_empty()) {
-        (Some(path), true) => import_one(s, &path),
-        (None, false) => import_many(s, &p.paths),
-        _ => Err(CommandError::InvalidParams(
-            "give exactly one of path and paths".into(),
-        )),
-    }?;
-    if p.place == ImportPlace::Beside {
-        import_beside(s, &mut out)?;
-    }
-    add_colours(s, &mut out);
-    Ok(out)
-}
-
-/// The objects an import's reply `out` names: the one of `id`, or those of
-/// `imported`.
-fn imported_ids(out: &Value) -> Vec<ObjectId> {
-    match out.get("imported") {
-        Some(list) => list
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .map(ObjectId)
-            .collect(),
-        None => out["id"].as_u64().map(ObjectId).into_iter().collect(),
-    }
-}
-
-/// Adds `colours` and `colour_steps` to an import's reply `out` when its
-/// new objects could be split by colour ([`super::colours::offer`]). Last,
-/// when they are in their step and group.
-pub(crate) fn add_colours(s: &Session, out: &mut Value) {
-    let ids = imported_ids(out);
-    if let Some(offer) = super::colours::offer(&s.doc().document, &ids) {
-        merge(out, offer);
-    }
-}
-
-/// Moves the objects an import just added as one block beside the design
-/// (`object.place_beside` with its default spacing), and makes the reply
-/// say where they are now: `placed_beside`, `bounds_mm` and the report.
-/// Without room they stay where the file put them, and `warnings` says
-/// why.
-pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), CommandError> {
-    let ids = imported_ids(out);
-    if ids.is_empty() {
-        out["placed_beside"] = false.into();
-        return Ok(());
-    }
-    let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
-    use super::arrange::Placed;
-    let placed = super::arrange::place_beside(s, &ids, spacing)?;
-    out["placed_beside"] = matches!(placed, Placed::Moved(_)).into();
-    let why = match placed {
-        Placed::NoRoom => Some(super::arrange::NO_ROOM),
-        Placed::Nothing => Some(super::arrange::NOTHING_TO_PLACE),
-        Placed::Moved(_) => None,
-    };
-    if let Some(why) = why
-        && let Some(w) = out["warnings"].as_array_mut()
-    {
-        w.push(why.into());
-    }
-    match placed {
-        Placed::Moved(d) if d != Vec2::ZERO => {
-            // What the files had stays; the checks of the new place.
-            let found = import_only_issues(out);
-            out["report"] = report_of(s, &ids, found).to_json();
-            if out.get("bounds_mm").is_some() {
-                out["bounds_mm"] = bounds_json(s, ids[0]);
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// The issues of `out`'s report that only reading the source finds
-/// (`Code::import_only`): they stay when the objects move, and the
-/// geometry checks are made again at the new place.
-pub(crate) fn import_only_issues(out: &Value) -> Vec<Issue> {
-    serde_json::from_value::<Report>(out["report"].clone())
-        .map(|r| r.issues)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| i.code.import_only())
-        .collect()
-}
-
-/// Imports several files as one command. It never fails because of a
-/// file: a file that cannot be imported is listed in `failed`, and a call
-/// that imported nothing changes nothing (no undo step, not dirty).
-fn import_many(s: &mut Session, paths: &[PathBuf]) -> Result<Value, CommandError> {
-    let (mut ids, mut failed, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    let mut all = Report::default();
-    for path in paths {
-        match import_one(s, path) {
-            Ok(out) => {
-                ids.extend(out["id"].as_u64().map(ObjectId));
-                if let Ok(r) = serde_json::from_value::<Report>(out["report"].clone()) {
-                    all.extend(r);
-                }
-                let name = path.display();
-                for w in out["warnings"].as_array().into_iter().flatten() {
-                    if let Some(w) = w.as_str() {
-                        warnings.push(format!("{name}: {w}"));
-                    }
-                }
-            }
-            Err(e) => failed.push(json!({ "path": path, "reason": e.to_string() })),
-        }
-    }
-    if !ids.is_empty() {
-        s.doc_mut().selection = ids.iter().copied().collect();
-    }
-    Ok(json!({
-        "imported": ids_json(&ids),
-        "failed": failed,
-        "warnings": warnings,
-        "report": all.to_json(),
-    }))
-}
-
-command!(
-    ObjectImport,
-    id: "object.import",
-    title: "Import file",
-    mutates: true,
-    params: ImportParams,
-    run: run_import,
-    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step). Each file lands where it would alone, so files can lie on top of each other; arrange.side_by_side puts them next to each other. It returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the line mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
-);
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ImportSvgParams {
-    /// The SVG document as text.
-    pub svg: String,
-    /// Name of the new object.
-    pub name: String,
-}
-
-fn run_import_svg(
-    s: &mut Session,
-    p: ImportSvgParams,
-    origin: Origin,
-) -> Result<Value, CommandError> {
-    run_import_svg_here(s, p, origin).map(|v| super::landed(s, v))
-}
-
-fn run_import_svg_here(
-    s: &mut Session,
-    p: ImportSvgParams,
-    _: Origin,
-) -> Result<Value, CommandError> {
-    let (_, mut out) = add_svg(
-        s,
-        p.name.clone(),
-        p.name,
-        p.svg.into_bytes().into(),
-        Bytes::File,
-    )?;
-    add_colours(s, &mut out);
-    Ok(out)
-}
-
-command!(
-    ObjectImportSvg,
-    id: "object.import_svg",
-    title: "Import SVG text",
-    mutates: true,
-    params: ImportSvgParams,
-    run: run_import_svg,
-    description: "Imports SVG markup given as text as a new object and selects it. Give the SVG a width and height in mm (for example width=\"50mm\") so the size is exact; plain numbers are CSS pixels (96 per inch). Every visible path, fill or stroke, is cut as set by object.set_cut_options (default: the outline of fills and of strokes at least as wide as the minimum feature size of the plotter's blade, 1.5 mm on a Silhouette); text is cut as outlines. Placement as in object.import. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. Returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}: the import report, with codes, plain messages and fixes as ready-to-run commands (see document.check for the format and the codes). With more than one colour the reply also has colours ([{name, colour (#RRGGBB, or null for gradients and patterns), shapes}]) and colour_steps (how many steps object.split_by_colour would use). The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
-);
 
 // ---------------------------------------------------------------- retrace
 
@@ -791,11 +681,12 @@ fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Valu
             id.0
         )));
     };
-    let (t, paths) = crate::memo::trace(bytes, &settings, blade).map_err(import_error)?;
+    let traced = crate::memo::trace(bytes, &settings, blade).map_err(import_error)?;
     let size_before = placed_bounds(o, mw).map(|b| b.size());
     let invert = settings.invert;
-    let (mut warnings, numbers) = trace_report(&t, invert);
-    let found = Found::Trace(trace_findings(&t, invert));
+    let (mut warnings, numbers) = trace_report(&traced, invert);
+    let found = Found::Trace(trace_findings(&traced, invert));
+    let (t, paths) = traced;
     let o = object_mut(&mut s.doc_mut().document, id)?;
     if let Source::Raster { trace, .. } = &mut o.source {
         *trace = settings;
@@ -1958,12 +1849,13 @@ command!(
 
 // ---------------------------------------------------------------- link copies
 
-/// The embedded file of a source and whether it is a picture, whatever
-/// its settings.
-fn source_bytes(source: &Source) -> (bool, &[u8]) {
+/// Which design a source is: whether it is a picture, the page of a PDF
+/// and the embedded file, whatever its settings.
+fn design_of(source: &Source) -> (bool, u32, &[u8]) {
     match source {
-        Source::Svg { bytes, .. } | Source::Pdf { bytes, .. } => (false, bytes),
-        Source::Raster { bytes, .. } => (true, bytes),
+        Source::Svg { bytes, .. } | Source::Dxf { bytes, .. } => (false, 0, bytes),
+        Source::Pdf { bytes, page, .. } => (false, *page, bytes),
+        Source::Raster { bytes, .. } => (true, 0, bytes),
     }
 }
 
@@ -2000,9 +1892,9 @@ fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandEr
     for id in &all {
         let o = doc.get(*id).expect("resolved above");
         // By value: two imports of one file hold equal bytes in two Arcs.
-        if source_bytes(&o.source) != source_bytes(&lead.source) {
+        if design_of(&o.source) != design_of(&lead.source) {
             return Err(CommandError::InvalidParams(format!(
-                "object {} does not have the same source as object {}; only copies of the same file or image can be linked",
+                "object {} does not have the same source as object {}; only copies of the same SVG, DXF or image, or of the same page of a PDF, can be linked",
                 id.0, lead_id.0
             )));
         }
@@ -2026,7 +1918,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_link,
-    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}. With an object of an Auto-copy group (see group.auto_copy) first in ids, the other objects join its set: they become its linked copies (the same shapes, scale and cut options) and stay where they are, outside the group. With an object of an Auto-copy group later in ids it would leave its own set, and that is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\"",
+    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG, DXF or image content or the same page of a PDF, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}. With an object of an Auto-copy group (see group.auto_copy) first in ids, the other objects join its set: they become its linked copies (the same shapes, scale and cut options) and stay where they are, outside the group. With an object of an Auto-copy group later in ids it would leave its own set, and that is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\"",
 );
 
 fn run_unlink_copies(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
@@ -3668,7 +3560,7 @@ mod tests {
             one(ImportWarning::TextSkipped),
             "text uses a font that isn't installed, so it was skipped"
         );
-        let t = TraceResult {
+        let t = flatcraft_import::trace::TraceResult {
             paths: Vec::new(),
             dropped_small: 1,
             despeckled: 0,
@@ -3677,6 +3569,7 @@ mod tests {
             downscaled_from: None,
             ignored_dpi: None,
         };
+        let t = (std::sync::Arc::new(t), Default::default());
         let (warnings, _) = trace_report(&t, false);
         assert!(
             warnings.contains(

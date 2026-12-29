@@ -110,6 +110,7 @@ fn text(e: CommandError) -> String {
         | CommandError::Refused(t)
         | CommandError::NotFound(t)
         | CommandError::Failed(t)
+        | CommandError::UnitMissing { text: t, .. }
         | CommandError::UnknownCommand(t) => t,
     }
 }

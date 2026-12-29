@@ -1061,6 +1061,7 @@ fn mixed_colours_have_no_code() {
     );
     assert_eq!(card("Mixed colours", None, 1), "Mixed colours: 1 shape.");
     let offer = |steps, ids: &[u64]| ColourOffer {
+        pages: false,
         colours: vec![(String::new(), None, 1); 3],
         steps,
         ids: ids.to_vec(),

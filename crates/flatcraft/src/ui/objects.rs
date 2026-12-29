@@ -61,6 +61,8 @@ pub fn kind_of(o: &ObjView) -> (Icon, &'static str) {
         (Icon::ImageFile, "Traced image")
     } else if o.kind == flatcraft_engine::commands::sources::FileKind::Pdf {
         (Icon::SvgFile, "PDF")
+    } else if o.kind == flatcraft_engine::commands::sources::FileKind::Dxf {
+        (Icon::SvgFile, "DXF")
     } else {
         (Icon::SvgFile, "SVG")
     }

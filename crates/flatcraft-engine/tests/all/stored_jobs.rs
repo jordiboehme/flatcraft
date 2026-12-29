@@ -2788,3 +2788,37 @@ fn a_design_that_cannot_be_kept_leaves_the_job() {
     assert!(cutlog::read(d.config.path()).get(&view.entry_id).is_some());
     assert!(!design_file(&d, &view.entry_id).exists());
 }
+
+/// A job of a project of format version 2 keeps the page it cuts.
+#[test]
+fn a_job_of_a_later_pdf_page_reads_back_the_same() {
+    let d = dirs();
+    let pdf = flatcraft_import::pdf::testing::pages_pdf(
+        &[
+            ("/MediaBox [0 0 200 200]", b"20 20 50 30 re S"),
+            ("/MediaBox [0 0 200 200]", b"20 20 80 30 re S"),
+        ],
+        &[],
+    );
+    let mut doc = Document::new(flatcraft_core::document::JobSettings::single(
+        "cameo2",
+        "cardstock-light",
+        "a4",
+    ));
+    let source = flatcraft_core::document::Source::Pdf {
+        name: "s.pdf".into(),
+        bytes: pdf.into(),
+        page: 1,
+        real_size: false,
+    };
+    let id = doc.add("second page".into(), source, vec![]);
+    doc.get_mut(id).unwrap().transform.center_mm = Point::new(60.0, 60.0);
+    let path = d.out.path().join("p.flatcraft");
+    project::save(&doc, &path).unwrap();
+    let mut s = session(&d);
+    run(&mut s, "project.open", json!({ "path": path }));
+    let width = s.doc().document.objects[0].local_bounds.width();
+    assert!((width - 80.0 * 25.4 / 72.0).abs() < 0.01, "{width}");
+    let job = frozen_on(&s, CAMEO, None);
+    assert_same(&job, &there_and_back(&d, &job));
+}

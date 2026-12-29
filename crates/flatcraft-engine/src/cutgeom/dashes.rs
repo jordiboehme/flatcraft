@@ -50,12 +50,39 @@ const MIN_DASH_WIDTHS: f64 = 8.0;
 /// are one position, mm.
 const EPS: f64 = 1e-9;
 
+/// The most dashes a line gets, or a line of hundreds of kilometres in a
+/// damaged file takes all the memory. A line with more is cut whole, and the
+/// report says so (`too_many_dashes`): it can lie on the mat, as a long
+/// zigzag does.
+const MOST_DASHES: f64 = 200_000.0;
+
 /// How a line is dashed, in mat mm.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dashing {
     Fold { cut: f64, gap: f64 },
     TearOff { cut: f64, gap: f64 },
     Dashed { pattern: Vec<f64>, offset: f64 },
+}
+
+impl Dashing {
+    /// The length of a dash with its gap, on average, as [`layout`] raises
+    /// them.
+    fn period(&self, min_dash: f64) -> f64 {
+        match self {
+            Self::Fold { cut, gap } | Self::TearOff { cut, gap } => {
+                cut.max(min_dash) + gap.max(MIN_GAP_MM)
+            }
+            Self::Dashed { pattern, .. } => {
+                // An odd pattern repeats twice, dashes and gaps swapped.
+                let twice = pattern.iter().chain(pattern).enumerate();
+                let raised = twice.map(|(i, v)| match i % 2 {
+                    0 => v.max(min_dash),
+                    _ => v.max(MIN_GAP_MM),
+                });
+                raised.sum::<f64>() / pattern.len() as f64
+            }
+        }
+    }
 }
 
 /// The dashing of a line style; `None` for a solid line and for no line.
@@ -111,7 +138,8 @@ pub fn corners(line: &[Point], closed: bool) -> Vec<usize> {
 /// and direction. A tear-off dash through a corner has the corner as a
 /// middle point. Cuts shorter than `min_dash` are raised to it and gaps
 /// shorter than [`MIN_GAP_MM`] to that; a piece of a dash left shorter than
-/// `min_dash` is not cut.
+/// `min_dash` is not cut. A line that would get more than [`MOST_DASHES`]
+/// stays one piece.
 pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<Vec<Point>> {
     let pts: Vec<Point> = distinct(line, closed).iter().map(|&i| line[i]).collect();
     if pts.len() < 2 {
@@ -122,6 +150,13 @@ pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<V
     } else {
         0.0
     };
+    if too_many(&pts, closed, d, min_dash) {
+        let mut whole = pts;
+        if closed {
+            whole.push(whole[0]);
+        }
+        return vec![whole];
+    }
     match d {
         Dashing::Fold { cut, gap } => perforate(&pts, closed, Kind::Fold, *cut, *gap, min_dash),
         Dashing::TearOff { cut, gap } => {
@@ -129,6 +164,15 @@ pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<V
         }
         Dashing::Dashed { pattern, offset } => dash(&pts, closed, pattern, *offset, min_dash),
     }
+}
+
+/// Whether the line would get more than [`MOST_DASHES`].
+fn too_many(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> bool {
+    let around = match line {
+        [first, .., last] if closed => last.distance(*first),
+        _ => 0.0,
+    };
+    (length(line) + around) / d.period(min_dash) > MOST_DASHES
 }
 
 // ---------------------------------------------------------------- the layer
@@ -211,6 +255,9 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
                 }));
             }
             out.per_object.insert(holder, Arc::new(pieces));
+        }
+        if let Some(whole) = &laid.whole {
+            out.whole.insert(o.id, whole.clone());
         }
         // Lines not cut stay with their own object, which the canvas draws.
         if !none.is_empty() {
@@ -370,6 +417,17 @@ pub(crate) struct Laid {
     /// The lines (indices into the lines laid out) of a dashed style that
     /// got no dash: too short for one, so they are not cut at all.
     pub short: Vec<usize>,
+    /// What stayed whole, `None` when nothing did.
+    pub whole: Option<Whole>,
+}
+
+/// The lines of an object that get more dashes than a line can have, so
+/// they are cut whole.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Whole {
+    pub lines: usize,
+    /// The styles of its other lines, which are dashed.
+    pub dashed: Vec<LineStyle>,
 }
 
 /// The dashes of `lines` as cut pieces, in line order; a dash pattern is
@@ -377,12 +435,18 @@ pub(crate) struct Laid {
 fn dashes_of(lines: &[StyledLine], scale: f64, min_dash: f64) -> Laid {
     let mut out = Vec::new();
     let mut short = Vec::new();
+    let mut whole = Whole::default();
     for (i, l) in lines.iter().enumerate() {
         let Some(d) = dashing(&l.style, scale) else {
             continue;
         };
         let before = out.len();
         let (points, closed) = polyline(&l.path);
+        if too_many(&points, closed, &d, min_dash) {
+            whole.lines += 1;
+        } else if !whole.dashed.contains(&l.style) {
+            whole.dashed.push(l.style.clone());
+        }
         for dash in layout(&points, closed, &d, min_dash) {
             if length(&dash) < min_dash - EPS {
                 continue;
@@ -406,7 +470,11 @@ fn dashes_of(lines: &[StyledLine], scale: f64, min_dash: f64) -> Laid {
             short.push(i);
         }
     }
-    Laid { pieces: out, short }
+    Laid {
+        pieces: out,
+        short,
+        whole: Some(whole).filter(|w| w.lines > 0),
+    }
 }
 
 /// The points of a flattened line and whether it is closed.

@@ -46,15 +46,15 @@ const MAT: &str = "mat-12x12";
 const ROLL: &str = "no-mat";
 
 /// A session that is shared as the window shares it, on [`Fake`].
-struct Bench {
-    d: Dirs,
-    s: Mutex<Session>,
-    machine: MachineId,
+pub(crate) struct Bench {
+    pub(crate) d: Dirs,
+    pub(crate) s: Mutex<Session>,
+    pub(crate) machine: MachineId,
     fake: Fake,
 }
 
 impl Bench {
-    fn of(shop: Shop, preset: &str) -> Self {
+    pub(crate) fn of(shop: Shop, preset: &str) -> Self {
         let Shop {
             d, mut s, kitchen, ..
         } = shop;
@@ -68,7 +68,7 @@ impl Bench {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Session> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Session> {
         self.s.lock().unwrap()
     }
 
@@ -97,7 +97,7 @@ impl Bench {
     }
 
     /// What `job.send` sends for that project.
-    fn send(&self, params: Value) -> Vec<Vec<u8>> {
+    pub(crate) fn send(&self, params: Value) -> Vec<Vec<u8>> {
         let before = self.fake.got().1.len();
         let sent = run(&mut self.lock(), "job.send", params);
         let id = JobId(sent["job_id"].as_u64().unwrap());
@@ -122,7 +122,7 @@ impl Bench {
         }
     }
 
-    fn last_entry(&self) -> CutEntry {
+    pub(crate) fn last_entry(&self) -> CutEntry {
         let log = cutlog::read(self.d.config.path());
         assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
         log.entries.last().unwrap().clone()

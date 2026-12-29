@@ -137,6 +137,7 @@ README and to this table.
 | `roll` | An 800 x 500 point crop of the canvas with the design of `prepare-roll.png`, zoomed out so the roll shows from side to side, rendered at 2x (1600 x 1000 pixels), with the yellow band in it |
 | `journal` | The Journal, as `journal.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
+| `drawing-size` | An 800 x 500 point crop from the middle of the window, rendered at 2x (1600 x 1000 pixels): "How big is this drawing?" over Layout, for a DXF without a unit. The drawing is a rocket of 120 x 180 made by the test. Millimetres is picked, inches would be larger than the mat |
 | `weeding` | The iron-on shirt sample in Prepare with a weed box and weed lines, zoomed in on them. The order numbers and the travel are switched off in Show |
 | `materials` | An 800 x 500 point crop of Materials from the top left corner of its main view, rendered at 2x (1600 x 1000 pixels): the line that names the step and the list sorted by Your setting, so the materials with a setting come first, copy paper picked |
 | `sample-space-stickers`, `sample-folded-paper-star`, `sample-isle-of-kerf`, `sample-screws-nuts-and-holes` | Samples of the Start page in Layout, on their own material: 800 x 500 points of the canvas, zoomed to the design with a small edge, rendered at 2x (1600 x 1000 pixels). The two drawings are the A4 landscape files, which fill the card |

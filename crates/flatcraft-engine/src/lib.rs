@@ -30,6 +30,7 @@ pub mod export;
 mod file_watch;
 pub mod gate;
 pub mod handwriting;
+pub mod import_look;
 pub mod in_use;
 pub mod job;
 pub mod job_picture;
