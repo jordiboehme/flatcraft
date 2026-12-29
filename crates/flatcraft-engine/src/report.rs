@@ -3351,7 +3351,7 @@ impl Lines {
                         cur.clear();
                     }
                 };
-            kurbo::flatten(piece.path.iter(), tolerance.max(0.01), |el| match el {
+            flatcraft_path::flatten::lines(piece.path.iter(), tolerance.max(0.01), |el| match el {
                 PathEl::MoveTo(q) => {
                     finish(&mut cur, false, &mut lines);
                     cur.push(q);

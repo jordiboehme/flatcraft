@@ -1341,10 +1341,8 @@ pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line
             *segments = 0;
             rings
         };
-        kurbo::flatten(
-            path.elements().iter().copied(),
-            DRAW_TOLERANCE_MM,
-            |el| match el {
+        flatcraft_path::flatten::lines(path.elements().iter().copied(), DRAW_TOLERANCE_MM, |el| {
+            match el {
                 kurbo::PathEl::MoveTo(pt) => {
                     if let Some(l) = current.take()
                         && l.points.len() > 1
@@ -1380,8 +1378,8 @@ pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line
                     }
                 }
                 _ => {}
-            },
-        );
+            }
+        });
         if let Some(l) = current
             && l.points.len() > 1
         {

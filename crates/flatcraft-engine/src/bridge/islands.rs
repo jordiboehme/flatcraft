@@ -72,7 +72,7 @@ fn closed_rings(pieces: &[CutPiece], tolerance: f64) -> Vec<(Vec<Point>, Rect)> 
                 ring.clear();
             }
         };
-        kurbo::flatten(cut, tolerance.max(0.01), |el| match el {
+        flatcraft_path::flatten::lines(cut, tolerance.max(0.01), |el| match el {
             PathEl::MoveTo(q) => {
                 finish(&mut ring, false);
                 ring.push(q);

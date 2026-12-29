@@ -3406,7 +3406,7 @@ fn item_outline(
     let mut lines: Vec<Vec<kurbo::Point>> = Vec::new();
     for p in paths.iter() {
         let mut start = kurbo::Point::ZERO;
-        kurbo::flatten(p.path.iter(), OUTLINE_TOLERANCE_MM, |el| match el {
+        flatcraft_path::flatten::lines(p.path.iter(), OUTLINE_TOLERANCE_MM, |el| match el {
             kurbo::PathEl::MoveTo(q) => {
                 start = q;
                 lines.push(vec![q]);

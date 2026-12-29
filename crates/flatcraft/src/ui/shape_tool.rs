@@ -403,7 +403,7 @@ fn outline(d: &Drawing, end: Point, mods: egui::Modifiers) -> Option<(Vec<Vec<Po
     let mut lines: Vec<Vec<Point>> = Vec::new();
     for p in flatcraft_engine::basic_shape::paths(&BasicShape::new(d.kind, r.width(), r.height())) {
         let mut start = Point::ZERO;
-        kurbo::flatten(place * p.path, PREVIEW_TOLERANCE_MM, |el| match el {
+        flatcraft_path::flatten::lines(place * p.path, PREVIEW_TOLERANCE_MM, |el| match el {
             kurbo::PathEl::MoveTo(q) => {
                 start = q;
                 lines.push(vec![q]);

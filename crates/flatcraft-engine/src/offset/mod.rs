@@ -253,7 +253,7 @@ fn flattened(path: &kurbo::BezPath) -> Vec<Line> {
             l.closed = (a[0] - b[0]).hypot(a[1] - b[1]) < crate::cutgeom::CLOSE_TOLERANCE_MM;
         }
     };
-    kurbo::flatten(path, TOLERANCE_MM / 4.0, |el| match el {
+    flatcraft_path::flatten::lines(path, TOLERANCE_MM / 4.0, |el| match el {
         PathEl::MoveTo(p) => {
             finish(&mut out);
             out.push(Line {

@@ -607,7 +607,7 @@ fn lines(job: &JobInput, piece: &CutPiece) -> Vec<Polyline> {
     let parts = crate::shapes::index::subpaths(&piece.path);
     let lines = parts.into_iter().map(|(part, closed)| {
         let mut points: Vec<Point> = Vec::new();
-        kurbo::flatten(part.iter(), job.tolerance_mm(), |el| {
+        flatcraft_path::flatten::lines(part.iter(), job.tolerance_mm(), |el| {
             if let kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) = el {
                 points.push(p);
             }

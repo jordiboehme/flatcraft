@@ -409,7 +409,7 @@ pub fn outline_lines(o: &Object) -> Vec<(Vec<Point>, bool)> {
             }
         };
         let mut start = None;
-        kurbo::flatten(
+        flatcraft_path::flatten::lines(
             p.path.elements().iter().copied(),
             OUTLINE_TOLERANCE_MM,
             |el| match el {

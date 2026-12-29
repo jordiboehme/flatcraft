@@ -989,7 +989,7 @@ fn split_styled(
 /// when `closed` says so or when its ends meet.
 fn flat_line(part: &BezPath, closed: bool, tolerance: f64) -> BezPath {
     let mut points: Vec<Point> = Vec::new();
-    kurbo::flatten(part.iter(), tolerance, |el| match el {
+    flatcraft_path::flatten::lines(part.iter(), tolerance, |el| match el {
         PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
         // `flatten` only emits moves, lines and closes.
         _ => {}
@@ -1521,7 +1521,7 @@ impl Traced {
             self.tolerance_mm = self.tolerance_mm.max(CURVE_OFF_MM);
         }
         let mut flat = Vec::new();
-        kurbo::flatten(path.iter(), FLAT_MM, |el| flat.push(el));
+        flatcraft_path::flatten::lines(path.iter(), FLAT_MM, |el| flat.push(el));
         for sub in subpaths(flat) {
             let ends = sub.segments.iter().filter_map(PathEl::end_point);
             let mut points: Vec<Point> = std::iter::once(sub.start).chain(ends).collect();
@@ -2723,7 +2723,7 @@ impl Subpath {
     /// The flattened points, from the start to the last drawn point.
     fn points(&self, tolerance: f64) -> Contour {
         let mut c: Contour = Vec::new();
-        kurbo::flatten(self.elements(), tolerance, |el| match el {
+        flatcraft_path::flatten::lines(self.elements(), tolerance, |el| match el {
             PathEl::MoveTo(p) | PathEl::LineTo(p) => c.push([p.x, p.y]),
             // `flatten` only emits moves, lines and closes.
             _ => {}
