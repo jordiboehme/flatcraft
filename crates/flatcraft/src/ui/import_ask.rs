@@ -1324,7 +1324,7 @@ impl FlatCraftApp {
 }
 
 /// Whether the dropped file at `path` is a project, which opens.
-fn is_project(path: &Path) -> bool {
+pub(super) fn is_project(path: &Path) -> bool {
     use super::import_dialog::{DropKind, drop_kind};
     matches!(drop_kind(path), DropKind::Project)
 }

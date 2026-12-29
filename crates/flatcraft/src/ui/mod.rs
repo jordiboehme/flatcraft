@@ -2854,7 +2854,12 @@ impl FlatCraftApp {
         while let Some((mut job, result)) = self.long.poll(&self.session, deadline) {
             let rest = job.take_rest(&result);
             self.finish_long(job, result);
-            self.drop_rest(rest);
+            if !rest.is_empty() {
+                // It was dropped before all that waits by now was asked for.
+                self.long.hold();
+                self.drop_rest(rest);
+                self.long.release();
+            }
         }
     }
 

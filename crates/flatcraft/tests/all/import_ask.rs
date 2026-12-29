@@ -2642,3 +2642,72 @@ fn a_file_back_damaged_says_the_new_reason() {
     wait_for_looks(&mut h, |a| !a.files[0].pages().is_empty());
     assert_eq!(picked(&h, 0), [1, 2, 3]);
 }
+
+/// The project Q, with an object "in Q".
+fn second_project(dir: &tempfile::TempDir) -> PathBuf {
+    let project = dir.path().join("q.flatcraft");
+    let other = session(dir);
+    let mut o = other.lock().unwrap();
+    let svg = json!({ "svg": SVG, "name": "in Q" });
+    o.execute("object.import_svg", svg, Origin::User).unwrap();
+    o.execute("project.save", json!({ "path": project }), Origin::User)
+        .unwrap();
+    project
+}
+
+/// Holds every long command until the returned sender is dropped.
+fn hold_long(h: &mut AppHarness) -> mpsc::Sender<()> {
+    let (go, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    app_mut(h).long.set_runner(move |s, work| {
+        let _ = held.lock().unwrap().recv();
+        flatcraft::ui::long::run(s, work)
+    });
+    go
+}
+
+/// What is dropped during an import comes after what was dropped before it:
+/// the projects open in that order, each with the files behind it.
+#[test]
+fn a_drop_during_an_import_comes_after_the_project_of_the_drop_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, q) = (saved_project(&dir), second_project(&dir));
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2), p, svg(&dir, "b.svg")]);
+    let go = hold_long(&mut h);
+    dialog_button(&h, TITLE, "Import 2 pages").click();
+    h.step();
+    // `drop_files` would wait for the import that is held.
+    let second = flatcraft::ui::Action::Dropped(vec![q, pdf(&dir, "c.pdf", 2)]);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![second]);
+    h.step();
+    drop(go);
+    wait_for_long(&mut h);
+    assert!(is_open(&h), "{:?}", toasts(&h));
+    import(&mut h, "Import 2 pages");
+    let docs = [
+        vec!["a - page 1", "a - page 2"],
+        vec!["in the project", "b"],
+        vec!["in Q", "c - page 1", "c - page 2"],
+    ];
+    assert_eq!(names_of_all(&s), docs, "{:?}", toasts(&h));
+    assert_eq!(s.lock().unwrap().doc().document.objects[0].name, "in Q");
+}
+
+/// The busy note says that a project comes, though it is queued only when
+/// the import is done.
+#[test]
+fn the_busy_note_says_a_project_is_opening_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = saved_project(&dir);
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2), project]);
+    let go = hold_long(&mut h);
+    dialog_button(&h, TITLE, "Import 2 pages").click();
+    h.step();
+    let note = app(&h).long.note();
+    assert_eq!(note.as_deref(), Some("Importing... (opening next)"));
+    drop(go);
+    wait_for_long(&mut h);
+}
