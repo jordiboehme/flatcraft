@@ -830,7 +830,7 @@ impl Machines {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _across_processes = crate::locks::MachinesFileLock::wait(config_dir)
-            .inspect_err(|e| eprintln!("warning: cannot lock {FILE_NAME} for a change: {e}"))
+            .inspect_err(|e| say_on_stderr!("warning: cannot lock {FILE_NAME} for a change: {e}"))
             .ok();
         let path = config_dir.join(FILE_NAME);
         // A file whose presence cannot be checked counts as there.

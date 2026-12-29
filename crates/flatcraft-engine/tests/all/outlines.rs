@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -517,6 +519,46 @@ fn a_full_disk_changes_nothing_for_the_job() {
     assert_eq!(next.state, JobState::Done);
     assert_eq!(std::fs::read(folder(&d)).unwrap(), b"mine");
     assert!(read(&d, &view.entry_id).is_err());
+}
+
+/// Nobody reads the output any more, as with `flatcraft mcp --window` after
+/// its client went away. The test runs itself once more in a process whose
+/// stderr is a closed pipe.
+#[test]
+fn a_closed_stderr_never_spoils_the_end_of_a_job() {
+    const CHILD: &str = "FLATCRAFT_TEST_CLOSED_STDERR";
+    const NAME: &str = "outlines::a_closed_stderr_never_spoils_the_end_of_a_job";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take());
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    // Wait until the pipe is closed.
+    until("stderr stays open", || {
+        writeln!(std::io::stderr(), "still open").is_err()
+    });
+    let d = dirs();
+    let (s, _) = workshop(&d);
+    // The outline cannot be written, then the cut log neither.
+    std::fs::write(folder(&d), b"mine").unwrap();
+    let view = finished(&s, s.jobs.submit(frozen_for(&s, "Cameo")));
+    assert_eq!(view.state, JobState::Done);
+    let log = d.config.path().join(cutlog::FILE);
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let view = finished(&s, s.jobs.submit(frozen_for(&s, "Cameo")));
+    assert_eq!(view.state, JobState::Done);
+    assert!(view.cut_log_error.is_some());
 }
 
 /// Nothing would name the file.

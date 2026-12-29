@@ -346,7 +346,7 @@ impl PlotterTransports {
             // Nothing reached the plotter: a plain refusal, the mark goes.
             Err(e @ (LinkError::Busy(_) | LinkError::Denied(_) | LinkError::NothingSent(_))) => {
                 if let Err(why) = save_marks(&self.config_dir, &m.id, false, EjectChange::Keep) {
-                    eprintln!("warning: cannot clear the reset mark: {why}");
+                    say_on_stderr!("warning: cannot clear the reset mark: {why}");
                 }
                 return Err(TransportError::Refused(e.to_string()));
             }
@@ -354,7 +354,7 @@ impl PlotterTransports {
             // reset.
             Err(e) => {
                 if let Err(why) = keep_mark(&self.devices, &self.config_dir, &m, profile, &found) {
-                    eprintln!("warning: cannot save that the plotter needs a reset: {why}");
+                    say_on_stderr!("warning: cannot save that the plotter needs a reset: {why}");
                 }
                 return Err(TransportError::NeedsReset(sentence(&e.to_string())));
             }
@@ -615,7 +615,9 @@ impl RunControl for WatchMarks<'_> {
             let end_not_seen = EjectChange::Set(Some(EjectReason::EndNotSeen));
             // A failed save keeps the power-cycle mark: the safe side.
             if let Err(why) = save_marks(self.config_dir, self.machine, false, end_not_seen) {
-                eprintln!("warning: cannot save that the whole job reached the plotter: {why}");
+                say_on_stderr!(
+                    "warning: cannot save that the whole job reached the plotter: {why}"
+                );
             }
         }
         self.watched = true;
@@ -796,7 +798,7 @@ impl Transport for UsbSend {
             && match save_marks(&self.config_dir, &self.machine.id, false, eject) {
                 Ok(()) => true,
                 Err(why) => {
-                    eprintln!("warning: cannot save how the job ended: {why}");
+                    say_on_stderr!("warning: cannot save how the job ended: {why}");
                     // An Eject mark that is not on disk keeps the
                     // power-cycle mark (the safe side); without one the
                     // close clears the reset mark again.
@@ -811,7 +813,7 @@ impl Transport for UsbSend {
             // cleared it while the job ran.
             let (m, p, f) = (&self.machine, &self.profile, &self.found);
             if let Err(why) = keep_mark(&self.devices, &self.config_dir, m, p, f) {
-                eprintln!("warning: cannot save that the plotter needs a reset: {why}");
+                say_on_stderr!("warning: cannot save that the plotter needs a reset: {why}");
             }
         }
         sent
@@ -829,7 +831,7 @@ impl Drop for UsbSend {
         match save_marks(&self.config_dir, &self.machine.id, false, EjectChange::Keep) {
             Ok(()) => lock(&self.devices).unwatch(&self.machine.id),
             // The mark stays: the next send asks for a reset, the safe side.
-            Err(why) => eprintln!("warning: cannot clear the reset mark: {why}"),
+            Err(why) => say_on_stderr!("warning: cannot clear the reset mark: {why}"),
         }
     }
 }

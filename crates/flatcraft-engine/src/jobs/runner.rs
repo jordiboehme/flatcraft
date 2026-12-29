@@ -644,7 +644,7 @@ impl JobRunner {
             // A listener that panics is reported and skipped: it must never
             // take a worker down with it.
             if catch_unwind(AssertUnwindSafe(|| f())).is_err() {
-                eprintln!("warning: a job listener panicked");
+                say_on_stderr!("warning: a job listener panicked");
             }
         }
     }
@@ -1189,7 +1189,7 @@ impl JobRunner {
                 }
             });
             if let Err(e) = written {
-                eprintln!("warning: cannot remember the folder: {e}");
+                say_on_stderr!("warning: cannot remember the folder: {e}");
             }
         }
     }
@@ -1220,7 +1220,7 @@ impl JobRunner {
             }
         });
         if let Err(e) = written {
-            eprintln!("warning: cannot note the tool in the machine: {e}");
+            say_on_stderr!("warning: cannot note the tool in the machine: {e}");
             let said = Some(ToolIn::of(was));
             self.lock().unwritten.insert(job.machine.clone(), said);
             return;
@@ -2370,7 +2370,7 @@ impl JobRunner {
         if recorded && let Some(dir) = &self.config_dir {
             let swept = catch_unwind(|| stored::sweep(dir, SystemTime::now()));
             if swept.is_err() {
-                eprintln!("warning: internal: cleaning up the recent jobs crashed");
+                say_on_stderr!("warning: internal: cleaning up the recent jobs crashed");
             }
             if let Some(entry) = &logged {
                 outlines::clean_up(dir, entry);
@@ -2609,7 +2609,7 @@ impl JobRunner {
         let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
-                eprintln!("warning: the job ran, but the cut log could not be written: {e}");
+                say_on_stderr!("warning: the job ran, but the cut log could not be written: {e}");
                 Err(format!(
                     "The job was sent, but the cut log could not be written: {e}"
                 ))
@@ -2653,7 +2653,7 @@ impl JobRunner {
                 }
             });
             if let Err(e) = written {
-                eprintln!("warning: cannot write {}: {e}", machines::FILE_NAME);
+                say_on_stderr!("warning: cannot write {}: {e}", machines::FILE_NAME);
             } else if noted {
                 self.lock().unwritten.remove(&job.machine);
                 self.tools_put_in

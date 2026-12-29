@@ -1689,7 +1689,7 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
     let files = match std::fs::read_dir(&dir) {
         Ok(files) => files,
         Err(e) => {
-            eprintln!("warning: cannot list {}: {e}", dir.display());
+            say_on_stderr!("warning: cannot list {}: {e}", dir.display());
             return;
         }
     };
@@ -1768,7 +1768,7 @@ pub fn remove(config_dir: &Path, ids: &[String]) {
 pub(crate) fn delete(path: &Path) {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            eprintln!("warning: cannot delete {}: {e}", path.display());
+            say_on_stderr!("warning: cannot delete {}: {e}", path.display());
         }
         _ => {}
     }

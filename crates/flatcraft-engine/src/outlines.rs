@@ -263,7 +263,7 @@ fn thinned(points: &[Point]) -> Vec<Point> {
 pub(crate) fn keep(config_dir: &Path, job: &FrozenJob, entry_id: &str, end: &JobEnd) {
     guarded(|| {
         if let Err(e) = write(config_dir, job, entry_id, end) {
-            eprintln!("warning: the outline of the job could not be kept: {e}");
+            say_on_stderr!("warning: the outline of the job could not be kept: {e}");
         }
     });
 }
@@ -277,7 +277,7 @@ pub(crate) fn clean_up(config_dir: &Path, entry_id: &str) {
 /// Does `work`; a crash in there ends here.
 fn guarded(work: impl FnOnce()) {
     if catch_unwind(AssertUnwindSafe(work)).is_err() {
-        eprintln!("warning: internal: keeping the outlines of the jobs crashed");
+        say_on_stderr!("warning: internal: keeping the outlines of the jobs crashed");
     }
 }
 
@@ -298,7 +298,7 @@ pub(crate) fn keep_rated(config_dir: &Path, entry_id: &str) {
             }
         });
     if let Err(e) = spawned {
-        eprintln!("warning: the outline of the job could not be kept: {e}");
+        say_on_stderr!("warning: the outline of the job could not be kept: {e}");
     }
 }
 
@@ -359,7 +359,7 @@ pub fn sweep(config_dir: &Path, stay: &[String]) {
     let files = match std::fs::read_dir(&dir) {
         Ok(files) => files,
         Err(e) => {
-            eprintln!("warning: cannot list {}: {e}", dir.display());
+            say_on_stderr!("warning: cannot list {}: {e}", dir.display());
             return;
         }
     };

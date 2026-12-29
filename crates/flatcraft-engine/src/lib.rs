@@ -10,6 +10,16 @@ macro_rules! report_issue {
     };
 }
 
+/// Writes a line to stderr like `eprintln!`, which panics when nobody reads
+/// it any more (`flatcraft mcp --window` after its client went away). For
+/// everything that runs while a job ends.
+macro_rules! say_on_stderr {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 pub mod auto_group;
 pub mod basic_shape;
 #[cfg(feature = "bench")]
