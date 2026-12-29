@@ -1434,7 +1434,7 @@ impl Session {
 
     /// [`Session::follow_tools`] before a command, which never works with
     /// old tools: a file that just changed is read every time.
-    pub(crate) fn follow_machines(&mut self) {
+    pub fn follow_machines(&mut self) {
         self.look_at_machines(crate::file_watch::Look::Command);
     }
 

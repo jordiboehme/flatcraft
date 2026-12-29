@@ -20,6 +20,7 @@
 //! callers without listeners that lock the session.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -473,12 +474,18 @@ impl Click {
     /// ([`JobRunner::submit_preparing`]). [`prepared_reply`] gives the
     /// reply once it is placed.
     pub fn queue_preparing(self) -> JobId {
-        self.queue_preparing_with(None)
+        let Ok(id) = self.queue_preparing_after(None, || Ok::<_, Infallible>(()));
+        id
     }
 
     /// [`Self::queue_preparing`] with the hook of a test, which runs before
-    /// the planning.
-    pub(crate) fn queue_preparing_with(self, hook: Option<UnlockedHook>) -> JobId {
+    /// the planning, and unless `check`, asked last of all, refuses: see
+    /// [`Ready::send_after`].
+    pub(crate) fn queue_preparing_after<T, E>(
+        self,
+        hook: Option<UnlockedHook>,
+        check: impl FnOnce() -> Result<T, E>,
+    ) -> Result<JobId, E> {
         let runner = Arc::clone(&self.runner);
         // Named as the frozen job will be, so its row does not change name.
         let name = self.name.clone().unwrap_or_else(|| {
@@ -497,19 +504,20 @@ impl Click {
             }
         });
         let machine = self.machine.id.clone();
-        let origin = self.origin;
-        runner.submit_preparing(
-            name,
-            machine,
-            origin,
-            self.joined.clone(),
+        let (origin, joined) = (self.origin, self.joined.clone());
+        let checked = check()?;
+        let id = runner.queue_preparing(name, machine, origin, joined);
+        drop(checked);
+        runner.plan(
+            id,
             Box::new(move || {
                 if let Some(hook) = hook {
                     (hook.0)("job.send");
                 }
                 self.freeze(None).map(|r| r.job)
             }),
-        )
+        );
+        Ok(id)
     }
 
     fn ready(&self, job: &mut FrozenJob) {

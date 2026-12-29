@@ -44,7 +44,7 @@ use flatcraft_engine::mirror;
 use flatcraft_engine::save_file;
 use flatcraft_engine::session::{Origin, Session};
 
-use earlier::EarlierBox;
+use earlier::{EarlierBox, as_packed};
 pub(super) use foot::{foot_height, foot_ui};
 pub use packing::Packer;
 use packing::{Designs, Key, Look, Made, Packed, Want, pack, plan};
@@ -88,12 +88,25 @@ pub const PLANNING_CARD: &str = "FlatCraft works out in which order it cuts the 
 pub const ANSWER_NOTE: &str = "Your answer goes into all ticked designs.";
 /// The note when the answer changed what fits.
 pub const MIRROR_CHANGED: &str = "With this mirror not the same pieces fit, so nothing was sent. Look at the sheet and press Cut together again.";
-/// The note when a click came with other earlier cuts than the sheet shown.
-pub const EARLIER_CHANGED: &str = "The earlier cuts on this sheet changed, so nothing was sent. Look at the sheet and press Cut together again.";
+/// The note when other ticks, another distance or the switch are set than for
+/// the sheet shown.
+pub const EARLIER_CHANGED: &str = "What is set for earlier cuts changed, so nothing was sent. Look at the sheet and press Cut together again.";
 /// The same for a click that saves the sheet.
-pub const EARLIER_CHANGED_FILE: &str = "The earlier cuts on this sheet changed, so nothing was saved. Look at the sheet and try again.";
+pub const EARLIER_CHANGED_FILE: &str =
+    "What is set for earlier cuts changed, so nothing was saved. Look at the sheet and try again.";
 /// Nothing fits, and it would without the earlier cuts.
 pub const NO_ROOM_NEXT: &str = "There is no room next to the earlier cuts. Try a smaller distance, or put a new sheet on the mat and press New sheet.";
+/// The same with several sheets, when it is not known which one is in the way.
+pub const NO_ROOM_EACH: &str = "There is no room next to the earlier cuts. Try a smaller distance, or put in new sheets. Each sheet has its own New sheet: pick it above first.";
+
+/// The same with several sheets, when only `sheet` has earlier cuts. Short:
+/// the foot shows four lines, and the last words say what to press.
+pub fn no_room_on(sheet: &str) -> String {
+    format!(
+        "There is no room next to the earlier cuts on {sheet}. Try a smaller distance, or put in a new sheet, pick it above and press New sheet."
+    )
+}
+
 pub const IN_LAYOUT: &str = "The sheet is a new project now. The cut list stays as it is.";
 const CRASHED: &str = "Something went wrong in FlatCraft while it packed these designs. Untick one of them, or put it on the cut list again.";
 
@@ -885,9 +898,6 @@ impl FlatCraftApp {
         let Ok(made) = &packed.made else {
             return;
         };
-        if self.earlier_changed(&packed, EARLIER_CHANGED) {
-            return;
-        }
         let designs = Self::on_sheet(&packed, made);
         let name = send::job_name(&designs);
         let id = send::queue(
@@ -896,6 +906,7 @@ impl FlatCraftApp {
             designs,
             &made.machine,
             Origin::User,
+            as_packed(&packed, EARLIER_CHANGED),
         );
         let id = match id {
             Ok(id) => id,
@@ -931,9 +942,6 @@ impl FlatCraftApp {
         let Ok(made) = &packed.made else {
             return;
         };
-        if self.earlier_changed(&packed, EARLIER_CHANGED_FILE) {
-            return;
-        }
         self.ui.jobs.together.saving = Some(Saving {
             before: self.file_save.saved,
             wanted: counts(&packed.wants),
@@ -941,7 +949,8 @@ impl FlatCraftApp {
             left: made.sheet.left.clone(),
         });
         let (session, of) = (Arc::clone(&self.session), Arc::clone(&packed));
-        self.plan_file(ctx, move || {
+        let still = as_packed(&packed, EARLIER_CHANGED_FILE);
+        self.plan_file(ctx, Some(Box::new(still)), move || {
             let internal = || CommandError::Failed(CRASHED.into());
             let made = of.made.as_ref().map_err(|_| internal())?;
             let designs = Self::on_sheet(&of, made);

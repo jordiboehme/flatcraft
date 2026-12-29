@@ -15,7 +15,8 @@ use flatcraft::ui::jobs::together::{
 use flatcraft::ui::save_file::ITEM;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::cut_list::{Entry, EntryId, take};
-use flatcraft_engine::earlier;
+use flatcraft_engine::earlier::{self, SheetKey};
+use flatcraft_engine::session::{Session, UnlockedHook};
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
@@ -24,7 +25,7 @@ use crate::common::earlier_jobs::{
 };
 use crate::common::held::{run, runner};
 use crate::common::prepare::{self, focus_window};
-use crate::common::{AppHarness, RunPlan as _, app, app_mut};
+use crate::common::{AppHarness, FakePicker, RunPlan as _, app, app_mut};
 use crate::earlier_window::{self as layout, FOX, Window, ghost_lines, is_on};
 
 /// Puts a rectangle of `size` mm on the cut list, `count` times, and starts an
@@ -168,18 +169,22 @@ fn go_on(w: &mut Window, held: &Held) {
 /// Off is as if no job was ever ticked.
 #[test]
 fn off_packs_as_before() {
-    let sheet = |ticks: bool| {
+    let sheet = |ticks: bool, on: bool| {
         let (mut w, _) = window(|s, _| {
             let id = job(s, "Rocket", FOX);
-            put(s, "Star", [40.0, 30.0], 5);
+            put(s, "Star", [60.0, 50.0], 3);
             if ticks {
                 tick(s, &[&id]);
             }
+            switch(s, on);
         });
-        assert_eq!(ghost_lines(&w.h), 0);
+        assert_eq!(ghost_lines(&w.h), usize::from(on));
         pieces(&mut w)
     };
-    assert_eq!(sheet(true), sheet(false));
+    let never = sheet(false, false);
+    // Else this test would see no difference.
+    assert_ne!(sheet(true, true), never);
+    assert_eq!(sheet(true, false), never);
 }
 
 /// The job is cut where the preview has it.
@@ -204,9 +209,15 @@ fn the_job_goes_around_them() {
     assert_eq!(ticked(&w.s), [id]);
 }
 
-/// A click on `what` at the foot of the list, and another FlatCraft takes a new sheet in the
-/// same frame, when the window asks the clock for the `at`th time.
+/// A click on `what` at the foot of the list, and another FlatCraft takes a
+/// new sheet in the same frame, when the window asks the clock for the `at`th
+/// time.
 fn click_while_it_changes(what: &str, at: usize) -> Window {
+    click_while(what, at, |s, key| earlier::new_sheet(s, key).unwrap())
+}
+
+/// [`click_while_it_changes`] with another `change` by the other FlatCraft.
+fn click_while(what: &str, at: usize, to: fn(&mut Session, &SheetKey)) -> Window {
     type Change = (usize, Box<dyn FnOnce() + Send>);
     let (mut w, _) = window(one_ticked);
     let change: Arc<Mutex<Option<Change>>> = Arc::default();
@@ -231,7 +242,7 @@ fn click_while_it_changes(what: &str, at: usize) -> Window {
     let (key, dir) = (key(&w.s), w.dir.path().to_path_buf());
     let other = Box::new(move || {
         let other = crate::cut_together::another(&dir);
-        earlier::new_sheet(&mut other.lock().unwrap(), &key).unwrap();
+        to(&mut other.lock().unwrap(), &key);
     });
     *change.lock().unwrap() = Some((at, other));
     w.h.drop_at(button);
@@ -253,6 +264,49 @@ fn a_click_with_old_ticks_sends_nothing() {
     assert!(joined(&w).is_empty());
     assert_eq!(ghost_lines(&w.h), 0);
     assert!(!dimmed(&w, CUT));
+}
+
+/// Only the distance changed, and the note is still true.
+#[test]
+fn the_note_is_true_for_another_distance() {
+    let further = |s: &mut Session, key: &SheetKey| earlier::set_distance(s, key, 9.0).unwrap();
+    let note = "What is set for earlier cuts changed, so nothing was sent.";
+    let noted = |w: &Window| crate::cut_list::notes(&w.h, note) == 1;
+    let w = (1..40).map(|at| click_while(CUT, at, further)).find(noted);
+    let w = w.expect("no note that is true");
+    assert!(joined(&w).is_empty());
+    assert_eq!(ghost_lines(&w.h), 1);
+}
+
+/// The ticks change while the file is planned, or after the dialog: no file,
+/// and the note says why.
+#[test]
+fn ticks_that_change_while_it_saves_are_seen() {
+    for at in [1, 2] {
+        let (mut w, _) = window(one_ticked);
+        let file = w.dir.path().join("sheet.gpgl");
+        let picker = FakePicker::answering([file.clone()]);
+        app_mut(&mut w.h).files = Box::new(picker.clone());
+        let (key, dir) = (key(&w.s), w.dir.path().to_path_buf());
+        let seen = AtomicUsize::new(0);
+        w.s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |what: &str| {
+            if what == "job.save_file" && seen.fetch_add(1, Ordering::SeqCst) + 1 == at {
+                let other = crate::cut_together::another(&dir);
+                earlier::new_sheet(&mut other.lock().unwrap(), &key).unwrap();
+            }
+        })));
+        w.press(CUT_MENU);
+        w.press(ITEM);
+        crate::common::wait_until(&mut w.h, |a| a.file_save.busy());
+        w.h.run_plan();
+        assert!(!file.exists(), "{at}: an old sheet was saved");
+        let asked = picker.requests.lock().unwrap().len();
+        assert_eq!(asked, at - 1, "the dialog");
+        assert_eq!(crate::cut_list::notes(&w.h, EARLIER_CHANGED_FILE), 1);
+        // It is packed again, and still ticked.
+        assert_eq!(ghost_lines(&w.h), 0);
+        assert!(w.says("1 design, 3 pieces"));
+    }
 }
 
 /// The same for the file of the sheet.
@@ -348,11 +402,19 @@ fn a_missing_outline_is_said_and_looked_for_again() {
 
 #[test]
 fn a_damaged_outline_is_said() {
-    let (w, _) = window(|s, dir| {
+    // In the way of the first row.
+    let owl = [100.0, 10.0, 60.0, 50.0];
+    let (mut w, _) = window(|s, dir| {
         let id = one_ticked(s, dir);
         std::fs::write(flatcraft_engine::outlines::path(dir, &id).unwrap(), "x").unwrap();
+        let other = job(s, "Owl", owl);
+        tick(s, &[&id, &other]);
     });
     assert!(w.says("I do not know where one of the ticked jobs was cut"));
+    assert!(w.says("Rocket: The file with its outline is damaged."));
+    // The other one is known.
+    assert_eq!(ghost_lines(&w.h), 1);
+    assert!(!hits(&mut w, owl, 4.9));
 }
 
 /// Nothing fits next to them: the foot says what to do, and New sheet helps.
@@ -372,6 +434,41 @@ fn no_room_says_what_to_do() {
     w.press(ui::NEW_SHEET);
     assert!(!w.says(NO_ROOM_NEXT));
     assert!(!dimmed(&w, CUT));
+}
+
+/// With several sheets the sentence says which one is in the way, or that each
+/// has its own New sheet.
+#[test]
+fn no_room_on_several_sheets_says_which() {
+    let says = |both: bool| {
+        let (w, _) = window(|s, _| {
+            let red = Some("#D62828");
+            let blue = Some("#1D4ED8");
+            for (name, colour) in [("red", red), ("blue", blue)] {
+                material(s, jobs::VINYL, colour);
+                rect(s, name, [50.0, 50.0, 180.0, 180.0]);
+                let id = cut(s, name);
+                if both || name == "blue" {
+                    tick(s, &[&id]);
+                }
+                empty(s);
+            }
+            material(s, jobs::VINYL, red);
+            rect(s, "front", [10.0, 10.0, 150.0, 150.0]);
+            let step = run(s, "steps.add", json!({}))["id"].clone();
+            run(s, "steps.show", json!({ "id": step, "active": true }));
+            material(s, jobs::VINYL, blue);
+            rect(s, "back", [15.0, 15.0, 20.0, 20.0]);
+            put_design(s, "Badge", 1);
+            switch(s, true);
+        });
+        assert!(dimmed(&w, CUT));
+        assert!(!w.says(NO_ROOM_NEXT));
+        let blue = "no room next to the earlier cuts on Adhesive vinyl (permanent), blue.";
+        (w.says(blue), w.says("Each sheet has its own New sheet"))
+    };
+    assert_eq!(says(false), (true, false));
+    assert_eq!(says(true), (false, true));
 }
 
 /// "I could not look" is not "there is none".
@@ -408,11 +505,26 @@ fn on_a_roll_dimmed_with_reason() {
         switch(s, true);
     });
     assert!(prepare::disabled(&w.h, ui::TICK));
-    // The machine has it on for its mats.
-    assert!(is_on(&w.h.get_by_role_and_label(Role::CheckBox, ui::TICK)));
+    let on = |w: &Window| is_on(&w.h.get_by_role_and_label(Role::CheckBox, ui::TICK));
+    assert!(!on(&w), "it does nothing here");
+    // The machine keeps it for its mats.
+    let earlier_on = |w: &Window| {
+        let s = w.s.lock().unwrap();
+        s.machines.list.iter().any(|m| m.remembered.earlier.on)
+    };
+    assert!(earlier_on(&w));
     let at = w.h.get_by_label(ui::TICK).rect().center();
     assert!(card_at(&mut w.h, at, earlier::ON_A_ROLL));
     assert!(!dimmed(&w, CUT));
+    // Also before the first sheet is there.
+    crate::cut_list::tick(&mut w.h, "Star");
+    w.h.run_plan();
+    let held = hold(&mut w);
+    crate::cut_list::tick_box(&w.h, "Star").click();
+    crate::cut_list::steps(&mut w.h, 4);
+    assert!(!on(&w));
+    go_on(&mut w, &held);
+    assert!(!on(&w) && earlier_on(&w));
 }
 
 /// A design cut from a red and a blue sheet: the box names the one it is

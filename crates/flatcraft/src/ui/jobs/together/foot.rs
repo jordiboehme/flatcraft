@@ -9,9 +9,9 @@ use flatcraft_engine::earlier::SheetKey;
 use super::earlier::{EarlierBox, SHEET, SHEET_CARD};
 use super::packing::Made;
 use super::{
-    Ask, CUT, CUT_MENU, CUT_MENU_CARD, Counts, GAP, GAP_CARD, Go, LAYOUT, LAYOUT_CARD,
-    NO_ROOM_NEXT, PLANNING, PLANNING_CARD, SHOW_SHEET, SUM_CARD, TURN, TURN_CARD, Together,
-    cut_card, fit_text, size_text, sum_text,
+    Ask, CUT, CUT_MENU, CUT_MENU_CARD, Counts, GAP, GAP_CARD, Go, LAYOUT, LAYOUT_CARD, PLANNING,
+    PLANNING_CARD, SHOW_SHEET, SUM_CARD, TURN, TURN_CARD, Together, cut_card, fit_text, size_text,
+    sum_text,
 };
 use crate::ui::earlier::{self as cuts, Place};
 use crate::ui::groups::{self, card};
@@ -222,9 +222,7 @@ fn lines(tg: &Together) -> Vec<String> {
         Some(Ok(job)) => job.warnings(),
         _ => sheet.warnings.clone(),
     };
-    if tg.no_room_next() {
-        lines.push(NO_ROOM_NEXT.into());
-    }
+    lines.extend(tg.no_room_text());
     let earlier = match job {
         Some(Ok(job)) => job.earlier.said.clone(),
         _ => Vec::new(),

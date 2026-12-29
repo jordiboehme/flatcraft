@@ -284,7 +284,15 @@ fn a_job_cut_meanwhile_is_ticked() {
         })
         .collect();
     let session = Mutex::new(shop.s);
-    let id = send::queue(&session, &sheet, designs, &shop.kitchen, Origin::User).unwrap();
+    let id = send::queue(
+        &session,
+        &sheet,
+        designs,
+        &shop.kitchen,
+        Origin::User,
+        |_| Ok(()),
+    )
+    .unwrap();
     let mut s = session.into_inner().unwrap();
     let joined = finished(&s, id).entry_id;
     s.follow_tools();

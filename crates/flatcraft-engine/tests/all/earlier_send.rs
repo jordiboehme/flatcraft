@@ -435,7 +435,7 @@ fn the_warm_up_cut_of_a_joined_job_is_named() {
         let designs = packed.placed.iter().map(design).collect();
         let machine = shop.kitchen.clone();
         off_lock(shop, |s| {
-            send::queue(s, &packed, designs, &machine, Origin::User).unwrap()
+            send::queue(s, &packed, designs, &machine, Origin::User, |_| Ok(())).unwrap()
         })
     };
     let id = queue(&mut shop);

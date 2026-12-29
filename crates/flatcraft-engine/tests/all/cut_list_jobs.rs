@@ -10,7 +10,7 @@ use flatcraft_core::document::{Document, Mirror};
 use flatcraft_core::project;
 use flatcraft_device::{PlotterProfile, Transport, TransportError};
 use flatcraft_engine::cut_list::send::{
-    NOTHING_FITS, draft, freeze_for_file, job_name, look, look_until, open_in_layout, queue,
+    self, NOTHING_FITS, draft, freeze_for_file, job_name, look, look_until, open_in_layout,
 };
 use flatcraft_engine::cut_list::sheet::{self, Pick, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
@@ -131,6 +131,17 @@ impl Bench {
     fn queued(&self) -> usize {
         self.lock().jobs.jobs().len()
     }
+}
+
+/// [`send::queue`] with nothing to ask last.
+fn queue(
+    s: &Mutex<Session>,
+    sheet: &Sheet,
+    designs: Vec<CutDesign>,
+    machine: &MachineId,
+    origin: Origin,
+) -> Result<JobId, CommandError> {
+    send::queue(s, sheet, designs, machine, origin, |_| Ok(()))
 }
 
 /// What is on the sheet, with the ids as names.
@@ -986,6 +997,61 @@ fn it_is_planned_off_the_lock() {
     })));
     freeze_for_file(&s, &sheet, designs(&sheet), &b.machine, Origin::User).unwrap();
     assert_eq!(*seen.lock().unwrap(), 1);
+}
+
+/// What the caller asks last is true until the job is in the queue: nobody
+/// gets the session between the two. The listeners are told after that.
+#[test]
+fn nothing_changes_between_the_last_question_and_the_queue() {
+    let (b, sheet) = cameo(1);
+    let jobs = Arc::clone(&b.lock().jobs);
+    let s = Arc::new(b.s);
+    let ask = |answer: Result<(), CommandError>| {
+        let mut other = None;
+        let id = send::queue(
+            &s,
+            &sheet,
+            designs(&sheet),
+            &b.machine,
+            Origin::User,
+            |_| {
+                let (s, jobs) = (Arc::clone(&s), Arc::clone(&jobs));
+                other = Some(std::thread::spawn(move || {
+                    let _s = s.lock().unwrap();
+                    jobs.jobs().len()
+                }));
+                // It waits for the session now.
+                std::thread::sleep(Duration::from_millis(20));
+                answer
+            },
+        );
+        (id, other.unwrap().join().unwrap())
+    };
+    let (id, seen) = ask(Err(CommandError::Refused("Other ticks.".into())));
+    assert_eq!(id.unwrap_err().to_string(), "Refused: Other ticks.");
+    assert_eq!((seen, jobs.jobs().len()), (0, 0));
+
+    let free = Arc::new(AtomicBool::new(true));
+    let (seen, weak) = (Arc::clone(&free), Arc::downgrade(&s));
+    let me = std::thread::current().id();
+    jobs.on_change(Box::new(move || {
+        // Other threads may have the session in this moment.
+        if std::thread::current().id() == me {
+            let s = weak.upgrade().unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while s.try_lock().is_err() {
+                if Instant::now() > until {
+                    seen.store(false, Ordering::SeqCst);
+                    return;
+                }
+                std::thread::yield_now();
+            }
+        }
+    }));
+    let (id, seen) = ask(Ok(()));
+    id.unwrap();
+    assert_eq!(seen, 1, "the session was free before the job was queued");
+    assert!(free.load(Ordering::SeqCst), "told under the lock");
 }
 
 /// A job under Recent is a row of the list like any other.

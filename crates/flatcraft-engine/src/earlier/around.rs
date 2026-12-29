@@ -1118,6 +1118,8 @@ pub struct OnSheet {
     pub boxes: Vec<Rect>,
     /// The lines in those boxes, as [`Ghosts::rings`].
     pub rings: Vec<Vec<Point>>,
+    /// The sheets those boxes are on.
+    pub taken: Vec<SheetKey>,
     /// The least distance to them, mm.
     pub distance_mm: f64,
     /// As [`Around::missing`].
@@ -1133,6 +1135,7 @@ impl OnSheet {
     pub const NOTHING: Self = Self {
         boxes: Vec::new(),
         rings: Vec::new(),
+        taken: Vec::new(),
         distance_mm: 0.0,
         missing: Vec::new(),
         read_for: Vec::new(),
@@ -1184,6 +1187,9 @@ impl OnSheet {
             }
         }
         for known in reading.read() {
+            if !known.ghosts.boxes.is_empty() {
+                own.taken.push(known.key);
+            }
             own.boxes.extend(known.ghosts.boxes);
             own.rings.extend(known.ghosts.rings);
             for why in known.ghosts.missing {

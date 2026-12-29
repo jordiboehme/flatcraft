@@ -805,19 +805,40 @@ impl JobRunner {
         joined: Joined,
         prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
     ) -> JobId {
+        let id = self.queue_preparing(name, machine, origin, joined);
+        self.plan(id, prepare);
+        id
+    }
+
+    /// The place in the queue of [`Self::submit_preparing`], without telling
+    /// anyone: the caller holds a lock that a listener may need, and calls
+    /// [`Self::plan`] once it is free.
+    pub(super) fn queue_preparing(
+        &self,
+        name: String,
+        machine: MachineId,
+        origin: Origin,
+        joined: Joined,
+    ) -> JobId {
         let machine_name = self
             .machine(&machine)
             .map_or_else(|| machine.0.clone(), |m| m.name);
         let mut entry = Self::entry_of(None, name, machine, machine_name);
         entry.origin = origin;
         entry.joined = joined;
-        let id = {
-            let mut g = self.lock();
-            self.push(&mut g, entry)
-        };
+        self.push(&mut self.lock(), entry)
+    }
+
+    /// Tells the listeners of job `id` and plans it with `prepare`, see
+    /// [`Self::submit_preparing`].
+    pub(super) fn plan(
+        &self,
+        id: JobId,
+        prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
+    ) {
         self.changed();
         let Some(me) = self.me.upgrade() else {
-            return id;
+            return;
         };
         let spawned = std::thread::Builder::new()
             .name(format!("prepare job {}", id.0))
@@ -838,7 +859,6 @@ impl JobRunner {
                 )),
             );
         }
-        id
     }
 
     /// The end of planning job `id`.

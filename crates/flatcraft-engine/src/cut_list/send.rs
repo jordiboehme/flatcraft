@@ -7,7 +7,7 @@
 //! ([`crate::jobs::FrozenJob::designs`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flatcraft_core::document::{Document, Mirror};
 use serde_json::Value;
@@ -54,16 +54,18 @@ pub fn job_name(designs: &[CutDesign]) -> String {
 ///
 /// What Send refuses at the click is refused here, and nothing is queued.
 /// What it finds while it plans fails the job, in the same words
-/// ([`send::prepared_reply`]). Call it without the session lock.
+/// ([`send::prepared_reply`]). `still` is asked last, as in [`cut_now`], and
+/// has to be quick. Call it without the session lock.
 pub fn queue(
     session: &Mutex<Session>,
     sheet: &Sheet,
     designs: Vec<CutDesign>,
     machine: &MachineId,
     origin: Origin,
+    still: impl FnOnce(&Session) -> Result<(), CommandError>,
 ) -> Result<JobId, CommandError> {
     let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
-    Ok(click.queue_preparing_with(hook))
+    click.queue_preparing_after(hook, || held_while(session, still))
 }
 
 /// [`queue`] as `job.send` does it: the job is planned first, so what the
@@ -81,13 +83,19 @@ pub(crate) fn cut_now(
 ) -> Result<Value, CommandError> {
     let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
     let ready = unlocked::compute("job.send", hook, || click.freeze(None))?;
-    let sent = ready.send_after(|| {
-        let mut s = session.lock().unwrap_or_else(PoisonError::into_inner);
-        // A job that just ended may be ticked as an earlier cut.
-        s.follow_machines();
-        still(&s).map(|()| s)
-    })?;
+    let sent = ready.send_after(|| held_while(session, still))?;
     Ok(sent.value)
+}
+
+/// The session, held, when `still` agrees.
+fn held_while(
+    session: &Mutex<Session>,
+    still: impl FnOnce(&Session) -> Result<(), CommandError>,
+) -> Result<MutexGuard<'_, Session>, CommandError> {
+    let mut s = session.lock().unwrap_or_else(PoisonError::into_inner);
+    // A job that just ended may be ticked as an earlier cut.
+    s.follow_machines();
+    still(&s).map(|()| s)
 }
 
 /// The job of [`queue`] for [`crate::save_file::save`], planned but not

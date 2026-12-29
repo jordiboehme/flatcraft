@@ -280,6 +280,13 @@ pub fn key(s: &Session) -> Result<SheetKey, String> {
     Ok(OnMat::of(to, &doc.job)?.key(doc, step))
 }
 
+/// Why there is no sheet to ask about for a design with `job` that goes to
+/// `machine`, as [`key`] says it.
+pub fn why_not(s: &Session, machine: Option<&MachineId>, job: &JobSettings) -> Option<String> {
+    let to = s.destination_of(machine, &job.plotter_id).map_err(reason);
+    to.and_then(|to| OnMat::of(to, job)).err()
+}
+
 /// The sheets the active design is cut from: that of the active step first
 /// ([`key`]), then those of the other steps that hold something. The error is
 /// that of [`key`].

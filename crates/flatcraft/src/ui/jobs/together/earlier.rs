@@ -3,17 +3,20 @@
 //! cut from. The packing reads what is ticked there
 //! ([`super::packing::Earlier`]); what is set is read in every frame.
 
+use std::sync::Arc;
+
 use flatcraft_device::Media;
+use flatcraft_engine::CommandError;
+use flatcraft_engine::cut_list::Entry;
 use flatcraft_engine::cut_list::sheet::Sheet;
 use flatcraft_engine::earlier::{self as engine, SheetKey};
-use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::prefs::resolved_mat_colour;
+use flatcraft_engine::session::Session;
 
 use super::packing::Packed;
-use super::{NOTHING_FITS, PACKING, Row, Together};
+use super::{NO_ROOM_EACH, NO_ROOM_NEXT, NOTHING_FITS, PACKING, Row, Together, no_room_on};
 use crate::ui::earlier::{Ask, Place, SheetView};
 use crate::ui::jobs::JobsState;
-use crate::ui::toasts::Toast;
 use crate::ui::{FlatCraftApp, Workspace, lock};
 
 /// The name of the list of sheets.
@@ -44,6 +47,27 @@ impl Together {
             && self.made().is_some_and(|m| none(&m.sheet))
     }
 
+    /// What to say then. "New sheet" empties only the sheet of the box.
+    pub(super) fn no_room_text(&self) -> Option<String> {
+        let earlier = self.shown.as_ref()?.earlier.as_ref()?;
+        if !self.no_room_next() {
+            return None;
+        }
+        let (places, taken) = (&earlier.places, &earlier.on_sheet.taken);
+        if places.len() < 2 {
+            return Some(NO_ROOM_NEXT.into());
+        }
+        let name = |key: &SheetKey| {
+            let mut own = places.iter().filter(|(p, _)| p.key == *key);
+            own.next().map(|(p, _)| p.sheet())
+        };
+        let only = match taken.as_slice() {
+            [one] => name(one),
+            _ => None,
+        };
+        Some(only.map_or_else(|| NO_ROOM_EACH.into(), |sheet| no_room_on(&sheet)))
+    }
+
     /// The first sheet of the designs with its mat. All lie on the same one.
     pub(super) fn first_mat(&self) -> Option<&(Place, Media)> {
         self.shown.as_ref()?.earlier.as_ref()?.places.first()
@@ -66,14 +90,11 @@ impl Together {
     }
 }
 
-/// The machine of the first ticked design.
-fn first_machine(st: &JobsState) -> Option<MachineId> {
+/// The first ticked design.
+fn first(st: &JobsState) -> Option<&Entry> {
     match st.cut.ticks.ticked().first()? {
-        Row::Entry(id) => {
-            let entry = st.cut.entries().iter().find(|e| e.id == *id)?;
-            entry.machine.clone()
-        }
-        Row::Recent(id) => st.kept.designs.get(id)?.as_ref().ok()?.machine.clone(),
+        Row::Entry(id) => st.cut.entries().iter().find(|e| e.id == *id),
+        Row::Recent(id) => st.kept.designs.get(id)?.as_ref().ok().map(|e| &**e),
     }
 }
 
@@ -146,7 +167,15 @@ impl FlatCraftApp {
                         .or_else(|| tg.error().map(str::to_string))
                         .unwrap_or_else(|| NOTHING_FITS.to_string()),
                 };
-                let on = first_machine(st).is_some_and(|machine| {
+                // On a roll it does nothing, so it is not on, as in Layout.
+                let on = first(st).is_some_and(|design| {
+                    let machine = design.machine.as_ref();
+                    if engine::why_not(&s, machine, &design.job).is_some() {
+                        return false;
+                    }
+                    let Some(machine) = machine.cloned() else {
+                        return false;
+                    };
                     // The machine says it for all its sheets.
                     let key = SheetKey {
                         machine,
@@ -171,24 +200,18 @@ impl FlatCraftApp {
         }
         self.earlier_ask(ctx, ask);
     }
+}
 
-    /// Whether other jobs are ticked than `packed` goes around, as when a job
-    /// ended or another window changed them in this moment. Then the sheet is
-    /// packed again and the person reads `note`.
-    pub(super) fn earlier_changed(&mut self, packed: &Packed, note: &str) -> bool {
-        let Some(earlier) = &packed.earlier else {
-            return false;
-        };
-        let same = {
-            let mut s = lock(&self.session);
-            s.follow_tools();
-            earlier.on_sheet.is_current(&s)
-        };
-        if !same {
-            let now = (self.clock)();
-            self.ui.jobs.together.ask(now);
-            self.toast(Toast::warning(note));
-        }
-        !same
+/// Refuses with `note` when something else is set for earlier cuts than what
+/// `packed` was packed with, as when a job ended or another window changed it
+/// in this moment.
+pub(super) fn as_packed(
+    packed: &Arc<Packed>,
+    note: &'static str,
+) -> impl Fn(&Session) -> Result<(), CommandError> + Send + use<> {
+    let earlier = packed.earlier.clone();
+    move |s| match earlier.as_ref().is_none_or(|e| e.on_sheet.is_current(s)) {
+        true => Ok(()),
+        false => Err(CommandError::Refused(note.into())),
     }
 }
