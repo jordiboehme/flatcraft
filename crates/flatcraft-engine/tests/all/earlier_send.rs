@@ -3,18 +3,22 @@
 
 use std::sync::{Arc, Mutex};
 
+use flatcraft_engine::cut_list::ticks::Row;
+use flatcraft_engine::cut_list::{CutDesign, send};
 use flatcraft_engine::earlier;
 use flatcraft_engine::job::{self, JobInput, NO_ROOM_TO_ALIGN};
-use flatcraft_engine::jobs::{JobId, JobState};
+use flatcraft_engine::jobs::{FrozenJob, JobId, JobState};
 use flatcraft_engine::machines::{Machine, MachineId};
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::{outlines, unlocked};
+use flatcraft_path::ToolpathKind;
+use kurbo::Rect;
 use serde_json::{Value, json};
 
 use crate::cut_list_sheet::Shop;
 use crate::earlier::{cut, frozen, key, now, pick, window};
 use crate::earlier_bridges::steered;
-use crate::earlier_place::{agent, beside, off_lock, read};
+use crate::earlier_place::{agent, beside, bounds, off_lock, on_the_sheet, read};
 use crate::stored_jobs::{Ends, finished, until};
 
 const ON_IT: &str = "'fox' lies on an earlier cut or is nearer to one than 5 mm.";
@@ -350,4 +354,100 @@ fn an_offset_series_names_the_earlier_cuts() {
     let r = calibrate::build(&input).unwrap();
     assert_eq!(warm_up(&r), [job::NO_ROOM_BESIDE_EARLIER]);
     assert!(r.job.earlier_cuts_in_the_way());
+}
+
+/// Where the warm-up cut of `job` lies.
+fn warm_up(job: &FrozenJob) -> Rect {
+    let lines = job.steps[0].toolpaths().unwrap().0;
+    let own = lines.iter().find(|t| t.kind == ToolpathKind::Alignment);
+    bounds(own.expect("no warm-up cut"))
+}
+
+/// The sheet of `shop` with a tiny job right where the warm-up cut of the
+/// next job goes, which is not ticked; its id. The distance is small,
+/// so it is clear of the design.
+fn under_the_warm_up(shop: &mut Shop, at: Rect) -> Vec<String> {
+    let sheet = key(&shop.s);
+    earlier::set_distance(&mut shop.s, &sheet, 0.5).unwrap();
+    earlier::new_sheet(&mut shop.s, &sheet).unwrap();
+    let c = at.center();
+    let dot = shop.rect("dot", [c.x - 0.25, c.y - 0.25, 0.5, 0.5]);
+    let id = cut(&mut shop.s);
+    shop.run("object.delete", json!({ "ids": [dot] }));
+    earlier::new_sheet(&mut shop.s, &sheet).unwrap();
+    vec![id]
+}
+
+const WARM_UP: &str = "The warm-up cut of this job lies on an earlier cut or is nearer to one than 0.5 mm. Cancel the job and send it again, then FlatCraft looks for another spot.";
+
+/// A job that is ticked after the next one was planned may lie where that one
+/// begins with its warm-up cut.
+#[test]
+fn a_job_ticked_later_under_the_warm_up_cut_is_named() {
+    let design = [100.0, 100.0, 40.0, 40.0];
+    let mut shop = steered(&[[6.0, 280.0, 10.0, 10.0]]);
+    let r = shop.rect("r", design);
+    let at = warm_up(&frozen(&shop.s));
+    shop.run("object.delete", json!({ "ids": [r] }));
+    let dot = under_the_warm_up(&mut shop, at);
+    shop.rect("r", design);
+    let job = frozen(&shop.s);
+    assert_eq!(warm_up(&job), at);
+    let id = shop.s.jobs.submit(job);
+    let (number, info) = waits(&shop.s, id);
+    assert_eq!(earlier_ones(&info), [] as [&str; 0]);
+    let sheet = key(&shop.s);
+    pick(&mut shop.s, &sheet, &dot);
+    let (_, info) = asks_again(&shop.s, id, number);
+    assert_eq!(earlier_ones(&info), [WARM_UP]);
+    assert_eq!(shop.s.jobs.get(id).unwrap().warnings, [WARM_UP]);
+    shop.s.jobs.cancel(id);
+    // Sent again it begins elsewhere, as near as it may, and says nothing.
+    let job = frozen(&shop.s);
+    assert_ne!(warm_up(&job), at);
+    let id = shop.s.jobs.submit(job);
+    assert_eq!(earlier_ones(&check_of(&shop.s, id)), [] as [&str; 0]);
+    shop.s.jobs.cancel(id);
+}
+
+/// The same for designs of the cut list that are cut together.
+#[test]
+fn the_warm_up_cut_of_a_joined_job_is_named() {
+    let mut shop = steered(&[[6.0, 280.0, 10.0, 10.0]]);
+    let sheet = key(&shop.s);
+    earlier::new_sheet(&mut shop.s, &sheet).unwrap();
+    let r = shop.rect("r", [100.0, 100.0, 10.0, 10.0]);
+    let picks = [shop.pick("Rocket", 2)];
+    shop.run("object.delete", json!({ "ids": [r] }));
+    let queue = |shop: &mut Shop| {
+        let mut options = on_the_sheet(shop, &picks);
+        // Room for a warm-up cut between the two.
+        options.gap_mm = 15.0;
+        let packed = shop.join(&picks, options);
+        let design = |(row, count): &(Row, u32)| CutDesign {
+            entry: match row {
+                Row::Entry(id) => Some(id.0.clone()),
+                Row::Recent(_) => None,
+            },
+            name: "Rocket".into(),
+            count: *count,
+        };
+        let designs = packed.placed.iter().map(design).collect();
+        let machine = shop.kitchen.clone();
+        off_lock(shop, |s| {
+            send::queue(s, &packed, designs, &machine, Origin::User).unwrap()
+        })
+    };
+    let id = queue(&mut shop);
+    waits(&shop.s, id);
+    let at = warm_up(&shop.s.jobs.frozen(id).unwrap());
+    shop.s.jobs.cancel(id);
+    let dot = under_the_warm_up(&mut shop, at);
+    let id = queue(&mut shop);
+    let (number, info) = waits(&shop.s, id);
+    assert_eq!(earlier_ones(&info), [] as [&str; 0]);
+    pick(&mut shop.s, &sheet, &dot);
+    let (_, info) = asks_again(&shop.s, id, number);
+    assert_eq!(earlier_ones(&info), [WARM_UP]);
+    shop.s.jobs.cancel(id);
 }

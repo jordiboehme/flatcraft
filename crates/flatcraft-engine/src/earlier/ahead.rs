@@ -11,14 +11,15 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use flatcraft_core::document::{Document, ObjectId, Step, StepId};
-use kurbo::Rect;
+use flatcraft_path::ToolpathKind;
+use kurbo::{Point, Rect};
 
 use super::around::{Around, Found, Known, Weeding, as_cut, weeding};
 use super::{Look, OnMat, SheetKey, boxes_of_lines, sheet_colour_among, sheet_of};
 use crate::cutgeom::Knife;
 use crate::cutlog;
 use crate::destination::Destination;
-use crate::jobs::state::FrozenJob;
+use crate::jobs::state::{FrozenJob, FrozenStep};
 use crate::machines::Machines;
 use crate::machines_problem::ReadError;
 use crate::mirror::CutFlip;
@@ -46,6 +47,9 @@ struct Cuts {
     sheets: BTreeMap<StepId, SheetKey>,
     lies: Vec<(ObjectId, StepId, Rect)>,
     weeding: Vec<Weeding>,
+    /// The lines of the warm-up cuts, which belong to no object. Empty when
+    /// only the lines are known: then they are among `lies`.
+    warm_ups: Vec<(StepId, Vec<Point>)>,
     /// Empty when only the lines are known.
     objects: BTreeMap<ObjectId, String>,
     steps: BTreeMap<StepId, String>,
@@ -54,13 +58,15 @@ struct Cuts {
 
 impl Ahead {
     /// For the job that cuts `doc`, all of the design `st` or a part of it, on
-    /// `to`, flipped by `flip`. `sheets` has what is ticked there.
+    /// `to`, flipped by `flip`. `sheets` has what is ticked there, `planned`
+    /// are its steps with their lines.
     pub(crate) fn of_design(
         s: &Session,
         st: &DocState,
         to: Destination,
         sheets: &JobSheets,
         (doc, flip, knife): (&Document, Option<&CutFlip>, Knife),
+        planned: &[FrozenStep],
     ) -> Self {
         let Ok(at) = OnMat::of(to, &st.document.job) else {
             return Self::default();
@@ -73,6 +79,7 @@ impl Ahead {
                 .map(|step| (step.id, at.key(&st.document, step)))
                 .collect(),
             weeding: weeding(doc, &lies),
+            warm_ups: planned.iter().flat_map(warm_ups).collect(),
             objects: (doc.objects.iter())
                 .map(|o| (o.id, o.name.clone()))
                 .collect(),
@@ -167,9 +174,19 @@ impl Cuts {
             return Vec::new();
         }
         let step = |id: StepId| self.steps.get(&id).cloned();
-        let found: Found = around.found_of(&self.lies, &self.weeding, step, self.beyond_mm);
+        let found = Found {
+            warm_up: (self.warm_ups.iter()).any(|(step, line)| around.is_on_line(*step, line)),
+            ..around.found_of(&self.lies, &self.weeding, step, self.beyond_mm)
+        };
         found.said(|id| self.objects.get(&id).map(String::as_str))
     }
+}
+
+/// The warm-up cuts of a planned step.
+fn warm_ups(s: &FrozenStep) -> impl Iterator<Item = (StepId, Vec<Point>)> {
+    let lines = s.toolpaths().map_or(&[][..], |(lines, _)| lines);
+    let own = (lines.iter()).filter(|t| t.kind == ToolpathKind::Alignment);
+    own.map(|t| (s.step.id, t.points.clone()))
 }
 
 /// The sheets of a job with what is ticked on them, read.

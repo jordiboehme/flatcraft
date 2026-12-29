@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Mirror, ObjectId, StepId, Tool, WeedLines};
 use flatcraft_core::nodes::Tree;
-use kurbo::{Point, Rect, Vec2};
+use kurbo::{ParamCurveNearest as _, Point, Rect, Vec2};
 use serde_json::{Value, json};
 
 use super::ahead::JobSheets;
@@ -245,6 +245,9 @@ pub struct Found {
     /// The names of the steps whose weeding lines may run over an earlier
     /// cut.
     pub weeding: Vec<String>,
+    /// The warm-up cut is too near to an earlier cut. Only a job that is
+    /// planned knows where it goes ([`super::ahead`]).
+    pub warm_up: bool,
     /// As [`Around::missing`].
     pub missing: Vec<String>,
     /// As [`Around::unread`].
@@ -484,6 +487,14 @@ impl Around {
         self.ghosts(step).iter().any(|g| nearer(b, *g, distance))
     }
 
+    /// Whether the line through `points` comes too near to an earlier cut. The
+    /// line itself counts, not its box: a warm-up cut may go around a corner.
+    pub(super) fn is_on_line(&self, step: StepId, points: &[Point]) -> bool {
+        let distance = (self.distance_mm - NEAR_SLACK_MM).max(0.0);
+        let near = |g: &Rect| (points.windows(2)).any(|w| line_to_box(w[0], w[1], *g) <= distance);
+        self.ghosts(step).iter().any(near)
+    }
+
     /// Whether the weeding `zone` may run over an earlier cut. A box alone is
     /// only its four sides, which lie somewhere around what is cut.
     fn is_crossed(&self, zone: &Weeding) -> bool {
@@ -718,6 +729,25 @@ fn bridges_beside(doc: &Document, knife: Knife) -> f64 {
     beside.fold(0.0, f64::max)
 }
 
+/// The distance from the line `p` to `q` to the box `b`, 0 when they meet.
+fn line_to_box(p: Point, q: Point, b: Rect) -> f64 {
+    if clipped(p, q, b).is_some() {
+        return 0.0;
+    }
+    // Two shapes without a bay are nearest at a corner of one of them.
+    let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
+    let line = kurbo::Line::new(p, q);
+    let from_box = corners.map(|c| line.nearest(Point::from(c), 1e-9).distance_sq.sqrt());
+    let from_line = [p, q].map(|p| {
+        let (x, y) = (p.x.clamp(b.x0, b.x1), p.y.clamp(b.y0, b.y1));
+        p.distance(Point::new(x, y))
+    });
+    from_box
+        .into_iter()
+        .chain(from_line)
+        .fold(f64::MAX, f64::min)
+}
+
 /// Where a step cuts its weeding.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Weeding {
@@ -889,7 +919,11 @@ impl Found {
         let names: Vec<&str> = self.too_near.iter().filter_map(|id| name(*id)).collect();
         let near = (!self.too_near.is_empty()).then(|| self.of_objects(&names));
         let near = near.into_iter().chain(self.of_weeding());
-        near.chain(self.not_known()).collect()
+        let warm_up = self.warm_up.then(|| {
+            let mm = crate::report::mm(self.distance_mm);
+            format!("The warm-up cut of this job lies on an earlier cut or is nearer to one than {mm}. Cancel the job and send it again, then FlatCraft looks for another spot.")
+        });
+        near.chain(warm_up).chain(self.not_known()).collect()
     }
 
     /// The `earlier_cuts` of a command's answer.

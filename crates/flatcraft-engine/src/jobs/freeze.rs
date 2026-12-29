@@ -265,8 +265,6 @@ pub fn freeze(
     };
     let sheets = sheets_of_job(s, st, to.clone());
     let no_go = sheets.no_go(s);
-    let as_cut = (&doc, place.flip.as_ref(), knife);
-    let earlier = Ahead::of_design(s, st, to, &sheets, as_cut);
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -503,6 +501,8 @@ pub fn freeze(
     }
     let blade_cut_m = age_for_the_job(&log, machine, &steps);
     let previous = previous_setup(s, machine, &profile);
+    let as_cut = (&doc, place.flip.as_ref(), knife);
+    let earlier = Ahead::of_design(s, st, to, &sheets, as_cut, &steps);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
         name: if only.is_some() {
