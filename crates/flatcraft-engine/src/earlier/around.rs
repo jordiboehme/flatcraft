@@ -349,6 +349,25 @@ impl Around {
         pieces.cloned().collect()
     }
 
+    /// The lines that the objects `ids` must keep clear of, as
+    /// [`Self::boxes_for`]. A sheet of which only boxes are known has those.
+    pub(crate) fn traced_for(&self, doc: &Document, ids: &[ObjectId]) -> Vec<Arc<Traced>> {
+        if self.sheets.is_empty() {
+            return Vec::new();
+        }
+        let sheets = self.sheets_of(&Kin::of(doc).steps(ids));
+        let of_sheet = |i: &usize| {
+            let ghosts = &self.sheets[*i].ghosts;
+            match ghosts.pieces.is_empty() {
+                true => (ghosts.boxes.iter())
+                    .map(|b| Arc::new(Traced::of_box(*b)))
+                    .collect(),
+                false => ghosts.pieces.clone(),
+            }
+        };
+        sheets.iter().flat_map(of_sheet).collect()
+    }
+
     /// The boxes on the sheet of `step` as obstacles for a search that keeps
     /// `spacing`.
     pub(crate) fn of_step(&self, step: StepId, spacing: f64) -> Vec<Rect> {

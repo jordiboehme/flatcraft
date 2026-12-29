@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use flatcraft_core::auto_arrange::{Across, AutoArrange, Down, Layout};
 use kurbo::{Rect, Size};
 
-use crate::placement::{FRAME_FIT_MM, GAP_EPS, PackItem, pack};
+use crate::placement::{AUTO_TURN_DEG, FRAME_FIT_MM, GAP_EPS, PackItem, pack};
 
 /// One unit as the layout sees it. `size` is its box at its own angle
 /// (the angle without the group's turn), from the centred box, so the
@@ -24,12 +24,20 @@ pub struct Member<K> {
 }
 
 /// Where one unit goes: the box it fills (top-left and size of the shape
-/// as placed), and whether it is turned by 90 degrees from its own angle.
+/// as placed), and by how many degrees clockwise it is turned from its own
+/// angle: 0 or 90, by shape also 180 and 270.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place<K> {
     pub key: K,
     pub at: Rect,
-    pub turned: bool,
+    pub turn_deg: f64,
+}
+
+impl<K> Place<K> {
+    /// True when the group turns the unit.
+    pub fn is_turned(&self) -> bool {
+        self.turn_deg != 0.0
+    }
 }
 
 /// The result of [`arrange`]: the places of the units, and the keys of the
@@ -128,7 +136,7 @@ pub fn pack_layout<K: Copy + Ord>(
             Some(Place {
                 key: m.key,
                 at: Rect::from_origin_size(frame.origin() + p.delta, size),
-                turned: p.turned,
+                turn_deg: if p.turned { AUTO_TURN_DEG } else { 0.0 },
             })
         })
         .collect();
@@ -153,7 +161,7 @@ pub fn overflow_row<K: Copy>(frame: Rect, spacing: f64, members: &[Member<K>]) -
             Place {
                 key: m.key,
                 at,
-                turned: false,
+                turn_deg: 0.0,
             }
         })
         .collect()
@@ -508,7 +516,7 @@ pub fn grid_layout<K: Copy + Ord>(
             .map(|(i, at)| Place {
                 key: members[i].key,
                 at,
-                turned: false,
+                turn_deg: 0.0,
             })
             .collect(),
         overflow: left.into_iter().map(|i| members[i].key).collect(),
@@ -605,7 +613,7 @@ mod tests {
             assert_at(&a, k as u32, x, y);
         }
         assert!(a.overflow.is_empty());
-        assert!(a.places.iter().all(|p| !p.turned));
+        assert!(a.places.iter().all(|p| !p.is_turned()));
     }
 
     #[test]
@@ -879,7 +887,7 @@ mod tests {
         };
         let a = arrange(&settings, &[m(0, 40.0, 10.0)], &[]);
         assert_eq!(a.overflow, vec![0]);
-        assert!(a.places.iter().all(|p| !p.turned));
+        assert!(a.places.iter().all(|p| !p.is_turned()));
     }
 
     #[test]
@@ -889,7 +897,7 @@ mod tests {
         let a = arrange(&on, &[m(0, 30.0, 10.0)], &[]);
         assert!(a.overflow.is_empty(), "{a:?}");
         let p = a.places[0];
-        assert!(p.turned);
+        assert!(p.is_turned());
         assert!(
             close(p.at.width(), 10.0) && close(p.at.height(), 30.0),
             "{p:?}"
@@ -901,7 +909,7 @@ mod tests {
         };
         let b = arrange(&off, &[m(0, 30.0, 10.0)], &[]);
         assert_eq!(b.overflow, vec![0]);
-        assert!(!b.places[0].turned);
+        assert!(!b.places[0].is_turned());
     }
 
     #[test]

@@ -18,7 +18,6 @@ use flatcraft_engine::auto_group::{
     Kind, NEEDS_OBJECTS, NO_NESTING_COPY, NOT_AUTO, arrange_refusal, nesting_text,
     outside_frame_note, overflow_note, texts,
 };
-use flatcraft_engine::placement::AUTO_TURN_DEG;
 use kurbo::{Affine, Point, Rect};
 use serde_json::json;
 
@@ -1100,12 +1099,10 @@ pub fn preview_ghosts(snap: &Snapshot) -> Vec<(u64, Affine)> {
     let Some((g, _, arranged)) = &snap.frame_preview else {
         return Vec::new();
     };
-    let turned_now: Vec<u64> = snap
+    let now_of = snap
         .tree
         .group(ObjectId(*g))
-        .and_then(|n| n.auto_arrange.as_ref())
-        .map(|a| a.turned.iter().map(|i| i.0).collect())
-        .unwrap_or_default();
+        .and_then(|n| n.auto_arrange.as_ref());
     let mut out = Vec::new();
     for p in &arranged.places {
         let leaves: Vec<u64> = snap
@@ -1120,12 +1117,7 @@ pub fn preview_ghosts(snap: &Snapshot) -> Vec<(u64, Affine)> {
         else {
             continue;
         };
-        let was = turned_now.contains(&p.key.0);
-        let deg = match (was, p.turned) {
-            (false, true) => AUTO_TURN_DEG,
-            (true, false) => -AUTO_TURN_DEG,
-            _ => 0.0,
-        };
+        let deg = p.turn_deg - now_of.map_or(0.0, |a| a.turn_of(p.key));
         let c = now.center();
         let m = Affine::translate(p.at.center().to_vec2())
             * Affine::rotate(deg.to_radians())

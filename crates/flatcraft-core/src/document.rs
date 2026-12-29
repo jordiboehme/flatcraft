@@ -1693,7 +1693,7 @@ impl Document {
             let id = g.id;
             if let Some(auto) = &mut g.auto_arrange {
                 let child = |c: &ObjectId| parents.get(c) == Some(&Some(id));
-                auto.turned.retain(child);
+                auto.keep_turned(child);
                 auto.overflow.retain(child);
                 if let Some(copies) = &mut auto.copies
                     && !child(&copies.source)

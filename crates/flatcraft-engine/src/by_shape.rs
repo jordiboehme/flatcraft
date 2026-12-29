@@ -9,14 +9,16 @@
 //! ([`crate::cutgeom::cut_outline`]), without what lies inside of them
 //! ([`crate::shape_pack::Outline::simple`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use flatcraft_core::auto_arrange::Fit;
+pub use flatcraft_core::auto_arrange::WhyBoxes;
 use flatcraft_core::document::{Document, Mirror, Object, ObjectId};
 use flatcraft_core::geometry::CutPath;
 use kurbo::{Point, Rect, Vec2};
 
+use crate::auto_group::shapes::Input as GroupInput;
 use crate::commands::{arrange_bounds, centred_arrange_bounds_turned, inside, placed_frame};
 use crate::cutgeom::{BoundsMemoKey, Knife, Traced, cut_outline};
 use crate::mirror::CutFlip;
@@ -28,43 +30,6 @@ use crate::shape_pack::{Obstacle, Quarter, ShapeItem, Spacing, Work, pack_shapes
 
 /// How much Arrange once may do ([`Work`]): some seconds at most.
 pub const ONCE: Work = Work(200_000_000);
-
-/// Why a packing that was asked for by shape is the one by boxes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WhyBoxes {
-    /// By shape is not shorter and leaves as many over, or more.
-    NotBetter,
-    /// There are so many pieces that the [`Work`] ended before all of them
-    /// were packed once.
-    TooMuchWork,
-    /// Somebody stopped it.
-    Stopped,
-    /// The design is flipped as a whole when it is cut, so it goes to one
-    /// place without earlier cuts.
-    AsOne,
-    /// Its weeding lines or objects would come nearer to an earlier cut than
-    /// by boxes.
-    NearEarlierCuts,
-}
-
-impl WhyBoxes {
-    /// For an answer: a sentence.
-    pub fn said(self) -> &'static str {
-        match self {
-            Self::NotBetter => "By shape saved nothing here, so I kept the result by boxes.",
-            Self::TooMuchWork => {
-                "There are too many shapes to pack them by shape, so I packed them by boxes. Fewer at once may work."
-            }
-            Self::Stopped => "Packing by shape was stopped, so I kept the result by boxes.",
-            Self::AsOne => {
-                "Whole layout mirrors the design as one, so next to earlier cuts I pack it by boxes."
-            }
-            Self::NearEarlierCuts => {
-                "By shape the design would come too near to an earlier cut, so I kept the result by boxes."
-            }
-        }
-    }
-}
 
 /// Where one piece goes: it turns by `turn_deg` clockwise about the centre of
 /// its box, then it moves by `by`.
@@ -334,6 +299,10 @@ fn around_all(b: Rect, own: Option<&Shaped>) -> Rect {
 const MOST_KEPT: usize = 512;
 const MOST_POINTS: usize = 2_000_000;
 
+/// How many packings of groups are kept: a command arranges its group, and the
+/// pass after it arranges the group again.
+const MOST_PACKED: usize = 8;
+
 /// The outlines of shapes, made once and kept while the shape stays as it is.
 /// They belong to a session and never go into a project. A changed shape,
 /// scale, turn, mirror or cut option has another key. An outline keeps no shape
@@ -346,6 +315,8 @@ pub struct Outlines(Arc<Mutex<Kept>>);
 struct Kept {
     traced: HashMap<BoundsMemoKey, (Weak<Vec<CutPath>>, Arc<Traced>)>,
     points: usize,
+    /// The last packings of groups, the newest last.
+    packed: VecDeque<(GroupInput, Better<usize>)>,
 }
 
 impl Outlines {
@@ -363,6 +334,28 @@ impl Outlines {
         // Lines without a length have a box and no outline.
         let known = own.outline.bounds().is_some();
         Some(if known { own } else { Traced::of_box(bounds) })
+    }
+
+    /// What `pack` makes of `input`, or what it made of it before.
+    pub(crate) fn packed(
+        &self,
+        input: &GroupInput,
+        pack: impl FnOnce() -> Better<usize>,
+    ) -> Better<usize> {
+        let known = |kept: &Kept| {
+            let own = kept.packed.iter().find(|(i, _)| i == input);
+            own.map(|(_, made)| made.clone())
+        };
+        if let Some(made) = known(&self.kept()) {
+            return made;
+        }
+        let made = pack();
+        let packed = &mut self.kept().packed;
+        if packed.len() >= MOST_PACKED {
+            packed.pop_front();
+        }
+        packed.push_back((input.clone(), made.clone()));
+        made
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
@@ -384,7 +377,8 @@ impl Outlines {
         let points: usize = traced.outline.loops.iter().map(|l| l.0.len()).sum();
         let mut kept = self.kept();
         if kept.traced.len() >= MOST_KEPT || kept.points + points > MOST_POINTS {
-            *kept = Kept::default();
+            kept.traced.clear();
+            kept.points = 0;
         }
         kept.points += points;
         let shape = Arc::downgrade(&o.geometry);

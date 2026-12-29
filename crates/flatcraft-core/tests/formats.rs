@@ -99,6 +99,67 @@ fn a_project_without_the_new_things_stays_version_1() {
     assert_eq!(text, VERSION_1.replace("\r\n", "\n"));
 }
 
+/// A group as FlatCraft 0.1.0 and 0.5.0 wrote it: both the same, and nothing of
+/// what it packs by.
+#[test]
+fn a_group_of_an_older_project_is_by_boxes() {
+    use flatcraft_core::auto_arrange::{AutoArrange, Fit, Layout};
+    let of_0_1_0 = json!({
+        "frame": { "x0": 10.0, "y0": 20.0, "x1": 110.0, "y1": 70.0 },
+        "layout": "pack", "across": "left", "down": "top",
+        "spacing_mm": 5.0, "allow_turning": true, "around_others": true,
+        "turned": [1], "overflow": [2],
+    });
+    let mut of_0_5_0 = of_0_1_0.clone();
+    of_0_5_0["copies"] = json!({ "source": 1, "count": 2 });
+    for old in [of_0_1_0, of_0_5_0] {
+        let mut doc = with([pdf(0, false), pdf(0, false)]);
+        let frame = kurbo::Rect::new(0.0, 0.0, 50.0, 50.0);
+        let ids: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+        let g = doc.group_auto(&ids, "g".into(), AutoArrange::new(frame));
+        let mut a = archive(&doc);
+        assert_eq!(a.project["format_version"], 1);
+        a.project["groups"][0]["auto_arrange"] = old.clone();
+        let loaded = load(a).unwrap();
+        let own = loaded.group_node(g).unwrap().auto_arrange.clone().unwrap();
+        assert_eq!((own.fit, own.layout), (Fit::Boxes, Layout::Pack));
+        assert_eq!(own.turn_of(ObjectId(1)), 90.0);
+        assert!(own.why_boxes.is_none() && !own.by_shape());
+        // Written again it is what it was, for the older one too.
+        let again = archive(&loaded).project;
+        assert_eq!(again["format_version"], 1);
+        assert_eq!(again["groups"][0]["auto_arrange"], old);
+    }
+}
+
+#[test]
+fn a_group_by_shape_is_version_2() {
+    use flatcraft_core::auto_arrange::{AutoArrange, Fit};
+    let mut doc = with([pdf(0, false), pdf(0, false)]);
+    let ids: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+    let mut own = AutoArrange::new(kurbo::Rect::new(0.0, 0.0, 50.0, 50.0));
+    own.fit = Fit::Shapes;
+    own.set_turn(ids[1], 270.0);
+    let g = doc.group_auto(&ids, "g".into(), own.clone());
+    let a = archive(&doc);
+    assert_eq!(a.project["format_version"], 2);
+    let loaded = load(a).unwrap();
+    assert_eq!(loaded.group_node(g).unwrap().auto_arrange, Some(own));
+    // A half turn alone is one too: an older FlatCraft would not turn it back.
+    let set = |doc: &mut Document, change: fn(&mut AutoArrange)| {
+        change(
+            doc.group_node_mut(g)
+                .unwrap()
+                .auto_arrange
+                .as_mut()
+                .unwrap(),
+        );
+        project::format_version_of(doc)
+    };
+    assert_eq!(set(&mut doc, |a| a.fit = Fit::Boxes), 2);
+    assert_eq!(set(&mut doc, |a| a.keep_turned(|_| false)), 1);
+}
+
 #[test]
 fn a_later_page_or_a_dxf_is_version_2() {
     for (source, fields) in [

@@ -2346,6 +2346,7 @@ impl Session {
             }
             let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
             let earlier = crate::earlier::around::Around::of(self, &self.docs[index]);
+            let shaping = crate::auto_group::shapes::Shaping::of(self, document);
             let state = &mut self.docs[index];
             let before = state.document.clone();
             let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
@@ -2353,7 +2354,7 @@ impl Session {
             let document = &mut state.document;
             // A panic leaves the document as it was.
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::auto_group::pass::run(document, &before, knife, true, &earlier);
+                crate::auto_group::pass::run(document, &before, knife, true, &earlier, &shaping);
                 crate::projection::follow_chain(document, Some(&before), None);
                 crate::bridge::follow::follow(document, &before, knife, seed);
             }));
@@ -2556,6 +2557,7 @@ impl Session {
                 true => crate::earlier::around::Around::of(self, &self.docs[index]),
                 false => Default::default(),
             };
+            let shaping = crate::auto_group::shapes::Shaping::of(self, &self.docs[index].document);
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut resets = crate::shapes::rebuild_all(document);
@@ -2602,7 +2604,14 @@ impl Session {
                 }
                 if auto {
                     let knife_changed = knife != knife_before;
-                    crate::auto_group::pass::run(document, &before, knife, knife_changed, &earlier);
+                    crate::auto_group::pass::run(
+                        document,
+                        &before,
+                        knife,
+                        knife_changed,
+                        &earlier,
+                        &shaping,
+                    );
                     chain(document, &mut projected, &mut detached);
                 }
                 // Linked copies this command made get the projections of

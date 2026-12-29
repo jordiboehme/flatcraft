@@ -109,6 +109,7 @@ fn plan(s: &SharedSession, g: u64, frame: Rect) -> GroupArranged {
         frame,
         knife,
         &Default::default(),
+        &Default::default(),
     )
 }
 
@@ -2829,7 +2830,10 @@ fn new_copies_of_a_turned_source_show_as_the_pass_makes_them() {
     assert!(want.count > 2, "{}", want.count);
     // New copies that lie turned, as the source does.
     assert!(
-        want.arranged.places.iter().any(|p| p.key >= 2 && p.turned),
+        want.arranged
+            .places
+            .iter()
+            .any(|p| p.key >= 2 && p.is_turned()),
         "{:?}",
         want.arranged.places
     );

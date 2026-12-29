@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
+use flatcraft_core::auto_arrange::AutoArrange;
 use flatcraft_core::document::{
     CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StepId, StrokeMode,
     TraceSettings,
@@ -1108,9 +1108,11 @@ fn copy_with(
     if let Some(a) = parent
         .and_then(|g| doc.group_node_mut(g))
         .and_then(|n| n.auto_arrange.as_mut())
-        && a.turned.contains(&unit)
     {
-        a.turned.push(new_id);
+        let deg = a.turn_of(unit);
+        if deg != 0.0 {
+            a.set_turn(new_id, deg);
+        }
     }
     Ok(new_id)
 }
@@ -1186,18 +1188,9 @@ fn copy_nodes(
             .and_then(|l| moved_by.get(l))
             .copied()
             .unwrap_or(Vec2::ZERO);
-        let remap = |ids: &[ObjectId]| -> Vec<ObjectId> {
-            ids.iter().filter_map(|c| map.get(c).copied()).collect()
-        };
         let copied = AutoArrange {
             frame: a.frame + d,
-            turned: remap(&a.turned),
-            overflow: remap(&a.overflow),
-            copies: a.copies.map(|c| AutoCopies {
-                source: map.get(&c.source).copied().unwrap_or(c.source),
-                ..c
-            }),
-            ..a.clone()
+            ..a.for_copies(|c| map.get(&c).copied())
         };
         if let Some(n) = doc.group_node_mut(map[&g.id]) {
             n.auto_arrange = Some(copied);

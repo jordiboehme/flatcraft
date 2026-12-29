@@ -28,22 +28,22 @@ const AREA: Rect = Rect::new(4.998, 4.998, 299.802, 299.802);
 const NOISE: f64 = 1e-3;
 
 /// A "C" of `w` x `h` with arms `t` wide, open to the right.
-fn cee(w: f64, h: f64, t: f64) -> String {
+pub(crate) fn cee(w: f64, h: f64, t: f64) -> String {
     format!("M0 0H{w}V{t}H{t}V{}H{w}V{h}H0Z", h - t)
 }
 
 /// An "L", which no turn and no mirror gives back.
-fn ell(w: f64, h: f64, t: f64) -> String {
+pub(crate) fn ell(w: f64, h: f64, t: f64) -> String {
     format!("M0 0H{t}V{}H{w}V{h}H0Z", h - t)
 }
 
-fn all(shop: &Shop) -> Vec<u64> {
+pub(crate) fn all(shop: &Shop) -> Vec<u64> {
     let doc = &shop.s.doc().document;
     doc.objects.iter().map(|o| o.id.0).collect()
 }
 
 /// Arranges the design as an agent does.
-fn arrange(shop: &mut Shop, params: Value) -> Value {
+pub(crate) fn arrange(shop: &mut Shop, params: Value) -> Value {
     let mut full = json!({ "ids": all(shop), "spacing_mm": 2.0 });
     for (key, value) in params.as_object().unwrap() {
         full[key] = value.clone();
@@ -51,12 +51,12 @@ fn arrange(shop: &mut Shop, params: Value) -> Value {
     agent(shop, "arrange.auto", full)
 }
 
-fn design(shop: &Shop) -> String {
+pub(crate) fn design(shop: &Shop) -> String {
     format!("{:?}", shop.s.doc().document)
 }
 
 /// The lines the planned job cuts, object by object.
-fn cut(shop: &Shop) -> BTreeMap<u64, Outline> {
+pub(crate) fn cut(shop: &Shop) -> BTreeMap<u64, Outline> {
     let mut all: BTreeMap<u64, Outline> = BTreeMap::new();
     let job = frozen(&shop.s);
     for step in &job.steps {
@@ -72,7 +72,7 @@ fn cut(shop: &Shop) -> BTreeMap<u64, Outline> {
 
 /// Whether all objects keep `spacing` as they are cut, and lie on the mat.
 #[track_caller]
-fn keeps(shop: &Shop, spacing: f64) {
+pub(crate) fn keeps(shop: &Shop, spacing: f64) {
     let cut: Vec<(u64, Outline)> = cut(shop).into_iter().collect();
     for (n, (a, own)) in cut.iter().enumerate() {
         let b = own.bounds().unwrap();
@@ -90,12 +90,12 @@ fn bottom(shop: &Shop) -> f64 {
     all.fold(0.0, f64::max)
 }
 
-fn undo(shop: &mut Shop) {
+pub(crate) fn undo(shop: &mut Shop) {
     shop.run("edit.undo", json!({}));
 }
 
 /// Five "C"s with something for each bay.
-fn bays(shop: &mut Shop) {
+pub(crate) fn bays(shop: &mut Shop) {
     for n in 0..5 {
         let x = 6.0 + 50.0 * f64::from(n);
         shop.shape("c", [x, 6.0, 80.0, 60.0], &cee(80.0, 60.0, 8.0));
@@ -283,7 +283,7 @@ fn turns(shop: &Shop) -> Vec<f64> {
 
 /// [`keeps`] between the groups.
 #[track_caller]
-fn keeps_by_group(shop: &Shop, spacing: f64) {
+pub(crate) fn keeps_by_group(shop: &Shop, spacing: f64) {
     let tree = shop.s.doc().document.tree();
     let cut: Vec<(u64, Outline)> = cut(shop).into_iter().collect();
     for (n, (a, own)) in cut.iter().enumerate() {
@@ -451,7 +451,7 @@ fn nothing_goes_on_a_bridge() {
 // -------------------------------------------------------------- earlier cuts
 
 /// A big "C" was cut, and the mat is full but for its bay.
-fn cut_cee(distance: f64) -> Shop {
+pub(crate) fn cut_cee(distance: f64) -> Shop {
     let mut shop = Shop::new(MAT);
     let ends = crate::stored_jobs::Ends::default();
     shop.s.use_transports(Box::new(ends));
@@ -746,7 +746,7 @@ fn it_works_in_a_session_of_ones_own() {
 // -------------------------------------------------------------------- random
 
 /// A drawing of about `k` mm.
-fn drawing(r: &mut Rng, k: f64) -> String {
+pub(crate) fn drawing(r: &mut Rng, k: f64) -> String {
     let t = k * r.range(0.12, 0.3);
     match r.below(6) {
         0 => ell(k, k * r.range(0.6, 1.4), t),

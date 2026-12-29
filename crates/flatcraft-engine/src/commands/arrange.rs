@@ -3,7 +3,7 @@
 use flatcraft_core::auto_arrange::{DEFAULT_SPACING_MM, Fit};
 use flatcraft_core::document::{Document, Object, ObjectId};
 use kurbo::{Rect, Vec2};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -334,8 +334,11 @@ pub struct AutoParams {
     pub around: Option<Vec<String>>,
 }
 
-/// What `arrange.auto` packs by ([`Fit`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+/// What `arrange.auto` and an Auto-arrange group pack by ([`Fit`]). Serialize
+/// gives the schema its default.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum FitParam {
     /// The bounding boxes.
@@ -343,6 +346,15 @@ pub enum FitParam {
     Boxes,
     /// The real outlines, where that is better than the boxes.
     Shapes,
+}
+
+impl From<FitParam> for Fit {
+    fn from(p: FitParam) -> Self {
+        match p {
+            FitParam::Boxes => Fit::Boxes,
+            FitParam::Shapes => Fit::Shapes,
+        }
+    }
 }
 
 /// The id of Arrange once.
@@ -432,6 +444,28 @@ pub(crate) fn turn_unit(
     Ok(())
 }
 
+/// Takes the float noise of turns there and back out of the angles of what
+/// [`turn_unit`] turns for `leaves`, so an angle a person can type comes back
+/// exactly.
+pub(crate) fn tidy_angles(doc: &mut Document, leaves: &[ObjectId], keep_angle_of: &[ObjectId]) {
+    let tidy = |deg: f64| normalize_deg((deg * 1e12).round() / 1e12);
+    let leaves = moving(doc, leaves);
+    for id in &leaves {
+        if let Some(o) = doc.get_mut(*id) {
+            o.transform.rotation_deg = tidy(o.transform.rotation_deg);
+        }
+    }
+    for g in covered_groups(doc, &leaves) {
+        if let Some(n) = doc
+            .group_node_mut(g)
+            .filter(|_| !keep_angle_of.contains(&g))
+            && n.auto_arrange.is_none()
+        {
+            n.rotation_deg = tidy(n.rotation_deg);
+        }
+    }
+}
+
 /// The true box of `o` on the mat after Arrange once turns it about the
 /// centre of its box ([`placement::turned_box`]), `None` without a box.
 pub(crate) fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Option<Rect> {
@@ -441,7 +475,12 @@ pub(crate) fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Op
 }
 
 /// Adds to an answer which way won, and by how much.
-fn say_fit(out: &mut Value, (used, why): (Fit, Option<WhyBoxes>), shorter_mm: f64, more: usize) {
+pub(crate) fn say_fit(
+    out: &mut Value,
+    (used, why): (Fit, Option<WhyBoxes>),
+    shorter_mm: f64,
+    more: usize,
+) {
     out["fit_used"] = used.key().into();
     out["shorter_mm"] = shorter_mm.into();
     out["more_placed"] = more.into();

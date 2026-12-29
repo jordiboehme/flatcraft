@@ -3106,7 +3106,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         .map(|p| flatcraft_engine::auto_group::Place {
                             key: key(p.key),
                             at: p.at,
-                            turned: p.turned,
+                            turn_deg: p.turn_deg,
                         })
                         .collect(),
                     overflow: plan.arranged.overflow.into_iter().map(key).collect(),

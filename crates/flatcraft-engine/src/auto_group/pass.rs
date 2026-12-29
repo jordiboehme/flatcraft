@@ -14,13 +14,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use flatcraft_core::auto_arrange::{AutoArrange, Layout};
+use flatcraft_core::auto_arrange::{AutoArrange, Fit, Layout, WhyBoxes};
 use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::nodes::Tree;
 use kurbo::{Rect, Size, Vec2};
 
 use super::layout::{self, Member};
-use crate::commands::arrange::{moving, turn_unit};
+use super::shapes::{self, Fitted, Shaping};
+use crate::commands::arrange::{moving, tidy_angles, turn_unit};
 use crate::commands::{
     arrange_bounds, centred_arrange_bounds, centred_arrange_bounds_turned, translate,
 };
@@ -179,9 +180,16 @@ fn prepare_with(
     knife: Knife,
     obstacles: Vec<Rect>,
 ) -> Prepared {
-    let turned: BTreeSet<ObjectId> = settings_of(doc, g)
+    let a = settings_of(doc, g);
+    let turned: BTreeSet<ObjectId> = a
         .map(|a| a.turned.iter().copied().collect())
         .unwrap_or_default();
+    // A half turn and more are only of a group by shape: turned back first.
+    let more = |u: &Unit| match a.map_or(0.0, |a| turn_of(u, a)) {
+        AUTO_TURN_DEG => 0.0,
+        deg => deg,
+    };
+    let doc = &*shapes::at_own_angle(doc, units, more, knife);
     // An Auto-copy group's units are alike: the source's member, worked
     // out once, stands for every shown unit.
     let members = match source_member(doc, g, units, knife) {
@@ -219,10 +227,16 @@ fn is_turned(u: &Unit, turned: &BTreeSet<ObjectId>) -> bool {
     u.children.iter().any(|c| turned.contains(c))
 }
 
+/// By how many degrees the group with the settings `a` turned unit `u`.
+pub(super) fn turn_of(u: &Unit, a: &AutoArrange) -> f64 {
+    let turns = u.children.iter().map(|c| a.turn_of(*c));
+    turns.fold(0.0, f64::max)
+}
+
 /// The objects of a unit that count for its box: the visible ones but
 /// bridges (a bridge drawn a little long never widens its unit). `None`
 /// when none is visible (a hidden unit takes no place).
-fn counted<'a>(doc: &'a Document, objects: &[ObjectId]) -> Option<Vec<&'a Object>> {
+pub(super) fn counted<'a>(doc: &'a Document, objects: &[ObjectId]) -> Option<Vec<&'a Object>> {
     let shown: Vec<&Object> = objects
         .iter()
         .filter_map(|id| doc.get(*id))
@@ -311,7 +325,7 @@ pub fn obstacles(doc: &Document, g: ObjectId, knife: Knife) -> Vec<Rect> {
 /// only those can change a place, because the members sit inside the
 /// frame and the overflow row ignores obstacles. A cheap box finds them,
 /// so the cut box is built only for objects near the frame.
-fn obstacles_in(
+pub(super) fn obstacles_in(
     doc: &Document,
     tree: &Tree,
     g: ObjectId,
@@ -335,20 +349,29 @@ pub(crate) fn obstacles_except(
     knife: Knife,
     near: Option<Rect>,
 ) -> Vec<Rect> {
+    others(doc, inside, near)
+        .filter_map(|o| arrange_bounds(o, knife))
+        .collect()
+}
+
+/// The objects of [`obstacles_except`].
+pub(super) fn others<'a>(
+    doc: &'a Document,
+    inside: &'a BTreeSet<ObjectId>,
+    near: Option<Rect>,
+) -> impl Iterator<Item = &'a Object> {
     let overflow = doc.overflow_leaves();
     doc.objects
         .iter()
-        .filter(|o| o.visible && !inside.contains(&o.id) && !overflow.contains_key(&o.id))
+        .filter(move |o| o.visible && !inside.contains(&o.id) && !overflow.contains_key(&o.id))
         // A bridge holds what is under it; it takes no room of its own.
         .filter(|o| o.bridge.is_none())
-        .filter(|o| {
+        .filter(move |o| {
             !o.offset
                 .as_ref()
                 .is_some_and(|f| f.sources.iter().any(|s| inside.contains(&s.object)))
         })
-        .filter(|o| near.is_none_or(|z| cheap_box(o).is_some_and(|b| touches(b, z))))
-        .filter_map(|o| arrange_bounds(o, knife))
-        .collect()
+        .filter(move |o| near.is_none_or(|z| cheap_box(o).is_some_and(|b| touches(b, z))))
 }
 
 /// A box never smaller than [`arrange_bounds`], without building the cut
@@ -359,7 +382,7 @@ fn cheap_box(o: &Object) -> Option<Rect> {
 }
 
 /// No places and no overflow: what a group that is gone arranges.
-fn nothing() -> GroupArranged {
+pub(super) fn nothing() -> GroupArranged {
     GroupArranged {
         places: Vec::new(),
         overflow: Vec::new(),
@@ -370,12 +393,15 @@ fn nothing() -> GroupArranged {
 /// `prepare` (its obstacles only those near `frame`, the rest cannot
 /// change a place), then `layout::arrange` with the settings and `frame`.
 /// `arrange_group` uses the same two steps, and so does the window's live preview.
+/// A group by shape is packed `with` the outlines; the live preview shows it by
+/// boxes.
 pub fn plan_for(
     doc: &Document,
     g: ObjectId,
     frame: Rect,
     knife: Knife,
     earlier: &Around,
+    with: &Shaping,
 ) -> GroupArranged {
     let Some(a) = settings_of(doc, g) else {
         return nothing();
@@ -383,21 +409,70 @@ pub fn plan_for(
     let settings = AutoArrange { frame, ..a.clone() };
     let tree = doc.tree();
     let units = units_in(doc, &tree, g);
+    if settings.by_shape() {
+        return shapes::plan(doc, &tree, g, &units, &settings, knife, earlier, with).arranged;
+    }
     let near = Some(zone(&settings));
     let p = prepare_units(doc, &tree, g, &units, knife, near, earlier);
     layout::arrange(&settings, &p.members, &p.obstacles)
 }
 
+/// Makes the frame of `g` longer until all of its units fit, for a new group by
+/// shape whose frame nobody chose: nothing may fall out of it. True when it did.
+pub fn give_room(
+    doc: &mut Document,
+    g: ObjectId,
+    knife: Knife,
+    earlier: &Around,
+    with: &Shaping,
+) -> bool {
+    let Some(frame) = settings_of(doc, g)
+        .filter(|a| a.by_shape())
+        .map(|a| a.frame)
+    else {
+        return false;
+    };
+    let plan = |y1: f64| plan_for(doc, g, Rect { y1, ..frame }, knife, earlier, with);
+    if plan(frame.y1).overflow.is_empty() {
+        return false;
+    }
+    let all = prepare(doc, g, knife, earlier);
+    let spacing = settings_of(doc, g).map_or(0.0, |a| a.spacing_mm);
+    let sides = |m: &Member<ObjectId>| m.size.width.max(m.size.height) + spacing;
+    let beside = |b: &&Rect| b.x0 <= frame.x1 + spacing && b.x1 >= frame.x0 - spacing;
+    let below = all.obstacles.iter().filter(beside).map(|b| b.y1);
+    let far = below.fold(frame.y1, f64::max) + spacing;
+    let far = far + all.members.iter().map(sides).sum::<f64>();
+    let tall = plan(far);
+    if !tall.overflow.is_empty() {
+        return false;
+    }
+    let bottom = tall.places.iter().map(|p| p.at.y1).fold(frame.y1, f64::max);
+    // The same places fit a frame that ends right under them.
+    let tries = [bottom, bottom + 1.0, bottom + 10.0].into_iter();
+    let y1 = tries
+        .filter(|y1| *y1 < far)
+        .find(|y1| plan(*y1).overflow.is_empty())
+        .unwrap_or(far);
+    if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
+        a.frame.y1 = y1;
+    }
+    true
+}
+
 /// Arranges `g` now: turns, moves, and stores `turned` and `overflow`. It
 /// keeps clear of `earlier` cuts, also with Arrange around others off: that
-/// is about the objects of the design.
+/// is about the objects of the design. For a group that asks for shapes it also
+/// says how that went.
 pub fn arrange_group(
     doc: &mut Document,
     g: ObjectId,
     knife: Knife,
     earlier: &Around,
-) -> GroupArranged {
-    arrange_moving(doc, g, knife, earlier).0
+    with: &Shaping,
+) -> (GroupArranged, Option<Fitted>) {
+    let (arranged, fitted, _) = arrange_moving(doc, g, knife, earlier, with);
+    (arranged, fitted)
 }
 
 /// Moves every object of the unit with `objects` by `d`: an outline
@@ -426,7 +501,8 @@ fn arrange_moving(
     g: ObjectId,
     knife: Knife,
     earlier: &Around,
-) -> (GroupArranged, Vec<Rect>) {
+    with: &Shaping,
+) -> (GroupArranged, Option<Fitted>, Vec<Rect>) {
     let mut tree = doc.tree();
     let mut units = units_in(doc, &tree, g);
     // An Auto-copy group first gets the units it should hold; the boxes of
@@ -437,9 +513,42 @@ fn arrange_moving(
         units = units_in(doc, &tree, g);
     }
     let Some(settings) = settings_of(doc, g).cloned() else {
-        return (nothing(), synced.removed);
+        return (nothing(), None, synced.removed);
     };
-    let was: BTreeSet<ObjectId> = settings.turned.iter().copied().collect();
+    let mut moved = synced.removed;
+    if settings.by_shape() {
+        let plan = shapes::plan(doc, &tree, g, &units, &settings, knife, earlier, with);
+        let (mut arranged, mut fitted) = (plan.arranged, plan.fitted);
+        // As in Arrange once: what By shape alone brings too near to an earlier
+        // cut is not taken.
+        let ask = fitted.used == Fit::Shapes && !fitted.kept && !earlier.is_idle();
+        let as_it_was = ask.then(|| doc.clone());
+        let mut own = settle(doc, &tree, g, &units, &settings, &arranged, knife);
+        if let Some(mut other) = as_it_was {
+            let near = with.near(doc, knife, earlier);
+            if near > 0 {
+                let by_boxes = settle(
+                    &mut other,
+                    &tree,
+                    g,
+                    &units,
+                    &settings,
+                    &plan.by_boxes,
+                    knife,
+                );
+                if near > with.near(&other, knife, earlier) {
+                    *doc = other;
+                    (arranged, own) = (plan.by_boxes, by_boxes);
+                    fitted = Fitted::boxes(WhyBoxes::NearEarlierCuts);
+                }
+            }
+        }
+        if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
+            a.why_boxes = fitted.why_boxes;
+        }
+        moved.extend(own);
+        return (arranged, Some(fitted), moved);
+    }
     // The obstacles near the frame, unless the count search found them:
     // the change of the units does not change them.
     let prepared = match synced.obstacles {
@@ -450,6 +559,25 @@ fn arrange_moving(
         }
     };
     let arranged = layout::arrange(&settings, &prepared.members, &prepared.obstacles);
+    moved.extend(settle(doc, &tree, g, &units, &settings, &arranged, knife));
+    if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
+        a.why_boxes = None;
+    }
+    (arranged, None, moved)
+}
+
+/// Turns and moves the `units` of `g` to the places of `arranged`, and stores
+/// `turned` and `overflow`. `settings` are those of `g` before. Gives the boxes
+/// before and after of every unit that moved.
+fn settle(
+    doc: &mut Document,
+    tree: &Tree,
+    g: ObjectId,
+    units: &[Unit],
+    settings: &AutoArrange,
+    arranged: &GroupArranged,
+    knife: Knife,
+) -> Vec<Rect> {
     // The group's own angle (and its parents') stays: the group turns a
     // unit, not itself, even when that unit is all it holds.
     let mut keep_angle = vec![g];
@@ -457,25 +585,23 @@ fn arrange_moving(
     let unit_at: BTreeMap<ObjectId, usize> =
         units.iter().enumerate().map(|(i, u)| (u.key, i)).collect();
     let placed: BTreeSet<ObjectId> = arranged.places.iter().map(|p| p.key).collect();
-    let mut turned: BTreeSet<ObjectId> = BTreeSet::new();
+    let mut turned: BTreeMap<ObjectId, f64> = BTreeMap::new();
     // Units without a place (hidden, or without a box) keep their turn.
     for u in units.iter().filter(|u| !placed.contains(&u.key)) {
-        if is_turned(u, &was) {
-            turned.extend(&u.children);
-        }
+        let deg = turn_of(u, settings);
+        turned.extend(u.children.iter().map(|c| (*c, deg)));
     }
-    let mut moved = synced.removed;
+    let mut moved = Vec::new();
     for place in &arranged.places {
         let Some(u) = unit_at.get(&place.key).map(|i| &units[*i]) else {
             continue;
         };
-        if place.turned {
-            turned.extend(&u.children);
-        }
+        turned.extend(u.children.iter().map(|c| (*c, place.turn_deg)));
         let Some(old) = unit_box(doc, &u.objects, knife) else {
             continue;
         };
-        if place.turned == is_turned(u, &was) {
+        let was = turn_of(u, settings);
+        if place.turn_deg == was {
             let d = place.at.origin() - old.origin();
             if d.hypot() >= PLACE_EPS_MM {
                 shift(doc, &u.objects, d);
@@ -485,13 +611,17 @@ fn arrange_moving(
         }
         // A turn (or a turn back) about the box centre, then the move
         // that puts the new box's top-left on the place.
-        let deg = if place.turned {
-            AUTO_TURN_DEG
-        } else {
-            -AUTO_TURN_DEG
-        };
-        let turned = turn_unit(doc, &u.objects, old.center(), deg, &keep_angle);
-        debug_assert!(turned.is_ok(), "the units come from the document");
+        let done = turn_unit(
+            doc,
+            &u.objects,
+            old.center(),
+            place.turn_deg - was,
+            &keep_angle,
+        );
+        debug_assert!(done.is_ok(), "the units come from the document");
+        if settings.by_shape() || was > AUTO_TURN_DEG {
+            tidy_angles(doc, &u.objects, &keep_angle);
+        }
         let Some(new) = unit_box(doc, &u.objects, knife) else {
             continue;
         };
@@ -505,13 +635,16 @@ fn arrange_moving(
         .filter_map(|k| unit_at.get(k))
         .flat_map(|i| units[*i].children.iter().copied())
         .collect();
-    let turned = in_group_order(&tree, g, &turned);
-    let overflow = in_group_order(&tree, g, &overflow);
+    let overflow = in_group_order(tree, g, &overflow);
+    let children = tree.children(Some(g));
     if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
-        a.turned = turned;
+        a.keep_turned(|_| false);
+        for c in children {
+            a.set_turn(c, turned.get(&c).copied().unwrap_or(0.0));
+        }
         a.overflow = overflow;
     }
-    (arranged, moved)
+    moved
 }
 
 /// True when `doc` has an Auto-arrange group.
@@ -543,7 +676,7 @@ fn same_object(a: &Object, b: &Object) -> bool {
 }
 
 /// True when the settings of `a` and `b` agree, copies included, apart
-/// from `turned` and `overflow` (which the pass writes itself).
+/// from `turned`, `overflow` and `why_boxes` (which the pass writes itself).
 pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
     let AutoArrange {
         frame,
@@ -554,8 +687,12 @@ pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
         allow_turning,
         around_others,
         turned: _,
+        turned_180: _,
+        turned_270: _,
         overflow: _,
         copies,
+        fit,
+        why_boxes: _,
     } = a;
     *frame == b.frame
         && *layout == b.layout
@@ -565,6 +702,7 @@ pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
         && *allow_turning == b.allow_turning
         && *around_others == b.around_others
         && *copies == b.copies
+        && *fit == b.fit
 }
 
 /// True when closed rectangles `a` and `b` meet (touching counts).
@@ -640,8 +778,8 @@ fn follow_frames(doc: &mut Document, before: &Document) {
     }
 }
 
-/// Rule 2: every unit a group turned in `before` turns back by a quarter
-/// turn about its box centre when it left the group, the group is gone,
+/// Rule 2: every unit a group turned in `before` turns back by that turn
+/// about its box centre when it left the group, the group is gone,
 /// or it is Grid now, or turning is off. A group that is still there as a
 /// normal group (turned into one) leaves the units still in it alone:
 /// their angle becomes their own. A turned unit also leaves the group's
@@ -650,7 +788,7 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
     let btree = before.tree();
     let tree = doc.tree();
     for bg in before.groups.iter() {
-        let Some(b) = bg.auto_arrange.as_ref().filter(|b| !b.turned.is_empty()) else {
+        let Some(b) = bg.auto_arrange.as_ref().filter(|b| b.has_turned()) else {
             continue;
         };
         let g = bg.id;
@@ -663,16 +801,16 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
         } else {
             Vec::new()
         };
-        let turned: BTreeSet<ObjectId> = b.turned.iter().copied().collect();
         for u in units_in(before, &btree, g) {
-            if !is_turned(&u, &turned) {
+            let deg = turn_of(&u, b);
+            if deg == 0.0 {
                 continue;
             }
             // A child wrapped with its bridges in a group the group still
             // turns has not left.
             let still_turned = |p: ObjectId| {
                 tree.parent(p) == Some(g)
-                    && settings_of(doc, g).is_some_and(|a| a.turned.contains(&p))
+                    && settings_of(doc, g).is_some_and(|a| a.turn_of(p) != 0.0)
             };
             let left = u.children.iter().any(|c| {
                 doc.has_node(*c)
@@ -680,8 +818,7 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
                     && !tree.parent(*c).is_some_and(still_turned)
             });
             // The command that changed the settings may have turned it back.
-            let is_back = settings_of(doc, g)
-                .is_some_and(|a| !u.children.iter().any(|c| a.turned.contains(c)));
+            let is_back = settings_of(doc, g).is_some_and(|a| turn_of(&u, a) == 0.0);
             if !(left || all_back && !is_back) {
                 continue;
             }
@@ -692,11 +829,14 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
                 .filter(|id| doc.get(*id).is_some())
                 .collect();
             if let Some(centre) = turn_centre(doc, &objects, knife) {
-                let turned = turn_unit(doc, &objects, centre, -AUTO_TURN_DEG, &keep_angle);
+                let turned = turn_unit(doc, &objects, centre, -deg, &keep_angle);
                 debug_assert!(turned.is_ok(), "the objects were filtered just above");
+                if b.by_shape() || deg > AUTO_TURN_DEG {
+                    tidy_angles(doc, &objects, &keep_angle);
+                }
             }
             if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
-                a.turned.retain(|c| !u.children.contains(c));
+                a.keep_turned(|c| !u.children.contains(c));
             }
         }
     }
@@ -705,7 +845,11 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
 /// The point a unit with `objects` turns about: its box centre, or for a
 /// unit without a box the centre of its objects' centres. `None` without
 /// objects.
-fn turn_centre(doc: &Document, objects: &[ObjectId], knife: Knife) -> Option<kurbo::Point> {
+pub(super) fn turn_centre(
+    doc: &Document,
+    objects: &[ObjectId],
+    knife: Knife,
+) -> Option<kurbo::Point> {
     if let Some(b) = unit_box(doc, objects, knife) {
         return Some(b.center());
     }
@@ -731,6 +875,8 @@ pub fn affected(
         return Vec::new();
     }
     let (tree, btree) = (doc.tree(), before.tree());
+    // Another mirror or material may flip what lies in the bays of others.
+    let job_changed = before.job != doc.job;
     let was: BTreeMap<ObjectId, &Object> = before.objects.iter().map(|o| (o.id, o)).collect();
     let now: BTreeMap<ObjectId, &Object> = doc.objects.iter().map(|o| (o.id, o)).collect();
     // Objects added or changed in a cheap field, and objects removed.
@@ -760,6 +906,7 @@ pub fn affected(
             continue;
         };
         let hit = knife_changed
+            || (job_changed && a.by_shape())
             || match settings_of(before, g) {
                 None => true,
                 Some(b) => {
@@ -790,11 +937,13 @@ pub fn affected(
                 })
                 .iter()
                 .any(|b| touches(*b, zone));
-            near && outside
-                .entry(*id)
-                .or_insert_with(|| changed_boxes(was.get(id), now.get(id), knife))
-                .iter()
-                .any(|b| touches(*b, zone))
+            // The box of an object says nothing of its bays.
+            near && (a.by_shape()
+                || outside
+                    .entry(*id)
+                    .or_insert_with(|| changed_boxes(was.get(id), now.get(id), knife))
+                    .iter()
+                    .any(|b| touches(*b, zone)))
         });
         if touched {
             through.push(g);
@@ -820,14 +969,15 @@ fn changed_boxes(was: Option<&&Object>, now: Option<&&Object>, knife: Knife) -> 
     old.into_iter().chain(new).collect()
 }
 
-/// The whole pass, around `earlier` cuts. Returns the groups it arranged, in
-/// order.
+/// The whole pass, around `earlier` cuts, by shape `with` the outlines. Returns
+/// the groups it arranged, in order.
 pub fn run(
     doc: &mut Document,
     before: &Document,
     knife: Knife,
     knife_changed: bool,
     earlier: &Around,
+    with: &Shaping,
 ) -> Vec<ObjectId> {
     if !has_auto(doc) && !has_auto(before) {
         return Vec::new();
@@ -845,7 +995,7 @@ pub fn run(
     while at < queue.len() {
         let g = queue[at];
         at += 1;
-        let (_, moved) = arrange_moving(doc, g, knife, earlier);
+        let (_, _, moved) = arrange_moving(doc, g, knife, earlier, with);
         if moved.is_empty() {
             continue;
         }
@@ -939,7 +1089,14 @@ mod tests {
         );
         let start = calls();
         assert_eq!(
-            run(&mut doc, &before, knife, false, &Around::default()),
+            run(
+                &mut doc,
+                &before,
+                knife,
+                false,
+                &Around::default(),
+                &Shaping::default()
+            ),
             vec![g]
         );
         // The members' boxes (each a few times), never the far objects'.
@@ -948,14 +1105,31 @@ mod tests {
         let before = doc.clone();
         doc.get_mut(far[0]).unwrap().transform.center_mm.x += 0.1;
         let start = calls();
-        assert!(run(&mut doc, &before, knife, false, &Around::default()).is_empty());
+        assert!(
+            run(
+                &mut doc,
+                &before,
+                knife,
+                false,
+                &Around::default(),
+                &Shaping::default()
+            )
+            .is_empty()
+        );
         assert!(calls() - start <= 2, "{} cut boxes", calls() - start);
         // A member resized: the group arranges, again without the far boxes.
         let before = doc.clone();
         doc.get_mut(members[0]).unwrap().transform.scale_x = 1.5;
         let start = calls();
         assert_eq!(
-            run(&mut doc, &before, knife, false, &Around::default()),
+            run(
+                &mut doc,
+                &before,
+                knife,
+                false,
+                &Around::default(),
+                &Shaping::default()
+            ),
             vec![g]
         );
         assert!(calls() - start < 50, "{} cut boxes", calls() - start);
