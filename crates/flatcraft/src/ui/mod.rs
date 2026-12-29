@@ -2851,8 +2851,10 @@ impl FlatCraftApp {
     /// Every frame calls it.
     pub fn pump_long(&mut self) {
         let deadline = self.frame_deadline();
-        while let Some((job, result)) = self.long.poll(&self.session, deadline) {
+        while let Some((mut job, result)) = self.long.poll(&self.session, deadline) {
+            let rest = job.take_rest(&result);
             self.finish_long(job, result);
+            self.drop_rest(rest);
         }
     }
 
@@ -2968,7 +2970,11 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare { failed, from, .. } => {
+            long::Then::ImportToPrepare {
+                failed,
+                from,
+                again,
+            } => {
                 // Closed since the files landed: there is nothing to arrange
                 // and nothing to say about it.
                 if landed.is_some_and(|d| self.is_closed(d)) {
@@ -2997,8 +3003,13 @@ impl FlatCraftApp {
                 if not_checked {
                     self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_CHECKED));
                 }
-                let target = landed.unwrap_or(active);
-                self.import_into(import_ask::Target::Dropped(target), unasked);
+                // A project made for this import stays known as that, so
+                // Cancel does not leave it behind empty.
+                let target = match again.map(|a| a.target) {
+                    Some(made @ import_ask::Target::FromHome { .. }) => made,
+                    _ => import_ask::Target::Dropped(landed.unwrap_or(active)),
+                };
+                self.import_into(target, unasked);
             }
             long::Then::Export(path) => self.exported(&path, &v),
             long::Then::DebugReport(path) => self.debug_report_saved(&path, &v),

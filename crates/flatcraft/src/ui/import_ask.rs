@@ -31,7 +31,7 @@ use self::pages::{Page, Pic, Why, parse_pages, write_pages};
 use self::size::Drawing;
 use self::worker::{Drawn, Hook, Paper, Said, Want, Worker};
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, Toast, display_name, lock, long};
+use super::{Action, FlatCraftApp, Toast, Workspace, display_name, lock, long};
 
 /// How long the files are looked at before a dialog says so, seconds.
 const QUIET_S: f64 = 0.4;
@@ -55,6 +55,10 @@ pub enum Target {
     /// Into a new project, which begins with the import: Cancel leaves none
     /// behind (Home).
     NewProject,
+    /// Into the project an import from Home has made, when its window asks
+    /// again. `before` is the tab that was in front until then; `None` when
+    /// the import took an untouched one.
+    FromHome { doc: u64, before: Option<u64> },
 }
 
 /// The files of one import.
@@ -334,11 +338,15 @@ impl AskFile {
     }
 
     /// Takes a look. After a second one the picks stay when the file has as
-    /// many pages as before, and the unit when the drawing is as big. A file
+    /// many pages as before, and the unit when the drawing is as big. A
+    /// window that comes back after the import keeps them for every page the
+    /// file still has. A file
     /// that is not there keeps them for when it is back. True when it is
     /// another file than the one they were picked in.
     fn take(&mut self, looked: Looked) -> bool {
         self.round += 1;
+        // Picks that came with the window, from before the import.
+        let carried = self.looked.is_none();
         let picks = self.picks();
         let changed = (picks.as_ref()).is_some_and(|p| p.version.as_deref() != looked.version());
         let before = picks.as_ref().map(|p| &p.ticks);
@@ -357,7 +365,7 @@ impl AskFile {
             Look::Failed(why) => State::Failed(why.clone()),
             Look::Pages(looks) => {
                 let mut pages: Vec<Page> = looks.iter().map(Page::new).collect();
-                if let Some(before) = before.filter(|b| b.len() == pages.len()) {
+                if let Some(before) = before.filter(|b| carried || b.len() == pages.len()) {
                     for (page, ticked) in pages.iter_mut().zip(before) {
                         page.tick(*ticked);
                     }
@@ -571,7 +579,9 @@ impl ImportAsk {
             Said::Looked { file, looked } => {
                 let f = &mut self.files[file];
                 let failed = f.failed();
-                if f.retried && failed && matches!(looked.look, Look::Failed(_)) {
+                let same = matches!((&f.state, &looked.look),
+                    (State::Failed(was), Look::Failed(is)) if was == is);
+                if f.retried && same {
                     // Nothing new, so nothing in the window moves.
                     f.retried = false;
                     f.looked = Some(looked);
@@ -1145,7 +1155,27 @@ impl FlatCraftApp {
         }
     }
 
-    fn drop_rest(&mut self, rest: Vec<PathBuf>) {
+    /// Cancel at a later question of an import from Home does what it does
+    /// at the first: no empty project stays that the import made.
+    fn back_home(&mut self, doc: u64, before: Option<u64>) {
+        let (empty, known) = {
+            let s = lock(&self.session);
+            let empty = s.doc_index(doc).is_ok_and(|i| s.docs[i].is_pristine());
+            (empty, before.filter(|id| s.doc_index(*id).is_ok()))
+        };
+        if !empty {
+            return;
+        }
+        if before.is_some() {
+            self.close_document(doc, false);
+        }
+        if let Some(before) = known {
+            self.execute("document.switch", json!({ "doc_id": before }));
+        }
+        self.ui.workspace = Workspace::Home;
+    }
+
+    pub(super) fn drop_rest(&mut self, rest: Vec<PathBuf>) {
         if !rest.is_empty() {
             let ctx = self.long.context().clone();
             self.apply_one(&ctx, Action::Dropped(rest));
@@ -1168,7 +1198,7 @@ impl FlatCraftApp {
         let target = self.settled(target);
         let doc_id = match target {
             Target::Opening => None,
-            Target::Doc(id) | Target::Dropped(id) => Some(id),
+            Target::Doc(id) | Target::Dropped(id) | Target::FromHome { doc: id, .. } => Some(id),
             Target::NewProject => match self.new_project() {
                 Some(id) => Some(id),
                 None => return,
@@ -1205,6 +1235,9 @@ impl FlatCraftApp {
                     // None of the files, but a project is no import.
                     let projects = ask.rest.into_iter().filter(|p| is_project(p));
                     self.drop_rest(projects.collect());
+                    if let Target::FromHome { doc, before } = ask.target {
+                        self.back_home(doc, before);
+                    }
                 }
                 ctx.request_repaint();
             }
@@ -1229,18 +1262,20 @@ impl FlatCraftApp {
             self.ui.import_ask.current = Some(ask);
             return;
         }
-        let rest = std::mem::take(&mut ask.rest);
-        self.import_picked(&ask);
+        let mut rest = std::mem::take(&mut ask.rest);
+        self.import_picked(&ask, &mut rest);
         // Whatever became of the import: a project opens, and the files
-        // behind it come in.
+        // behind it come in. An import that began takes them along and hands
+        // them on once it is answered.
         self.drop_rest(rest);
     }
 
-    fn import_picked(&mut self, ask: &ImportAsk) {
+    fn import_picked(&mut self, ask: &ImportAsk, rest: &mut Vec<PathBuf>) {
         let target = self.settled(ask.target);
+        let front = lock(&self.session).doc().id();
         let doc_id = match target {
             Target::Opening => None,
-            Target::Doc(id) | Target::Dropped(id) => {
+            Target::Doc(id) | Target::Dropped(id) | Target::FromHome { doc: id, .. } => {
                 // An agent may have brought another tab to the front under
                 // the window. The picks are not lost for that.
                 let (gone, other) = {
@@ -1264,6 +1299,15 @@ impl FlatCraftApp {
             },
         };
         let out = |f: &AskFile| Some((f.path.clone(), f.stays_out()?.to_string()));
+        // A new project is there by then.
+        let mut again = ask.request(match (target, doc_id) {
+            (Target::NewProject, Some(doc)) => Target::FromHome {
+                doc,
+                before: (doc != front).then_some(front),
+            },
+            (target, _) => target,
+        });
+        again.rest = std::mem::take(rest);
         self.run_long(long::LongJob {
             work: long::Work::ImportPages {
                 doc_id,
@@ -1273,11 +1317,7 @@ impl FlatCraftApp {
             then: long::Then::ImportToPrepare {
                 failed: ask.files.iter().filter_map(out).collect(),
                 from: self.ui.workspace,
-                // A new project is there by then.
-                again: Some(ask.request(match (target, doc_id) {
-                    (Target::NewProject, Some(id)) => Target::Doc(id),
-                    (target, _) => target,
-                })),
+                again: Some(again),
             },
         });
     }

@@ -110,7 +110,8 @@ pub fn read(bytes: &[u8]) -> Result<Drawing, ImportError> {
         let all = measure.extent.all.unwrap_or_default();
         let size = [all.width(), all.height()];
         if size.iter().any(|side| side * units[0] > MAX_SIZE_MM) {
-            return Err(damaged("the drawing is more than 100 m wide or high"));
+            let size_mm = size.map(|side| side * units[0]);
+            return Err(ImportError::DxfTooLarge { size_mm });
         }
         let drawing = Drawing {
             unit: contents.unit,

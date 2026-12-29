@@ -383,6 +383,20 @@ fn a_page_over_1_km_is_named_the_others_come() {
     }
 }
 
+/// Only such a page: nothing comes in, so there is no undo step and the
+/// document does not count as changed.
+#[test]
+fn only_a_page_over_1_km_changes_nothing() {
+    let d = dirs();
+    let mut s = session(&d);
+    let long = format!("20 20 {:.0} 30 re S", 1500.0 * 72_000.0 / 25.4);
+    let path = write(&d, "long.pdf", pdf(&[(BOX, rect(30)), (BOX, long)]));
+    let out = import(&mut s, &path, json!([2]));
+    assert_eq!(out["imported"], json!([]), "{out}");
+    assert_eq!(out["failed"][0]["page"], 2, "{out}");
+    assert_eq!((s.doc().undo.undo_len(), s.doc().dirty), (0, false));
+}
+
 #[test]
 fn a_file_that_cannot_be_read_fails_as_without_pages() {
     let d = dirs();

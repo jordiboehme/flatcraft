@@ -160,6 +160,7 @@ fn add_object(
     let area = cutting_area(s).ok();
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
+    let next_id = doc.next_id;
     let id = doc.add_shared(name, source, paths);
     let o = object_mut(doc, id)?;
     o.frame = frame;
@@ -174,6 +175,8 @@ fn add_object(
     if !o.placement_is_valid() {
         // The session would refuse the whole command, with the good pages.
         doc.objects.retain(|o| o.id != id);
+        // Else the document counts as changed, with an empty undo step.
+        doc.next_id = next_id;
         return Err(CommandError::Refused(ENDLESS.into()));
     }
     let st = s.doc_mut();

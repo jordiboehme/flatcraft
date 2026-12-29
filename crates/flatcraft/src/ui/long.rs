@@ -249,6 +249,22 @@ pub type Done = (LongJob, Result<Value, CommandError>);
 /// What runs a long command's work on the worker.
 type Runner = Arc<dyn Fn(&SharedSession, Work) -> Result<Value, CommandError> + Send + Sync>;
 
+impl LongJob {
+    /// What was dropped behind the files of this import, now that it is
+    /// answered. Not while its window asks again: a project that opens
+    /// could replace the document the window imports into.
+    pub(super) fn take_rest(&mut self, result: &Result<Value, CommandError>) -> Vec<PathBuf> {
+        let asks_again =
+            result.as_ref().err() == Some(&flatcraft_engine::unlocked::files_changed());
+        match &mut self.then {
+            Then::ImportToPrepare {
+                again: Some(again), ..
+            } if !asks_again => std::mem::take(&mut again.rest),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The queue of long commands and the one that runs.
 pub struct LongJobs {
     queue: VecDeque<LongJob>,

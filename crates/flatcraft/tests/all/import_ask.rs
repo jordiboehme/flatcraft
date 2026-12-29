@@ -2531,3 +2531,114 @@ fn a_file_with_one_page_left_at_the_import_is_said() {
     import_in(&mut h, READY, "Import 1 file");
     assert_eq!(names(&s), ["a"]);
 }
+
+/// A project dropped with the files waits until the import is answered, also
+/// when a file changed and the window comes back: the picks stay, for every
+/// page the file still has.
+#[test]
+fn picks_stay_when_a_file_changed_beside_a_dropped_project() {
+    for pages in [3, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = saved_project(&dir);
+        let s = session(&dir);
+        let a = pdf(&dir, "a.pdf", 3);
+        let mut h = dropped(&dir, &s, &[a.clone(), project, svg(&dir, "b.svg")]);
+        click_page(&mut h, "Page 1");
+        at_the_import(&mut h, move || {
+            let other = pages_pdf(&vec![(PAGE, SQUARE); pages], &[("/Title (again)", b"")]);
+            std::fs::write(&a, other).unwrap();
+        });
+        import(&mut h, "Import 2 pages");
+        assert!(is_open(&h), "{:?}", toasts(&h));
+        let left: Vec<usize> = (2..=pages).collect();
+        assert_eq!(picked(&h, 0), left, "{pages} pages");
+        assert_says(&h, "a.pdf has changed or is gone.");
+        import(&mut h, ["Import 1 page", "Import 2 pages"][left.len() - 1]);
+        wait_for_long(&mut h);
+        let names: Vec<String> = left.iter().map(|n| format!("a - page {n}")).collect();
+        let project = ["in the project", "b"].map(String::from).to_vec();
+        assert_eq!(names_of_all(&s), [names, project], "{:?}", toasts(&h));
+    }
+}
+
+/// Starts an import of `file` from Home and clicks Import, while the file
+/// changes: the window asks a second time.
+fn asked_twice_from_home(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
+    let file = pdf(dir, "a.pdf", 3);
+    let picker = FakePicker::choosing([file.clone()]);
+    let mut h = harness_with(dir, s.clone(), |app| app.with_file_picker(picker));
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Home;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Import design...")
+        .click();
+    h.step();
+    wait_for_long(&mut h);
+    at_the_import(&mut h, move || {
+        std::fs::write(&file, pages_pdf(&[(PAGE, SQUARE); 2], &[])).unwrap();
+    });
+    import(&mut h, "Import 3 pages");
+    assert!(is_open(&h), "{:?}", toasts(&h));
+    h
+}
+
+/// Cancel at the second question leaves no project behind either, and closes
+/// none the person had before.
+#[test]
+fn cancel_on_home_after_asking_again_leaves_no_project() {
+    for used in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = match used {
+            true => used_session(&dir),
+            false => session(&dir),
+        };
+        let tabs = || {
+            let s = s.lock().unwrap();
+            let docs: Vec<u64> = s.docs.iter().map(|d| d.id()).collect();
+            (docs, s.doc().id())
+        };
+        let before = tabs();
+        let mut h = asked_twice_from_home(&dir, &s);
+        click(&mut h, "Cancel");
+        assert_eq!(tabs(), before, "{used}");
+        assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Home);
+    }
+}
+
+#[test]
+fn import_on_home_after_asking_again_lands_in_the_new_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let mut h = asked_twice_from_home(&dir, &s);
+    import(&mut h, "Import 2 pages");
+    let pages = ["a - page 1", "a - page 2"].map(String::from).to_vec();
+    assert_eq!(names_of_all(&s), [vec!["old".to_string()], pages]);
+}
+
+/// A file that was gone and is back damaged says so, and one that is fine
+/// again says nothing.
+#[test]
+fn a_file_back_damaged_says_the_new_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = pdf(&dir, "a.pdf", 3);
+    let whole = std::fs::read(&a).unwrap();
+    let mut h = dropped(&dir, &s, &[a.clone(), pdf(&dir, "b.pdf", 2)]);
+    std::fs::remove_file(&a).unwrap();
+    import(&mut h, "Import 5 pages");
+    wait_for_looks(&mut h, |a| matches!(a.files[0].state, State::Failed(_)));
+    let why = |h: &AppHarness| match &ask(h).files[0].state {
+        State::Failed(why) => why.clone(),
+        _ => String::new(),
+    };
+    let gone = "The file was not found.";
+    assert_eq!(why(&h), gone);
+    std::fs::write(&a, "no PDF at all").unwrap();
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.is_some_and(|a| matches!(&a.files[0].state, State::Failed(why) if why == gone))
+    });
+    assert!(!why(&h).is_empty() && why(&h) != gone, "{}", why(&h));
+    std::fs::write(&a, whole).unwrap();
+    wait_for_looks(&mut h, |a| !a.files[0].pages().is_empty());
+    assert_eq!(picked(&h, 0), [1, 2, 3]);
+}
