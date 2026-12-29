@@ -2341,6 +2341,11 @@ pub(crate) fn build_planned_with(
             ));
             continue;
         }
+        if let Some(whole) = cut.whole.get(&o.id) {
+            // The issue says the same.
+            covered_warnings.push(warnings.len());
+            warnings.push(cutgeom::whole_warning(&o.name, whole.lines));
+        }
         if cut.merged_into.contains_key(&o.id) {
             // Welded into the merged outline of the group's backmost
             // object, which holds the pieces and says what was left out.

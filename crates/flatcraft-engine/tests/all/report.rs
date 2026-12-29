@@ -2352,3 +2352,44 @@ fn a_group_a_pen_draws_has_no_hint_about_strips() {
         assert_eq!(found, count, "{tool}: {c:?}");
     }
 }
+
+/// A dashed zigzag on the mat whose line is far too long for its small
+/// dashes: it is cut as a whole line, and everybody hears it.
+#[test]
+fn a_line_with_far_too_many_dashes_is_said() {
+    let mut t = t();
+    let mut d = String::from("M5 5");
+    for row in 0..850 {
+        let (x, y) = ([285, 5][row % 2], 5.0 + row as f64 * 0.3);
+        d += &format!("H{x}V{:.1}", y + 0.3);
+    }
+    let zigzag = |pattern: &str| {
+        format!(
+            r##"<path d="{d}" fill="none" stroke="#000" stroke-width="0.1" stroke-dasharray="{pattern}"/>"##
+        )
+    };
+    let (id, r) = import(&mut t.s, "zigzag", &zigzag("1 0.1"));
+    let text = "'zigzag' has far too many dashes, so it is cut as a whole line.";
+    let c = check(&mut t.s);
+    well_formed(&c);
+    for report in [&r["report"], &c] {
+        let i = issue(report, "too_many_dashes");
+        assert_eq!(i["severity"], "warning");
+        assert_eq!(i["object_ids"], json!([id]));
+        assert_eq!(i["paths"], 1);
+        assert_eq!(i["message"], text);
+        assert_eq!(
+            i["hint"],
+            "Use longer dashes and gaps, or cut the line in shorter parts."
+        );
+        // It has no dash that could be too short.
+        assert!(!has(report, "dash_too_short"), "{report}");
+    }
+    let preview = run(&mut t.s, "job.preview", json!({}));
+    let warnings = preview["warnings"].as_array().unwrap();
+    assert!(warnings.contains(&json!(text)), "{warnings:?}");
+
+    // With room for its dashes it is dashed.
+    let (_, r) = import(&mut t.s, "fine", &zigzag("2 1"));
+    assert!(!has(&r["report"], "too_many_dashes"), "{r}");
+}

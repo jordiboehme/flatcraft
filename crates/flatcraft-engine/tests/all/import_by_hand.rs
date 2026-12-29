@@ -24,8 +24,9 @@ use crate::common::{dirs, run, session};
 
 /// How long the damaged files take together.
 const ALL: Duration = Duration::from_secs(60);
-/// No damaged file may take longer: people wait for it.
-const EACH: Duration = Duration::from_secs(10);
+/// No damaged file may take longer: people wait for it. Alone the slowest
+/// takes about 4 seconds, but other builds may run beside this.
+const EACH: Duration = Duration::from_secs(30);
 
 /// A plotter whose blade the simulator follows.
 const HOST: &str = "id = \"host\"\nname = \"Host\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.3\n";

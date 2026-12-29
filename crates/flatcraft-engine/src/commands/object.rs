@@ -133,8 +133,9 @@ pub(crate) fn limit_offset_in(profiles: &flatcraft_device::ProfileStore, plotter
         .unwrap_or(0.25)
 }
 
-/// The error of a file whose shapes no place on any mat can hold.
-const ENDLESS: &str = "This drawing is over 1 km in size. Check its size in your drawing app, then save it and try again.";
+/// The error of a file, or of pasted data, whose shapes no place on any mat
+/// can hold.
+const ENDLESS: &str = "This drawing is over 1 km in size. Check its size in the app you made it with, then try again.";
 
 /// Adds an object to the active document and selects it. It keeps its
 /// position from the source page if it lies inside the cutting area;
@@ -149,8 +150,8 @@ fn add_object(
     paths: std::sync::Arc<Vec<CutPath>>,
     frame: Rect,
 ) -> Result<ObjectId, CommandError> {
-    // Such an object is refused in any place. Its bounds with the knife
-    // take very long, so this comes first.
+    // Refused below in any place. Its bounds with the knife take very long,
+    // so this comes first.
     let most = 2.0 * flatcraft_core::transform::MAX_PLACEMENT_MM;
     let fits = |r: Rect| r.width() <= most && r.height() <= most;
     if !(fits(frame) && flatcraft_core::geometry::bounds(&paths).is_none_or(fits)) {
@@ -169,6 +170,11 @@ fn add_object(
         if !inside {
             translate(o, Point::new(area.x0, area.y0) - Point::new(b.x0, b.y0));
         }
+    }
+    if !o.placement_is_valid() {
+        // The session would refuse the whole command, with the good pages.
+        doc.objects.retain(|o| o.id != id);
+        return Err(CommandError::Refused(ENDLESS.into()));
     }
     let st = s.doc_mut();
     st.selection.clear();

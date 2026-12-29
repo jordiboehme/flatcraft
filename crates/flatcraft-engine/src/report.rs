@@ -138,6 +138,8 @@ pub enum Code {
     /// A line style whose cuts are shorter than the blade cuts cleanly:
     /// they are cut at the minimum dash length.
     DashTooShort,
+    /// A line with a style that has so many dashes that it is cut whole.
+    TooManyDashes,
     /// Per-line styles of an object in Merged or Visible outline, which
     /// cut only the object's own style. Information only.
     LineStylesUnused,
@@ -150,7 +152,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 42] = [
+    pub const ALL: [Code; 43] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -190,6 +192,7 @@ impl Code {
         Code::BridgeThin,
         Code::BridgeUnused,
         Code::DashTooShort,
+        Code::TooManyDashes,
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
         Code::HandwritingBlade,
@@ -237,6 +240,7 @@ impl Code {
             Code::BridgeThin => "bridge_thin",
             Code::BridgeUnused => "bridge_unused",
             Code::DashTooShort => "dash_too_short",
+            Code::TooManyDashes => "too_many_dashes",
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
             Code::HandwritingBlade => "handwriting_blade",
@@ -285,6 +289,7 @@ impl Code {
             Code::BridgeThin => "Thin bridge",
             Code::BridgeUnused => "Bridge does nothing",
             Code::DashTooShort => "Dashes too short",
+            Code::TooManyDashes => "Too many dashes",
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
             Code::HandwritingBlade => "Handwriting under a blade",
@@ -346,6 +351,7 @@ impl Code {
             | Code::OffsetVanished
             | Code::OffsetPartsLost
             | Code::ShapesHidden
+            | Code::TooManyDashes
             | Code::AutoArrangeOverflow
             | Code::AutoCopyOverflow
             | Code::LinesCutNowhere
@@ -1676,6 +1682,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
+    issues.extend(too_many_dashes(input, o, &shared));
     issues.extend(dash_too_short(input, o, &shared));
     issues.extend(line_styles_unused(input, o, limits, &shared));
     if !input.material.backing {
@@ -1718,6 +1725,22 @@ fn has_exceptions(o: &JobObject) -> bool {
         .is_some_and(|s| s.per_path.iter().flatten().any(|(_, st)| *st != s.object))
 }
 
+/// `too_many_dashes`: the lines of `o` that are cut whole because no line has
+/// so many dashes.
+fn too_many_dashes(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Issue> {
+    let lines = input.cut_geometry().whole.get(&o.id)?.lines;
+    Some(Issue {
+        code: Code::TooManyDashes,
+        severity: Severity::Warning,
+        hidden: false,
+        object_ids: shared.to_vec(),
+        paths: lines,
+        message: cutgeom::whole_warning(&o.name, lines),
+        hint: "Use longer dashes and gaps, or cut the line in shorter parts.".into(),
+        fixes: Vec::new(),
+    })
+}
+
 /// `dash_too_short`: the shortest cut of the styles `o` cuts with (its own
 /// style, the styles of its lines, a pattern from its file) when it is
 /// below [`min_dash_mm`]. In Merged and Visible outline only the object's
@@ -1740,12 +1763,21 @@ fn dash_too_short(input: &JobInput, o: &JobObject, shared: &[u64]) -> Option<Iss
     } else {
         styles.per_path.iter().flatten().map(|(_, st)| st).collect()
     };
+    // A line that is cut whole has no dash.
+    let geometry = input.cut_geometry();
+    let whole = geometry.whole.get(&o.id);
+    let has_dashes =
+        |st: &flatcraft_core::line_style::LineStyle| whole.is_none_or(|w| w.dashed.contains(st));
     let shortest = used
         .into_iter()
+        .filter(|st| has_dashes(st))
         .filter_map(cut_of)
         .filter(|v| *v < min && mm(*v) != mm(min))
         .reduce(f64::min)?;
-    let own_too_short = cut_of(&styles.object).is_some_and(|v| v < min && mm(v) != mm(min));
+    let own_too_short = Some(&styles.object)
+        .filter(|st| has_dashes(st))
+        .and_then(cut_of)
+        .is_some_and(|v| v < min && mm(v) != mm(min));
     let fix = match &styles.object {
         flatcraft_core::line_style::LineStyle::Fold { gap_mm, .. }
         | flatcraft_core::line_style::LineStyle::TearOff { gap_mm, .. }

@@ -228,8 +228,8 @@ fn rings(lines: &[Line], places: &Places, import: &SvgImport) -> Vec<[Option<End
     };
 
     // For the first lines of the row, up to each: the most outlines and how
-    // many lines they have, and the first line of the outline that ends there, if one
-    // does, with the side it is entered at.
+    // many lines they have, and the first line of the outline that ends
+    // there, if one does, with the side it is entered at.
     let mut most = vec![(0, 0); row.len() + 1];
     let mut ending: Vec<Option<(usize, usize)>> = vec![None; row.len() + 1];
     // The side a line is entered at from the one before.

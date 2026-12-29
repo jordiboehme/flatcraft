@@ -346,6 +346,43 @@ fn a_page_of_an_endless_size_is_named_the_others_come() {
     assert!(out["failed"][1].is_null(), "{out}");
 }
 
+/// A page that no place on the mat can hold is named, and only that one:
+/// under 1 km it comes in.
+#[test]
+fn a_page_over_1_km_is_named_the_others_come() {
+    // Points of a metre.
+    let long = |m: f64| format!("20 20 {:.0} 30 re S", m * 72_000.0 / 25.4);
+    for (m, fits) in [(900.0, true), (1500.0, false), (2500.0, false)] {
+        let d = dirs();
+        let mut s = session(&d);
+        let bytes = pdf(&[(BOX, rect(30)), (BOX, long(m)), (BOX, rect(50))]);
+        let path = write(&d, "long.pdf", bytes);
+        let undo = s.doc().undo.undo_len();
+        let out = import(&mut s, &path, json!("all"));
+        assert_eq!(s.doc().undo.undo_len(), undo + 1);
+        assert_eq!(objects(&s).len(), if fits { 3 } else { 2 }, "{m}: {out}");
+        let failed = out["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), usize::from(!fits), "{m}: {out}");
+        let why = "This drawing is over 1 km in size. Check its size in the app you made it with, then try again.";
+        if !fits {
+            assert_eq!(failed[0]["page"], 2);
+            assert!(
+                failed[0]["reason"].as_str().unwrap().ends_with(why),
+                "{out}"
+            );
+        }
+        assert_eq!(s.doc().selection.len(), objects(&s).len());
+
+        // The same words for a file of its own.
+        let one = write(&d, "one.pdf", pdf(&[(BOX, long(m))]));
+        let said = s.execute("object.import", json!({ "path": one }), Origin::User);
+        match said {
+            Ok(_) => assert!(fits, "{m}"),
+            Err(e) => assert!(!fits && e.to_string().ends_with(why), "{m}: {e}"),
+        }
+    }
+}
+
 #[test]
 fn a_file_that_cannot_be_read_fails_as_without_pages() {
     let d = dirs();
