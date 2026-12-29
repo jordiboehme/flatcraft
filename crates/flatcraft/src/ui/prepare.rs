@@ -1944,8 +1944,8 @@ pub struct Snapshot {
     pub handwriter: flatcraft_engine::handwriting::Ready,
     /// The objects with changed words or settings that are not written.
     pub unwritten: Vec<u64>,
-    /// The object the person has written by hand right now.
-    pub written_now: Option<u64>,
+    /// The objects the person has written by hand right now.
+    pub written_now: Vec<u64>,
     /// Who writes by hand right now, in any document: the window or an
     /// agent. A stopped writing counts until its last line gave up.
     pub busy_by: Option<flatcraft_engine::session::Origin>,

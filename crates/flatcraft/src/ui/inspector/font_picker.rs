@@ -20,8 +20,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::accesskit::Role;
-use egui::{Color32, ColorImage, Response, Sense, TextureHandle, Ui, vec2};
+use egui::{Color32, ColorImage, Response, TextureHandle, Ui};
 use flatcraft_core::text::{Align, FontId};
 use flatcraft_engine::text::scan::Scan;
 use flatcraft_import::text::layout::{self, Settings};
@@ -32,7 +31,7 @@ use super::super::settings::set_name;
 use super::super::text_edit::LOOKING;
 use super::super::theme::Tokens;
 use super::super::{groups, metrics};
-use super::blocks;
+use super::{blocks, picker};
 
 /// The label of the single-line switch.
 pub const SINGLE_LINE_LABEL: &str = "Single-line fonts only";
@@ -77,8 +76,6 @@ pub const RENDER_BUDGET: std::time::Duration = std::time::Duration::from_millis(
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// A capital letter's height as a share of the name's size, as in Plex.
 const CAP_SHARE: f32 = 0.7;
-/// The down arrow of the button, as a share of its icon box.
-const ARROW: (f32, f32) = (0.7, 0.45);
 
 /// The picker's popup.
 pub fn popup_id() -> egui::Id {
@@ -194,76 +191,19 @@ pub fn show(
     mixed: bool,
     picked: &mut Option<FontId>,
 ) -> Response {
-    let id = popup_id();
-    let open = egui::Popup::is_id_open(ui.ctx(), id);
-    let label = if mixed {
-        "Mixed".to_string()
-    } else {
-        current.family.clone()
-    };
-    let r = button(ui, &label, open);
-    let just_opened = r.clicked() && !open;
-    if !open && !just_opened {
+    let label = if mixed { "Mixed" } else { &current.family };
+    let width = metrics::FONT_PICKER_W;
+    let shown = picker::show(ui, popup_id(), label, width, |ui, just_opened| {
+        body(ui, snap, current, mixed, just_opened)
+    });
+    if !shown.open {
         // Closed: its names give their textures back.
         drop_names(ui.ctx());
     }
-    egui::Popup::from_toggle_button_response(&r)
-        .id(id)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(metrics::FONT_PICKER_W)
-        .show(|ui| {
-            ui.set_width(metrics::FONT_PICKER_W);
-            if let Some(font) = body(ui, snap, current, mixed, just_opened) {
-                *picked = Some(font);
-                egui::Popup::close_id(ui.ctx(), id);
-            }
-        });
-    r
-}
-
-/// A button that looks like the panel's combo boxes.
-fn button(ui: &mut Ui, label: &str, open: bool) -> Response {
-    let (rect, r) =
-        ui.allocate_exact_size(vec2(ui.available_width(), metrics::CONTROL), Sense::click());
-    let enabled = ui.is_enabled();
-    r.widget_info(|| {
-        let mut info = egui::WidgetInfo::new(Role::ComboBox);
-        info.enabled = enabled;
-        info.current_text_value = Some(label.to_string());
-        info
-    });
-    if ui.is_rect_visible(rect) {
-        let v = if open {
-            ui.visuals().widgets.open
-        } else {
-            *ui.style().interact(&r)
-        };
-        let p = ui.painter();
-        p.rect(
-            rect.expand(v.expansion),
-            v.corner_radius,
-            v.weak_bg_fill,
-            v.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-        let pad = ui.spacing().button_padding.x;
-        let icon = ui.spacing().icon_width;
-        let arrow = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - pad - icon / 2.0, rect.center().y),
-            vec2(icon * ARROW.0, icon * ARROW.1),
-        );
-        p.add(egui::Shape::rotated_triangle(arrow, 0.0, v.fg_stroke.color));
-        blocks::one_line(
-            p,
-            label,
-            metrics::body(),
-            v.fg_stroke.color,
-            egui::pos2(rect.left() + pad, rect.center().y),
-            (arrow.left() - rect.left() - 2.0 * pad).max(0.0),
-            egui::Align::LEFT,
-        );
+    if shown.picked.is_some() {
+        *picked = shown.picked;
     }
-    r
+    shown.button
 }
 
 /// The picker's content; the family picked, in its nearest style.
@@ -364,14 +304,11 @@ fn body(
     } else {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical()
-                .id_salt(popup_id().with("list"))
-                .max_height(metrics::FONT_LIST_H)
-                // A popup keeps its last size: the list takes its own
-                // height, also when it grows.
-                .min_scrolled_height(metrics::FONT_LIST_H)
-                .auto_shrink([false, true])
-                .show_rows(ui, metrics::ROW, shown.len(), |ui, rows| {
+            picker::list(popup_id(), metrics::FONT_LIST_H).show_rows(
+                ui,
+                metrics::ROW,
+                shown.len(),
+                |ui, rows| {
                     for i in rows {
                         let Some(family) = families.get(shown[i]) else {
                             continue;
@@ -389,7 +326,8 @@ fn body(
                                 .map(|s| s.id.clone());
                         }
                     }
-                });
+                },
+            );
         });
     }
     ctx.data_mut(|d| d.insert_temp(state_id, st));
@@ -405,28 +343,13 @@ fn wants_poll(loading: bool, single_line: bool, scan: Option<&(usize, usize, Arc
 /// One family's row: its name in its own letters when they are drawn
 /// yet, else in the UI font.
 fn row(ui: &mut Ui, fonts: &FontLibrary, family: &Family, selected: bool, tk: &Tokens) -> Response {
-    let (rect, r) =
-        ui.allocate_exact_size(vec2(ui.available_width(), metrics::ROW), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::selected(Role::ListBoxOption, true, selected, &family.name));
-    set_name(ui, &r, &family.name);
+    let id = popup_id().with(("family", &family.name));
+    let r = picker::row(ui, id, metrics::ROW, &family.name, selected);
+    let rect = r.rect;
     if !ui.is_rect_visible(rect) {
         return r;
     }
     let p = ui.painter().with_clip_rect(rect);
-    let v = ui.visuals();
-    if selected {
-        p.rect_filled(
-            rect,
-            v.widgets.open.corner_radius,
-            v.widgets.open.weak_bg_fill,
-        );
-    } else if r.hovered() {
-        p.rect_filled(
-            rect,
-            v.widgets.hovered.corner_radius,
-            v.widgets.hovered.weak_bg_fill,
-        );
-    }
     let left = rect.left() + metrics::SPACE_8;
     match name_texture(ui.ctx(), fonts, family, tk.text) {
         Some(tex) => {

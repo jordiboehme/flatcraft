@@ -73,6 +73,25 @@ impl Session {
         self.last_handwriting.unwrap_or_default()
     }
 
+    /// The person wrote with the hand they picked: the next new handwriting
+    /// starts with it. When that cannot be stored, it counts until FlatCraft
+    /// closes. No registry command calls this.
+    pub fn hand_used(&mut self, hand: &HandRef) {
+        let last = HandId::parse(&hand.id);
+        if self.prefs.handwriting.last == last {
+            return;
+        }
+        let _ = self.update_prefs(|p| {
+            // Another window may have removed it.
+            if last
+                .as_ref()
+                .is_none_or(|id| p.handwriting.find(id).is_some())
+            {
+                p.handwriting.last = last;
+            }
+        });
+    }
+
     /// The hands there are to write with, and which was used last.
     pub fn hands(&self) -> Hands {
         self.handwriter.hands(&self.prefs.handwriting)
@@ -242,6 +261,12 @@ impl Job {
     /// is needed.
     pub fn hand(&self) -> Option<&HandRef> {
         self.hand.as_ref()
+    }
+
+    /// The hand somebody picked for the new lines. `None` when it was not
+    /// asked for one, or needs none.
+    pub fn picked(&self) -> Option<&HandRef> {
+        self.hand.as_ref().filter(|_| self.ask.hand.is_some())
     }
 
     /// The words of all lines.
@@ -696,13 +721,69 @@ pub fn write(
     on: &dyn Fn(usize, &Strokes),
     still: &dyn Fn() -> Result<(), CommandError>,
 ) -> Result<Written, CommandError> {
+    let of = job.new_lines().len();
+    write_part(
+        job,
+        turn,
+        on,
+        still,
+        Part {
+            of,
+            ..Part::default()
+        },
+    )
+}
+
+/// [`write`] for several jobs, one after the other in the same `turn`. The
+/// lines of all of them count as one list, for `on` and for the [`Pace`].
+///
+/// # Errors
+///
+/// As [`write`]. Nothing of any job can be stored then.
+pub fn write_all(
+    jobs: &[Job],
+    turn: Option<&Turn>,
+    on: &dyn Fn(usize, &Strokes),
+    still: &dyn Fn() -> Result<(), CommandError>,
+) -> Result<Vec<Written>, CommandError> {
+    let mut part = Part {
+        of: jobs.iter().map(|j| j.new_lines().len()).sum(),
+        ..Part::default()
+    };
+    let mut all = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        all.push(write_part(job, turn, on, still, part)?);
+        part.first += job.words.len();
+        part.done += job.new_lines().len();
+    }
+    Ok(all)
+}
+
+/// Where a job stands among several.
+#[derive(Debug, Clone, Copy, Default)]
+struct Part {
+    /// The lines of the jobs before it.
+    first: usize,
+    /// The new ones of them.
+    done: usize,
+    /// The new lines of all jobs.
+    of: usize,
+}
+
+fn write_part(
+    job: &Job,
+    turn: Option<&Turn>,
+    on: &dyn Fn(usize, &Strokes),
+    still: &dyn Fn() -> Result<(), CommandError>,
+    part: Part,
+) -> Result<Written, CommandError> {
     let mut written = Written {
         pace: None,
         model: String::new(),
         lines: HashMap::new(),
     };
     for (i, strokes) in &job.kept {
-        on(*i, strokes);
+        on(part.first + *i, strokes);
     }
     let new = job.new_lines();
     if new.is_empty() {
@@ -728,7 +809,7 @@ pub fn write(
     for (done, i) in new.iter().enumerate() {
         job.goes_on(&pace)?;
         still()?;
-        let control = pace.next(*i, done, new.len());
+        let control = pace.next(part.first + *i, part.done + done, part.of);
         // Fresh keys for every line, so no two tries are the same.
         let seed = std::hash::RandomState::new().hash_one(i);
         let line = catch_unwind(AssertUnwindSafe(|| {
@@ -742,7 +823,7 @@ pub fn write(
             other => CommandError::Failed(other.to_string()),
         })?;
         job.goes_on(&pace)?;
-        on(*i, &strokes);
+        on(part.first + *i, &strokes);
         written.lines.insert(*i, strokes);
     }
     written.pace = Some(pace);
@@ -885,15 +966,39 @@ pub fn store(
     written: Written,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    if let Some(pace) = &written.pace {
-        job.goes_on(pace)?;
+    store_all(s, vec![(job, written)], origin)
+}
+
+/// [`store`] for several jobs of one document, as one undo step. The reply is
+/// that of the first one.
+///
+/// # Errors
+///
+/// As [`store`]. One that does not fit any more keeps all of them out.
+pub fn store_all(
+    s: &mut Session,
+    jobs: Vec<(Job, Written)>,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    for (job, written) in &jobs {
+        if let Some(pace) = &written.pace {
+            job.goes_on(pace)?;
+        }
+    }
+    let (first, _) = jobs.first().ok_or_else(|| internal_error(CHANGE))?;
+    let doc_id = first.doc_id;
+    if jobs.iter().any(|(job, _)| job.doc_id != doc_id) {
+        return Err(internal_error(CHANGE));
     }
     let index = s
-        .doc_index(job.doc_id)
+        .doc_index(doc_id)
         .map_err(|_| CommandError::Refused(CLOSED.into()))?;
-    job.has_its_hand(s)?;
+    for (job, _) in &jobs {
+        job.has_its_hand(s)?;
+    }
+    let command = first.command();
     let active = std::mem::replace(&mut s.active, index);
-    let result = s.run_prepared(&Store { job, written }, origin);
+    let result = s.run_prepared(&Store { command, jobs }, origin);
     s.active = active;
     s.drop_stale_sims();
     result
@@ -901,13 +1006,13 @@ pub fn store(
 
 /// The command that stores what was written.
 struct Store {
-    job: Job,
-    written: Written,
+    command: &'static str,
+    jobs: Vec<(Job, Written)>,
 }
 
 impl Command for Store {
     fn id(&self) -> &'static str {
-        self.job.command()
+        self.command
     }
     fn title(&self) -> &'static str {
         ""
@@ -922,7 +1027,12 @@ impl Command for Store {
         true
     }
     fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
-        self.job.land(s, &self.written)
+        let mut reply = None;
+        for (job, written) in &self.jobs {
+            let landed = job.land(s, written)?;
+            reply.get_or_insert(landed);
+        }
+        reply.ok_or_else(|| internal_error(self.command))
     }
 }
 

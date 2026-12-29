@@ -108,6 +108,11 @@ impl Samples {
         self.lines.remove(&Some(id.clone()));
     }
 
+    /// Tries those again that could not be written: somebody opens a list.
+    pub(crate) fn try_again(&mut self) {
+        (self.lines).retain(|_, line| !matches!(line, Line::Done(Err(_))));
+    }
+
     /// The sample of the hand `of` (`None` for the built-in one), for a list
     /// that shows it in this frame. The first look starts the work.
     pub(crate) fn look(

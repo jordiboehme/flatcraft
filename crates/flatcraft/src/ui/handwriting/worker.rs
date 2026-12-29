@@ -12,6 +12,7 @@ use flatcraft_core::text::Align;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::handwriting::{
     self, Ask, BUSY_WINDOW, CLOSED, GONE, Job, Pace, STOPPED, STOPPED_FIRST, Strokes, Target, Turn,
+    Written,
 };
 use flatcraft_engine::session::{Origin, UnlockedHook};
 use flatcraft_mcp::SharedSession;
@@ -53,7 +54,10 @@ struct Writing {
     number: u64,
     doc_id: u64,
     object: Option<u64>,
+    /// The other objects, when several get another hand together.
+    others: Vec<u64>,
     at: Option<[f64; 2]>,
+    /// The lines of all of them, one object after the other.
     words: Vec<String>,
     size_mm: Option<f64>,
     line_spacing: Option<f64>,
@@ -96,6 +100,7 @@ impl Writing {
         Running {
             doc_id: self.doc_id,
             object: self.object,
+            others: &self.others,
             at: self.at,
             line,
             lines: self.words.len(),
@@ -149,6 +154,9 @@ pub struct Running<'a> {
     pub doc_id: u64,
     /// The object it changes; `None` for a new one.
     pub object: Option<u64>,
+    /// The other ones, when it writes several. Their lines count as one
+    /// list, and the mat shows them only when all are stored.
+    pub others: &'a [u64],
     /// The starting point of a new one, mm.
     pub at: Option<[f64; 2]>,
     /// The number of the line at work, from 1; 0 before the first.
@@ -221,38 +229,70 @@ impl Worker {
         doc_id: u64,
         ask: Ask,
     ) -> Result<(), CommandError> {
+        self.start_all(ctx, session, doc_id, vec![ask])
+    }
+
+    /// [`start`](Self::start) for several objects that get another hand:
+    /// they are written one after the other and stored as one undo step.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), for the first that is refused.
+    pub fn start_all(
+        &mut self,
+        ctx: &egui::Context,
+        session: SharedSession,
+        doc_id: u64,
+        asks: Vec<Ask>,
+    ) -> Result<(), CommandError> {
         if self.busy() {
             return Err(CommandError::Refused(BUSY_WINDOW.into()));
         }
-        let at = match ask.target {
+        // The preview, which needs these, shows only one.
+        let first = asks.first();
+        let at = first.and_then(|ask| match ask.target {
             Target::New { at } => Some(at),
             Target::Change(_) => None,
-        };
-        let (line_spacing, align) = (ask.line_spacing, ask.align);
+        });
+        let line_spacing = first.and_then(|ask| ask.line_spacing);
+        let align = first.and_then(|ask| ask.align);
         let pace = Arc::new(Pace::new());
         pace.set_document(doc_id);
-        let (job, turn, hook) = {
+        let (jobs, turn, hook) = {
             let mut s = lock(&session);
             s.refresh_prefs_now();
-            let job = handwriting::begin(&s, doc_id, ask)?;
-            let turn = match job.new_lines().is_empty() {
+            let jobs = asks
+                .into_iter()
+                .map(|ask| handwriting::begin(&s, doc_id, ask));
+            let jobs = jobs.collect::<Result<Vec<Job>, _>>()?;
+            let turn = match jobs.iter().all(|job| job.new_lines().is_empty()) {
                 true => None,
                 false => Some(s.handwriter.take_with(Origin::User, Arc::clone(&pace))?),
             };
-            (job, turn, s.unlocked_hook.clone())
+            (jobs, turn, s.unlocked_hook.clone())
         };
+        let mut objects = jobs.iter().filter_map(|job| Some(job.object()?.0));
+        let object = objects.next();
+        let others = objects.collect();
+        let mut words = Vec::new();
+        let mut new_lines = Vec::new();
+        for job in &jobs {
+            new_lines.extend(job.new_lines().iter().map(|i| words.len() + i));
+            words.extend_from_slice(job.lines());
+        }
         self.started += 1;
         let writing = Writing {
             number: self.started,
             doc_id,
-            object: job.object().map(|id| id.0),
+            object,
+            others,
             at,
-            words: job.lines().to_vec(),
-            size_mm: job.size_mm(),
+            size_mm: jobs.first().and_then(Job::size_mm),
             line_spacing,
             align,
-            new_lines: job.new_lines(),
-            done: vec![None; job.lines().len()],
+            new_lines,
+            done: vec![None; words.len()],
+            words,
             landed: Arc::default(),
         };
         let (tx, rx) = mpsc::channel();
@@ -281,7 +321,7 @@ impl Worker {
                 let tx = tx;
                 // Takes the turn with it, so it is free before the window
                 // hears of the end.
-                let result = work.run(job, turn);
+                let result = work.run(jobs, turn);
                 let _ = tx.send(Told::End(result));
             })
             .map_err(|e| {
@@ -413,8 +453,9 @@ impl Live {
         let why = match s.doc_index(self.writing.doc_id) {
             Err(_) => CLOSED,
             Ok(i) => {
-                let id = ObjectId(self.writing.object?);
-                if s.docs[i].document.get(id).is_some() {
+                let doc = &s.docs[i].document;
+                let mut all = self.writing.object.iter().chain(&self.writing.others);
+                if all.all(|id| doc.get(ObjectId(*id)).is_some()) {
                     return None;
                 }
                 GONE
@@ -437,9 +478,9 @@ struct Work {
 }
 
 impl Work {
-    /// Writes `job` and stores it. The session is locked for a moment
+    /// Writes `jobs` and stores them. The session is locked for a moment
     /// before each line, and to store.
-    fn run(&self, job: Job, turn: Option<Turn>) -> Result<Value, CommandError> {
+    fn run(&self, jobs: Vec<Job>, turn: Option<Turn>) -> Result<Value, CommandError> {
         if let Some(hook) = &self.hook {
             (hook.0)(WORKER);
         }
@@ -451,29 +492,33 @@ impl Work {
             let mut s = lock(&self.session);
             // Another window may have removed the hand.
             s.refresh_prefs_now();
-            job.still_fits(&s)
+            jobs.iter().try_for_each(|job| job.still_fits(&s))
         };
-        let written = handwriting::write(&job, turn.as_ref(), &on, &still)?;
-        let reply = self.store(job, written)?;
+        let written = handwriting::write_all(&jobs, turn.as_ref(), &on, &still)?;
+        let reply = self.store(jobs, written)?;
         if let Some(hook) = &self.hook {
             (hook.0)(STORED);
         }
         Ok(reply)
     }
 
-    fn store(&self, job: Job, written: handwriting::Written) -> Result<Value, CommandError> {
+    fn store(&self, jobs: Vec<Job>, written: Vec<Written>) -> Result<Value, CommandError> {
         let mut s = lock(&self.session);
         s.refresh_prefs_now();
         // `store` asks this only for lines the network wrote.
-        if self.pace.is_stopped() {
+        if self.pace.is_stopped()
+            && let Some(job) = jobs.first()
+        {
             return Err(job.stopped());
         }
         // A new object gets selected, unless the person selected something
         // else meanwhile: then they work there.
         let selected = s.doc_index(self.doc_id).ok();
         let selected = selected.map(|i| s.docs[i].selection.clone());
-        let new = job.object().is_none();
-        let reply = handwriting::store(&mut s, job, written, Origin::User)?;
+        let new = jobs.iter().any(|job| job.object().is_none());
+        let picked = jobs.iter().find_map(Job::picked).cloned();
+        let jobs = jobs.into_iter().zip(written).collect();
+        let reply = handwriting::store_all(&mut s, jobs, Origin::User)?;
         if let Some(selected) = selected.filter(|x| new && !x.is_empty())
             && let Ok(i) = s.doc_index(self.doc_id)
         {
@@ -488,6 +533,9 @@ impl Work {
                 object,
                 geometry: Arc::clone(&o.geometry),
             });
+        }
+        if let Some(hand) = picked {
+            s.hand_used(&hand);
         }
         Ok(reply)
     }

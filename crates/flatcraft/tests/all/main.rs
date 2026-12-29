@@ -37,6 +37,7 @@ mod frame;
 mod frame_layout;
 mod fresh_look;
 mod groups;
+mod hand_picker;
 mod handwriting_model;
 mod handwriting_rest;
 mod handwriting_section;

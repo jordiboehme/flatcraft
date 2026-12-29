@@ -18,7 +18,8 @@ use std::sync::Arc;
 pub use build::{letter_mm, set, size_now, size_of, strokes_of};
 pub use layout::{Placed, Seat, on_mat, place};
 pub use write::{
-    Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, sample, store, write,
+    Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, sample, store, store_all,
+    write, write_all,
 };
 pub use writer::{Handwriter, LineWriter, ReadModel, Ready, Turn};
 

@@ -2012,11 +2012,11 @@ fn unwritten(snap: &Snapshot, ids: &[u64]) -> bool {
 /// by hand right now.
 fn written_now(snap: &Snapshot, ids: &[u64]) -> bool {
     use super::handwriting::{Of, same};
-    let Some(now) = snap.written_now else {
-        return false;
-    };
     let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id));
-    leaves.any(|l| same(snap, Of::Object(now), Of::Object(l)))
+    leaves.any(|l| {
+        let mut now = snap.written_now.iter();
+        now.any(|now| same(snap, Of::Object(*now), Of::Object(l)))
+    })
 }
 
 /// Whether a text, handwriting or basic shape among `ids` (in groups too) is a

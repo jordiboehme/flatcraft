@@ -20,6 +20,7 @@ use flatcraft_engine::handwriting::{
     Ask, BUSY_AGENT, BUSY_WINDOW, CHANGED, CLOSED, GONE, Handwriter, LineWriter, STOPPED, Strokes,
     Target,
 };
+use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{Origin, UnlockedHook};
 use flatcraft_mcp::SharedSession;
 use kurbo::{PathEl, Point, Rect};
@@ -36,7 +37,7 @@ pub(crate) struct Pen {
 }
 
 impl Pen {
-    /// Gives `s` the pen. Each line has one zigzag per letter with `points`
+    /// Gives `s` the pen, also for the hands somebody added. Each line has one zigzag per letter with `points`
     /// points, and no two lines are the same.
     pub(crate) fn new(s: &SharedSession, points: usize) -> Self {
         let held = Arc::new(AtomicBool::new(false));
@@ -53,7 +54,14 @@ impl Pen {
             }
             Ok(zigzags(words, tries.fetch_add(1, Ordering::SeqCst), points))
         });
-        s.lock().unwrap().handwriter = Arc::new(Handwriter::made_up("pen", writer));
+        // The model of an added hand is a text file with its name in it.
+        let own = Arc::clone(&writer);
+        let reads = move |file: &std::path::Path| {
+            let name = std::fs::read_to_string(file).map_err(|_| None)?;
+            Ok((name, Arc::clone(&own)))
+        };
+        let writer = Handwriter::made_up("pen", writer).reading_with(Box::new(reads));
+        s.lock().unwrap().set_handwriter(writer);
         Self {
             held,
             begun,
@@ -108,10 +116,16 @@ pub(crate) fn desk() -> Desk {
 }
 
 pub(crate) fn desk_with(points: usize) -> Desk {
-    let dir = tempfile::tempdir().unwrap();
+    desk_in(tempfile::tempdir().unwrap(), points, [1400.0, 900.0])
+}
+
+/// A FlatCraft with the preferences in `dir`.
+pub(crate) fn desk_in(dir: tempfile::TempDir, points: usize, size: [f32; 2]) -> Desk {
     let s = session(&dir);
+    let stored = Preferences::load(dir.path()).handwriting;
+    s.lock().unwrap().prefs.handwriting = stored;
     let pen = Pen::new(&s, points);
-    let mut h = harness(&dir, s.clone(), false);
+    let mut h = harness_sized(&dir, s.clone(), size, 4, |app| app);
     to_layout(&mut h);
     Desk { pen, s, h, dir }
 }

@@ -505,10 +505,11 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
-    /// Write by hand what the Handwriting section asks for, on the worker.
+    /// Write by hand what the Handwriting section asks for, on the worker and
+    /// as one undo step.
     WriteByHand {
         doc_id: u64,
-        ask: flatcraft_engine::handwriting::Ask,
+        asks: Vec<flatcraft_engine::handwriting::Ask>,
     },
     /// Stop the handwriting the window writes.
     StopWriting,
@@ -900,6 +901,8 @@ pub enum Action {
     ShowAbout,
     /// Open the Shortcuts page of Settings.
     ShowShortcuts,
+    /// Open Settings on the page Handwriting, to add a hand.
+    ShowHands,
     /// Open a link in the browser.
     OpenUrl(String),
     /// Pick files for the Handwriting page of Settings.
@@ -4247,10 +4250,10 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
-            Action::WriteByHand { doc_id, ask } => {
+            Action::WriteByHand { doc_id, asks } => {
                 let session = self.session.clone();
                 let st = &mut self.ui.prepare.handwriting;
-                st.write(ctx, &session, doc_id, ask);
+                st.write(ctx, &session, doc_id, asks);
             }
             Action::StopWriting => self.ui.prepare.handwriting.worker.stop(),
             Action::StopAgentWriting => {
@@ -4548,6 +4551,11 @@ impl FlatCraftApp {
             Action::ShowShortcuts => {
                 self.ui.settings.search.clear();
                 self.ui.settings.page = settings_window::Page::Shortcuts;
+                self.ui.show_settings = true;
+            }
+            Action::ShowHands => {
+                self.ui.settings.search.clear();
+                self.ui.settings.page = settings_window::Page::Handwriting;
                 self.ui.show_settings = true;
             }
             Action::TroubleshootRated {
