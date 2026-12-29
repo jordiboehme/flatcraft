@@ -1,8 +1,8 @@
 //! Command registry. The GUI, the MCP server and tests call the same commands.
 
 use crate::commands::{
-    arrange, auto_group, basic_shape, bridge, check, clipboard, colours, cut_list, debug, edit,
-    export, group, handwriting, import, job, jobs, journal, line_styles, machines, materials,
+    arrange, auto_group, basic_shape, bridge, check, clipboard, colours, cut_list, debug, earlier,
+    edit, export, group, handwriting, import, job, jobs, journal, line_styles, machines, materials,
     notes, object, offset, paste, profiles, project, selection, shapes, sources, steps, text,
     tools,
 };
@@ -117,6 +117,8 @@ static ALL: &[&dyn Command] = &[
     &arrange::ArrangeAuto,
     &arrange::ObjectPlaceBeside,
     &arrange::ArrangeSideBySide,
+    &arrange::ArrangeNextToEarlierCuts,
+    &earlier::EarlierGet,
     &edit::EditUndo,
     &edit::EditRedo,
     &profiles::ProfilesList,

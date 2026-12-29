@@ -102,7 +102,7 @@ impl From<SaveTo> for SaveToFile {
 }
 
 /// What FlatCraft remembers about a machine, never as settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Remembered {
     /// When the machine was last used, RFC 3339.
@@ -129,6 +129,10 @@ pub struct Remembered {
     /// is in: a new pen step takes it. New in 0.5.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pen: Option<String>,
+    /// Whether new jobs keep away from earlier cuts, and what the person said
+    /// is already cut on each sheet ([`crate::earlier`]). New in 0.6.0.
+    #[serde(skip_serializing_if = "crate::earlier::Earlier::is_blank")]
+    pub earlier: crate::earlier::Earlier,
 }
 
 /// A tool that is not in the list of its machine any more.
@@ -830,7 +834,7 @@ impl Machines {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _across_processes = crate::locks::MachinesFileLock::wait(config_dir)
-            .inspect_err(|e| eprintln!("warning: cannot lock {FILE_NAME} for a change: {e}"))
+            .inspect_err(|e| say_on_stderr!("warning: cannot lock {FILE_NAME} for a change: {e}"))
             .ok();
         let path = config_dir.join(FILE_NAME);
         // A file whose presence cannot be checked counts as there.

@@ -413,6 +413,7 @@ pub(crate) fn others(input: &JobInput, area: Rect, own: bool) -> Vec<OtherStep> 
     if !rings.is_empty() {
         out.push(OtherStep::outlines(rings, area));
     }
+    out.extend(input.no_go.of_step(step.id, area));
     out
 }
 

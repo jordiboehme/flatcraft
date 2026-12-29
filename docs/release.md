@@ -39,6 +39,7 @@ To take a new model:
 2. In `.github/scripts/handwriting-model.sh`, change `name`, `url` and `sha256`.
 3. Change the file name in `crates/flatcraft/src/handwriting_model.rs`, `pack.sh`, `macos-app.sh` and `tests/all/handwriting_model.rs`, which checks that they agree.
 4. Update the part "Handwriting model" of `assets/licenses/THIRD-PARTY.txt` (its text is in `tests/all/licenses.rs`): the Ductus commit, the licence and the citation.
+5. Look at the name inside the file (`name` in its header; it is `ductus-base` in `ductus-base-1.fchw`). Lines of 0.5.0 and the bundled samples find the built-in hand by that name alone. If a new model has another one, keep the old name known as the built-in hand in `crates/flatcraft-engine/src/handwriting/writer.rs` (`BUILT_IN_MODEL`), and change the sum in `tests/all/handwriting_model.rs`.
 
 ## Secrets
 

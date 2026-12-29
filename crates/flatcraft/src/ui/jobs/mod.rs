@@ -629,6 +629,7 @@ fn shape(jobs: &[JobView]) -> u64 {
         j.cut_log_entry.hash(&mut h);
         j.not_stored.hash(&mut h);
         j.design_not_kept.hash(&mut h);
+        j.not_ticked.hash(&mut h);
         j.files.hash(&mut h);
         j.thumbnail.len().hash(&mut h);
         j.name.hash(&mut h);
@@ -952,6 +953,15 @@ mod tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         tiny_skia::Pixmap::new(w, h).unwrap().encode_png().unwrap()
+    }
+
+    /// The rows are built again when it is known that a job is not ticked.
+    #[test]
+    fn a_job_that_is_not_ticked_changes_the_rows() {
+        let mut jobs = vec![tree::tests::one(1, flatcraft_engine::jobs::JobState::Done)];
+        let before = shape(&jobs);
+        jobs[0].not_ticked = Some("It could not be ticked.".into());
+        assert_ne!(shape(&jobs), before);
     }
 
     #[test]

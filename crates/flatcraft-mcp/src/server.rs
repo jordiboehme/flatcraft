@@ -48,13 +48,15 @@ journal.list finds the jobs of the past (by date, machine, material or text), wi
 When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 The cut list in Jobs collects designs, also from several projects, to cut them in one job: cut_list.get reads it, cut_list.add puts a copy of a design on it (nothing is cut), \
 and cut_list.cut_together packs the ones you name onto one sheet and sends them by the rules of job.send; tell the person what it returns in left. \
+The person may leave the vinyl on the mat and cut the next design beside the last one: earlier.get lists the jobs that were cut on such a sheet and which the person ticked. \
+Ask which of them are on the sheet, then name them in around of arrange.auto, object.place_beside or cut_list.cut_together: it counts for that call only. Only the person ticks jobs, and the check before the cut goes by the ticks. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
 and job.preview returns issues (with ready false instead of an error) when nothing can be cut, objects are off the mat or the job is too large for the roll. \
 When an import's reply has colours, ask the person whether each colour should be its own step, then run object.split_by_colour. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
 and fixes: a list of {label, description, command, args}; run a fix with execute {command, params: args}. No fix means: follow the hint. \
 Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, job_too_large, missing_font, clip_ignored, images_skipped, \
-dashes_unusable, parts_left_out, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, floating_islands, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden, auto_arrange_overflow, auto_copy_overflow, bridge_thin, bridge_unused, dash_too_short, too_many_dashes, line_styles_unused, lines_cut_nowhere, handwriting_blade (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
+dashes_unusable, parts_left_out, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, floating_islands, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden, auto_arrange_overflow, auto_copy_overflow, bridge_thin, bridge_unused, dash_too_short, too_many_dashes, line_styles_unused, lines_cut_nowhere, handwriting_blade, on_earlier_cut (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
 about close objects, never blocking, with \"Ignore for this object pair\" (document.ignore_issue) or \"Ignore for this group\" (document.ignore_group_hint)); an issue with hidden: true is one the person hid in this project: leave it alone unless they ask; \
 empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
@@ -335,7 +337,10 @@ impl FlatcraftMcp {
             return self.save(params).await;
         }
         // `job.send` plans and simulates off the lock for a simulator.
-        if flatcraft_engine::unlocked::may_run_unlocked(&command) {
+        // The files of earlier cuts are read off it too.
+        if flatcraft_engine::unlocked::may_run_unlocked(&command)
+            || flatcraft_engine::earlier::may_read(&command)
+        {
             return match self.unlocked(context, true, command, params).await {
                 Ok(Ok(v)) => text_ok(&v),
                 Ok(Err(e)) => error_result(&e),

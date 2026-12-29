@@ -349,7 +349,7 @@ fn counts(o: &Object, left: &LeftOut) -> bool {
 }
 
 /// Whether a pen draws `o`.
-fn is_drawn(doc: &Document, o: &Object) -> bool {
+pub(crate) fn is_drawn(doc: &Document, o: &Object) -> bool {
     doc.job
         .step(o.step)
         .is_some_and(|step| step.tool == Tool::Pen)
@@ -690,7 +690,7 @@ pub(crate) fn bridges_out(doc: &Document, left: &LeftOut, b: Rect) -> Vec2 {
 }
 
 /// The part of the line from `p` to `q` inside `r`.
-fn clipped(p: Point, q: Point, r: Rect) -> Option<(Point, Point)> {
+pub(crate) fn clipped(p: Point, q: Point, r: Rect) -> Option<(Point, Point)> {
     let d = q - p;
     let (mut from, mut to) = (0.0_f64, 1.0_f64);
     for (at, step, lo, hi) in [(p.x, d.x, r.x0, r.x1), (p.y, d.y, r.y0, r.y1)] {

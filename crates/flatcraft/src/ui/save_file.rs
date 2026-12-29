@@ -16,10 +16,13 @@ use flatcraft_engine::CommandError;
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::jobs::FrozenJob;
 use flatcraft_engine::save_file::{self, Saved, Taken};
-use flatcraft_engine::session::Origin;
+use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::unlocked;
 
+use flatcraft_mcp::SharedSession;
+
 use super::files::{FileRequest, filter};
+use super::jobs::together::not_done;
 use super::toasts::{Toast, ToastAction};
 use super::{FlatCraftApp, lock, person_text};
 
@@ -93,6 +96,20 @@ pub const QUIT_SAVE_WAIT: Duration = Duration::from_secs(10);
 struct Ready {
     job: FrozenJob,
     request: FileRequest,
+    still: Option<Still>,
+}
+
+/// Whether the job may still be saved, or why not. Quick: it is asked under
+/// the session lock.
+pub(crate) type Still = Box<dyn Fn(&Session) -> Result<(), CommandError> + Send>;
+
+fn ask(session: &SharedSession, still: Option<&Still>) -> Result<(), CommandError> {
+    let Some(still) = still else {
+        return Ok(());
+    };
+    let mut s = lock(session);
+    s.follow_machines();
+    still(&s)
 }
 
 /// What was written.
@@ -282,7 +299,7 @@ impl FlatCraftApp {
         match click {
             Ok((click, planned)) => {
                 let last = click.machine().job_files.clone();
-                self.plan_file(ctx, move || {
+                self.plan_file(ctx, None, move || {
                     let job = click.freeze(planned)?.into_job();
                     Ok((job, last))
                 });
@@ -305,7 +322,7 @@ impl FlatCraftApp {
         }
         let session = std::sync::Arc::clone(&self.session);
         let config_dir = lock(&self.session).config_dir.clone();
-        self.plan_file(ctx, move || {
+        self.plan_file(ctx, None, move || {
             let mut job = save_file::stored(&config_dir, &entry)?;
             if let Some(step) = step {
                 job = save_file::step_of(&job, step)?;
@@ -319,16 +336,24 @@ impl FlatCraftApp {
     }
 
     /// Makes the job with `make` (with the folder of its machine's last
-    /// file) on a thread, for the dialog.
+    /// file) on a thread, for the dialog. `still` is asked before the dialog
+    /// and again right before the file is written.
     pub(crate) fn plan_file(
         &mut self,
         ctx: &egui::Context,
+        still: Option<Still>,
         make: impl FnOnce() -> Result<(FrozenJob, Option<PathBuf>), CommandError> + Send + 'static,
     ) {
+        let session = std::sync::Arc::clone(&self.session);
         let started = spawn(ctx, move || {
             let (job, last) = make()?;
+            ask(&session, still.as_ref())?;
             let request = request(&job, last);
-            Ok(Ready { job, request })
+            Ok(Ready {
+                job,
+                request,
+                still,
+            })
         });
         match started {
             Ok(rx) => self.file_save.running = Some(Running::Planning(rx)),
@@ -354,7 +379,7 @@ impl FlatCraftApp {
                 self.file_save.running = None;
                 match answer {
                     Ok(ready) => self.ask_and_write(ctx, ready),
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                    Err(e) => self.toast(not_done(&e)),
                 }
             }
             Some(Running::Writing(rx)) => {
@@ -371,7 +396,7 @@ impl FlatCraftApp {
                             self.close_window(ctx);
                         }
                     }
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                    Err(e) => self.toast(not_done(&e)),
                 }
             }
         }
@@ -407,7 +432,11 @@ impl FlatCraftApp {
 
     /// The system dialog, then the write. A cancel does nothing.
     fn ask_and_write(&mut self, ctx: &egui::Context, ready: Ready) {
-        let Ready { job, request } = ready;
+        let Ready {
+            job,
+            request,
+            still,
+        } = ready;
         let Some(path) = self.files.save_file(&request) else {
             return;
         };
@@ -419,6 +448,7 @@ impl FlatCraftApp {
                 (hook.0)("job.save_file");
             }
             save_file::check_path(&path)?;
+            ask(&session, still.as_ref())?;
             // The dialog asked about the name it gave back, and only that
             // one is replaced.
             let saved = save_file::save(&session, &job, &path, Taken::Replace, Origin::User)?;

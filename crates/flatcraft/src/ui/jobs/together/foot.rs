@@ -4,14 +4,18 @@
 use egui::{RichText, Ui, vec2};
 use flatcraft_core::numexpr::Field;
 use flatcraft_engine::cut_list::sheet::GAP_MM;
+use flatcraft_engine::earlier::SheetKey;
 
+use super::earlier::{EarlierBox, SHEET, SHEET_CARD};
 use super::packing::Made;
 use super::{
     Ask, CUT, CUT_MENU, CUT_MENU_CARD, Counts, GAP, GAP_CARD, Go, LAYOUT, LAYOUT_CARD, PLANNING,
     PLANNING_CARD, SHOW_SHEET, SUM_CARD, TURN, TURN_CARD, Together, cut_card, fit_text, size_text,
     sum_text,
 };
+use crate::ui::earlier::{self as cuts, Place};
 use crate::ui::groups::{self, card};
+use crate::ui::inspector::blocks;
 use crate::ui::jobs::JobsState;
 use crate::ui::jobs::panel::child;
 use crate::ui::save_file::{CARD as SAVE_CARD, ITEM as SAVE_ITEM, card_of};
@@ -38,6 +42,7 @@ pub(in crate::ui::jobs) fn foot_ui(ui: &mut Ui, t: &Tokens, st: &mut JobsState, 
     ui.add_space(metrics::SPACE_8);
     ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
     let top = ui.cursor().top();
+    earlier(&mut ui, t, st);
     sum(&mut ui, t, st);
     planning(&mut ui, t, st);
     messages(&mut ui, t, st);
@@ -50,6 +55,67 @@ pub(in crate::ui::jobs) fn foot_ui(ui: &mut Ui, t: &Tokens, st: &mut JobsState, 
         ui.ctx()
             .request_discard("the foot of the cut list changed height");
     }
+}
+
+/// "Place next to earlier cuts", as Layout has it under Material.
+fn earlier(ui: &mut Ui, t: &Tokens, st: &mut JobsState) {
+    let tg = &mut st.together;
+    let mut asks = Vec::new();
+    match &tg.earlier {
+        None => return,
+        Some(EarlierBox::Dimmed { on, why }) => {
+            blocks::switch_row(ui, cuts::TICK, cuts::TICK_CARD, *on, Some(why));
+        }
+        Some(EarlierBox::Of {
+            view,
+            place,
+            all,
+            why,
+        }) => {
+            let about = cuts::About {
+                sheet: view,
+                place,
+                why: why.as_deref(),
+            };
+            let mut pick = None;
+            let which = |ui: &mut Ui| pick = which_sheet(ui, t, place, all);
+            // As close as in Layout.
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                cuts::box_ui(ui, t, &about, &mut asks, which, |_| {});
+            });
+            if pick.is_some() {
+                tg.about = pick;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    tg.asks.extend(asks.into_iter().map(Ask::Earlier));
+}
+
+/// Which of the sheets of the ticked designs the box is about: `place`, or
+/// another one of `all`.
+fn which_sheet(ui: &mut Ui, t: &Tokens, place: &Place, all: &[Place]) -> Option<SheetKey> {
+    let mut picked = None;
+    cuts::line(ui, |ui| {
+        cuts::square(ui, t, &place.key);
+        let r = egui::ComboBox::from_id_salt("flatcraft-together-sheet")
+            .selected_text(place.sheet())
+            .width(ui.available_width())
+            .truncate()
+            .show_ui(ui, |ui| {
+                for one in all {
+                    let r = ui.selectable_label(one.key == place.key, one.sheet());
+                    if r.clicked() {
+                        picked = Some(one.key.clone());
+                    }
+                }
+            })
+            .response;
+        set_name(ui, &r, SHEET);
+        card(&r, SHEET, SHEET_CARD, None, false);
+    });
+    picked
 }
 
 /// How much is ticked and how much room it takes.
@@ -156,7 +222,12 @@ fn lines(tg: &Together) -> Vec<String> {
         Some(Ok(job)) => job.warnings(),
         _ => sheet.warnings.clone(),
     };
-    for warning in warnings {
+    lines.extend(tg.no_room_text());
+    let earlier = match job {
+        Some(Ok(job)) => job.earlier.said.clone(),
+        _ => Vec::new(),
+    };
+    for warning in warnings.into_iter().chain(earlier) {
         if !lines.contains(&warning) {
             lines.push(warning);
         }

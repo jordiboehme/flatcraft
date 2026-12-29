@@ -483,7 +483,8 @@ fn the_size_shown_follows_a_resize() {
     d.type_in(WORDS, "xyz");
     let ctx = d.h.ctx.clone();
     let snap = prepare::snapshot(app_mut(&mut d.h), &ctx);
-    let ask = d.draft().unwrap().ask(snap.object(id)).unwrap();
+    let ask = d.draft().unwrap().ask(snap.object(id), &snap.hands);
+    let ask = ask.unwrap();
     assert_eq!((ask.size_mm, ask.lines), (None, Some(vec!["xyz".into()])));
 }
 
@@ -1167,7 +1168,7 @@ fn a_new_one_starts_with_the_last_settings() {
     new.words = Some("xy\r\nz".into());
     let fields = flatcraft::ui::handwriting::draft::Fields::of(None, snap.handwriting_defaults);
     assert_eq!((fields.size_mm, fields.neatness), (14.0, 0.9));
-    let ask = new.ask(None).unwrap();
+    let ask = new.ask(None, &snap.hands).unwrap();
     assert_eq!(ask.lines, Some(vec!["xy".into(), "z".into()]));
     assert_eq!(ask.size_mm, None, "the engine knows it");
 }

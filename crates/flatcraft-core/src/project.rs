@@ -27,6 +27,8 @@
 //! `material_colour` (new in 0.4.0) is one of them, an object's
 //! `handwriting` another: its strokes are its source, so an older
 //! FlatCraft still draws them, and only the words are lost if it saves.
+//! The `hand` of a handwriting is one too: without it the hand is found by
+//! what the lines say wrote them, or it is not known.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, Write};

@@ -761,6 +761,7 @@ fn the_state_tells_what_it_is() {
     assert_eq!(
         o["handwriting"],
         json!({
+            "hand": { "id": "built-in", "name": "Built-in", "here": true },
             "lines": ["one", "", "hard"],
             "size_mm": 16.0,
             "line_spacing": 1.0,

@@ -107,10 +107,11 @@ fn shot_session_on(
     s
 }
 
-/// A hand for the shots in which nothing is written.
+/// A hand for the shots in which nothing is written. It has the name of the
+/// model that wrote the lines in the shots, so their Hand is Built-in.
 fn idle_hand() -> Handwriter {
     Handwriter::made_up(
-        "idle",
+        "ductus-base",
         Arc::new(|_, _, _, _| unreachable!("nothing writes")),
     )
 }
@@ -2116,6 +2117,7 @@ fn rows_in(s: &SharedSession, g: u64, frame: kurbo::Rect) -> (usize, bool) {
         flatcraft_core::document::ObjectId(g),
         frame,
         knife,
+        &Default::default(),
     );
     let mut tops: Vec<f64> = a.places.iter().map(|p| p.at.y0).collect();
     tops.sort_by(f64::total_cmp);
@@ -2290,6 +2292,7 @@ fn auto_groups(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
         )
     };
     let mut rows: Vec<(f64, f64, f64)> = Vec::new();
@@ -2506,6 +2509,7 @@ fn auto_copy(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
         )
     };
     assert!(placed.overflow.is_empty(), "{:?} wait", placed.overflow);
@@ -3335,7 +3339,7 @@ fn real_hand() -> Option<(String, LineWriter)> {
     let turn = Arc::new(Handwriter::from_file(file.into()))
         .take(Origin::User)
         .unwrap();
-    Some(turn.load().unwrap())
+    Some(turn.load(None).unwrap())
 }
 
 /// The real hand with fixed takes in place of a new one every time, so

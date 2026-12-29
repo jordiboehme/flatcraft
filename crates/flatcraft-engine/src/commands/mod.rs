@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod colours;
 pub mod cut_list;
 pub mod debug;
+pub mod earlier;
 pub mod edit;
 pub mod export;
 pub mod group;

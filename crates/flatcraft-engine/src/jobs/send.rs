@@ -14,12 +14,14 @@
 //!
 //! Runner calls never happen under the session lock in the window or the
 //! MCP server (`crate::unlocked`): a runner listener may take that lock.
-//! `Ready::send_after` alone queues under it, and tells the listeners once
-//! it is free.
+//! Two ways queue under it, so what they checked last is still true, and tell
+//! the listeners once it is free: `Ready::send_after` a planned job, and
+//! `Click::queue_preparing_after` one that is still to be planned.
 //! [`Session::execute`] runs all four steps under it, for tests and
 //! callers without listeners that lock the session.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -473,12 +475,18 @@ impl Click {
     /// ([`JobRunner::submit_preparing`]). [`prepared_reply`] gives the
     /// reply once it is placed.
     pub fn queue_preparing(self) -> JobId {
-        self.queue_preparing_with(None)
+        let Ok(id) = self.queue_preparing_after(None, || Ok::<_, Infallible>(()));
+        id
     }
 
     /// [`Self::queue_preparing`] with the hook of a test, which runs before
-    /// the planning.
-    pub(crate) fn queue_preparing_with(self, hook: Option<UnlockedHook>) -> JobId {
+    /// the planning, and unless `check`, asked last of all, refuses: see
+    /// [`Ready::send_after`].
+    pub(crate) fn queue_preparing_after<T, E>(
+        self,
+        hook: Option<UnlockedHook>,
+        check: impl FnOnce() -> Result<T, E>,
+    ) -> Result<JobId, E> {
         let runner = Arc::clone(&self.runner);
         // Named as the frozen job will be, so its row does not change name.
         let name = self.name.clone().unwrap_or_else(|| {
@@ -497,19 +505,22 @@ impl Click {
             }
         });
         let machine = self.machine.id.clone();
-        let origin = self.origin;
-        runner.submit_preparing(
-            name,
-            machine,
-            origin,
-            self.joined.clone(),
+        let (origin, joined) = (self.origin, self.joined.clone());
+        // Read from the file before the lock that `check` takes.
+        let machine_name = runner.name_of(&machine, &machine.0);
+        let checked = check()?;
+        let id = runner.queue_preparing(name, machine, machine_name, origin, joined);
+        drop(checked);
+        runner.plan(
+            id,
             Box::new(move || {
                 if let Some(hook) = hook {
                     (hook.0)("job.send");
                 }
                 self.freeze(None).map(|r| r.job)
             }),
-        )
+        );
+        Ok(id)
     }
 
     fn ready(&self, job: &mut FrozenJob) {
@@ -593,8 +604,10 @@ impl Ready {
         let numbers = numbers(&job);
         let tests = job.tests_alone.clone();
         let plotter_id = job.profile.id.clone();
+        // Read from the file before the lock that `check` takes.
+        let machine_name = runner.name_for(&job);
         let checked = check()?;
-        let id = runner.queue(job);
+        let id = runner.queue(job, machine_name);
         drop(checked);
         runner.changed();
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
@@ -812,7 +825,7 @@ pub(crate) fn numbers(job: &FrozenJob) -> Value {
         "toolpaths": toolpaths,
         "cut_mm": cut_mm,
         "travel_mm": travel_mm,
-        "warnings": job.warnings(),
+        "warnings": job.warnings_with(&job.earlier.said),
     })
 }
 

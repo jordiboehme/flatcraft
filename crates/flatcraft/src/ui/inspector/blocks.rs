@@ -1073,27 +1073,8 @@ pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&s
                     egui::pos2(rect.left(), rect.center().y - metrics::CONTROL / 2.0),
                     vec2(metrics::CONTROL, metrics::CONTROL),
                 );
-                let size = metrics::ICON_COMPACT;
-                let b = Rect::from_center_size(slot.center(), vec2(size, size));
+                tick_box(ui, slot, v, on, tk.text);
                 let p = ui.painter();
-                p.rect(
-                    b,
-                    v.corner_radius,
-                    v.bg_fill,
-                    egui::Stroke::new(metrics::HAIRLINE, tk.field_border),
-                    egui::StrokeKind::Inside,
-                );
-                if on {
-                    let c = b.shrink(metrics::SPACE_4);
-                    p.line(
-                        vec![
-                            egui::pos2(c.left(), c.center().y),
-                            egui::pos2(c.center().x - c.width() / 6.0, c.bottom()),
-                            egui::pos2(c.right(), c.top()),
-                        ],
-                        egui::Stroke::new(v.fg_stroke.width.max(metrics::HAIRLINE), tk.text),
-                    );
-                }
                 let left = slot.right() + metrics::SPACE_4;
                 one_line(
                     p,
@@ -1115,6 +1096,29 @@ pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&s
     };
     groups::card(&resp, label, card, why, false);
     resp
+}
+
+/// Paints a tick box of [`metrics::ICON_COMPACT`] in the middle of `slot`,
+/// with its tick in `ink` while it is `on`: for a row that is one click
+/// target with its box.
+pub fn tick_box(ui: &Ui, slot: Rect, v: &egui::style::WidgetVisuals, on: bool, ink: Color32) {
+    let size = metrics::ICON_COMPACT;
+    let b = Rect::from_center_size(slot.center(), vec2(size, size));
+    let p = ui.painter();
+    let edge = egui::Stroke::new(metrics::HAIRLINE, tokens(ui).field_border);
+    let inside = egui::StrokeKind::Inside;
+    p.rect(b, v.corner_radius, v.bg_fill, edge, inside);
+    if on {
+        let c = b.shrink(metrics::SPACE_4);
+        p.line(
+            vec![
+                egui::pos2(c.left(), c.center().y),
+                egui::pos2(c.center().x - c.width() / 6.0, c.bottom()),
+                egui::pos2(c.right(), c.top()),
+            ],
+            egui::Stroke::new(v.fg_stroke.width.max(metrics::HAIRLINE), ink),
+        );
+    }
 }
 
 /// A row of buttons (or links) after the dimmed label, for actions that

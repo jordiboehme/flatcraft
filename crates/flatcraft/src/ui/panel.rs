@@ -341,7 +341,13 @@ fn settings_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let t = cx.app.tokens;
     let app = &mut *cx.app;
     let dot = rails::job_dot(snap, Some(&app.ui.cut));
-    super::inspector::show(ui, &mut app.ui.prepare, snap, dot, &t, cx.actions);
+    let mut hands = super::settings_handwriting::Env {
+        config_dir: &app.config_dir,
+        handwriter: std::sync::Arc::clone(&super::lock(&app.session).handwriter),
+        samples: &mut app.ui.hand_samples,
+    };
+    let st = &mut app.ui.prepare;
+    super::inspector::show(ui, st, snap, &mut hands, dot, &t, cx.actions);
 }
 
 fn cut_content(ui: &mut Ui, cx: &mut FrameCx<'_>) {

@@ -25,6 +25,8 @@ pub(crate) struct Ended {
     pub steps: Vec<StepState>,
     pub target: Target,
     pub end: JobEnd,
+    /// [`CutEntry::reached`].
+    pub reached: Option<bool>,
 }
 
 /// The entry of `job` for the log in `dir`, with its picture stored there.
@@ -129,6 +131,7 @@ pub(crate) fn of(dir: &Path, job: &FrozenJob, ended: Ended, machine: Option<&Mac
         again_of: job.again.as_ref().map(|a| a.of.clone()),
         test_cut: !job.tests_alone.is_empty(),
         designs: job.designs.clone(),
+        reached: ended.reached,
         rating: None,
         recipe: None,
         notes: Vec::new(),
@@ -136,7 +139,7 @@ pub(crate) fn of(dir: &Path, job: &FrozenJob, ended: Ended, machine: Option<&Mac
     if !job.thumbnail.is_empty() {
         match cutlog::write_thumbnail(dir, &entry.id, &job.thumbnail) {
             Ok(name) => entry.thumbnail = Some(name),
-            Err(e) => eprintln!("warning: cannot store the job's picture: {e}"),
+            Err(e) => say_on_stderr!("warning: cannot store the job's picture: {e}"),
         }
     }
     entry
@@ -241,7 +244,7 @@ pub(crate) fn store(dir: &Path, job: &FrozenJob, entry: &CutEntry) -> Unkept {
         },
     };
     for why in data.iter().chain(&design) {
-        eprintln!("warning: {why}");
+        say_on_stderr!("warning: {why}");
     }
     Unkept { data, design }
 }

@@ -1911,6 +1911,8 @@ pub struct Snapshot {
     pub nothing_cut: HashMap<u64, String>,
     /// Who follows whom: the linked outlines and their sources.
     pub links: OutlineLinks,
+    /// The earlier cuts on the sheet of the design.
+    pub earlier: super::earlier::View,
     /// The object the person is inside, when it is in this document.
     pub inside: Option<InsideView>,
     /// The group the person is in (`canvas::entered`), when the
@@ -1941,12 +1943,15 @@ pub struct Snapshot {
     /// The settings a new handwriting starts with
     /// (`Session::handwriting_defaults`).
     pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
-    /// Whether FlatCraft can write by hand now.
+    /// The hands there are, each with whether it can write
+    /// (`Session::hands`).
+    pub hands: flatcraft_engine::handwriting::hands::Hands,
+    /// Whether FlatCraft can write with the hand used last.
     pub handwriter: flatcraft_engine::handwriting::Ready,
     /// The objects with changed words or settings that are not written.
     pub unwritten: Vec<u64>,
-    /// The object the person has written by hand right now.
-    pub written_now: Option<u64>,
+    /// The objects the person has written by hand right now.
+    pub written_now: Vec<u64>,
     /// Who writes by hand right now, in any document: the window or an
     /// agent. A stopped writing counts until its last line gave up.
     pub busy_by: Option<flatcraft_engine::session::Origin>,
@@ -3047,6 +3052,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             });
         }
         let tree = st.document.tree();
+        let earlier = app.ui.earlier.view(&s, st);
+        // An Auto-arrange group keeps clear of them while its frame is drawn.
+        let around = match frame_live.is_some() || copy_live.is_some() {
+            true => flatcraft_engine::earlier::around::Around::of(&s, st),
+            false => Default::default(),
+        };
         let frame_preview = frame_live.and_then(|(g, frame)| {
             let a = tree.group(ObjectId(g))?.auto_arrange.as_ref()?;
             let key = (doc_id, g, st.revision());
@@ -3058,6 +3069,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     &st.document,
                     ObjectId(g),
                     min_width,
+                    &around,
                 );
                 *frame_prepared = Some((key.0, key.1, key.2, FramePrepared(Arc::new(p))));
             }
@@ -3111,7 +3123,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .as_ref()
                 .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
             if fresh {
-                let p = copies::prepare_source(&st.document, ObjectId(src), min_width)
+                let p = copies::prepare_source(&st.document, ObjectId(src), min_width, &around)
                     .map(|p| FramePrepared(Arc::new(p)));
                 *copy_prepared = Some((key.0, key.1, key.2, p));
             }
@@ -3317,8 +3329,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             Some(p) if want_job => s.offsets_of_steps(&st.document, p, pick),
             _ => Default::default(),
         };
+        let no_go = match want_job {
+            true => flatcraft_engine::earlier::around::Around::of(&s, st).no_go(),
+            false => Default::default(),
+        };
         let in_job = |input: JobInput| {
-            let input = input.with_offsets_of(&offsets);
+            let input = input.with_offsets_of(&offsets).keeping_off(&no_go);
             match &placing {
                 Some(placing) => input.in_job_on(placing),
                 None => input,
@@ -3531,6 +3547,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             cut: None,
             nothing_cut: HashMap::new(),
             links,
+            earlier,
             inside,
             entered: None,
             whole: None,
@@ -3539,6 +3556,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
             handwriting_defaults: s.handwriting_defaults(),
+            hands: s.hands(),
             handwriter: s.handwriter.ready(),
             unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
             written_now: app.ui.prepare.handwriting.written_now(st.id()),
@@ -3852,8 +3870,7 @@ pub fn canvas_view(
                 ui,
                 rect,
                 snap,
-                &mut app.ui.prepare,
-                &mut app.ui.cut,
+                (&mut app.ui.prepare, &mut app.ui.cut, &mut app.ui.earlier),
                 &t,
                 actions,
             );

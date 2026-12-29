@@ -24,6 +24,7 @@ use crate::auto_group::copies::{self, ONE_UNIT, ONLY_OWN, TOO_MANY};
 use crate::auto_group::pass::{self, GroupArranged};
 use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING_COPY, NOT_AUTO, arrange_refusal, make_plain};
 use crate::cutgeom::Knife;
+use crate::earlier::around::Around;
 use crate::session::{CommandError, Origin, Session};
 
 /// A frame on the mat: its top-left corner and its size, mm.
@@ -425,9 +426,10 @@ fn run_auto_arrange(
             (g, leaves)
         }
     };
+    let earlier = Around::of(s, s.doc());
     let st = s.doc_mut();
     st.selection = leaves.into_iter().collect();
-    let arranged = pass::arrange_group(&mut st.document, g, knife);
+    let arranged = pass::arrange_group(&mut st.document, g, knife, &earlier);
     Ok(arranged_json(g, &arranged))
 }
 
@@ -496,11 +498,12 @@ fn run_set_auto_arrange(
     }
     let next = changes.merged(current)?;
     let knife = knife_of(s);
+    let earlier = Around::of(s, s.doc());
     let doc = &mut s.doc_mut().document;
     if let Some(node) = doc.group_node_mut(g) {
         node.auto_arrange = Some(next);
     }
-    let arranged = pass::arrange_group(doc, g, knife);
+    let arranged = pass::arrange_group(doc, g, knife, &earlier);
     Ok(arranged_json(g, &arranged))
 }
 
@@ -634,9 +637,10 @@ fn run_auto_copy(s: &mut Session, p: AutoCopyParams, _: Origin) -> Result<Value,
             count: p.count,
         }),
     };
+    let earlier = Around::of(s, s.doc());
     let st = s.doc_mut();
     let g = st.document.group_auto(&[source], name, settings);
-    let arranged = pass::arrange_group(&mut st.document, g, knife);
+    let arranged = pass::arrange_group(&mut st.document, g, knife, &earlier);
     // The copies exist only now: the whole group becomes the selection.
     st.selection = st.document.tree().leaves_of(g).into_iter().collect();
     copies_json(&st.document, g, &arranged)
@@ -763,11 +767,12 @@ fn run_set_auto_copy(
         next.copies = Some(AutoCopies { count, ..copies });
     }
     let knife = knife_of(s);
+    let earlier = Around::of(s, s.doc());
     let doc = &mut s.doc_mut().document;
     if let Some(node) = doc.group_node_mut(g) {
         node.auto_arrange = Some(next);
     }
-    let arranged = pass::arrange_group(doc, g, knife);
+    let arranged = pass::arrange_group(doc, g, knife, &earlier);
     copies_json(doc, g, &arranged)
 }
 

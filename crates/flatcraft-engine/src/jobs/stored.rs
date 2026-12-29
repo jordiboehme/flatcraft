@@ -127,13 +127,17 @@ const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 /// Where the job of the log entry `entry_id` is kept; `None` for an id
 /// that is no plain name (the log is a file anybody can edit).
 pub fn path(config_dir: &Path, entry_id: &str) -> Option<PathBuf> {
-    let plain = !entry_id.is_empty()
+    plain_id(entry_id).then(|| config_dir.join(DIR).join(format!("{entry_id}.{EXTENSION}")))
+}
+
+/// Whether an entry id can be a part of a file's name.
+pub(crate) fn plain_id(entry_id: &str) -> bool {
+    !entry_id.is_empty()
         && entry_id.len() <= MAX_ID
         && !entry_id.starts_with('.')
         && entry_id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-    plain.then(|| config_dir.join(DIR).join(format!("{entry_id}.{EXTENSION}")))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Why there is no job to run again.
@@ -187,7 +191,7 @@ impl From<io::Error> for WriteError {
     }
 }
 
-fn unfit(why: &'static str) -> WriteError {
+pub(crate) fn unfit(why: &'static str) -> WriteError {
     WriteError::Io(io::Error::new(io::ErrorKind::InvalidInput, why))
 }
 
@@ -436,10 +440,30 @@ struct PathFile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum PathKind {
+pub(crate) enum PathKind {
     Cut,
     Alignment,
     Weed,
+}
+
+impl From<ToolpathKind> for PathKind {
+    fn from(k: ToolpathKind) -> Self {
+        match k {
+            ToolpathKind::Cut => Self::Cut,
+            ToolpathKind::Alignment => Self::Alignment,
+            ToolpathKind::Weed => Self::Weed,
+        }
+    }
+}
+
+impl From<PathKind> for ToolpathKind {
+    fn from(k: PathKind) -> Self {
+        match k {
+            PathKind::Cut => Self::Cut,
+            PathKind::Alignment => Self::Alignment,
+            PathKind::Weed => Self::Weed,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -814,9 +838,14 @@ impl Budget {
 // -------------------------------------------------------------------- writing
 
 /// Micrometres; `None` for a number that is not finite or does not fit.
-fn micrometres(mm: f64) -> Option<i32> {
+pub(crate) fn micrometres(mm: f64) -> Option<i32> {
     let um = (mm * 1000.0).round();
     (um >= f64::from(i32::MIN) && um <= f64::from(i32::MAX)).then_some(um as i32)
+}
+
+/// The point at whole micrometres.
+pub(crate) fn millimetres([x, y]: [i32; 2]) -> Point {
+    Point::new(f64::from(x) / 1000.0, f64::from(y) / 1000.0)
 }
 
 /// An entry of step `i`.
@@ -832,11 +861,7 @@ fn path_file(t: &Toolpath) -> Option<PathFile> {
             .map(|p| Some([micrometres(p.x)?, micrometres(p.y)?]))
             .collect::<Option<_>>()?,
         closed: t.closed,
-        kind: match t.kind {
-            ToolpathKind::Cut => PathKind::Cut,
-            ToolpathKind::Alignment => PathKind::Alignment,
-            ToolpathKind::Weed => PathKind::Weed,
-        },
+        kind: t.kind.into(),
         pass: t.pass,
         laps: t.laps,
         lap_range: [t.lap_range.start, t.lap_range.end],
@@ -968,7 +993,7 @@ impl Write for UpTo {
 }
 
 /// `v` as JSON. Stops as soon as it is longer than `limit`.
-fn to_json(v: &impl Serialize, limit: u64) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn to_json(v: &impl Serialize, limit: u64) -> Result<Vec<u8>, WriteError> {
     let mut out = UpTo {
         data: Vec::new(),
         left: limit,
@@ -1093,7 +1118,9 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
     Ok(bytes)
 }
 
-fn pack<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> zip::result::ZipResult<Vec<u8>> {
+pub(crate) fn pack<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a [u8])>,
+) -> zip::result::ZipResult<Vec<u8>> {
     use zip::CompressionMethod::{Deflated, Stored};
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in entries {
@@ -1177,7 +1204,7 @@ pub(crate) fn entry<R: Read + Seek>(
     budget.read(f, limit)
 }
 
-fn from_json<T: DeserializeOwned>(data: &[u8]) -> Result<T, Unusable> {
+pub(crate) fn from_json<T: DeserializeOwned>(data: &[u8]) -> Result<T, Unusable> {
     serde_json::from_slice(data).map_err(|_| Unusable::Damaged)
 }
 
@@ -1341,6 +1368,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             part_of_a_job: false,
             without_a_test: false,
             goes_back: false,
+            earlier: Default::default(),
             designs: job.designs,
             design: DesignSlot::default(),
         }),
@@ -1353,19 +1381,11 @@ fn toolpath(t: PathFile) -> Toolpath {
         object: ObjectId(t.object),
         path_index: t.path_index,
     };
-    let points = t
-        .points
-        .into_iter()
-        .map(|[x, y]| Point::new(f64::from(x) / 1000.0, f64::from(y) / 1000.0))
-        .collect();
+    let points = t.points.into_iter().map(millimetres).collect();
     Toolpath {
         pass: t.pass,
         laps: t.laps,
-        kind: match t.kind {
-            PathKind::Cut => ToolpathKind::Cut,
-            PathKind::Alignment => ToolpathKind::Alignment,
-            PathKind::Weed => ToolpathKind::Weed,
-        },
+        kind: t.kind.into(),
         lap_range: t.lap_range[0]..t.lap_range[1],
         ..Toolpath::new(points, t.closed, source)
     }
@@ -1670,7 +1690,7 @@ pub fn sweep(config_dir: &Path, now: SystemTime) {
     let files = match std::fs::read_dir(&dir) {
         Ok(files) => files,
         Err(e) => {
-            eprintln!("warning: cannot list {}: {e}", dir.display());
+            say_on_stderr!("warning: cannot list {}: {e}", dir.display());
             return;
         }
     };
@@ -1746,10 +1766,10 @@ pub fn remove(config_dir: &Path, ids: &[String]) {
     }
 }
 
-fn delete(path: &Path) {
+pub(crate) fn delete(path: &Path) {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            eprintln!("warning: cannot delete {}: {e}", path.display());
+            say_on_stderr!("warning: cannot delete {}: {e}", path.display());
         }
         _ => {}
     }

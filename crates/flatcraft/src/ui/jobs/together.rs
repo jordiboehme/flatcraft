@@ -19,6 +19,7 @@
 //! is cancelled or fails, also while it is still planned, the ticks come back
 //! with a note.
 
+mod earlier;
 mod foot;
 mod packing;
 
@@ -30,17 +31,20 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use flatcraft_core::document::Mirror;
+use flatcraft_device::Media;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::cut_list::fits::{self, Basis};
 use flatcraft_engine::cut_list::send::{self, NOTHING_FITS};
 use flatcraft_engine::cut_list::ticks::Row;
+use flatcraft_engine::earlier::SheetKey;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::mirror;
 use flatcraft_engine::save_file;
 use flatcraft_engine::session::{Origin, Session};
 
+use earlier::{EarlierBox, as_packed};
 pub(super) use foot::{foot_height, foot_ui};
 pub use packing::Packer;
 use packing::{Designs, Key, Look, Made, Packed, Want, pack, plan};
@@ -49,6 +53,7 @@ use super::again::JUST_RUN;
 use super::{FlatCraftApp, JobsState};
 use crate::ui::cut::{self, SEND_REST};
 use crate::ui::dialog::{Answer, Dialog, Kind};
+use crate::ui::earlier::{self as cuts, Drawn, Place};
 use crate::ui::groups::card;
 use crate::ui::save_file::SAVING_FILE;
 use crate::ui::sends::Pending;
@@ -83,6 +88,38 @@ pub const PLANNING_CARD: &str = "FlatCraft works out in which order it cuts the 
 pub const ANSWER_NOTE: &str = "Your answer goes into all ticked designs.";
 /// The note when the answer changed what fits.
 pub const MIRROR_CHANGED: &str = "With this mirror not the same pieces fit, so nothing was sent. Look at the sheet and press Cut together again.";
+/// The note when other ticks, another distance or the switch are set than for
+/// the sheet shown.
+pub const EARLIER_CHANGED: &str = "What is set for earlier cuts changed, so nothing was sent. Look at the sheet and press Cut together again.";
+/// The same for a click that saves the sheet.
+pub const EARLIER_CHANGED_FILE: &str =
+    "What is set for earlier cuts changed, so nothing was saved. Look at the sheet and try again.";
+
+/// The notes that ask the person to look at the sheet and to click again.
+const CHANGED_NOTES: [&str; 3] = [MIRROR_CHANGED, EARLIER_CHANGED, EARLIER_CHANGED_FILE];
+
+/// Why a sheet was not cut or saved. Nothing went wrong when only what is set
+/// changed.
+pub(crate) fn not_done(e: &CommandError) -> Toast {
+    let text = person_text(e);
+    match CHANGED_NOTES.contains(&text.as_str()) {
+        true => Toast::warning(text),
+        false => Toast::error(text),
+    }
+}
+/// Nothing fits, and it would without the earlier cuts.
+pub const NO_ROOM_NEXT: &str = "There is no room next to the earlier cuts. Try a smaller distance, or put a new sheet on the mat and press New sheet.";
+/// The same with several sheets, when it is not known which one is in the way.
+pub const NO_ROOM_EACH: &str = "There is no room next to the earlier cuts. Try a smaller distance, or put in new sheets. Each sheet has its own New sheet: pick it above first.";
+
+/// The same with several sheets, when only `sheet` has earlier cuts. Short:
+/// the foot shows four lines, and the last words say what to press.
+pub fn no_room_on(sheet: &str) -> String {
+    format!(
+        "There is no room next to the earlier cuts on {sheet}. Try a smaller distance, or put in a new sheet, pick it above and press New sheet."
+    )
+}
+
 pub const IN_LAYOUT: &str = "The sheet is a new project now. The cut list stays as it is.";
 const CRASHED: &str = "Something went wrong in FlatCraft while it packed these designs. Untick one of them, or put it on the cut list again.";
 
@@ -196,6 +233,10 @@ pub(super) struct SheetView<'a> {
     pub shown: Result<&'a Made, &'a str>,
     /// Its cut, once it is planned.
     pub look: Option<&'a Look>,
+    /// The earlier cuts it goes around.
+    pub earlier: Option<&'a Drawn>,
+    /// The mat with only those cuts, when nothing fits next to them.
+    pub mat: Option<&'a (Place, Media)>,
     /// A newer one is on its way.
     pub old: bool,
 }
@@ -214,6 +255,7 @@ enum Ask {
     Layout,
     Gap(f64),
     Turn(bool),
+    Earlier(cuts::Ask),
 }
 
 /// Pieces by row.
@@ -286,6 +328,10 @@ pub struct Together {
     jobs: Vec<(JobId, String)>,
     saving: Option<Saving>,
     asks: Vec<Ask>,
+    /// "Place next to earlier cuts" for the ticked designs.
+    earlier: Option<EarlierBox>,
+    /// Which of several sheets it is about.
+    about: Option<SheetKey>,
     /// How high the foot was drawn last.
     height: f32,
 }
@@ -374,6 +420,8 @@ impl Together {
         Some(SheetView {
             shown,
             look: self.look(),
+            earlier: (self.shown.as_ref()).and_then(|p| p.earlier.as_ref()?.drawn.as_ref()),
+            mat: self.no_room_next().then(|| self.first_mat()).flatten(),
             old: !self.fresh(),
         })
     }
@@ -397,6 +445,7 @@ impl Together {
                 got.push(Packed {
                     number: *number,
                     wants: Vec::new(),
+                    earlier: None,
                     made: Err(CRASHED.into()),
                 });
                 false
@@ -474,10 +523,14 @@ impl Together {
         let (tx, rx) = mpsc::channel();
         self.packing.push((number, rx));
         Some(Box::new(move || {
-            let made = catch_unwind(AssertUnwindSafe(|| pack(&apart, &dir, &key, &known)));
+            let mut earlier = None;
+            let made = catch_unwind(AssertUnwindSafe(|| {
+                pack(&apart, &dir, &key, &known, &mut earlier)
+            }));
             let _ = tx.send(Packed {
                 number,
                 wants: key.wants,
+                earlier,
                 made: made.unwrap_or_else(|_| Err(CRASHED.into())),
             });
             ctx.request_repaint();
@@ -582,7 +635,9 @@ impl FlatCraftApp {
             self.ui.jobs.cut.numbers_changed();
         }
         self.end_saved_sheet();
+        self.earlier_again(ctx);
         self.follow_ticks(ctx);
+        self.follow_earlier(ctx);
         self.go_on_after_answer(ctx);
     }
 
@@ -645,6 +700,7 @@ impl FlatCraftApp {
             tg.shown = Some(Arc::new(Packed {
                 number: tg.asked,
                 wants: Vec::new(),
+                earlier: None,
                 made: Err(format!(
                     "FlatCraft can't pack these designs right now: {e}."
                 )),
@@ -746,6 +802,10 @@ impl FlatCraftApp {
                     let kept = self.keep_setting(|p| p.cut_list_turn = on);
                     self.ui.jobs.together.unsaved.1 = (!kept).then_some(on);
                 }
+                Ask::Earlier(ask) => {
+                    tg.view = true;
+                    self.ask_earlier(ctx, ask);
+                }
                 Ask::Go(go) => self.together_click(ctx, go),
                 Ask::Layout => self.sheet_in_layout(ctx),
             }
@@ -824,6 +884,10 @@ impl FlatCraftApp {
             tg.question = Some(go);
             return;
         }
+        // They ask for this click.
+        self.ui
+            .toasts
+            .retain(|t| !CHANGED_NOTES.contains(&&*t.text));
         match go {
             Go::Cut => self.cut_sheet(ctx),
             Go::Save => self.save_sheet(ctx),
@@ -863,6 +927,7 @@ impl FlatCraftApp {
             designs,
             &made.machine,
             Origin::User,
+            as_packed(&packed, EARLIER_CHANGED),
         );
         let id = match id {
             Ok(id) => id,
@@ -870,7 +935,7 @@ impl FlatCraftApp {
                 // Something changed that the sheet was packed with.
                 let now = (self.clock)();
                 self.ui.jobs.together.ask(now);
-                self.toast(Toast::error(person_text(&e)));
+                self.toast(not_done(&e));
                 return;
             }
         };
@@ -905,7 +970,8 @@ impl FlatCraftApp {
             left: made.sheet.left.clone(),
         });
         let (session, of) = (Arc::clone(&self.session), Arc::clone(&packed));
-        self.plan_file(ctx, move || {
+        let still = as_packed(&packed, EARLIER_CHANGED_FILE);
+        self.plan_file(ctx, Some(Box::new(still)), move || {
             let internal = || CommandError::Failed(CRASHED.into());
             let made = of.made.as_ref().map_err(|_| internal())?;
             let designs = Self::on_sheet(&of, made);

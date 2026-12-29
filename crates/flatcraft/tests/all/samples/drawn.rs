@@ -303,7 +303,7 @@ fn write_the_words() {
     let turn = Arc::new(Handwriter::from_file(file.into()))
         .take(Origin::User)
         .unwrap();
-    let (model, writer) = turn.load().unwrap();
+    let (model, writer) = turn.load(None).unwrap();
     let mut hand = Hand::parse(&read("hand.txt"));
     hand.model = model;
     for w in hand.writings.iter_mut().filter(|w| w.strokes == "-") {

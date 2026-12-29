@@ -115,8 +115,10 @@ fn family(snap: &Snapshot, id: u64) -> (Vec<&ObjView>, Vec<u64>) {
 /// finished or kept, in another document, and once `snap` has the stored
 /// writing with its shape. Until then it follows what else happens to the
 /// object; something else in its place, after an undo for example, ends it.
+/// Several that get another hand together change on the mat at once, when
+/// they are stored.
 pub fn preview(run: &Running<'_>, snap: &Snapshot, cache: &mut Cache) -> Option<Preview> {
-    if run.doc_id != snap.doc_id || run.done.iter().all(Option::is_none) {
+    if run.doc_id != snap.doc_id || !run.others.is_empty() || run.done.iter().all(Option::is_none) {
         return None;
     }
     let landed = run.landed.as_ref().map(|l| l.object);

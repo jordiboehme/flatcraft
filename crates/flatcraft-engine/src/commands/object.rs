@@ -364,7 +364,10 @@ pub(crate) fn report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Rep
         };
     }
     let mut report = crate::job::JobInput::of(s)
-        .map(|input| report::check(&input, Some(ids)))
+        .map(|mut input| {
+            input.earlier = crate::earlier::around::found(s, s.doc());
+            report::check(&input, Some(ids))
+        })
         .unwrap_or_default();
     let mut issues = found;
     issues.append(&mut report.issues);

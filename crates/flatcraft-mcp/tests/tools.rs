@@ -1064,3 +1064,86 @@ async fn an_agent_uses_the_cut_list() {
     let got = exec(&f, "cut_list.get", json!({})).await;
     assert_eq!(got["entries"], json!([]));
 }
+
+/// With a ticked job an agent's command goes around what that job cut, and
+/// names a job whose outline is gone.
+#[tokio::test]
+async fn an_agent_goes_around_earlier_cuts() {
+    use flatcraft_engine::{cutlog::JobEnd, earlier, jobs, outlines, session::Origin};
+    const CAMEO: &str = "silhouette-cameo-2";
+    let f = connect().await;
+    let id = {
+        let mut s = f.session.lock().unwrap();
+        let info = flatcraft_device::PresetInfo {
+            id: CAMEO.into(),
+            name: "Kitchen".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        s.machines.add(&info, false);
+        s.machines.save(f._dir.path()).unwrap();
+        for (command, params) in [
+            ("job.set_plotter", json!({ "id": CAMEO })),
+            ("job.set_media", json!({ "id": "mat-12x12" })),
+            (
+                "job.set_material",
+                json!({ "id": "adhesive-vinyl-permanent" }),
+            ),
+            (
+                "steps.set",
+                json!({ "id": 1, "speed": 5, "force": 10, "passes": 1 }),
+            ),
+            ("object.import_svg", json!({ "svg": SVG, "name": "box" })),
+        ] {
+            s.execute(command, params, Origin::User).unwrap();
+        }
+        let doc = s.doc().id();
+        let machine = s.destination(doc).unwrap().machine.unwrap();
+        let job = jobs::freeze(&s, doc, &machine, None, None).unwrap();
+        outlines::write(f._dir.path(), &job, "then-0", &JobEnd::Done).unwrap();
+        let key = earlier::key(&s).unwrap();
+        earlier::set(&mut s, &key, true).unwrap();
+        let picked = earlier::Look::of(&s).unwrap();
+        let picked = picked.pick(&["then-0".into(), "gone-0".into()]);
+        earlier::set_jobs(&mut s, picked).unwrap();
+        s.doc().document.objects[0].id.0
+    };
+    let execute = async |command: &str, params: Value| -> Value {
+        let r = call(
+            &f,
+            "execute",
+            json!({ "command": command, "params": params }),
+        )
+        .await;
+        assert_ne!(r.is_error, Some(true), "{command}: {}", text(&r));
+        serde_json::from_str(&text(&r)).unwrap()
+    };
+    // The box lies where the job cut one.
+    let check = execute("document.check", json!({})).await.to_string();
+    assert!(check.contains("on_earlier_cut"), "{check}");
+    assert!(!check.contains("not read yet"), "{check}");
+    let near = execute("object.move", json!({ "ids": [id], "dx_mm": 1.0 })).await;
+    assert_eq!(near["earlier_cuts"]["too_near"], json!([id]), "{near}");
+    let moved = execute("arrange.next_to_earlier_cuts", json!({})).await;
+    assert_eq!(moved["placed"], "moved", "{moved}");
+    let arranged = execute("arrange.auto", json!({ "ids": [id] })).await;
+    let earlier = &arranged["earlier_cuts"];
+    assert_eq!(earlier["too_near"], json!([]), "{arranged}");
+    let missing = earlier["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{arranged}");
+    let warnings = earlier["warnings"].to_string();
+    assert!(warnings.contains("I do not know where"), "{warnings}");
+    // It reads what is ticked, and names a job itself for one call.
+    let told = execute("earlier.get", json!({})).await;
+    assert_eq!(told["on"], true, "{told}");
+    let ticked = &told["sheets"][0]["ticked"];
+    assert_eq!(*ticked, json!(["then-0", "gone-0"]), "{told}");
+    let named = json!({ "ids": [id], "around": ["then-0"] });
+    let placed = execute("object.place_beside", named).await;
+    assert_eq!(placed["around"]["jobs"][0]["id"], "then-0", "{placed}");
+    assert_eq!(placed["around"]["too_near"], json!([]), "{placed}");
+    assert_eq!(execute("earlier.get", json!({})).await, told);
+}

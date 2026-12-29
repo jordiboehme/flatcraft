@@ -1592,7 +1592,7 @@ fn waits_at_its_check(w: &mut Window) -> JobId {
 
 /// Another FlatCraft process on the config folder `dir`: a session that shares
 /// nothing with the first one but the files.
-fn another(dir: &std::path::Path) -> SharedSession {
+pub(crate) fn another(dir: &std::path::Path) -> SharedSession {
     let prefs = Preferences {
         developer: true,
         ..Preferences::load(dir)

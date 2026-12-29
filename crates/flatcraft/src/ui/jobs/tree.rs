@@ -205,6 +205,9 @@ pub struct JobRow {
     pub can_run: CanRun,
     /// Why this run kept no design of the job. It runs again all the same.
     pub design_not_kept: Option<String>,
+    /// Why the job could not be ticked as an earlier cut
+    /// ([`JobView::not_ticked`]).
+    pub not_ticked: Option<String>,
     /// The designs that were cut together in it; empty for any other job.
     pub designs: Vec<CutDesign>,
     /// What to watch out for in a joined job of this run.
@@ -329,6 +332,14 @@ fn earlier(log: &CutLog, of: &str, document: &str, path: Option<&Path>) -> Earli
     }
 }
 
+/// What this run knows of a job that is in the cut log.
+struct OfThisRun {
+    id: JobId,
+    not_stored: Option<String>,
+    design_not_kept: Option<String>,
+    not_ticked: Option<String>,
+}
+
 /// The rows: Now, then Next, each in the runner's order, then Recent,
 /// newest first: the cut log's entries and the jobs that ended without
 /// one (a plan that failed, a log that could not be written). Cancelled
@@ -355,11 +366,16 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     let mut cleared = cleared.clone();
     // The jobs of this run by their cut log entry, for the preview of an
     // entry row, with why their data or their design could not be saved.
-    let mut by_entry: HashMap<String, (JobId, Option<String>, Option<String>)> = HashMap::new();
+    let mut by_entry: HashMap<String, OfThisRun> = HashMap::new();
     for j in &jobs {
         if let Some(e) = &j.cut_log_entry {
-            let why = (j.not_stored.clone(), j.design_not_kept.clone());
-            by_entry.insert(e.clone(), (j.id, why.0, why.1));
+            let of_this_run = OfThisRun {
+                id: j.id,
+                not_stored: j.not_stored.clone(),
+                design_not_kept: j.design_not_kept.clone(),
+                not_ticked: j.not_ticked.clone(),
+            };
+            by_entry.insert(e.clone(), of_this_run);
             if cleared.contains(&RowKey::Job(j.id)) {
                 cleared.insert(RowKey::Entry(e.clone()));
             }
@@ -396,17 +412,18 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
             continue;
         }
         let of_this_run = by_entry.get(&e.id);
-        let source = if let Some(job) = of_this_run.and_then(|(id, ..)| frozen(*id)) {
+        let source = if let Some(job) = of_this_run.and_then(|j| frozen(j.id)) {
             Source::Live(job)
         } else if let Some((_, job)) = stored.filter(|(id, _)| *id == e.id) {
             Source::Stored(Arc::clone(job))
         } else {
             Source::Logged
         };
-        let not_stored = of_this_run.and_then(|(_, why, _)| why.as_deref());
+        let not_stored = of_this_run.and_then(|j| j.not_stored.as_deref());
         let can_run = can_run(e, kept.get(&e.id), not_stored);
         let mut row = entry_row(e, log, config_dir, source, can_run);
-        row.design_not_kept = of_this_run.and_then(|(_, _, why)| why.clone());
+        row.design_not_kept = of_this_run.and_then(|j| j.design_not_kept.clone());
+        row.not_ticked = of_this_run.and_then(|j| j.not_ticked.clone());
         ended.push(row);
     }
     ended.sort_by_key(|r| std::cmp::Reverse(r.at));
@@ -543,6 +560,7 @@ fn entry_row(
             .map(|of| earlier(log, of, &e.document, e.path.as_deref())),
         can_run,
         design_not_kept: None,
+        not_ticked: None,
         designs: e.designs.clone(),
         warnings: Vec::new(),
     }
@@ -615,6 +633,7 @@ fn job_row(j: JobView, frozen: &dyn Fn(JobId) -> Option<Arc<FrozenJob>>, log: &C
         earlier: again.map(|(f, of)| earlier(log, of, &f.document, f.path.as_deref())),
         can_run: can_run_unlogged(&j, job.as_deref()),
         design_not_kept: j.design_not_kept.clone(),
+        not_ticked: j.not_ticked.clone(),
         designs: j.designs.clone(),
         warnings: j.warnings.clone(),
         source: job.map_or(Source::Logged, Source::Live),
@@ -632,7 +651,7 @@ fn seconds(when: Option<&str>) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::Arc;
@@ -681,6 +700,7 @@ mod tests {
             warnings: Vec::new(),
             cut_log_entry: None,
             cut_log_error: None,
+            not_ticked: None,
             not_stored: None,
             design_not_kept: None,
             pause_refused: None,
@@ -689,7 +709,7 @@ mod tests {
         }
     }
 
-    fn one(id: u64, state: JobState) -> JobView {
+    pub fn one(id: u64, state: JobState) -> JobView {
         view(id, state, &[("Step 1", StepState::Pending)])
     }
 
@@ -766,6 +786,7 @@ mod tests {
             again_of: None,
             test_cut: false,
             designs: Vec::new(),
+            reached: None,
             rating: None,
             recipe: None,
             notes: Vec::new(),
@@ -1441,6 +1462,7 @@ mod tests {
         let mut fine = one(1, JobState::Done);
         fine.cut_log_entry = Some("fine".into());
         fine.design_not_kept = Some("No design: junk".into());
+        fine.not_ticked = Some("Not ticked: junk".into());
         let mut full = one(2, JobState::Done);
         full.cut_log_entry = Some("full".into());
         full.not_stored = Some("Not saved: disk full".into());
@@ -1511,6 +1533,8 @@ mod tests {
         let fine = rows.iter().find(|r| r.key == e("fine")).expect("a row");
         let card = crate::ui::jobs::panel::job_card(fine, &jiff::tz::TimeZone::UTC);
         assert!(card.contains("No design: junk"), "{card}");
+        // Nor does a job that could not be ticked as an earlier cut.
+        assert!(card.contains("Not ticked: junk"), "{card}");
     }
 
     #[test]

@@ -24,9 +24,10 @@ use super::ticks::Row;
 use super::{Entry, MAX_COUNT, fits};
 use crate::clipboard::{Clipboard, insert};
 use crate::cutgeom::{Knife, loose_object_bounds};
+use crate::earlier::around::{OnSheet, not_known};
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip, flip_units};
 use crate::offset::links::{is_cut, left_out};
-use crate::placement::{AUTO_TURN_DEG, FRAME_FIT_MM, PackItem, pack};
+use crate::placement::{AUTO_TURN_DEG, FRAME_FIT_MM, PackItem, keep_off, pack, pack_as_one};
 use crate::session::{CommandError, Session};
 use crate::start::{ahead_mm, blade_steps, bridges_out, drawn_bounds, largest, written_as_layout};
 
@@ -70,12 +71,14 @@ impl Pick {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     /// The least distance between two pieces.
     pub gap_mm: f64,
     /// A piece may turn by 90 degrees when that saves room.
     pub may_turn: bool,
+    /// What earlier cuts take on the sheet: [`OnSheet::read`] reads it.
+    pub earlier: OnSheet,
 }
 
 /// The packed designs.
@@ -229,7 +232,8 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
         return Err(refused(STEPS_PART));
     }
 
-    let area = setup.area(s, &first.entry, &designs, &facts)?;
+    let (area, reach) = setup.area(s, &first.entry, &designs, &facts)?;
+    let as_one = flips_as_one(&facts) || setup.one_weeding(&designs);
     let gap = setup.gap(o.gap_mm, &designs);
     let pieces: Vec<Piece> = (designs.into_iter())
         .map(|design| setup.piece(design, &facts, o.may_turn, area))
@@ -253,7 +257,15 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
             turned: piece.turned.as_ref().map(|t| t.room.size().to_vec2()),
         }));
     }
-    let packing = pack(&items, &[], area, gap);
+    // What the weeding and a bridge need beside a piece is room it takes.
+    let (earlier, distance) = (&o.earlier.boxes, o.earlier.distance_mm + reach);
+    let packing = match (earlier.is_empty(), as_one) {
+        (true, _) => pack(&items, &[], area, gap),
+        (_, false) => pack(&items, &keep_off(earlier, distance, gap), area, gap),
+        // The pieces change sides, or lines are cut across all of them.
+        (_, true) => pack_as_one(&items, &[], area, gap, (earlier, distance), false),
+    };
+    warnings.extend(o.earlier.missing.iter().map(|why| not_known(why)));
     let mut spots = packing.placed;
     spots.sort_by_key(|p| p.key);
 
@@ -418,6 +430,11 @@ fn held_by_another(designs: &[(&str, &Document)]) -> Option<String> {
     })
 }
 
+/// Whether the whole sheet flips across its middle when it is cut.
+fn flips_as_one(facts: &MirrorFacts) -> bool {
+    facts.choice == Some(Mirror::Layout) && !facts.mirrored().is_empty()
+}
+
 /// Whether two steps of `job` that may lie on one sheet are not flipped
 /// alike.
 fn parts_steps(job: &JobSettings, facts: &MirrorFacts) -> bool {
@@ -572,14 +589,15 @@ impl Setup {
     }
 
     /// Where the pieces go: the cutting area, less what the weed cuts, the
-    /// blade holder and a mirrored bridge need beside them.
+    /// blade holder and a mirrored bridge need beside them. Also how far
+    /// something is cut beside a piece.
     fn area(
         &self,
         s: &Session,
         entry: &Entry,
         designs: &[Document],
         facts: &MirrorFacts,
-    ) -> Result<Rect, CommandError> {
+    ) -> Result<(Rect, f64), CommandError> {
         let (job, first) = (&self.job, &designs[0]);
         let plotter = s.plotter_of_job(first, &self.plotter, entry.machine.as_ref());
         let (media, _) = crate::commands::effective_media(&plotter, job)?;
@@ -605,7 +623,7 @@ impl Setup {
         // The sheet flips across the middle of its shapes. Their bridges
         // may stick out, on the other side then.
         let mut out = 0.0_f64;
-        if facts.choice == Some(Mirror::Layout) && !facts.mirrored().is_empty() {
+        if flips_as_one(facts) {
             for design in designs {
                 if let Some(b) = cut_box(design, self.knife) {
                     out = out.max(bridges_out(design, &left_out(design), b).x);
@@ -613,12 +631,24 @@ impl Setup {
             }
         }
         let (x, y) = (inset + out, inset);
-        Ok(Rect::new(
+        let area = Rect::new(
             area.x0 + x,
             area.y0 + y,
             (area.x1 - x).max(area.x0 + x),
             (area.y1 - y).max(area.y0 + y),
-        ))
+        );
+        let beside = designs.iter().filter_map(|design| {
+            let b = cut_box(design, self.knife)?;
+            let out = bridges_out(design, &left_out(design), b);
+            Some(out.x.max(out.y))
+        });
+        Ok((area, margin.unwrap_or(0.0) + beside.fold(0.0, f64::max)))
+    }
+
+    /// Whether a step cuts one weed box, or its lines, around all pieces.
+    fn one_weeding(&self, designs: &[Document]) -> bool {
+        let mut steps = blade_steps(&designs[0]).into_iter();
+        steps.any(|s| s.weed.any() && !(s.weed.per_object && s.weed.weed_box))
     }
 
     /// The distance between two pieces for the chosen one `gap_mm`.

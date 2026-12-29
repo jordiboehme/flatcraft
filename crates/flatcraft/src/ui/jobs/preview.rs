@@ -42,6 +42,7 @@ use super::together::SheetView;
 use super::tree::{JobRow, LOOKING, RowKey, Source, Thumb};
 use crate::ui::canvas::{self, CanvasView, FillBudget, MaterialFill, MediaDraw};
 use crate::ui::cut::{self, CutShow, LabelCache};
+use crate::ui::earlier::Drawn;
 use crate::ui::frame::FrameCx;
 use crate::ui::icons::Icon;
 use crate::ui::job_picture::{OnePicture, Shows, Source as PictureSource};
@@ -119,6 +120,8 @@ pub struct PreviewState {
     fills: Option<(Arc<FrozenJob>, Option<usize>, Vec<MaterialFill>)>,
     /// Those fills as they were painted last.
     painted: canvas::PaintedFills,
+    /// The earlier cuts of the packed sheet as they were painted last.
+    painted_earlier: canvas::PaintedFills,
     /// The picture of the row drawn last.
     picture: OnePicture,
 }
@@ -165,6 +168,7 @@ impl Default for PreviewState {
             rect: None,
             fills: None,
             painted: canvas::PaintedFills::default(),
+            painted_earlier: canvas::PaintedFills::default(),
             picture: OnePicture::new(Shows::WholeAndDesign, PICTURE_PX),
         }
     }
@@ -296,17 +300,22 @@ fn media(lying: &Lying<'_>) -> Option<(MediaDraw, kurbo::Rect)> {
         };
         return Some((draw, fit));
     }
+    let draw = mat_media(lying.profile, m);
+    Some((draw, draw.mat_rect))
+}
+
+/// The mat `m` of `profile` as the preview draws it, without its colour.
+pub(super) fn mat_media(profile: &PlotterProfile, m: &flatcraft_device::Media) -> MediaDraw {
     let mat_rect = crate::ui::prepare::media_rect(m);
-    let area = lying.profile.cutting_area(&m.id);
-    let draw = MediaDraw {
+    let area = profile.cutting_area(&m.id);
+    MediaDraw {
         mat_rect,
         area: Some(area.unwrap_or(mat_rect)),
         grid: Some((m.grid.width_mm, m.grid.height_mm)),
         roll: None,
         guide: false,
         mat_rgb: [0; 3],
-    };
-    Some((draw, mat_rect))
+    }
 }
 
 /// The media the preview draws for `frozen`, in mat mm: the mat, or the
@@ -714,6 +723,12 @@ enum Shown<'a> {
         fills: &'a [MaterialFill],
         label: String,
     },
+    /// The mat with the earlier cuts that leave no room.
+    Taken {
+        media: MediaDraw,
+        mat: &'a flatcraft_device::Media,
+        label: String,
+    },
     /// The packed sheet cannot be drawn, and why.
     Note(String),
 }
@@ -785,6 +800,13 @@ fn shown_of_sheet<'a>(v: &SheetView<'a>) -> Shown<'a> {
         Ok(made) => made,
         Err(why) => return Shown::Note(why.to_string()),
     };
+    if let Some((place, mat)) = v.mat {
+        return Shown::Taken {
+            media: place.media,
+            mat,
+            label: format!("{} · {}", place.machine, place.mat),
+        };
+    }
     let draft = match &made.draft {
         Ok(draft) => draft,
         Err(why) => return Shown::Note(why.clone()),
@@ -836,6 +858,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
     let mat = match &shown {
         Shown::Plan { frozen, .. } => Lying::of(frozen).mat(),
         Shown::Draft { draft, .. } => Lying::of_draft(draft).mat(),
+        Shown::Taken { mat, .. } => Some(*mat),
         _ => None,
     };
     let mat_rgb = mat.map(|m| {
@@ -870,6 +893,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
             });
     }
     let t_mm = app.ui.jobs.sim.clock.t_mm;
+    let earlier = sheet.as_ref().and_then(|v| v.earlier);
     let made = match (&sheet, &shown) {
         (Some(v), _) => v.look.map(|look| &look.fills[..]),
         (None, Shown::Plan { frozen, .. }) => app.ui.jobs.kept.fills_of(frozen),
@@ -900,6 +924,7 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     viewed.as_ref(),
                     rect,
                     (&frozen, made),
+                    earlier,
                     only,
                     &label,
                     mat_rgb.unwrap_or([0xFF; 3]),
@@ -916,7 +941,18 @@ pub fn show(ui: &mut Ui, cx: &mut FrameCx<'_>) {
                     ui.multiply_opacity(ui.visuals().disabled_alpha());
                 }
                 let mat_rgb = mat_rgb.unwrap_or([0xFF; 3]);
-                draft_view(ui, st, viewed.as_ref(), (draft, fills), &label, mat_rgb, &t);
+                let drawn = (draft, fills, earlier);
+                draft_view(ui, st, viewed.as_ref(), drawn, &label, mat_rgb, &t);
+            }
+            Shown::Taken { media, label, .. } => {
+                if old {
+                    ui.multiply_opacity(ui.visuals().disabled_alpha());
+                }
+                let mat_rgb = mat_rgb.unwrap_or([0xFF; 3]);
+                let place = (ui.max_rect(), (media, media.mat_rect), None);
+                let stage = Stage::set(ui, st, viewed.as_ref(), place, mat_rgb, &t);
+                stage.earlier(st, earlier);
+                stage.finish(ui, st, viewed.as_ref(), &label, &t);
             }
             Shown::Picture {
                 key,
@@ -946,6 +982,7 @@ fn plan_view(
     picked: Option<&Viewed>,
     rect: Rect,
     (frozen, made): (&Arc<FrozenJob>, Option<&[Vec<MaterialFill>]>),
+    earlier: Option<&Drawn>,
     only: Option<usize>,
     label: &str,
     mat_rgb: [u8; 3],
@@ -957,6 +994,7 @@ fn plan_view(
     };
     let bounds = picked_bounds(frozen, only);
     let stage = Stage::set(ui, st, picked, (rect, media, bounds), mat_rgb, t);
+    stage.earlier(st, earlier);
     let Stage {
         view,
         mat_rgb,
@@ -1060,7 +1098,7 @@ fn draft_view(
     ui: &mut Ui,
     st: &mut PreviewState,
     picked: Option<&Viewed>,
-    (draft, fills): (&Draft, &[MaterialFill]),
+    (draft, fills, earlier): (&Draft, &[MaterialFill], Option<&Drawn>),
     label: &str,
     mat_rgb: [u8; 3],
     t: &Tokens,
@@ -1071,6 +1109,7 @@ fn draft_view(
     };
     let rect = ui.max_rect();
     let stage = Stage::set(ui, st, picked, (rect, media, lying.bounds), mat_rgb, t);
+    stage.earlier(st, earlier);
     let (painter, view) = (&stage.painter, &stage.view);
     canvas::draw_material_fills(painter, view, fills, &mut st.painted);
     let weed = (
@@ -1140,6 +1179,14 @@ impl Stage {
             fits,
             mat_rgb,
             contrast,
+        }
+    }
+
+    /// Draws the earlier cuts the sheet was packed around.
+    fn earlier(&self, st: &mut PreviewState, drawn: Option<&Drawn>) {
+        if let Some(drawn) = drawn {
+            let fills = Some(&mut st.painted_earlier);
+            crate::ui::earlier::paint(&self.painter, &self.view, self.mat_rgb, drawn, fills);
         }
     }
 

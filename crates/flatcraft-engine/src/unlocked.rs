@@ -104,7 +104,8 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// reads the whole journal off the lock, `journal.note`, which reads
 /// the archives off it, and `object.handwriting` and
 /// `object.set_handwriting`, which write off it, and the commands of the
-/// cut list, which read, join, plan and write off it. A caller that does not hold the
+/// cut list, which read, join, plan and write off it, and `earlier.get`,
+/// which reads the outlines off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
@@ -115,6 +116,7 @@ pub fn may_run_unlocked(id: &str) -> bool {
         || crate::commands::journal::reads_off_the_lock(id)
         || crate::commands::handwriting::writes(id)
         || crate::commands::cut_list::is_one(id)
+        || id == crate::commands::earlier::GET
 }
 
 /// The error of a command whose document changed on both tries.
@@ -290,6 +292,9 @@ fn execute_on(
     origin: Origin,
     pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
 ) -> Result<Value, CommandError> {
+    if let Some(again) = crate::earlier::around::reads(id) {
+        crate::earlier::around::catch_up_in(session, doc, again);
+    }
     if id == "job.send" {
         return send(session, doc, params, origin, None);
     }
@@ -366,6 +371,12 @@ fn execute_on(
     if crate::commands::cut_list::is_one(id) {
         return crate::commands::cut_list::execute(session, id, params, origin);
     }
+    if id == crate::commands::earlier::GET {
+        return crate::commands::earlier::execute(session, params, origin);
+    }
+    if let Some(ids) = crate::commands::earlier::named_in(id, &params) {
+        return around_named(session, doc, id, params, origin, ids);
+    }
     if crate::commands::handwriting::writes(id) {
         return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());
     }
@@ -406,6 +417,28 @@ fn execute_on(
     }
 }
 
+/// `id` under the lock, around the earlier cuts `ids` that this call names
+/// ([`crate::earlier::around::Named`]). Their outlines are read before, off the
+/// lock.
+fn around_named(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    ids: Vec<String>,
+) -> Result<Value, CommandError> {
+    let (asked, hook) = {
+        let mut s = lock(session);
+        begin(&mut s, origin);
+        let st = &s.docs[target(&s, doc, id)?];
+        let asked = crate::earlier::around::Asked::of_design(&s, st, ids);
+        (asked, s.unlocked_hook.clone())
+    };
+    let named = Arc::new(compute(id, hook, || asked.read())?);
+    locked_with(session, doc, id, params, origin, Some(named))
+}
+
 /// Writes by hand ([`crate::handwriting`]): checked and planned under the
 /// lock, written off it, stored under it again in the document it was
 /// asked for, unless the words changed meanwhile or `pace` stopped it. The
@@ -424,9 +457,10 @@ fn by_hand(
     let (job, turn, hook) = {
         let mut s = lock(session);
         begin(&mut s, origin);
+        s.refresh_prefs_now();
         let index = target(&s, doc, id)?;
         let doc_id = s.docs[index].id();
-        let job = hand::begin(&s, doc_id, ask)?;
+        let job = hand::begin(&s, doc_id, ask.of(&s)?)?;
         pace.set_document(doc_id);
         let turn = match job.new_lines().is_empty() {
             true => None,
@@ -434,11 +468,18 @@ fn by_hand(
         };
         (job, turn, s.unlocked_hook.clone())
     };
-    let still = || job.still_fits(&lock(session));
+    let still = || {
+        let mut s = lock(session);
+        // Another window may have removed the hand.
+        s.refresh_prefs_now();
+        job.still_fits(&s)
+    };
     let written = compute(id, hook, || {
         hand::write(&job, turn.as_ref(), &|_, _| (), &still)
     })?;
-    hand::store(&mut lock(session), job, written, origin)
+    let mut s = lock(session);
+    s.refresh_prefs_now();
+    hand::store(&mut s, job, written, origin)
 }
 
 /// `id` under the lock, as [`Session::execute`] runs it: in `doc` only while
@@ -449,6 +490,19 @@ fn locked(
     id: &str,
     params: Value,
     origin: Origin,
+) -> Result<Value, CommandError> {
+    locked_with(session, doc, id, params, origin, None)
+}
+
+/// [`locked`] with the earlier cuts the call names, and how the design lies to
+/// them in the answer.
+fn locked_with(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    named: Option<Arc<crate::earlier::around::Named>>,
 ) -> Result<Value, CommandError> {
     let mut s = lock(session);
     match doc {
@@ -463,7 +517,16 @@ fn locked(
             );
             Err(internal_error(id))
         }
-        Some(_) | None => s.execute(id, params, origin),
+        Some(_) | None => {
+            s.earlier_call.clone_from(&named);
+            let done = s.execute(id, params, origin);
+            s.earlier_call = None;
+            let mut reply = done?;
+            if let Some(named) = named {
+                reply["around"] = named.answer_in(&s, s.doc());
+            }
+            Ok(reply)
+        }
     }
 }
 
@@ -730,7 +793,7 @@ pub fn queue_window_send(
     let (click, planned) = {
         let mut s = lock(session);
         let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, false)?;
-        let planned = still_planned(&s, planned)?;
+        let planned = still_planned(&s, planned, &click)?;
         (click, planned)
     };
     match planned {
@@ -753,12 +816,25 @@ pub fn window_file_click(
 ) -> Result<(crate::jobs::send::Click, Option<Planned>), CommandError> {
     let mut s = lock(session);
     let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, true)?;
-    let planned = still_planned(&s, planned)?;
+    let planned = still_planned(&s, planned, &click)?;
     Ok((click, planned))
 }
 
 /// `planned`, while it is the plan of the active document as the cut lies.
-fn still_planned(s: &Session, planned: Option<Planned>) -> Result<Option<Planned>, CommandError> {
+/// Never while an outline of an earlier cut on its sheets is not read: that
+/// plan could not keep off it, and the click would have to read the file.
+fn still_planned(
+    s: &Session,
+    planned: Option<Planned>,
+    click: &crate::jobs::send::Click,
+) -> Result<Option<Planned>, CommandError> {
+    let to = crate::destination::Destination {
+        machine: Some(click.machine().clone()),
+        plotter: click.profile().clone(),
+    };
+    if !crate::earlier::around::is_read(s, s.doc(), to) {
+        return Ok(None);
+    }
     let doc = &s.doc().document;
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());
@@ -962,6 +1038,8 @@ pub fn import_side_by_side(
 ) -> Result<Value, CommandError> {
     let id = "object.import";
     let command = crate::commands::import::ImportSideBySide::new(files, seen)?;
+    // They are laid out around the earlier cuts.
+    crate::earlier::around::catch_up_in(session, doc, true);
     let what = stale_policy(id).unwrap_or_default();
     let mut reply = rebase(
         session,
@@ -1009,6 +1087,7 @@ fn check_landed(session: &Mutex<Session>, reply: &mut Value) {
         return;
     };
     let st = scratch.doc();
+    input.earlier = crate::earlier::around::found(&scratch, st);
     if input.plotter.id == st.document.job.plotter_id {
         // The canvas builds the same: one waits for the other.
         input = input.shared((

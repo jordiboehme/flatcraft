@@ -10,6 +10,7 @@ use flatcraft_engine::cut_list::sheet::{self, NoRoom, Options, Pick, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{Entry, fits, store, take};
 use flatcraft_engine::cutlog;
+use flatcraft_engine::earlier::around::OnSheet;
 use flatcraft_engine::jobs::{FrozenJob, freeze};
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::MachineId;
@@ -28,10 +29,12 @@ const ROLL: &str = "no-mat";
 pub(crate) const PLAIN: Options = Options {
     gap_mm: 5.0,
     may_turn: false,
+    earlier: OnSheet::NOTHING,
 };
 const TURNING: Options = Options {
     gap_mm: 5.0,
     may_turn: true,
+    earlier: OnSheet::NOTHING,
 };
 
 /// A session with the Cameo 2 "Kitchen".
@@ -104,7 +107,7 @@ impl Shop {
         self.shape(name, [x, y, w, h], &format!("M0 0H{a}V{b}H{w}V{h}H0Z"))
     }
 
-    fn shape(&mut self, name: &str, [x, y, w, h]: [f64; 4], path: &str) -> u64 {
+    pub(crate) fn shape(&mut self, name: &str, [x, y, w, h]: [f64; 4], path: &str) -> u64 {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="{path}"/></svg>"#,
         );
@@ -498,11 +501,11 @@ fn pieces_side_by_side_are_not_one_shape() {
         let mut b = Shop::new("mat-12x12");
         let r = b.rect("r", [40.0, 40.0, 30.0, 30.0]);
         b.mode(r, mode);
-        b.each_is_cut_as_alone(&b.join(&[b.pick("a", 12)], gap_0));
+        b.each_is_cut_as_alone(&b.join(&[b.pick("a", 12)], gap_0.clone()));
     }
     let mut b = Shop::new("mat-12x12");
     b.bridged();
-    b.each_is_cut_as_alone(&b.join(&[b.pick("a", 12)], gap_0));
+    b.each_is_cut_as_alone(&b.join(&[b.pick("a", 12)], gap_0.clone()));
 }
 
 #[test]
@@ -587,7 +590,14 @@ fn pieces_keep_the_gap() {
     let c = b.pick("c", 3);
     for gap_mm in [0.0, 5.0, 100.0] {
         for may_turn in [false, true] {
-            let sheet = b.join(&[a.clone(), c.clone()], Options { gap_mm, may_turn });
+            let sheet = b.join(
+                &[a.clone(), c.clone()],
+                Options {
+                    gap_mm,
+                    may_turn,
+                    ..PLAIN
+                },
+            );
             let least = least_apart(&b.piece_boxes(&sheet));
             assert!(close(least, gap_mm, 0.003), "{gap_mm} {may_turn}: {least}");
         }

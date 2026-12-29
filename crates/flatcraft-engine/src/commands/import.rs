@@ -542,7 +542,16 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
     }
     let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
     use super::arrange::Placed;
-    let placed = super::arrange::place_beside(s, &ids, spacing)?;
+    // An import never fails for this: the files are on the mat already.
+    let earlier = crate::earlier::around::Around::of(s, s.doc());
+    if earlier.unread {
+        out["placed_beside"] = false.into();
+        if let Some(w) = out["warnings"].as_array_mut() {
+            w.push(crate::earlier::around::UNREAD.into());
+        }
+        return Ok(());
+    }
+    let placed = super::arrange::place_beside(s, &ids, spacing, &earlier)?;
     out["placed_beside"] = matches!(placed, Placed::Moved(_)).into();
     let why = match placed {
         Placed::NoRoom => Some(super::arrange::NO_ROOM),
@@ -681,7 +690,15 @@ impl ImportSideBySide {
         out["pages"] = all.pages.into();
         out["left_out"] = all.left_out.into();
         let mut own_places = Vec::new();
-        if all.ids.len() > 1 {
+        // As in [`import_beside`]: the files come in all the same.
+        let unread = crate::earlier::around::Around::of(s, s.doc()).unread;
+        if unread
+            && all.ids.len() > 1
+            && let Some(w) = out["warnings"].as_array_mut()
+        {
+            w.push(crate::earlier::around::UNREAD.into());
+        }
+        if !unread && all.ids.len() > 1 {
             let place = |s: &Session, id: ObjectId| {
                 let object = s.doc().document.get(id);
                 object.map(|o| o.transform.center_mm)
@@ -830,7 +847,10 @@ fn import_report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Report 
         _ => false,
     };
     let mut report = crate::job::JobInput::of(s)
-        .map(|input| report::check_but(&input, ids, &two_pages))
+        .map(|mut input| {
+            input.earlier = crate::earlier::around::found(s, s.doc());
+            report::check_but(&input, ids, &two_pages)
+        })
         .unwrap_or_default();
     report.issues.splice(0..0, found);
     report

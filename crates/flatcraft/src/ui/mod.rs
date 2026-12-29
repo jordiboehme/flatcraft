@@ -23,6 +23,7 @@ pub mod cutview;
 pub mod debug;
 pub mod devices;
 pub mod dialog;
+pub mod earlier;
 pub mod export_dialog;
 pub(crate) mod file_looks;
 pub mod files;
@@ -356,6 +357,8 @@ pub struct UiState {
     pub show_settings: bool,
     pub profiles: profiles_window::ProfilesState,
     pub settings: settings_window::SettingsState,
+    /// The samples of the hands, for every list of them.
+    pub hand_samples: settings_handwriting::Samples,
     pub prepare: prepare::PrepareState,
     /// The number of each untitled document's name, by stable document id,
     /// so "Untitled 3" keeps its name when "Untitled 2" closes.
@@ -411,6 +414,8 @@ pub struct UiState {
     pub jobs: jobs::JobsState,
     /// The Journal: its table, its filters and its details.
     pub journal: journal::JournalState,
+    /// "Place next to earlier cuts": its picker and what it has read.
+    pub earlier: earlier::EarlierUi,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
     /// The Materials workspace.
@@ -506,10 +511,13 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
-    /// Write by hand what the Handwriting section asks for, on the worker.
+    /// What the box under Material asks for ([`earlier::rows`]).
+    Earlier(earlier::Ask),
+    /// Write by hand what the Handwriting section asks for, on the worker and
+    /// as one undo step.
     WriteByHand {
         doc_id: u64,
-        ask: flatcraft_engine::handwriting::Ask,
+        asks: Vec<flatcraft_engine::handwriting::Ask>,
     },
     /// Stop the handwriting the window writes.
     StopWriting,
@@ -901,9 +909,11 @@ pub enum Action {
     ShowAbout,
     /// Open the Shortcuts page of Settings.
     ShowShortcuts,
+    /// Open Settings on the page Handwriting, to add a hand.
+    ShowHands,
     /// Open a link in the browser.
     OpenUrl(String),
-    /// Pick a file for the Handwriting page of Settings.
+    /// Pick files for the Handwriting page of Settings.
     PickHandwritingModel,
     /// A macOS menu item that needs the snapshot or the keyboard focus.
     Menu(menu_model::Cmd),
@@ -1102,7 +1112,7 @@ impl FlatCraftApp {
             )
         };
         sweep_recent_jobs(config_dir.clone());
-        settings_handwriting::sweep(config_dir.clone(), Vec::new());
+        settings_handwriting::sweep(config_dir.clone());
         inspector::blocks::seed(ctx, sections);
         inspector::blocks::seed_tips(ctx, tips.clone());
         let tokens = Tokens::for_theme(theme, ctx.system_theme());
@@ -3225,6 +3235,10 @@ impl FlatCraftApp {
             }
             _ => None,
         };
+        let input = input.map(|input| flatcraft_engine::job::JobInput {
+            earlier: snap.earlier.found().map(|f| (*f).clone()),
+            ..input
+        });
         self.ui.prepare.object_hints.ask(ctx, snap, input);
     }
 
@@ -3443,6 +3457,7 @@ impl FlatCraftApp {
         match command {
             // The text the person started typing exists now.
             "object.text" => text_edit::made(p, doc_id, result),
+            flatcraft_engine::earlier::around::PLACE => self.placed_next(doc_id, result),
             "object.import" if result.get("imported").is_some() => {
                 // Several files: their report, and one toast that names
                 // the files that could not be imported.
@@ -3971,6 +3986,7 @@ impl FlatCraftApp {
             } => {
                 self.run_on(doc_id, command, params);
             }
+            Action::Earlier(ask) => self.earlier_ask(ctx, ask),
             Action::AddStep { doc_id, after } => {
                 let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
                 if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
@@ -4317,10 +4333,10 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
-            Action::WriteByHand { doc_id, ask } => {
+            Action::WriteByHand { doc_id, asks } => {
                 let session = self.session.clone();
                 let st = &mut self.ui.prepare.handwriting;
-                st.write(ctx, &session, doc_id, ask);
+                st.write(ctx, &session, doc_id, asks);
             }
             Action::StopWriting => self.ui.prepare.handwriting.worker.stop(),
             Action::StopAgentWriting => {
@@ -4618,6 +4634,11 @@ impl FlatCraftApp {
             Action::ShowShortcuts => {
                 self.ui.settings.search.clear();
                 self.ui.settings.page = settings_window::Page::Shortcuts;
+                self.ui.show_settings = true;
+            }
+            Action::ShowHands => {
+                self.ui.settings.search.clear();
+                self.ui.settings.page = settings_window::Page::Handwriting;
                 self.ui.show_settings = true;
             }
             Action::TroubleshootRated {
@@ -6189,6 +6210,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_together(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
+    app.pump_earlier(&ctx);
     app.pump_import_ask();
     // A cut's "How did it go?" waits until no other dialog is open;
     // held-back questions come one after another.
@@ -6594,6 +6616,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
+    app.ui.hand_samples.drawn();
     app.machines_workspace(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
@@ -6616,6 +6639,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         rated_step::find_logged(&lock(&session), &d.entry, d.loaded.as_deref(), index).err()
     };
     outcome::show(&ctx, &mut app.ui.outcome, &helper_why, &t, &mut actions);
+    app.earlier_picker(&ctx);
     app.stop_question(&ctx);
     app.mirror_question(&ctx);
     app.start_check_cards(&ctx);
@@ -6935,6 +6959,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
         || ui.jobs.together.asking()
+        || ui.earlier.picking()
         || ui.manage.remove.is_some()
         || ui.manage.add_tool.is_some()
         || ui.materials.form_open()

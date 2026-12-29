@@ -981,6 +981,7 @@ fn logged_cut(id: &MachineId, date: &str) -> flatcraft_engine::cutlog::CutEntry 
         again_of: None,
         test_cut: false,
         designs: Vec::new(),
+        reached: None,
         rating: None,
         recipe: None,
         notes: Vec::new(),

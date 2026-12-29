@@ -10,7 +10,7 @@ use flatcraft_core::document::{Document, Mirror};
 use flatcraft_core::project;
 use flatcraft_device::{PlotterProfile, Transport, TransportError};
 use flatcraft_engine::cut_list::send::{
-    NOTHING_FITS, draft, freeze_for_file, job_name, look, look_until, open_in_layout, queue,
+    self, NOTHING_FITS, draft, freeze_for_file, job_name, look, look_until, open_in_layout,
 };
 use flatcraft_engine::cut_list::sheet::{self, Pick, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
@@ -77,7 +77,7 @@ impl Bench {
     }
 
     /// Queues the sheet and runs it to its end; the job and its bytes.
-    fn cut(&self, sheet: &Sheet) -> (Arc<FrozenJob>, Vec<Vec<u8>>) {
+    pub(crate) fn cut(&self, sheet: &Sheet) -> (Arc<FrozenJob>, Vec<Vec<u8>>) {
         let before = self.fake.got().1.len();
         let id = self.queue(sheet).unwrap();
         assert_eq!(self.ends(id), JobState::Done);
@@ -133,6 +133,17 @@ impl Bench {
     }
 }
 
+/// [`send::queue`] with nothing to ask last.
+fn queue(
+    s: &Mutex<Session>,
+    sheet: &Sheet,
+    designs: Vec<CutDesign>,
+    machine: &MachineId,
+    origin: Origin,
+) -> Result<JobId, CommandError> {
+    send::queue(s, sheet, designs, machine, origin, |_| Ok(()))
+}
+
 /// What is on the sheet, with the ids as names.
 fn designs(sheet: &Sheet) -> Vec<CutDesign> {
     let names = ["Rocket", "Fox", "Cat"];
@@ -181,7 +192,7 @@ fn packed_as(shop: &mut Shop, media: &str, steps: usize, set: impl Fn(&mut Shop)
 }
 
 /// A Cameo 2 with the sheet of [`packed`] on a mat.
-fn cameo(steps: usize) -> (Bench, Sheet) {
+pub(crate) fn cameo(steps: usize) -> (Bench, Sheet) {
     let mut shop = Shop::new(MAT);
     let sheet = packed(&mut shop, MAT, steps);
     (Bench::of(shop, CAMEO), sheet)
@@ -352,7 +363,7 @@ fn settings_that_changed_since_the_sheet_was_packed_are_refused() {
 }
 
 /// Opens nothing: the plotter is in use elsewhere.
-struct Busy;
+pub(crate) struct Busy;
 
 const BUSY: &str = "Another app is using the plotter.";
 
@@ -986,6 +997,78 @@ fn it_is_planned_off_the_lock() {
     })));
     freeze_for_file(&s, &sheet, designs(&sheet), &b.machine, Origin::User).unwrap();
     assert_eq!(*seen.lock().unwrap(), 1);
+}
+
+/// What the caller asks last is true until the job is in the queue: nobody
+/// gets the session between the two. The listeners are told after that.
+#[test]
+fn nothing_changes_between_the_last_question_and_the_queue() {
+    let (b, sheet) = cameo(1);
+    let jobs = Arc::clone(&b.lock().jobs);
+    let s = Arc::new(b.s);
+    let ask = |answer: Result<(), CommandError>| {
+        let mut other = None;
+        let id = send::queue(
+            &s,
+            &sheet,
+            designs(&sheet),
+            &b.machine,
+            Origin::User,
+            |_| {
+                let (s, jobs) = (Arc::clone(&s), Arc::clone(&jobs));
+                other = Some(std::thread::spawn(move || {
+                    let _s = s.lock().unwrap();
+                    jobs.jobs().len()
+                }));
+                // It waits for the session now.
+                std::thread::sleep(Duration::from_millis(20));
+                answer
+            },
+        );
+        (id, other.unwrap().join().unwrap())
+    };
+    let (id, seen) = ask(Err(CommandError::Refused("Other ticks.".into())));
+    assert_eq!(id.unwrap_err().to_string(), "Refused: Other ticks.");
+    assert_eq!((seen, jobs.jobs().len()), (0, 0));
+
+    let free = Arc::new(AtomicBool::new(true));
+    let (seen, weak) = (Arc::clone(&free), Arc::downgrade(&s));
+    let me = std::thread::current().id();
+    jobs.on_change(Box::new(move || {
+        // Other threads may have the session in this moment.
+        if std::thread::current().id() == me {
+            let s = weak.upgrade().unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while s.try_lock().is_err() {
+                if Instant::now() > until {
+                    seen.store(false, Ordering::SeqCst);
+                    return;
+                }
+                std::thread::yield_now();
+            }
+        }
+    }));
+    let (id, seen) = ask(Ok(()));
+    id.unwrap();
+    assert_eq!(seen, 1, "the session was free before the job was queued");
+    assert!(free.load(Ordering::SeqCst), "told under the lock");
+}
+
+/// The file with the machines is read before the last question: the session
+/// is held from then on, and a disk may be slow.
+#[test]
+fn the_name_of_the_machine_is_known_before_the_last_question() {
+    let (b, sheet) = cameo(1);
+    let rename = |s: &Session| {
+        let mut all = s.machines.clone();
+        all.rename(&b.machine, "Garage").unwrap();
+        all.save(&s.config_dir).unwrap();
+        Ok(())
+    };
+    let designs = designs(&sheet);
+    let id = send::queue(&b.s, &sheet, designs, &b.machine, Origin::User, rename).unwrap();
+    let jobs = Arc::clone(&b.lock().jobs);
+    assert_eq!(jobs.get(id).unwrap().machine_name, "Kitchen");
 }
 
 /// A job under Recent is a row of the list like any other.

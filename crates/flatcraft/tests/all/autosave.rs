@@ -13,6 +13,7 @@ use common::{AppHarness, app_mut, harness_with, import_square, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Action;
+use flatcraft_engine::handwriting::hands::{Hand, HandId};
 use flatcraft_engine::recovery;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -100,6 +101,62 @@ fn a_change_is_copied_after_the_interval_and_removed_on_save() {
     w.h.step();
     assert!(copies(&w.copies).is_empty(), "gone in the next frame");
     assert!(names(&w.copies).is_empty(), "{:?}", names(&w.copies));
+}
+
+/// A hand got a new name and the document did not change: its copy says the
+/// old name no more.
+#[test]
+fn a_new_name_of_a_hand_reaches_the_copy() {
+    use flatcraft_core::handwriting::{HandRef, Handwriting, Line};
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window(&dir);
+    import_square(&w.s);
+    let hand = Hand {
+        id: HandId::parse("cccccccccccc").unwrap(),
+        name: "Erika".into(),
+        passed: 1,
+        tries: 2,
+        sample: None,
+        letters_from: "Erika".into(),
+        model: None,
+    };
+    let id = {
+        let mut s = w.s.lock().unwrap();
+        s.update_prefs(|p| p.handwriting.add(hand.clone())).unwrap();
+        let doc = &mut s.doc_mut().document;
+        doc.objects[0].handwriting = Some(Handwriting {
+            lines: vec![Line {
+                words: "Hi".into(),
+                strokes: 1,
+                model: "Erika".into(),
+                hard_to_read: false,
+            }],
+            size_mm: 8.0,
+            line_spacing: 1.0,
+            align: flatcraft_core::text::Align::Left,
+            neatness: 0.5,
+            baseline: [0.0, 0.0],
+            hand: Some(HandRef {
+                id: "cccccccccccc".into(),
+                name: "Erika".into(),
+            }),
+        });
+        s.doc().id()
+    };
+    let copy = |w: &Window| {
+        let bytes = std::fs::read(w.copies.join(format!("{id}.flatcraft"))).unwrap();
+        let archive = flatcraft_core::project::Archive::from_bytes(&bytes).unwrap();
+        archive.project.to_string()
+    };
+    w.wait(31);
+    assert!(copy(&w).contains("\"name\":\"Erika\""));
+    let renamed = |s: &mut flatcraft_engine::Session| {
+        s.update_prefs(|p| assert!(p.handwriting.rename(&hand.id, "Friend")))
+    };
+    renamed(&mut w.s.lock().unwrap()).unwrap();
+    w.wait(31);
+    let text = copy(&w);
+    assert!(text.contains("Friend") && !text.contains("Erika"), "{text}");
 }
 
 #[test]

@@ -32,8 +32,10 @@ use super::state::{
 };
 use super::stored;
 use crate::cutlog::{self, JobEnd, Target};
+use crate::earlier::{self, ahead::Ahead};
 use crate::machine_tools::{ToolIn, setup_is_in};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
+use crate::outlines;
 use crate::session::{CommandError, Origin};
 
 /// Refusal of a start, a next step or a resume by an agent while "Allow
@@ -50,7 +52,7 @@ pub const OTHER_CHECK: &str =
 
 /// Refusal of an agent's start without the number of the check
 /// ([`JobRunner::start_numbered`]) when the job asks again.
-pub const ASKS_AGAIN: &str = "This machine changed while the check was open, so the job asks again. Read its new check with jobs.get, tell the person what it says, and start it with the number of that check.";
+pub const ASKS_AGAIN: &str = "This machine or what is ticked as cut on its sheets changed while the check was open, so the job asks again. Read its new check with jobs.get, tell the person what it says, and start it with the number of that check.";
 
 /// Refusal of a plain start while [`super::state::Check::changed_since`]
 /// has lines, whoever asks, and of [`JobRunner::start_as_then`] from an
@@ -308,6 +310,9 @@ struct Entry {
     /// be written.
     cut_log_entry: Option<String>,
     cut_log_error: Option<String>,
+    not_ticked: Option<String>,
+    /// What the start check said of the earlier cuts, once it came.
+    earlier: Option<Vec<String>>,
     /// Why its data is not on disk ([`JobView::not_stored`]).
     not_stored: Option<String>,
     design_not_kept: Option<String>,
@@ -366,12 +371,18 @@ impl Entry {
                 None => self.joined.designs.clone(),
             },
             warnings: match &self.job {
-                Some(job) if job.is_joined() => job.warnings(),
-                Some(_) => Vec::new(),
+                Some(job) => {
+                    let earlier = self.earlier.as_ref().unwrap_or(&job.earlier.said);
+                    match job.is_joined() {
+                        true => job.warnings_with(earlier),
+                        false => earlier.clone(),
+                    }
+                }
                 None => self.joined.warnings.clone(),
             },
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
+            not_ticked: self.not_ticked.clone(),
             not_stored: self.not_stored.clone(),
             design_not_kept: self.design_not_kept.clone(),
             ended_at: self.ended_at.clone(),
@@ -436,6 +447,9 @@ struct Inner {
     /// whose job this process sends. The Eject mark "end not seen" in
     /// `machines.toml` covers a restart and other processes.
     unconfirmed: HashSet<MachineId>,
+    /// Goes up when other jobs may be ticked as earlier cuts
+    /// ([`JobRunner::ticks_changed`]).
+    ticks: u64,
 }
 
 impl Inner {
@@ -470,7 +484,7 @@ pub struct JobRunner {
     /// where each job starts and ends. Shared with the sink of each step's
     /// byte log, which adds rows while the transport runs. Memory only.
     byte_log: Arc<Mutex<SessionLog>>,
-    /// How often a job changed the tool in a machine
+    /// How often a job changed what `machines.toml` says of a machine
     /// ([`JobRunner::tools_put_in`]).
     tools_put_in: std::sync::atomic::AtomicU64,
     /// The clock of the time left ([`JobRunner::set_clock`]).
@@ -563,6 +577,9 @@ enum Go {
     Changed(Vec<String>),
     /// Another tool is in the machine than the check said: it asks again.
     OtherTool,
+    /// The job lies otherwise to the earlier cuts than the check said: other
+    /// jobs are ticked, or an outline is gone. It asks again.
+    OtherTicks,
 }
 
 /// The text of a command error without its kind.
@@ -628,6 +645,13 @@ impl JobRunner {
         self.cv.wait(g).unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Other jobs may be ticked as earlier cuts, or the distance to them is
+    /// another one: a job that waits at its start check looks again. Quick.
+    pub(crate) fn ticks_changed(&self) {
+        self.lock().ticks += 1;
+        self.cv.notify_all();
+    }
+
     /// Wakes the waiting threads and tells the listeners. Never call it
     /// while holding the state lock.
     pub(super) fn changed(&self) {
@@ -643,7 +667,7 @@ impl JobRunner {
             // A listener that panics is reported and skipped: it must never
             // take a worker down with it.
             if catch_unwind(AssertUnwindSafe(|| f())).is_err() {
-                eprintln!("warning: a job listener panicked");
+                say_on_stderr!("warning: a job listener panicked");
             }
         }
     }
@@ -739,6 +763,8 @@ impl JobRunner {
             step_started: None,
             cut_log_entry: None,
             cut_log_error: None,
+            not_ticked: None,
+            earlier: None,
             not_stored: None,
             design_not_kept: None,
             ended_at: None,
@@ -749,17 +775,28 @@ impl JobRunner {
 
     /// Queues a frozen job on its machine.
     pub fn submit(&self, job: FrozenJob) -> JobId {
-        let id = self.queue(job);
+        let machine_name = self.name_for(&job);
+        let id = self.queue(job, machine_name);
         self.changed();
         id
     }
 
+    /// What the machine of `job` is called. Reads the file with the machines:
+    /// never under the session lock.
+    pub(super) fn name_for(&self, job: &FrozenJob) -> String {
+        self.name_of(&job.machine, &job.profile.name)
+    }
+
+    /// What the machine `id` is called, `or` when it is gone. As slow as
+    /// [`Self::name_for`].
+    pub(super) fn name_of(&self, id: &MachineId, or: &str) -> String {
+        self.machine(id).map_or_else(|| or.to_string(), |m| m.name)
+    }
+
     /// [`Self::submit`] without telling anyone: the caller holds a lock that
     /// a listener may need, and calls [`Self::changed`] once it is free.
-    pub(super) fn queue(&self, job: FrozenJob) -> JobId {
-        let machine_name = self
-            .machine(&job.machine)
-            .map_or_else(|| job.profile.name.clone(), |m| m.name);
+    /// `machine_name` is that of [`Self::name_for`], asked before the lock.
+    pub(super) fn queue(&self, job: FrozenJob, machine_name: String) -> JobId {
         let (name, machine) = (job.name.clone(), job.machine.clone());
         let entry = Self::entry_of(Some(Arc::new(job)), name, machine, machine_name);
         self.push(&mut self.lock(), entry)
@@ -779,19 +816,40 @@ impl JobRunner {
         joined: Joined,
         prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
     ) -> JobId {
-        let machine_name = self
-            .machine(&machine)
-            .map_or_else(|| machine.0.clone(), |m| m.name);
+        let machine_name = self.name_of(&machine, &machine.0);
+        let id = self.queue_preparing(name, machine, machine_name, origin, joined);
+        self.plan(id, prepare);
+        id
+    }
+
+    /// The place in the queue of [`Self::submit_preparing`], without telling
+    /// anyone: the caller holds a lock that a listener may need, and calls
+    /// [`Self::plan`] once it is free. `machine_name` is that of
+    /// [`Self::name_of`], asked before the lock.
+    pub(super) fn queue_preparing(
+        &self,
+        name: String,
+        machine: MachineId,
+        machine_name: String,
+        origin: Origin,
+        joined: Joined,
+    ) -> JobId {
         let mut entry = Self::entry_of(None, name, machine, machine_name);
         entry.origin = origin;
         entry.joined = joined;
-        let id = {
-            let mut g = self.lock();
-            self.push(&mut g, entry)
-        };
+        self.push(&mut self.lock(), entry)
+    }
+
+    /// Tells the listeners of job `id` and plans it with `prepare`, see
+    /// [`Self::submit_preparing`].
+    pub(super) fn plan(
+        &self,
+        id: JobId,
+        prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
+    ) {
         self.changed();
         let Some(me) = self.me.upgrade() else {
-            return id;
+            return;
         };
         let spawned = std::thread::Builder::new()
             .name(format!("prepare job {}", id.0))
@@ -812,7 +870,6 @@ impl JobRunner {
                 )),
             );
         }
-        id
     }
 
     /// The end of planning job `id`.
@@ -1188,7 +1245,7 @@ impl JobRunner {
                 }
             });
             if let Err(e) = written {
-                eprintln!("warning: cannot remember the folder: {e}");
+                say_on_stderr!("warning: cannot remember the folder: {e}");
             }
         }
     }
@@ -1219,7 +1276,7 @@ impl JobRunner {
             }
         });
         if let Err(e) = written {
-            eprintln!("warning: cannot note the tool in the machine: {e}");
+            say_on_stderr!("warning: cannot note the tool in the machine: {e}");
             let said = Some(ToolIn::of(was));
             self.lock().unwritten.insert(job.machine.clone(), said);
             return;
@@ -1294,8 +1351,8 @@ impl JobRunner {
         named
     }
 
-    /// How often a job of this process changed the tool in a machine: a
-    /// session reads `machines.toml` again when it grew
+    /// How often a job of this process changed the tool in a machine, or was
+    /// ticked as an earlier cut ([`earlier`]): a session reads `machines.toml` again when it grew
     /// ([`crate::session::Session::follow_tools`]).
     pub fn tools_put_in(&self) -> u64 {
         self.tools_put_in.load(std::sync::atomic::Ordering::Acquire)
@@ -1961,6 +2018,14 @@ impl JobRunner {
         let named = self.as_said(job);
         let before = self.is_in(&named, i);
         let asked = check::hand_actions(&before, &named, i);
+        // The job before it may have been ticked since it was planned.
+        let ahead = || {
+            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder);
+            dir.and_then(|dir| Ahead::now(job, dir))
+        };
+        let mut ticks = self.lock().ticks;
+        let earlier = ahead();
+        let said_earlier;
         let unconfirmed;
         let failure;
         {
@@ -1998,6 +2063,14 @@ impl JobRunner {
             );
             if i > 0 {
                 c.hand_actions.clone_from(&asked);
+            }
+            if earlier.is_some() {
+                e.earlier = earlier;
+            }
+            said_earlier = e.earlier.clone().unwrap_or(job.earlier.said.clone());
+            if i == 0 {
+                c.info.splice(0..0, said_earlier.iter().cloned());
+                c.tool_notes += said_earlier.len();
             }
             c.blocked = plotter.blocked.clone();
             c.changed_since = lines.to_vec();
@@ -2045,9 +2118,25 @@ impl JobRunner {
             e.state = JobState::Waiting(c);
         }
         self.changed();
+        // A look that cannot read the files says nothing new.
+        let other_ticks = || ahead().is_some_and(|now| now != said_earlier);
+        let keep_failure = |why: Option<String>| {
+            if let Some(why) = why {
+                self.lock().after_failure.insert(job.machine.clone(), why);
+            }
+        };
         {
             let mut g = self.lock();
             loop {
+                if g.ticks != ticks && i == 0 && !folder {
+                    ticks = g.ticks;
+                    drop(g);
+                    if other_ticks() {
+                        keep_failure(failure);
+                        return Ok(Go::OtherTicks);
+                    }
+                    g = self.lock();
+                }
                 let Some(e) = g.entry(id) else {
                     return Ok(Go::Cancelled);
                 };
@@ -2069,9 +2158,7 @@ impl JobRunner {
         if !folder {
             let now = self.changes(id, job, i);
             if !matches!(&now, Ok(Some(now)) if now == lines) {
-                if let Some(why) = failure {
-                    self.lock().after_failure.insert(job.machine.clone(), why);
-                }
+                keep_failure(failure);
                 return now.map(|n| n.map_or(Go::Cancelled, Go::Changed));
             }
             // So may the tool in the machine: another window cut, or the
@@ -2079,11 +2166,13 @@ impl JobRunner {
             if machines::kind(&job.profile).moves_a_knife() {
                 let named = self.as_said(job);
                 if check::hand_actions(&self.is_in(&named, i), &named, i) != asked {
-                    if let Some(why) = failure {
-                        self.lock().after_failure.insert(job.machine.clone(), why);
-                    }
+                    keep_failure(failure);
                     return Ok(Go::OtherTool);
                 }
+            }
+            if other_ticks() {
+                keep_failure(failure);
+                return Ok(Go::OtherTicks);
             }
         }
         if unconfirmed {
@@ -2130,6 +2219,9 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // Something of the job may have reached the machine: from then on the
+        // job takes room on its sheet.
+        let mut reached = false;
         // The step the job ran last (0-based), for its end marker.
         let mut last = 0;
         // The connection to a USB plotter, held across the job's steps. On
@@ -2212,6 +2304,8 @@ impl JobRunner {
                         Ok(Go::Yes) => break,
                         Ok(Go::Changed(now)) => lines = now,
                         Ok(Go::OtherTool) => other_tool = true,
+                        // The first step of a knife always waits.
+                        Ok(Go::OtherTicks) => {}
                         Ok(Go::Cancelled) => {
                             self.changed();
                             return;
@@ -2258,7 +2352,7 @@ impl JobRunner {
                 ran = true;
                 last = i;
                 let sent = catch_unwind(AssertUnwindSafe(|| {
-                    self.send_step(id, job, i, machine.as_ref(), &mut held.link)
+                    self.send_step(id, job, i, machine.as_ref(), &mut held.link, &mut reached)
                 }))
                 .unwrap_or_else(|_| {
                     Err(StepEnd::Failed(
@@ -2335,14 +2429,41 @@ impl JobRunner {
         );
         let recorded = ran && !simulated;
         if recorded {
-            self.record(id, job, kind, &end);
+            self.record(id, job, kind, &end, reached);
+        }
+        // Before the job shows as ended: from then on FlatCraft may close. A
+        // job the cut log does not have leaves no outline, since nothing would
+        // name it.
+        let logged = (self.lock().entry(id)).and_then(|e| e.cut_log_entry.clone());
+        if reached
+            && kind == MachineKind::Usb
+            && let (Some(dir), Some(entry)) = (&self.config_dir, &logged)
+        {
+            outlines::keep(dir, job, entry, &end);
+            // After the outline: another window may read it at once.
+            let states: Vec<StepState> = (self.lock().entry(id))
+                .map(|e| e.steps.iter().map(|(_, state)| *state).collect())
+                .unwrap_or_default();
+            match earlier::tick(dir, job, entry, &states) {
+                // The sessions read the file again.
+                Ok(true) => {
+                    self.tools_put_in
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
+                Ok(false) => {}
+                Err(why) => {
+                    if let Some(e) = self.lock().entry(id) {
+                        e.not_ticked = Some(why);
+                    }
+                }
+            }
         }
         {
             let mut g = self.lock();
             if let Some(e) = g.entry(id) {
-                e.state = match end {
+                e.state = match &end {
                     JobEnd::Done => JobState::Done,
-                    JobEnd::Failed { reason } => JobState::Failed(reason),
+                    JobEnd::Failed { reason } => JobState::Failed(reason.clone()),
                     JobEnd::Stopped => JobState::Stopped,
                     JobEnd::CancelledAtPlotter => JobState::CancelledAtPlotter,
                 };
@@ -2356,14 +2477,18 @@ impl JobRunner {
         if recorded && let Some(dir) = &self.config_dir {
             let swept = catch_unwind(|| stored::sweep(dir, SystemTime::now()));
             if swept.is_err() {
-                eprintln!("warning: internal: cleaning up the recent jobs crashed");
+                say_on_stderr!("warning: internal: cleaning up the recent jobs crashed");
+            }
+            if let Some(entry) = &logged {
+                outlines::clean_up(dir, entry);
             }
         }
     }
 
     /// Sends step `i` of job `id`, outside the state lock. Returns the
     /// files written and whether the plotter said it was done
-    /// (`SendReport::end_confirmed`).
+    /// (`SendReport::end_confirmed`). `reached` turns true once something of
+    /// the step may be in the plotter, also when the transport crashes.
     fn send_step(
         &self,
         id: JobId,
@@ -2371,6 +2496,7 @@ impl JobRunner {
         i: usize,
         machine: Option<&Machine>,
         held: &mut Option<Box<dyn Transport + Send>>,
+        reached: &mut bool,
     ) -> Result<(Vec<PathBuf>, bool), StepEnd> {
         let step = &job.steps[i];
         match &step.payload {
@@ -2442,7 +2568,18 @@ impl JobRunner {
                         });
                 }));
                 let mut ctl = Control { runner: self, id };
+                let before = std::mem::replace(reached, true);
                 let sent = transport.send_job(checked, &name, &mut log, &mut ctl);
+                if let Err(
+                    TransportError::Unsafe(_)
+                    | TransportError::NotAvailable(_)
+                    | TransportError::StoppedNothingSent
+                    | TransportError::Refused(_),
+                ) = &sent
+                {
+                    // Nothing of this step left.
+                    *reached = before;
+                }
                 match sent {
                     Ok(report) => Ok((report.files, report.end_confirmed)),
                     // A stop before H leaves an Eject mark (the transport
@@ -2522,8 +2659,8 @@ impl JobRunner {
     }
 
     /// The cut log entry of a job that ran, and what its machine now
-    /// remembers.
-    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd) {
+    /// remembers. `reached`: something of it may be in the machine.
+    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd, reached: bool) {
         let Some(dir) = &self.config_dir else { return };
         let (steps, files, machine_name, saved, entry_id) = {
             let mut g = self.lock();
@@ -2563,6 +2700,7 @@ impl JobRunner {
                 MachineKind::File | MachineKind::Export => Target::File { files },
             },
             end: end.clone(),
+            reached: (kind == MachineKind::Usb).then_some(reached),
         };
         let entry = entry::of(dir, job, ended, machine.as_ref());
         // The entry first: a cut that happened is in the log whatever
@@ -2578,9 +2716,15 @@ impl JobRunner {
         let logged = match appended {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
-                eprintln!("warning: the job ran, but the cut log could not be written: {e}");
+                say_on_stderr!("warning: the job ran, but the cut log could not be written: {e}");
+                // Without an entry it leaves no outline and gets no tick
+                // ([`earlier`]).
+                let not_earlier = match kind == MachineKind::Usb && reached {
+                    true => ", so it is not among the earlier cuts of its sheet either",
+                    false => "",
+                };
                 Err(format!(
-                    "The job was sent, but the cut log could not be written: {e}"
+                    "The job was sent, but the cut log could not be written{not_earlier}: {e}"
                 ))
             }
         };
@@ -2622,7 +2766,7 @@ impl JobRunner {
                 }
             });
             if let Err(e) = written {
-                eprintln!("warning: cannot write {}: {e}", machines::FILE_NAME);
+                say_on_stderr!("warning: cannot write {}: {e}", machines::FILE_NAME);
             } else if noted {
                 self.lock().unwritten.remove(&job.machine);
                 self.tools_put_in

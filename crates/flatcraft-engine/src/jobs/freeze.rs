@@ -19,6 +19,9 @@ use super::state::{
 use crate::commands::{effective_media, profile_error};
 use crate::cut_list::take;
 use crate::cutgeom::Knife;
+use crate::destination::Destination;
+use crate::earlier::ahead::Ahead;
+use crate::earlier::around::sheets_of_job;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
@@ -256,6 +259,15 @@ pub fn freeze(
         Sheet::of(around).with_runs(runs)
     });
     let offsets = s.offsets_of_steps(&st.document, &profile, Some(&machine.id));
+    let to = Destination {
+        machine: Some(machine.clone()),
+        plotter: profile.clone(),
+    };
+    let sheets = sheets_of_job(s, st, to.clone());
+    let mut no_go = sheets.no_go(s);
+    if let Some(named) = &s.earlier_call {
+        no_go = no_go.and(named.no_go(&st.document, to.clone()));
+    }
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -295,6 +307,7 @@ pub fn freeze(
             .with_mirror(facts.clone())
             .ending(end)
             .with_offsets_of(&offsets)
+            .keeping_off(&no_go)
             .in_job_on(&placing);
         // The start check's drawing shows the design the right way round,
         // at its place on the roll.
@@ -491,6 +504,8 @@ pub fn freeze(
     }
     let blade_cut_m = age_for_the_job(&log, machine, &steps);
     let previous = previous_setup(s, machine, &profile);
+    let as_cut = (&doc, place.flip.as_ref(), knife);
+    let earlier = Ahead::of_design(s, st, to, &sheets, as_cut, &steps);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
         name: if only.is_some() {
@@ -529,9 +544,10 @@ pub fn freeze(
         part_of_a_job: part && place.start.is_some(),
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
         goes_back: same_place_again && !part,
+        earlier,
         designs: Vec::new(),
         design: DesignSlot::new(Design::Frozen {
-            document: Arc::new(take::as_saved(s, &st.document)),
+            document: Arc::new(take::as_saved(s, st)),
             only: only.map(|ids| Arc::new(ids.clone())),
             plotter_name: take::plotter_name(s, &st.document),
         }),
@@ -948,7 +964,7 @@ pub fn freeze_built(
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     // A calibration series cuts its own tiles, not the document.
-    let design = (result.calibration.is_none()).then(|| take::as_saved(s, &st.document));
+    let design = (result.calibration.is_none()).then(|| take::as_saved(s, st));
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {
@@ -1046,6 +1062,7 @@ pub fn freeze_built(
         part_of_a_job: false,
         without_a_test,
         goes_back,
+        earlier: Ahead::default(),
         designs: Vec::new(),
         design: design.map_or_else(DesignSlot::default, |document| {
             DesignSlot::new(Design::Frozen {

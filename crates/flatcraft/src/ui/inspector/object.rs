@@ -35,13 +35,14 @@ use flatcraft_engine::report::Issue;
 use serde_json::json;
 
 use super::super::context_menu::{self, Item};
-use super::super::handwriting::picked;
+use super::super::handwriting::{picked, several};
 use super::super::icons::Icon;
 use super::super::line_style::{self, Choice};
 use super::super::prepare::{FieldPlace, ObjView, PrepareState, SizeField, Snapshot};
 use super::super::settings::{
     CUT_MODES, keep_hint, keep_name, mode_hint, mode_name, set_name, strokes_name,
 };
+use super::super::settings_handwriting::Env;
 use super::super::theme::Tokens;
 use super::super::tools::{self, Act, AlignMode, AlignTo, Setting};
 use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
@@ -117,12 +118,13 @@ pub const HANDWRITING_SECTIONS: [(&str, &str); 1] = [(handwriting::SECTION, hand
 
 /// The rows and buttons of the Handwriting section, for the reachability
 /// test.
-pub const HANDWRITING_SETTINGS: [(&str, &str); 8] = [
+pub const HANDWRITING_SETTINGS: [(&str, &str); 9] = [
     (handwriting::SECTION, handwriting::WORDS),
     (handwriting::SECTION, handwriting::ROWS[1]),
     (handwriting::SECTION, handwriting::ROWS[2]),
     (handwriting::SECTION, handwriting::ROWS[3]),
     (handwriting::SECTION, handwriting::ROWS[4]),
+    (handwriting::SECTION, handwriting::ROWS[5]),
     (handwriting::SECTION, handwriting::APPLY),
     (handwriting::SECTION, handwriting::AGAIN),
     (handwriting::SECTION, handwriting::CONVERT),
@@ -422,10 +424,11 @@ pub fn linked_note(snap: &Snapshot) -> Option<String> {
 }
 
 /// The object inspector: the heading and its sections.
-pub fn panel(
+pub(in crate::ui) fn panel(
     ui: &mut Ui,
     st: &mut PrepareState,
     snap: &Snapshot,
+    hands: &mut Env<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
@@ -478,9 +481,12 @@ pub fn panel(
     if text::shows(snap, &ids) {
         text::section(ui, &mut st.words_edit, snap, &ids, actions);
     }
-    // One handwriting: what it says and how, right before Lines.
+    // One handwriting: what it says and how, right before Lines. Several:
+    // only their hand.
     if picked(snap).is_some() {
-        handwriting::section(ui, st, snap, t, actions);
+        handwriting::section(ui, st, snap, hands, t, actions);
+    } else if !several(snap).is_empty() {
+        handwriting::several_section(ui, st, snap, hands, t, actions);
     }
     // Only basic shapes of one kind: their settings come right before Lines.
     if basic_shape::shows(snap, &ids) {
@@ -1463,8 +1469,9 @@ fn source(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec
 // ---------------------------------------------------------------- hints
 
 /// What the hints are checked for: the document, its revision, the
-/// profiles' revision, the selection, where the job goes and the materials'
-/// revision (it covers the offset of the blade).
+/// profiles' revision, the selection, where the job goes, the materials'
+/// revision (it covers the offset of the blade) and what lies on an earlier
+/// cut.
 type HintKey = (
     u64,
     u64,
@@ -1472,6 +1479,7 @@ type HintKey = (
     Vec<u64>,
     flatcraft_engine::destination::Goes,
     u64,
+    Option<std::sync::Arc<flatcraft_engine::earlier::around::Found>>,
 );
 
 /// Checks objects of a job input: `report::check_selection_until`, which
@@ -1612,6 +1620,7 @@ impl Hints {
             snap.selection.iter().copied().collect(),
             snap.goes.clone(),
             snap.materials_rev,
+            snap.earlier.found(),
         )
     }
 
