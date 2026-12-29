@@ -61,6 +61,8 @@ pub enum Drawn {
     },
     /// Too detailed, or it cannot be read: the reason.
     Failed(String),
+    /// The file cannot be read now: the reason.
+    Unread(String),
 }
 
 #[derive(Debug)]
@@ -254,6 +256,7 @@ fn drawn(picture: Picture, want: &Want) -> Drawn {
         },
         Picture::Empty { only_pictures } => Drawn::Empty { only_pictures },
         Picture::TooDetailed(why) | Picture::Failed(why) => Drawn::Failed(why),
+        Picture::Unread(why) => Drawn::Unread(why),
     }
 }
 

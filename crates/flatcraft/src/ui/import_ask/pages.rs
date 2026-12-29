@@ -134,6 +134,9 @@ pub struct Page {
     pub number: u32,
     pub size_mm: Option<[f64; 2]>,
     pub ticked: bool,
+    /// It was ticked until its picture said why it cannot be picked. After a
+    /// second look at the file it is again.
+    pub(super) lost: bool,
     pub why: Option<Why>,
     pub pic: Pic,
     /// Width and height of all its lines, once its picture was there.
@@ -147,10 +150,17 @@ impl Page {
             number: look.page,
             size_mm: look.size_mm.as_ref().ok().copied(),
             ticked: why.is_none(),
+            lost: false,
             why,
             pic: Pic::None,
             drawn_mm: None,
         }
+    }
+
+    /// Ticks it or not; one that cannot be picked is ticked once it can.
+    pub(super) fn tick(&mut self, on: bool) {
+        self.ticked = on && self.why.is_none();
+        self.lost = on && self.why.is_some();
     }
 
     /// "60 x 80 mm".

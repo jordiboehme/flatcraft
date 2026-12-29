@@ -74,7 +74,7 @@ impl Drawing {
                 let why = "There are no lines in this drawing, so there is nothing to import.";
                 self.why = Some(Why::failed(why.into()));
             }
-            Drawn::Failed(why) => self.why = Some(Why::failed(why)),
+            Drawn::Failed(why) | Drawn::Unread(why) => self.why = Some(Why::failed(why)),
         }
         self.pic = Pic::None;
     }

@@ -4,6 +4,7 @@
 //! [`super::size`].
 
 use egui::{Align, Key, Layout, Modifiers, RichText, Sense, Ui, pos2, vec2};
+use flatcraft_engine::commands::sources::FileKind;
 
 use super::list::{self, Shown};
 use super::pages::{self, COLUMNS, Cell, GAP, PITCH, ROW_W, TICK};
@@ -157,8 +158,8 @@ impl ImportAsk {
 
     /// What the look finds out.
     fn looks_for(&self) -> &'static str {
-        let any = |is: fn(&std::path::Path) -> bool| self.files.iter().any(|f| is(&f.path));
-        match (any(super::has_pages), any(super::is_drawing)) {
+        let any = |kind| self.files.iter().any(|f| super::is_a(&f.path, kind));
+        match (any(FileKind::Pdf), any(FileKind::Dxf)) {
             (true, true) => "I count the pages and measure the drawings.",
             (false, true) => "I measure what is drawn.",
             _ => "I count the pages.",

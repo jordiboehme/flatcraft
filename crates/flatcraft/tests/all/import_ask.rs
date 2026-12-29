@@ -951,10 +951,12 @@ fn pages_left_out_are_said() {
         work: flatcraft::ui::long::Work::ImportPages {
             doc_id: None,
             files: json!([{ "path": file, "pages": [1, 2] }]),
+            seen: Vec::new(),
         },
         then: flatcraft::ui::long::Then::ImportToPrepare {
             failed: Vec::new(),
             from: flatcraft::ui::Workspace::Layout,
+            again: None,
         },
     });
     wait_for_long(&mut h);
@@ -1219,10 +1221,12 @@ fn failed_pages_in_another_tab_are_counted_as_pages() {
         work: flatcraft::ui::long::Work::ImportPages {
             doc_id: Some(doc_id),
             files: json!([]),
+            seen: Vec::new(),
         },
         then: flatcraft::ui::long::Then::ImportToPrepare {
             failed: Vec::new(),
             from: flatcraft::ui::Workspace::Layout,
+            again: None,
         },
     });
     wait_for_long(&mut h);
@@ -2343,4 +2347,187 @@ fn the_fields_end_where_the_pages_do() {
         let [field, none] = [field, none].map(|n| n.rect().right());
         assert!((field - none).abs() < 0.5, "{pages}: {field} {none}");
     }
+}
+
+/// Waits until no file is looked at again and nobody waits for one.
+fn wait_for_looks(h: &mut AppHarness, until: impl Fn(&ImportAsk) -> bool) {
+    wait_until(h, |app| {
+        !(app.ui.import_ask.current.as_ref()).is_some_and(|a| a.blocked().is_none() && until(a))
+    });
+}
+
+/// An app saves by deleting the file and writing it again, while the
+/// pictures are drawn: the picks come back with the file.
+#[test]
+fn a_file_away_for_a_moment_keeps_its_picks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (a, b) = (pdf(&dir, "a.pdf", 3), dxf(&dir, "b.dxf", 120.0, 80.0));
+    let bytes = [&a, &b].map(|p| std::fs::read(p).unwrap());
+    let away = Arc::new(AtomicBool::new(false));
+    let (gone, files) = (Arc::clone(&away), [a.clone(), b.clone()]);
+    let mut h = harness_with(&dir, s.clone(), move |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(move |step: Step<'_>| {
+            if let Step::Picture(path, _) = step
+                && files.iter().any(|f| f == path)
+                && gone.load(Ordering::Relaxed)
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }));
+        app
+    });
+    drop_files(&mut h, &[a.clone(), b.clone()]);
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    click_page(&mut h, "Page 2");
+    // The pictures are drawn anew for another scale.
+    away.store(true, Ordering::Relaxed);
+    h.set_pixels_per_point(1.5);
+    h.step();
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref().unwrap();
+        !matches!(ask.files[0].state, State::Failed(_))
+    });
+    let State::Failed(why) = &ask(&h).files[0].state else {
+        panic!("it is gone");
+    };
+    assert_eq!(why, "The file was not found.");
+    assert!(ask(&h).files[0].pages().is_empty());
+    away.store(false, Ordering::Relaxed);
+    std::fs::write(&a, &bytes[0]).unwrap();
+    wait_for_looks(&mut h, |a| !a.files[0].pages().is_empty());
+    wait_for_pictures(&mut h);
+    assert_eq!(picked(&h, 0), [1, 3]);
+    assert_says(&h, "a.pdf has changed or is gone.");
+
+    // The same for a drawing and its unit.
+    click(&mut h, "Next");
+    wait_for_pictures(&mut h);
+    choose(&mut h, "b.dxf: Inches");
+    away.store(true, Ordering::Relaxed);
+    h.set_pixels_per_point(1.0);
+    h.step();
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref().unwrap();
+        !matches!(ask.files[1].state, State::Failed(_))
+    });
+    away.store(false, Ordering::Relaxed);
+    std::fs::write(&b, &bytes[1]).unwrap();
+    wait_for_looks(&mut h, |a| a.files[1].drawing().is_some());
+    assert!(is_on(&h, "b.dxf: Inches"));
+    import_in(&mut h, SIZE, "Import 2 pages and 1 file");
+    assert_eq!(objects(&s), 3);
+}
+
+/// A page the file has broken for a moment loses its tick with its picture,
+/// and gets it back with the whole file.
+#[test]
+fn a_tick_a_failed_picture_took_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = pdf(&dir, "a.pdf", 3);
+    let whole = std::fs::read(&a).unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    let some = pages_pdf(&[(PAGE, SQUARE), (PAGE, b""), (PAGE, SQUARE)], &[]);
+    std::fs::write(&a, some).unwrap();
+    drop_files(&mut h, std::slice::from_ref(&a));
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    assert_eq!(picked(&h, 0), [1, 3]);
+    std::fs::write(&a, whole).unwrap();
+    import(&mut h, "Import 2 pages");
+    wait_for_looks(&mut h, |a| !a.files[0].pages().is_empty());
+    assert_eq!(picked(&h, 0), [1, 2, 3]);
+    // One the person left out stays out.
+    wait_for_pictures(&mut h);
+    click_page(&mut h, "Page 2");
+    std::fs::write(
+        &a,
+        pages_pdf(&[(PAGE, SQUARE); 3], &[("/Title (again)", b"")]),
+    )
+    .unwrap();
+    import(&mut h, "Import 2 pages");
+    wait_for_looks(&mut h, |a| !a.files[0].pages().is_empty());
+    assert_eq!(picked(&h, 0), [1, 3]);
+}
+
+/// Runs `change` as the first import begins on its thread, after the last
+/// look.
+fn at_the_import(h: &mut AppHarness, change: impl Fn() + Send + Sync + 'static) {
+    let first = std::sync::atomic::AtomicBool::new(true);
+    app_mut(h).long.set_runner(move |s, work| {
+        if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            change();
+        }
+        flatcraft::ui::long::run(s, work)
+    });
+}
+
+/// The file has fewer pages as it is imported: the window comes back and
+/// says so.
+#[test]
+fn a_file_changed_at_the_import_is_asked_about_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let (a, b) = (pdf(&dir, "a.pdf", 3), pdf(&dir, "b.pdf", 3));
+    let mut h = dropped(&dir, &s, &[a.clone(), b, svg(&dir, "c.svg")]);
+    click_page(&mut h, "Page 2 of b.pdf");
+    at_the_import(&mut h, move || {
+        std::fs::write(&a, pages_pdf(&[(PAGE, SQUARE); 2], &[])).unwrap();
+    });
+    import(&mut h, "Import 5 pages and 1 file");
+    assert!(is_open(&h), "{:?}", toasts(&h));
+    assert_eq!((objects(&s), undo_len(&s)), (0, undo), "no half import");
+    assert_eq!(toasts(&h), Vec::<String>::new());
+    assert_eq!((picked(&h, 0), picked(&h, 1)), (vec![1, 2], vec![1, 3]));
+    assert_says(
+        &h,
+        "a.pdf has changed or is gone. I looked at it again and imported nothing yet. Check the pages, then click Import once more.",
+    );
+    import(&mut h, "Import 4 pages and 1 file");
+    assert_eq!(objects(&s), 5);
+    assert_eq!(undo_len(&s), undo + 1);
+}
+
+/// The file is gone as it is imported. The others wait for the answer.
+#[test]
+fn a_file_gone_at_the_import_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let (a, b) = (pdf(&dir, "a.pdf", 3), dxf(&dir, "b.dxf", 120.0, 80.0));
+    let mut h = dropped(&dir, &s, &[a.clone(), b]);
+    click(&mut h, "Next");
+    choose(&mut h, "b.dxf: Inches");
+    at_the_import(&mut h, move || std::fs::remove_file(&a).unwrap());
+    import_in(&mut h, SIZE, "Import 3 pages and 1 file");
+    assert!(is_open(&h), "{:?}", toasts(&h));
+    assert_eq!((objects(&s), undo_len(&s)), (0, undo), "no half import");
+    assert!(matches!(ask(&h).files[0].state, State::Failed(_)));
+    assert!(is_on(&h, "b.dxf: Inches"), "what was picked stays");
+    assert_says(&h, "a.pdf has changed or is gone.");
+    import_in(&mut h, SIZE, "Import 1 file");
+    assert_eq!(names(&s), ["b"]);
+}
+
+/// Nothing is left to ask about when the file has one page by then. It still
+/// says what changed.
+#[test]
+fn a_file_with_one_page_left_at_the_import_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = pdf(&dir, "a.pdf", 3);
+    let mut h = dropped(&dir, &s, std::slice::from_ref(&a));
+    at_the_import(&mut h, move || {
+        std::fs::write(&a, pages_pdf(&[(PAGE, SQUARE)], &[])).unwrap();
+    });
+    import(&mut h, "Import 3 pages");
+    assert!(is_open(&h), "{:?}", toasts(&h));
+    assert_eq!(objects(&s), 0);
+    assert_says(&h, "a.pdf has changed or is gone.");
+    import_in(&mut h, READY, "Import 1 file");
+    assert_eq!(names(&s), ["a"]);
 }

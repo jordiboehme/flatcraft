@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::Instant;
 
+use flatcraft_core::units::LengthUnit;
+use flatcraft_engine::commands::import::SeenFile;
+use flatcraft_engine::commands::sources::{FileKind, file_kind};
 use flatcraft_engine::import_look::{Entry, Look, Looked, Sheet, Usable};
 use flatcraft_engine::placement;
 use serde_json::{Value, json};
@@ -32,6 +35,8 @@ use super::{Action, FlatCraftApp, Toast, display_name, lock, long};
 
 /// How long the files are looked at before a dialog says so, seconds.
 const QUIET_S: f64 = 0.4;
+/// How often a file that is gone is looked for, seconds.
+const LOOK_S: f64 = 1.0;
 /// Pictures further away than this many times the list's height are dropped.
 const KEEP_VIEWS: f32 = 2.0;
 /// The room between two objects side by side, mm.
@@ -53,13 +58,26 @@ pub enum Target {
 }
 
 /// The files of one import.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub files: Vec<PathBuf>,
     pub target: Target,
     /// What else was dropped with them and comes after them: a project and
     /// the files behind it.
     pub rest: Vec<PathBuf>,
+    /// What was picked in `files` before one of them changed, in their order:
+    /// the window comes back with it. Empty for a new import.
+    pub picks: Vec<Option<Picks>>,
+}
+
+/// What a person picked in a file, for a second look at it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picks {
+    ticks: Vec<bool>,
+    /// The size of the drawing and its unit.
+    unit: Option<([f64; 2], LengthUnit)>,
+    /// The version of the file they were picked in.
+    version: Option<String>,
 }
 
 /// The import that is looked at or asked about, and those that wait for it.
@@ -113,6 +131,10 @@ pub struct AskFile {
     looked: Option<Looked>,
     /// It changed, so it is looked at again. The window shows it as it was.
     again: bool,
+    /// The picks of a file that is not there now or not looked at yet.
+    picks: Option<Picks>,
+    /// It could not be read, and is looked at once more.
+    retried: bool,
     /// Counts up when older pictures no longer count.
     round: u32,
     /// The text of its "Pages" field.
@@ -122,8 +144,10 @@ pub struct AskFile {
 }
 
 impl AskFile {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: PathBuf, picks: Option<Picks>) -> Self {
         Self {
+            picks,
+            retried: false,
             name: display_name(&path),
             path,
             state: State::Looking,
@@ -268,7 +292,8 @@ impl AskFile {
                 self.error = None;
                 for page in self.pages_mut() {
                     let named = named.binary_search(&(page.number as usize)).is_ok();
-                    page.ticked = named && page.why.is_none();
+                    // The field never shows the tick a picture took.
+                    page.tick(named || page.lost);
                 }
             }
             Err(why) => self.error = Some(why),
@@ -279,19 +304,47 @@ impl AskFile {
     fn broke(&mut self) {
         self.round += 1;
         self.again = false;
+        self.retried = false;
         self.state = State::Failed(BROKE_OFF.into());
         self.write();
     }
 
+    /// What is picked in it now. A tick its picture took counts as picked.
+    fn picks(&self) -> Option<Picks> {
+        if matches!(self.state, State::Looking | State::Failed(_)) {
+            return self.picks.clone();
+        }
+        let ticks = self.pages().iter().map(|p| p.ticked || p.lost);
+        Some(Picks {
+            ticks: ticks.collect(),
+            unit: self.drawing().map(|d| (d.look.size, d.unit)),
+            version: (self.looked.as_ref()?.version()).map(String::from),
+        })
+    }
+
+    /// Whether `drawn` says something about the file and not about its page:
+    /// it cannot be read now, or it is another one by now.
+    fn unsteady(&self, drawn: &Drawn) -> bool {
+        let changed = || self.looked.as_ref().is_some_and(|l| l.changed(&self.path));
+        match drawn {
+            Drawn::Image { .. } => false,
+            Drawn::Unread(_) => true,
+            Drawn::Empty { .. } | Drawn::Failed(_) => changed(),
+        }
+    }
+
     /// Takes a look. After a second one the picks stay when the file has as
-    /// many pages as before, and the unit when the drawing is as big.
-    fn take(&mut self, looked: Looked) {
+    /// many pages as before, and the unit when the drawing is as big. A file
+    /// that is not there keeps them for when it is back. True when it is
+    /// another file than the one they were picked in.
+    fn take(&mut self, looked: Looked) -> bool {
         self.round += 1;
-        let before: Option<Vec<bool>> =
-            (self.again).then(|| self.pages().iter().map(|p| p.ticked).collect());
-        let sized = self.drawing().filter(|_| self.again);
-        let sized = sized.map(|d| (d.look.size, d.unit));
+        let picks = self.picks();
+        let changed = (picks.as_ref()).is_some_and(|p| p.version.as_deref() != looked.version());
+        let before = picks.as_ref().map(|p| &p.ticks);
+        let sized = picks.as_ref().and_then(|p| p.unit);
         self.again = false;
+        self.retried = false;
         self.state = match &looked.look {
             Look::Plain => State::Plain,
             Look::Size(look) => {
@@ -306,14 +359,16 @@ impl AskFile {
                 let mut pages: Vec<Page> = looks.iter().map(Page::new).collect();
                 if let Some(before) = before.filter(|b| b.len() == pages.len()) {
                     for (page, ticked) in pages.iter_mut().zip(before) {
-                        page.ticked = ticked && page.why.is_none();
+                        page.tick(*ticked);
                     }
                 }
                 State::Pages(pages)
             }
         };
+        self.picks = picks.filter(|_| self.failed());
         self.looked = Some(looked);
         self.write();
+        changed
     }
 }
 
@@ -323,17 +378,11 @@ const BROKE_OFF: &str = "Something went wrong while I looked into this file.";
 /// Whether something may have to be asked about the file at `path`: its pages,
 /// or the unit of a drawing.
 fn needs_look(path: &Path) -> bool {
-    has_pages(path) || is_drawing(path)
+    is_a(path, FileKind::Pdf) || is_a(path, FileKind::Dxf)
 }
 
-fn has_pages(path: &Path) -> bool {
-    use flatcraft_engine::commands::sources::{FileKind, file_kind};
-    matches!(file_kind(path), Ok(FileKind::Pdf))
-}
-
-fn is_drawing(path: &Path) -> bool {
-    use flatcraft_engine::commands::sources::{FileKind, file_kind};
-    matches!(file_kind(path), Ok(FileKind::Dxf))
+fn is_a(path: &Path, kind: FileKind) -> bool {
+    file_kind(path).is_ok_and(|k| k == kind)
 }
 
 /// Which window asks.
@@ -372,6 +421,11 @@ pub struct ImportAsk {
     worker: Worker,
     /// The window asks; it stays until the person answers.
     pub open: bool,
+    /// It asked before, and a file changed at the import: it opens in any
+    /// case, to say so.
+    back: bool,
+    /// When a file that is gone was looked for, in egui's time.
+    looked_for: Option<f64>,
     stage: Stage,
     /// The files take long: a dialog says so.
     slow: bool,
@@ -407,7 +461,10 @@ impl ImportAsk {
         hook: Option<Hook>,
     ) -> std::io::Result<Self> {
         let worker = Worker::start(ctx, usable, hook)?;
-        let files: Vec<AskFile> = request.files.into_iter().map(AskFile::new).collect();
+        let back = !request.picks.is_empty();
+        let picks = request.picks.into_iter().chain(std::iter::repeat(None));
+        let files = request.files.into_iter().zip(picks);
+        let files: Vec<AskFile> = files.map(|(f, p)| AskFile::new(f, p)).collect();
         // Those without pages too: the window has to notice when one goes.
         for (i, f) in files.iter().enumerate() {
             worker.look(i, f.path.clone());
@@ -419,6 +476,8 @@ impl ImportAsk {
             usable,
             worker,
             open: false,
+            back,
+            looked_for: None,
             stage: Stage::Pages,
             slow: false,
             since: None,
@@ -510,13 +569,35 @@ impl ImportAsk {
         self.fits = None;
         match said {
             Said::Looked { file, looked } => {
-                self.files[file].take(looked);
+                let f = &mut self.files[file];
+                let failed = f.failed();
+                if f.retried && failed && matches!(looked.look, Look::Failed(_)) {
+                    // Nothing new, so nothing in the window moves.
+                    f.retried = false;
+                    f.looked = Some(looked);
+                    return;
+                }
+                let changed = f.take(looked);
+                let name = f.name.clone();
+                if changed && !self.changed.contains(&name) {
+                    self.changed.push(name);
+                } else if failed && !changed {
+                    // It is back as it was.
+                    self.changed.retain(|n| *n != name);
+                }
                 self.anchor = None;
                 self.cursor = self.near(self.cursor);
                 // It changed, and its pages were not picked like this.
                 let pages = !self.files[file].pages().is_empty();
                 if self.open && pages && self.stage == Stage::Sizes {
                     self.go_to(Stage::Pages);
+                }
+            }
+            Said::Drawn {
+                file, round, drawn, ..
+            } if self.files[file].unsteady(&drawn) => {
+                if self.files[file].round == round {
+                    self.look_once_more(file);
                 }
             }
             Said::Drawn {
@@ -554,9 +635,9 @@ impl ImportAsk {
                         return;
                     }
                     Drawn::Empty { only_pictures } => page.why = Some(Why::empty(only_pictures)),
-                    Drawn::Failed(why) => page.why = Some(Why::failed(why)),
+                    Drawn::Failed(why) | Drawn::Unread(why) => page.why = Some(Why::failed(why)),
                 }
-                page.ticked = false;
+                page.tick(page.ticked);
                 page.pic = Pic::None;
                 // What the person is typing, or typed wrong, stays.
                 if f.error.is_none() && self.view.typing != Some(file) {
@@ -665,7 +746,7 @@ impl ImportAsk {
                     true => anchor.on,
                     false => before.get(i) == Some(&true),
                 };
-                page.ticked = on && page.why.is_none();
+                page.tick(on || page.lost);
             }
         }
         self.cursor = to;
@@ -678,7 +759,7 @@ impl ImportAsk {
         for (i, f) in self.files.iter_mut().enumerate() {
             if file.is_none_or(|file| file == i) {
                 for page in f.pages_mut() {
-                    page.ticked = on && page.why.is_none();
+                    page.tick(on);
                 }
                 // Asked for this file: a wrong text goes in any case.
                 f.write();
@@ -755,25 +836,53 @@ impl ImportAsk {
         }
     }
 
+    /// Looks at `file` again. The window shows it as it was until then.
+    fn look_once_more(&mut self, file: usize) {
+        let f = &mut self.files[file];
+        if !f.again {
+            f.again = true;
+            self.worker.look(file, f.path.clone());
+        }
+    }
+
+    /// Looks now and then for the files that had something to pick and
+    /// cannot be read any more: some apps save by deleting the file first.
+    fn look_for_gone(&mut self, ctx: &egui::Context) {
+        let gone = |f: &AskFile| f.failed() && f.picks.is_some();
+        if !self.files.iter().any(gone) {
+            self.looked_for = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let left = self.looked_for.map_or(0.0, |at| at + LOOK_S - now);
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            return;
+        }
+        self.looked_for = Some(now);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(LOOK_S));
+        for (i, f) in self.files.iter_mut().enumerate() {
+            let worth = |l: &Looked| l.worth_another(&f.path);
+            if gone(f) && !f.retried && f.looked.as_ref().is_some_and(worth) {
+                f.retried = true;
+                self.worker.look(i, f.path.clone());
+            }
+        }
+    }
+
     /// The files that changed or went since they were looked at. They are
     /// looked at again, and the window says so.
     fn look_again(&mut self) -> bool {
         let mut names = Vec::new();
-        for (i, f) in self.files.iter_mut().enumerate() {
-            // Only what the import would read.
-            let whole = f.whole();
-            let Some(looked) = f
-                .looked
-                .as_ref()
-                .filter(|_| whole || !f.picked().is_empty())
-            else {
-                continue;
-            };
-            if looked.changed(&f.path) {
-                f.again = true;
-                f.looked = None;
+        for i in 0..self.files.len() {
+            let f = &self.files[i];
+            // Only what the import would read, or would if the picture of a
+            // page had not failed.
+            let read = f.whole() || f.pages().iter().any(|p| p.ticked || p.lost);
+            let looked = f.looked.as_ref().filter(|_| read);
+            if looked.is_some_and(|l| l.changed(&f.path)) {
                 names.push(f.name.clone());
-                self.worker.look(i, f.path.clone());
+                self.look_once_more(i);
             }
         }
         if names.is_empty() {
@@ -831,6 +940,24 @@ impl ImportAsk {
             State::Looking | State::Size(_) | State::Failed(_) => None,
         };
         self.files.iter().filter_map(file).collect()
+    }
+
+    /// The files of [`ImportAsk::answer`] as they were looked at.
+    fn seen(&self) -> Vec<SeenFile> {
+        let read = self.files.iter();
+        let read = read.filter(|f| f.whole() || !f.picked().is_empty());
+        let version = |f: &AskFile| f.looked.as_ref()?.version().map(String::from);
+        read.map(|f| (f.path.clone(), version(f))).collect()
+    }
+
+    /// The same question once more, into `target`.
+    fn request(&self, target: Target) -> Request {
+        Request {
+            files: self.files.iter().map(|f| f.path.clone()).collect(),
+            target,
+            rest: Vec::new(),
+            picks: self.files.iter().map(AskFile::picks).collect(),
+        }
     }
 
     /// Asks the thread for the pictures of `rows` of the window and drops
@@ -914,6 +1041,13 @@ impl FlatCraftApp {
         self.pump_import_ask();
     }
 
+    /// Opens the window of `request` again: a file changed before the import
+    /// read it.
+    pub(super) fn ask_again(&mut self, request: Request) {
+        self.ui.import_ask.next.push_front(request);
+        self.pump_import_ask();
+    }
+
     /// Takes what is known of the files so far; imports them when there is
     /// nothing to ask, else opens the window. Every frame calls it.
     pub fn pump_import_ask(&mut self) {
@@ -968,7 +1102,7 @@ impl FlatCraftApp {
                 }
                 return;
             }
-            if ask.asks() {
+            if ask.asks() || ask.back {
                 ask.go_to(match ask.has_pages() {
                     true => Stage::Pages,
                     false => Stage::Sizes,
@@ -1055,6 +1189,7 @@ impl FlatCraftApp {
         let t = self.tokens;
         let answer = match &mut self.ui.import_ask.current {
             Some(ask) if ask.open => {
+                ask.look_for_gone(ctx);
                 let answer = ask.show(ctx, &t);
                 ask.want_pictures(ctx, &t);
                 answer
@@ -1094,7 +1229,16 @@ impl FlatCraftApp {
             self.ui.import_ask.current = Some(ask);
             return;
         }
-        let doc_id = match self.settled(ask.target) {
+        let rest = std::mem::take(&mut ask.rest);
+        self.import_picked(&ask);
+        // Whatever became of the import: a project opens, and the files
+        // behind it come in.
+        self.drop_rest(rest);
+    }
+
+    fn import_picked(&mut self, ask: &ImportAsk) {
+        let target = self.settled(ask.target);
+        let doc_id = match target {
             Target::Opening => None,
             Target::Doc(id) | Target::Dropped(id) => {
                 // An agent may have brought another tab to the front under
@@ -1106,7 +1250,6 @@ impl FlatCraftApp {
                 if gone {
                     let closed = flatcraft_engine::unlocked::closed("object.import");
                     self.toast(Toast::warning(super::person_text(&closed)));
-                    self.drop_rest(ask.rest);
                     return;
                 }
                 let params = json!({ "doc_id": id });
@@ -1125,13 +1268,18 @@ impl FlatCraftApp {
             work: long::Work::ImportPages {
                 doc_id,
                 files: ask.answer(),
+                seen: ask.seen(),
             },
             then: long::Then::ImportToPrepare {
                 failed: ask.files.iter().filter_map(out).collect(),
                 from: self.ui.workspace,
+                // A new project is there by then.
+                again: Some(ask.request(match (target, doc_id) {
+                    (Target::NewProject, Some(id)) => Target::Doc(id),
+                    (target, _) => target,
+                })),
             },
         });
-        self.drop_rest(std::mem::take(&mut ask.rest));
     }
 }
 

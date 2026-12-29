@@ -1383,7 +1383,7 @@ fn pages_side_by_side_are_one_undo_step_with_a_way_back() {
 
     let s = shared(dir.path());
     let undo = undo_len(&s);
-    let r = unlocked::import_side_by_side(&s, None, files).unwrap();
+    let r = unlocked::import_side_by_side(&s, None, files, Vec::new()).unwrap();
     assert_eq!(undo_len(&s), undo + 1);
     assert_eq!(r["imported"].as_array().unwrap().len(), 3, "{r}");
     assert_eq!(r["pages"], 2);
@@ -1416,7 +1416,7 @@ fn one_page_alone_stays_where_its_file_puts_it() {
     let own = shared(dir.path());
     locked_run(&own, "object.import", json!({ "files": files })).unwrap();
     let s = shared(dir.path());
-    let r = unlocked::import_side_by_side(&s, None, files).unwrap();
+    let r = unlocked::import_side_by_side(&s, None, files, Vec::new()).unwrap();
     assert_eq!(centres(&s), centres(&own));
     assert_eq!(r["own_places"], json!([]));
 }
@@ -1434,7 +1434,7 @@ fn pages_land_side_by_side_on_the_document_as_it_is_now() {
     });
     let undo = undo_len(&s);
     let files = json!([{ "path": four_pages(dir.path()), "pages": [1, 3, 4] }]);
-    unlocked::import_side_by_side(&s, None, files).unwrap();
+    unlocked::import_side_by_side(&s, None, files, Vec::new()).unwrap();
     assert_eq!(tries.load(Ordering::SeqCst), 1, "read once, then replayed");
     assert_eq!(objects(&s), 4);
     assert_eq!(undo_len(&s), undo + 2, "the move and the import");

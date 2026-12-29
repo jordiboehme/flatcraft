@@ -2867,6 +2867,18 @@ impl FlatCraftApp {
             }
             return;
         }
+        // A file changed since the window asked about it.
+        if let (
+            long::Then::ImportToPrepare {
+                again: Some(again), ..
+            },
+            Err(e),
+        ) = (&job.then, &result)
+            && *e == flatcraft_engine::unlocked::files_changed()
+        {
+            self.ask_again(again.clone());
+            return;
+        }
         // The files that could not even be looked at are said also when the
         // others do not come in.
         if let (long::Then::ImportToPrepare { failed, .. }, Err(_)) = (&job.then, &result)
@@ -2951,7 +2963,7 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare { failed, from } => {
+            long::Then::ImportToPrepare { failed, from, .. } => {
                 // Closed since the files landed: there is nothing to arrange
                 // and nothing to say about it.
                 if landed.is_some_and(|d| self.is_closed(d)) {
@@ -4084,6 +4096,7 @@ impl FlatCraftApp {
                                 files,
                                 target: self.drop_target(),
                                 rest,
+                                picks: Vec::new(),
                             });
                             return;
                         }
@@ -5107,6 +5120,7 @@ impl FlatCraftApp {
                 files,
                 target,
                 rest: Vec::new(),
+                picks: Vec::new(),
             });
         }
     }
@@ -5135,6 +5149,7 @@ impl FlatCraftApp {
             then: long::Then::ImportToPrepare {
                 failed,
                 from: self.ui.workspace,
+                again: None,
             },
         });
     }

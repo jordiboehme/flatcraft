@@ -122,6 +122,9 @@ pub struct Looked {
     /// Size and time of the file just before it was read, `None` when it was
     /// not there.
     version: Option<String>,
+    /// Whether it failed because the file could not be read, which may pass:
+    /// it was not there, or another app held it.
+    unread: bool,
 }
 
 impl Looked {
@@ -131,6 +134,18 @@ impl Looked {
     /// with coarse times (2 seconds on FAT) right after the look.
     pub fn changed(&self, path: &Path) -> bool {
         self.version.is_none() || crate::thumbnails::project_version(path) != self.version
+    }
+
+    /// Whether a second look at the file at `path`, which failed, can say
+    /// something else: it is there and is another one, or could not be read.
+    pub fn worth_another(&self, path: &Path) -> bool {
+        let now = crate::thumbnails::project_version(path);
+        now.is_some() && (self.unread || now != self.version)
+    }
+
+    /// Size and time of the file that was looked at.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 }
 
@@ -156,6 +171,8 @@ pub enum Picture {
     TooDetailed(String),
     /// It cannot be imported: why, as a sentence without the path.
     Failed(String),
+    /// The file cannot be read now, which says nothing about the entry: why.
+    Unread(String),
 }
 
 /// The lines of an entry in pixels, 0,0 being the upper left corner.
@@ -191,9 +208,15 @@ pub fn look(path: &Path, usable: Option<Usable>, stop: &AtomicBool) -> Option<Lo
     // Before the file is read: a change after it is always noticed.
     let version = crate::thumbnails::project_version(path);
     let there = version.is_some();
-    let look = guarded(|| look_into(path, there, usable, &stopped))
+    let unread = AtomicBool::new(!there);
+    let look = guarded(|| look_into(path, there, usable, &stopped, &unread))
         .unwrap_or_else(|| Some(Look::Failed(broke_off())))?;
-    (!stopped()).then_some(Looked { look, version })
+    let unread = unread.into_inner();
+    (!stopped()).then_some(Looked {
+        look,
+        version,
+        unread,
+    })
 }
 
 fn look_into(
@@ -201,6 +224,7 @@ fn look_into(
     there: bool,
     usable: Option<Usable>,
     stopped: &dyn Fn() -> bool,
+    unread: &AtomicBool,
 ) -> Option<Look> {
     let failed = |why: String| Some(Look::Failed(clip(why)));
     let kind = match file_kind(path) {
@@ -216,7 +240,10 @@ fn look_into(
     };
     let bytes = match crate::memo::read(path) {
         Ok(file) => file.bytes,
-        Err(e) => return failed(sentence(e.text())),
+        Err(e) => {
+            unread.store(may_pass(&e), Ordering::Relaxed);
+            return failed(sentence(e.text()));
+        }
     };
     reached(Step::Read);
     if stopped() {
@@ -239,6 +266,11 @@ fn look_into(
         Ok(d) => Some(Look::Size(size_look(d.size, usable))),
         Err(e) => failed(e.to_string()),
     }
+}
+
+/// Whether a file that cannot be read now may be read in a moment.
+fn may_pass(e: &ReadError) -> bool {
+    matches!(e, ReadError::NotFound | ReadError::Io(_))
 }
 
 fn too_many_pages() -> String {
@@ -347,7 +379,13 @@ impl Reader {
     ) -> Option<Picture> {
         let bytes = match self.bytes(path) {
             Ok(bytes) => bytes,
-            Err(e) => return Some(Picture::Failed(sentence(e.text()))),
+            Err(e) => {
+                let why = sentence(e.text());
+                return Some(match may_pass(&e) {
+                    true => Picture::Unread(why),
+                    false => Picture::Failed(why),
+                });
+            }
         };
         reached(Step::Read);
         if stopped() {

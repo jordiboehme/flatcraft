@@ -34,6 +34,7 @@ use flatcraft_core::geometry::CutPath;
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
+use crate::commands::import::SeenFile;
 use crate::commands::project::{LoadNotes, OpenParams, install_open, load_open, load_open_bytes};
 use crate::jobs::stored::{self, Unusable};
 use crate::jobs::{FrozenJob, JobId, again};
@@ -225,6 +226,14 @@ pub const SEND_NOT_ACTIVE: &str = "Another document became active, so nothing wa
 /// another one is active (a command the window runs under the lock).
 pub fn not_active() -> CommandError {
     CommandError::Refused(NOT_ACTIVE.into())
+}
+
+/// The error of [`import_side_by_side`] when a file changed since it was
+/// looked at.
+pub fn files_changed() -> CommandError {
+    CommandError::Refused(
+        "A file changed before I could import it, so I imported nothing. Import it again.".into(),
+    )
 }
 
 /// The error of a command whose document was closed (or replaced, as a
@@ -942,13 +951,17 @@ pub const NOT_CHECKED: &str = "I could not check the new objects for problems.";
 ///
 /// The objects land first and are checked then, once and off the lock. When
 /// that breaks off, `warnings` has [`NOT_CHECKED`].
+///
+/// When a file of `seen` is not the one that was looked at any more, nothing
+/// is imported and the error is [`files_changed`].
 pub fn import_side_by_side(
     session: &Mutex<Session>,
     doc: Option<u64>,
     files: Value,
+    seen: Vec<SeenFile>,
 ) -> Result<Value, CommandError> {
     let id = "object.import";
-    let command = crate::commands::import::ImportSideBySide::new(files)?;
+    let command = crate::commands::import::ImportSideBySide::new(files, seen)?;
     let what = stale_policy(id).unwrap_or_default();
     let mut reply = rebase(
         session,
@@ -1817,7 +1830,7 @@ mod tests {
                     let held = session.try_lock().is_err();
                     log.borrow_mut().push((what.to_string(), held));
                 })));
-                let mut r = import_side_by_side(&s, None, files.clone()).unwrap();
+                let mut r = import_side_by_side(&s, None, files.clone(), Vec::new()).unwrap();
                 SLOW_STEPS.set(None);
                 let steps = steps.borrow();
                 assert!(steps.iter().all(|(_, held)| !held), "{nudged}: {steps:?}");

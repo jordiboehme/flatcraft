@@ -328,7 +328,7 @@ fn a_file_that_cannot_be_read_says_why() {
     assert!(failed(&write(&d, "a.dxf", "0\nSECT")).starts_with("The file"));
     assert!(failed(&write(&d, "a.txt", "")).contains("unsupported file type ('.txt')"));
     let gone = drawn(&d.out.path().join("no.pdf"), Entry::Page(1), 100);
-    assert_eq!(gone, Picture::Failed("The file was not found.".into()));
+    assert_eq!(gone, Picture::Unread("The file was not found.".into()));
 }
 
 #[test]

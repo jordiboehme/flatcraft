@@ -638,22 +638,45 @@ impl Imported {
 /// [`crate::unlocked::import_side_by_side`]. No agent reaches it. Its report
 /// has only what reading the files found: the checks of the new objects take
 /// long, and this may run under the session lock, so the caller makes them.
-pub(crate) struct ImportSideBySide(Vec<ImportFile>);
+pub(crate) struct ImportSideBySide {
+    files: Vec<ImportFile>,
+    /// The files as they were looked at.
+    seen: Vec<SeenFile>,
+}
+
+/// A file and its version as it was looked at
+/// ([`crate::import_look::Looked::version`]).
+pub type SeenFile = (PathBuf, Option<String>);
+
+/// Whether one of `seen` is another file by now, is gone or cannot be read.
+fn changed_since(seen: &[SeenFile]) -> bool {
+    seen.iter().any(|(path, version)| {
+        version.is_none()
+            || crate::thumbnails::project_version(path) != *version
+            || std::fs::File::open(path).is_err()
+    })
+}
 
 impl ImportSideBySide {
     /// `files` as `object.import` takes them.
-    pub(crate) fn new(files: Value) -> Result<Self, CommandError> {
+    pub(crate) fn new(files: Value, seen: Vec<SeenFile>) -> Result<Self, CommandError> {
         let files: Vec<ImportFile> = serde_json::from_value(files)
             .map_err(|e| CommandError::InvalidParams(e.to_string()))?;
         for pages in files.iter().filter_map(|f| f.pages.as_ref()) {
             pages.check()?;
         }
-        Ok(Self(files))
+        Ok(Self { files, seen })
     }
 
     fn import(&self, s: &mut Session) -> Result<Value, CommandError> {
-        let all =
-            crate::memo::within_segments(MAX_IMPORT_SEGMENTS, || import_many(s, &self.0, false))?;
+        let all = crate::memo::within_segments(MAX_IMPORT_SEGMENTS, || {
+            import_many(s, &self.files, false)
+        });
+        // Asked after they were read, so a change before that is noticed.
+        if changed_since(&self.seen) {
+            return Err(crate::unlocked::files_changed());
+        }
+        let all = all?;
         let mut out = all.reply();
         out["pages"] = all.pages.into();
         out["left_out"] = all.left_out.into();

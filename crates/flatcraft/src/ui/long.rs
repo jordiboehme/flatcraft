@@ -47,7 +47,13 @@ pub enum Work {
     /// `object.import`, put side by side in the same undo step
     /// ([`flatcraft_engine::unlocked::import_side_by_side`]). `None` is the
     /// document active when it begins.
-    ImportPages { doc_id: Option<u64>, files: Value },
+    /// `seen` are the files as they were looked at: when one changed since,
+    /// nothing is imported.
+    ImportPages {
+        doc_id: Option<u64>,
+        files: Value,
+        seen: Vec<flatcraft_engine::commands::import::SeenFile>,
+    },
     /// `project.open` of a file.
     Open(PathBuf),
     /// The design of a project file, for a job's settings: its tab when it
@@ -135,9 +141,11 @@ pub enum Then {
     /// The same, then Layout (a drop of files), unless the person went
     /// somewhere else since: `from` is the workspace it was asked for in.
     /// `failed` are files that were looked at and cannot be read, and why.
+    /// `again` asks about the files once more when one of them changed.
     ImportToPrepare {
         failed: Vec<(PathBuf, String)>,
         from: super::Workspace,
+        again: Option<super::import_ask::Request>,
     },
     /// The "Exported" toast for `path`.
     Export(PathBuf),
@@ -428,9 +436,11 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             command,
             params,
         } => unlocked::execute(session, command, params, Origin::User),
-        Work::ImportPages { doc_id, files } => {
-            unlocked::import_side_by_side(session, doc_id, files)
-        }
+        Work::ImportPages {
+            doc_id,
+            files,
+            seen,
+        } => unlocked::import_side_by_side(session, doc_id, files, seen),
         Work::Open(path) => unlocked::execute(
             session,
             "project.open",
