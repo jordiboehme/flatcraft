@@ -69,9 +69,42 @@ fn numbered(n: u8) -> Rgb {
     }
 }
 
+/// The number of the colour that looks most like `rgb`, for a file that
+/// can only name colours by number. Never 7 or 255: they are white on a dark
+/// screen and black on paper, so they are no colour to tell things apart by.
+pub fn closest_number(rgb: [u8; 3]) -> u8 {
+    let far = |n: u8| flatcraft_core::colour::difference(numbered(n), rgb);
+    (1..=254)
+        .filter(|n| *n != 7)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap_or(7)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_closest_number_looks_like_the_colour() {
+        for n in (1..=254).filter(|n| *n != 7) {
+            assert_eq!(numbered(closest_number(numbered(n))), numbered(n), "{n}");
+        }
+        assert_eq!(closest_number([250, 5, 3]), 1);
+    }
+
+    /// Two steps never share a number, and each stays easy to see on white.
+    #[test]
+    fn every_step_colour_has_a_number_of_its_own() {
+        use flatcraft_core::colour::{STEP_PALETTE, contrast_ratio};
+        let mut numbers = STEP_PALETTE.map(closest_number).to_vec();
+        for (n, rgb) in numbers.iter().zip(STEP_PALETTE) {
+            let ratio = contrast_ratio(numbered(*n), [255; 3]);
+            assert!(ratio >= 3.0, "{n} for {rgb:?}: {ratio:.2}");
+        }
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), STEP_PALETTE.len(), "{numbers:?}");
+    }
 
     #[test]
     fn numbered_colours() {

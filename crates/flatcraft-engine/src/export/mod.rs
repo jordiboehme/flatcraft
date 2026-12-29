@@ -22,7 +22,7 @@ pub mod dxf;
 pub mod pdf;
 pub mod svg;
 
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{ObjectId, Step, StepColour};
 use kurbo::Point;
 use serde::Deserialize;
 
@@ -85,6 +85,37 @@ impl ExportScope {
     }
 }
 
+/// What the layers of an export are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportLayers {
+    /// One layer per step, in the colour of the step.
+    Steps,
+    /// One layer per object, all in black.
+    Objects,
+}
+
+impl ExportLayers {
+    /// The layers when none are asked for, for an export whose objects lie
+    /// on `steps` different steps: a file with one step has nothing to tell
+    /// apart. The command and the window both ask here.
+    pub fn default_for(steps: usize) -> Self {
+        if steps > 1 {
+            ExportLayers::Steps
+        } else {
+            ExportLayers::Objects
+        }
+    }
+
+    /// Its name in `document.export`.
+    pub fn id(self) -> &'static str {
+        match self {
+            ExportLayers::Steps => "steps",
+            ExportLayers::Objects => "objects",
+        }
+    }
+}
+
 /// One cut shape: a polyline in mat millimetres. A closed shape does not
 /// repeat its first point at the end.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +142,80 @@ pub struct ExportDoc {
     pub objects: Vec<ExportObject>,
     /// The weed lines, then the weed boxes (see [`flatcraft_path::weed`]).
     pub weeds: Vec<ExportShape>,
+}
+
+/// What an export takes from one step: never without an object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportStep {
+    /// Its place in the cut order, from 0.
+    pub index: usize,
+    pub objects: Vec<ExportObject>,
+    /// The weed lines, then the weed boxes, made for these objects.
+    pub weeds: Vec<ExportShape>,
+}
+
+/// An export that still knows the steps, in cut order. A step with nothing
+/// to export is not there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportSteps {
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub steps: Vec<ExportStep>,
+}
+
+impl ExportSteps {
+    /// The export without its steps.
+    pub fn joined(self) -> ExportDoc {
+        let (mut objects, mut weeds) = (Vec::new(), Vec::new());
+        for step in self.steps {
+            objects.extend(step.objects);
+            weeds.extend(step.weeds);
+        }
+        ExportDoc {
+            width_mm: self.width_mm,
+            height_mm: self.height_mm,
+            objects,
+            weeds,
+        }
+    }
+
+    /// One layer per step in the colour of the step, named
+    /// `"<n> <step name>"` with the step's number in the job, and right
+    /// after it one for its weed box and weed lines. `steps` are the steps
+    /// of the job. No two layers have the same name.
+    pub fn layers(&self, steps: &[Step]) -> Vec<ExportLayer> {
+        let mut out: Vec<ExportLayer> = Vec::new();
+        let mut add = |name: String, colour, shapes: Vec<ExportShape>| {
+            if shapes.is_empty() {
+                return;
+            }
+            // No format takes control characters in a name, nor XML these two.
+            let clean = |c: char| c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}');
+            let name = name.replace(clean, " ").trim().to_string();
+            let taken = |name: &str| out.iter().any(|l| l.name == name);
+            let name = std::iter::once(name.clone())
+                .chain((2..).map(|k| format!("{name} ({k})")))
+                .find(|n| !taken(n))
+                .unwrap_or(name);
+            out.push(ExportLayer {
+                name,
+                colour,
+                shapes,
+            });
+        };
+        for part in &self.steps {
+            let step = steps.get(part.index);
+            let name = step.map_or("", |s| s.name.as_str());
+            let colour = flatcraft_core::colour::step_on_paper(
+                step.map_or_else(StepColour::default, |s| s.colour),
+            );
+            let n = part.index + 1;
+            let shapes = part.objects.iter().flat_map(|o| o.shapes.iter().cloned());
+            add(layer_name(n, name), colour, shapes.collect());
+            add(layer_name(n, WEED_NAME), colour, part.weeds.clone());
+        }
+        out
+    }
 }
 
 impl ExportDoc {
@@ -343,7 +448,7 @@ pub fn collect(
     ids: Option<&[ObjectId]>,
     include_skipped: bool,
 ) -> Result<ExportDoc, CommandError> {
-    collect_steps(std::slice::from_ref(input), ids, include_skipped)
+    collect_steps(std::slice::from_ref(input), ids, include_skipped).map(ExportSteps::joined)
 }
 
 /// [`collect`] of a document of several steps: one input per step (see
@@ -354,22 +459,21 @@ pub fn collect_steps(
     inputs: &[JobInput],
     ids: Option<&[ObjectId]>,
     include_skipped: bool,
-) -> Result<ExportDoc, CommandError> {
+) -> Result<ExportSteps, CommandError> {
     let first = inputs
         .first()
         .ok_or_else(|| CommandError::Failed("the job has no steps".into()))?;
     let (media, _) = crate::commands::effective_media(&first.plotter, &first.job)?;
     let area = crate::job::plan_area(first, media).ok();
     let no_area = || CommandError::Failed("the mat has no cutting area".into());
-    let mut objects = Vec::new();
-    let mut weeds = Vec::new();
+    let mut steps = Vec::new();
     let (mut hidden, mut skipped) = (0, 0);
     let mut overflow = Vec::new();
-    for input in inputs {
+    for (index, input) in inputs.iter().enumerate() {
         let (tolerance, min_cut) = tolerances(input);
         let cut = input.cut_geometry();
         let mut design = Vec::new();
-        let before = objects.len();
+        let mut objects = Vec::new();
         for o in input.objects.iter().filter(|o| is_wanted(&cut, ids, o)) {
             match why_not_exported(o, include_skipped) {
                 Some(NotExported::Bridge | NotExported::Greyed) => continue,
@@ -415,11 +519,15 @@ pub fn collect_steps(
             }
         }
         // A step with nothing to export adds no weeds.
-        if objects.len() > before {
-            weeds.extend(weed_shapes(&design, input, area.ok_or_else(no_area)?));
+        if !objects.is_empty() {
+            steps.push(ExportStep {
+                index,
+                objects,
+                weeds: weed_shapes(&design, input, area.ok_or_else(no_area)?),
+            });
         }
     }
-    if objects.is_empty() {
+    if steps.is_empty() {
         let mut text = String::from("Nothing to export: no object has cut paths.");
         if hidden > 0 {
             text.push_str(&format!(
@@ -439,11 +547,10 @@ pub fn collect_steps(
         }
         return Err(CommandError::Refused(text));
     }
-    Ok(ExportDoc {
+    Ok(ExportSteps {
         width_mm: media.grid.width_mm,
         height_mm: media.grid.height_mm,
-        objects,
-        weeds,
+        steps,
     })
 }
 
@@ -491,7 +598,7 @@ fn count(n: usize) -> String {
     }
 }
 
-/// The colours of the step layers: step 1 to 4, then repeating.
+/// The colours of the step layers of an export machine: step 1 to 4, then repeating.
 pub const LAYER_COLOURS: [[u8; 3]; 4] = [
     [0x25, 0x63, 0xEB],
     [0xB0, 0x14, 0x5A],
@@ -499,7 +606,7 @@ pub const LAYER_COLOURS: [[u8; 3]; 4] = [
     [0x94, 0x52, 0x00],
 ];
 
-/// The colour of the layer of step number `n` (1-based).
+/// The colour an export machine gives the layer of step number `n` (1-based).
 pub fn layer_colour(n: usize) -> [u8; 3] {
     LAYER_COLOURS[n.saturating_sub(1) % LAYER_COLOURS.len()]
 }
@@ -534,7 +641,22 @@ pub fn write_layers(
     .into_bytes()
 }
 
-/// The bytes of `doc` in `format`.
+/// The bytes of a File > Export in `format` with `layers`
+/// ([`ExportSteps::layers`]) on a page of `page_mm`: each layer in its
+/// colour, with its name.
+pub fn write_coloured(
+    page_mm: (f64, f64),
+    layers: &[ExportLayer],
+    format: ExportFormat,
+) -> Vec<u8> {
+    match format {
+        ExportFormat::Svg => svg::write_coloured(page_mm, layers).into_bytes(),
+        ExportFormat::Dxf => dxf::write_coloured(page_mm, layers).into_bytes(),
+        ExportFormat::Pdf => pdf::write_coloured(page_mm, layers),
+    }
+}
+
+/// The bytes of `doc` in `format`, one layer per object in black.
 pub fn write(doc: &ExportDoc, format: ExportFormat) -> Vec<u8> {
     match format {
         ExportFormat::Svg => svg::write(doc).into_bytes(),

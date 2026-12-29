@@ -152,19 +152,17 @@ const fn rgb(c: [u8; 3]) -> Color32 {
 }
 
 /// The step colours of both themes: both draw on light default mats and
-/// light paper, so one set reads in either. Magenta (the cut), blue,
-/// green, orange, violet, olive, sky blue, plum and brown.
-const STEP_COLOURS: [Color32; flatcraft_core::document::STEP_COLOURS] = [
-    rgb(flatcraft_core::colour::CUT_DEEP),
-    Color32::from_rgb(0x1E, 0x40, 0xAF),
-    Color32::from_rgb(0x2E, 0x7D, 0x32),
-    Color32::from_rgb(0xB4, 0x53, 0x09),
-    Color32::from_rgb(0x7C, 0x3A, 0xED),
-    Color32::from_rgb(0x6B, 0x6B, 0x00),
-    Color32::from_rgb(0x03, 0x69, 0xA1),
-    Color32::from_rgb(0xA2, 0x1C, 0xAF),
-    Color32::from_rgb(0x6B, 0x3A, 0x12),
-];
+/// light paper, so one set reads in either
+/// ([`flatcraft_core::colour::STEP_PALETTE`], which an export uses too).
+const STEP_COLOURS: [Color32; flatcraft_core::document::STEP_COLOURS] = {
+    let mut all = [Color32::BLACK; flatcraft_core::document::STEP_COLOURS];
+    let mut i = 0;
+    while i < all.len() {
+        all[i] = rgb(flatcraft_core::colour::STEP_PALETTE[i]);
+        i += 1;
+    }
+    all
+};
 
 /// The material colours of both themes: the colours sheets of material
 /// usually come in. Provisional: the set may change once people use it.

@@ -1,6 +1,8 @@
 //! Colours that read on a mat, after the WCAG 2 contrast rule. The canvas
 //! and the engine's preview image use the same rule.
 
+use crate::document::{STEP_COLOURS, StepColour};
+
 fn linear(c: u8) -> f64 {
     let c = f64::from(c) / 255.0;
     if c <= 0.04045 {
@@ -56,6 +58,31 @@ pub fn cut_colour(mat: [u8; 3]) -> [u8; 3] {
         CUT_DEEP
     } else {
         CUT_BRIGHT
+    }
+}
+
+/// The colours of the steps, by [`StepColour`] index: magenta (the cut),
+/// blue, green, orange, violet, olive, sky blue, plum and brown. The window
+/// draws them on the mat, a File > Export with a layer per step on paper.
+pub const STEP_PALETTE: [[u8; 3]; STEP_COLOURS] = [
+    CUT_DEEP,
+    [0x1E, 0x40, 0xAF],
+    [0x2E, 0x7D, 0x32],
+    [0xB4, 0x53, 0x09],
+    [0x7C, 0x3A, 0xED],
+    [0x6B, 0x6B, 0x00],
+    [0x03, 0x69, 0xA1],
+    [0xA2, 0x1C, 0xAF],
+    [0x6B, 0x3A, 0x12],
+];
+
+/// The colour of a step's lines on white paper: colour 0, and one there is
+/// none of, is the cut colour ([`cut_colour`]), the others are those of
+/// [`STEP_PALETTE`].
+pub fn step_on_paper(colour: StepColour) -> [u8; 3] {
+    match STEP_PALETTE.get(usize::from(colour.0)) {
+        Some(c) if colour.0 != 0 => *c,
+        _ => cut_colour([0xFF; 3]),
     }
 }
 

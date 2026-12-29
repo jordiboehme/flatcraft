@@ -20,6 +20,7 @@ mod lines;
 mod pairs;
 mod shapes;
 
+pub use colours::closest_number;
 use colours::{BLACK, Colour, Rgb};
 use entities::{
     Contents, Entity, Insert, Kind, LAYER_0, LINE_OF_BLOCK, LINE_OF_LAYER, Layer, Parts, WHOLE_LINE,
