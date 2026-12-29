@@ -16,7 +16,7 @@ use flatcraft::ui::files::filter;
 use flatcraft::ui::menu_model::{Cmd, MenuInput, MenuModel};
 use flatcraft::ui::toasts::{Toast, ToastKind};
 use flatcraft::ui::{Action, Workspace};
-use flatcraft_engine::export::{ExportFormat, ExportScope};
+use flatcraft_engine::export::{ExportFormat, ExportLayers, ExportScope};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -135,6 +135,7 @@ fn the_default_name_follows_the_project_file() {
             format: ExportFormat::Pdf,
             scope: ExportScope::All,
             include_skipped: false,
+            layers: None,
         })],
     );
     common::wait_for_long(&mut h);
@@ -239,6 +240,149 @@ fn escape_closes_the_dialog() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     assert!(!dialog_open(&h));
+}
+
+// ---------------------------------------------------------------- layers
+
+fn checked(h: &AppHarness, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// The layers the window shows as picked.
+#[track_caller]
+fn shown_layers(h: &AppHarness) -> ExportLayers {
+    let steps = checked(h, export_dialog::PER_STEP);
+    assert_ne!(steps, checked(h, export_dialog::PER_OBJECT));
+    if steps {
+        ExportLayers::Steps
+    } else {
+        ExportLayers::Objects
+    }
+}
+
+/// Three squares, the second one in a step of its own and the third one in
+/// another.
+fn three_steps(answers: Vec<PathBuf>) -> (tempfile::TempDir, SharedSession, AppHarness, Vec<u64>) {
+    let (d, s, mut h, _p, ids) = rig(3, answers);
+    exec(&s, "steps.add", json!({ "ids": [ids[1]] }));
+    exec(&s, "steps.add", json!({ "ids": [ids[2]] }));
+    exec(&s, "object.select", json!({ "ids": [] }));
+    h.run_plan();
+    (d, s, h, ids)
+}
+
+#[test]
+fn the_layers_choice_follows_the_steps() {
+    // One step: one per object.
+    let (_d, _s, mut h, _p, _) = rig(2, vec![]);
+    open_from_app_bar(&mut h);
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+
+    let out = tempfile::tempdir().unwrap();
+    let svg = out.path().join("x.svg");
+    let (_d, s, mut h, ids) = three_steps(vec![svg.clone(), svg.clone()]);
+    exec(&s, "object.select", json!({ "ids": [ids[1]] }));
+    h.run_plan();
+    open_from_app_bar(&mut h);
+    // The selection lies on one step, all objects on three.
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    h.get_by_label(export_dialog::ALL).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    // What is not exported does not count: hidden, skipped (until the box
+    // is ticked) and without a line to cut.
+    let set = |cmd: &str, id: u64, key: &str, value: Value| {
+        exec(&s, cmd, json!({ "ids": [id], key: value }));
+    };
+    set("object.set_visible", ids[0], "visible", json!(false));
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    set("object.set_line_style", ids[1], "style", json!("none"));
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    set("object.set_line_style", ids[1], "style", json!("cut"));
+    set("object.set_cut", ids[1], "cut", json!(false));
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    h.get_by_label(export_dialog::INCLUDE_SKIPPED).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    // And that is what is written.
+    click_export(&mut h);
+    let text = std::fs::read_to_string(&svg).unwrap();
+    assert_eq!(text.matches("inkscape:groupmode=\"layer\"").count(), 2);
+    // The selection alone is written as before.
+    open_from_app_bar(&mut h);
+    h.get_by_label(export_dialog::INCLUDE_SKIPPED).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    click_export(&mut h);
+    let text = std::fs::read_to_string(&svg).unwrap();
+    assert!(!text.contains("inkscape"), "{text}");
+}
+
+#[test]
+fn a_pick_by_hand_stays() {
+    let out = tempfile::tempdir().unwrap();
+    let svg = out.path().join("x.svg");
+    let (_d, s, mut h, ids) = three_steps(vec![svg.clone(), svg.clone()]);
+    exec(&s, "object.select", json!({ "ids": [ids[1]] }));
+    h.run_plan();
+    open_from_app_bar(&mut h);
+    // Per step for a selection of one step, whatever changes then.
+    h.get_by_label(export_dialog::PER_STEP).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    h.get_by_label(export_dialog::ALL).click();
+    h.run_plan();
+    h.get_by_label(export_dialog::PER_OBJECT).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    h.get_by_role_and_label(Role::RadioButton, "PDF").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::RadioButton, "SVG").click();
+    h.run_plan();
+    h.get_by_label(export_dialog::SELECTED).click();
+    h.run_plan();
+    h.get_by_label(export_dialog::ALL).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    click_export(&mut h);
+    let text = std::fs::read_to_string(&svg).unwrap();
+    assert!(!text.contains("inkscape"), "{text}");
+    // The next window starts with what fits again: nothing is kept.
+    open_from_app_bar(&mut h);
+    h.get_by_label(export_dialog::ALL).click();
+    h.run_plan();
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    // The other way round: per step for one step.
+    h.get_by_label(export_dialog::SELECTED).click();
+    h.run_plan();
+    h.get_by_label(export_dialog::PER_STEP).click();
+    h.run_plan();
+    click_export(&mut h);
+    let text = std::fs::read_to_string(&svg).unwrap();
+    assert_eq!(text.matches("inkscape:groupmode=\"layer\"").count(), 1);
+}
+
+#[test]
+fn the_layers_have_cards() {
+    let (_d, _s, mut h, _p, _) = rig(1, vec![]);
+    open_from_app_bar(&mut h);
+    for l in [ExportLayers::Steps, ExportLayers::Objects] {
+        let label = export_dialog::layers_label(l);
+        let at = h
+            .get_by_role_and_label(Role::RadioButton, label)
+            .rect()
+            .center();
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+        h.hover_at(at);
+        for _ in 0..6 {
+            h.run_plan();
+        }
+        assert!(h.query_by_label(export_dialog::layers_hint(l)).is_some());
+    }
 }
 
 // ---------------------------------------------------------------- menus

@@ -5255,6 +5255,8 @@ impl FlatCraftApp {
             "format": ext,
             "scope": scope,
             "include_skipped": d.include_skipped,
+            // Not picked by hand: the command works out what fits.
+            "layers": d.layers.map(flatcraft_engine::export::ExportLayers::id),
         });
         self.run_long(long::LongJob {
             work: long::Work::Command {
