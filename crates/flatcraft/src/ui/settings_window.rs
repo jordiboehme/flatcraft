@@ -808,6 +808,9 @@ pub fn strategy_name(s: CutStrategy) -> &'static str {
 pub const STORE_FIRST: &str =
     "You changed something here that is not stored yet. Press Apply first, or Cancel to drop it.";
 
+/// Under "Allow agents to start jobs" while the file still says yes.
+pub const AGENTS_OFF_NOT_SAVED: &str = "Off until FlatCraft closes. It could not be saved.";
+
 /// What the window shows besides the session.
 #[derive(Debug, Default)]
 pub struct SettingsState {
@@ -829,6 +832,8 @@ pub struct SettingsState {
     pub handwriting: hand::HandwritingPage,
     /// Why the last store failed: nothing of the draft is saved then.
     failed: Option<String>,
+    /// Agents may start no jobs here, and the file still says they may.
+    agents_off: bool,
     focus_search: bool,
 }
 
@@ -958,8 +963,12 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
         if s.agents_off_not_stored() {
             // Off here and on in the file: both choices still have to be
             // stored.
-            base.allow_agent_cuts = !draft.allow_agent_cuts && st.failed.is_some();
+            base.allow_agent_cuts = !draft.allow_agent_cuts;
+        } else if st.agents_off {
+            // Stored meanwhile, by another window or with something else.
+            base.allow_agent_cuts = s.prefs.allow_agent_cuts;
         }
+        st.agents_off = s.agents_off_not_stored();
     }
     if let Some(end) = end
         && (st.handwriting).take(end, &mut draft.handwriting, env.samples)
@@ -1444,6 +1453,8 @@ pub(super) struct Cx<'a> {
     collapsed: &'a mut BTreeSet<String>,
     /// Staged preferences wait for Apply or OK.
     dirty: bool,
+    /// [`SettingsState::agents_off`].
+    agents_off: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1476,6 +1487,7 @@ fn page_ui(
     let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b)));
     let mut cx = Cx {
         dirty,
+        agents_off: st.agents_off,
         t,
         page,
         lit,
@@ -2270,6 +2282,7 @@ fn binary_path() -> String {
 fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Agent jobs", |ui, cx| {
         let t = *cx.t;
+        let off = cx.agents_off;
         row_ui(ui, cx, "allow_agent_cuts", |ui| {
             let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start jobs");
             let warn = if d.allow_agent_cuts {
@@ -2281,6 +2294,10 @@ fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
                 egui::Label::new(RichText::new(profiles_window::AGENT_CUTS_WARNING).color(warn))
                     .wrap(),
             );
+            if off {
+                let note = RichText::new(AGENTS_OFF_NOT_SAVED).color(t.warn_text);
+                ui.add(egui::Label::new(note).wrap());
+            }
             Some(r)
         });
     });

@@ -86,6 +86,8 @@ pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and har
 /// The label of the row with the hand.
 pub const HAND: &str = "Hand";
 pub const HAND_CARD: &str = "A hand is a way of writing that FlatCraft learned from one person. Pick one like a font. Nothing changes before you press Apply, then the hand writes all lines anew, and one Undo brings the old ones back.";
+/// The same for a new handwriting, which has no old lines.
+pub const HAND_NEW_CARD: &str = "A hand is a way of writing that FlatCraft learned from one person. Pick one like a font. Nothing is written before you press Apply. The hand you wrote with last is picked at the start.";
 /// What the row says when the hand is not in the list.
 pub const NOT_ON_THIS_COMPUTER: &str = "{name} (not on this computer)";
 pub const NOT_KNOWN_NAME: &str = "Not known";
@@ -94,6 +96,14 @@ pub const NOT_HERE: &str = "This hand is not on this computer. The lines keep th
 pub const NOT_HERE_CARD: &str = "Another computer has the hand that wrote these lines, or it was removed here. The lines keep their look, and you can still change their size, spacing and side. For new words add the hand in Settings, or pick another one.";
 pub const NOT_KNOWN: &str = "Nobody noted which hand wrote these lines. They keep their look.";
 pub const NOT_KNOWN_CARD: &str = "These lines are from before FlatCraft kept the hand of each handwriting, and no hand on this computer fits them for sure. They keep their look, and you can still change their size, spacing and side. For new words pick a hand.";
+
+/// The same for a hand that is only picked: it wrote nothing here yet.
+pub const PICK_GONE: &str = "The hand you picked is not on this computer any more.";
+pub const PICK_GONE_CARD: &str = "This hand was removed after you picked it, and it wrote nothing here yet. Your words stay. Pick another hand, add this one again in Settings, or take the pick back.";
+/// Under the row: forgets only the pick.
+pub const TAKE_BACK: &str = "Take back the hand";
+pub const TAKE_BACK_CARD: &str =
+    "Forgets only the hand you picked here. Your words and the other settings stay.";
 
 /// Several handwritings at once: only their hand can be picked.
 pub const SEVERAL_CARD: &str = "Gives all selected handwritings the same hand. To change the words or the size, select one alone.";
@@ -105,6 +115,11 @@ pub const NOTHING_PICKED: &str = "Nothing changed yet. Pick another hand first."
 
 /// The buttons' cards.
 pub const APPLY_CARD: &str = "Writes what you changed. Only lines with new words are written again, the others keep their strokes. It takes a few seconds for each line, and you can go on working.";
+/// The same when the hand or the neatness changes.
+pub const APPLY_ALL_CARD: &str = "Writes what you changed. Another hand or another Neatness writes all lines anew. It takes a few seconds for each line, and you can go on working. One Undo brings the old lines back.";
+/// The same for a new handwriting.
+pub const APPLY_NEW_CARD: &str =
+    "Writes your words by hand. It takes a few seconds for each line, and you can go on working.";
 pub const AGAIN_CARD: &str = "Writes the same words once more. Every try looks a little different, like a real hand. Undo brings the old one back.";
 pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your words stay here.";
 /// The same for a new handwriting, which has no old writing.
@@ -165,6 +180,9 @@ pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
 /// The field cannot show all the words of the object.
 pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and press Apply, the rest is gone. Undo brings it back.";
+
+/// The most characters that name a handwriting in a note.
+const FIRST_WORDS: usize = 24;
 
 /// The rows of the Words field.
 const WORDS_ROWS: usize = metrics::HANDWRITING_LINES;
@@ -285,7 +303,7 @@ pub(in crate::ui) fn section(
     let draft = state.draft_of(snap, of);
     let fields = Fields::of(o, snap.handwriting_defaults).with(&draft);
     // A fresh marker has nothing to write or to discard yet.
-    let differs = !writes && draft.has_changes() && draft.ask(o).is_some();
+    let differs = !writes && draft.has_changes() && draft.ask(o, &snap.hands).is_some();
     let linked = o.and_then(|o| o.link_group);
     let card = if linked.is_some_and(|g| snap.group_size(g) > 1) {
         format!("{SECTION_CARD} {}", text::LINKED_CARD)
@@ -349,11 +367,31 @@ fn body(
     }
 
     let whose = draft.whose(o, &snap.hands);
-    if let Some(hand) = hand_row(ui, snap, hands, Some(&whose), wait, t, actions) {
-        // The one it has already is no change.
-        let own = Draft::new(draft.doc_id, draft.of).whose(o, &snap.hands);
-        let its_own = matches!(own, Whose::Here(own) if own.id == hand.id);
-        draft.hand = (!its_own).then_some(hand);
+    let its_own = Draft::new(draft.doc_id, draft.of).whose(o, &snap.hands);
+    let row = HandRow {
+        whose: Some(&whose),
+        picked: draft.hand.is_some(),
+        new: o.is_none(),
+        wait,
+    };
+    if let Some(hand) = hand_row(ui, snap, hands, &row, t, actions) {
+        // The one it has already is no change. A new one has none, and the
+        // one used last may be another one soon.
+        let same = matches!(&its_own, Whose::Here(own) if own.id == hand.id);
+        draft.hand = (o.is_none() || !same).then_some(hand);
+    }
+    // The list does not have the way back.
+    let here = |w: &Whose| matches!(w, Whose::Here(_));
+    let stuck = !here(&whose) || (o.is_some() && !here(&its_own));
+    if row.picked && stuck && !writes {
+        blocks::actions_row(ui, "", TAKE_BACK_CARD, |ui| {
+            let r = ui.link(TAKE_BACK);
+            set_name(ui, &r, TAKE_BACK);
+            groups::card(&r, TAKE_BACK, TAKE_BACK_CARD, None, false);
+            if r.clicked() {
+                draft.hand = None;
+            }
+        });
     }
 
     let size = Number::new(
@@ -432,7 +470,7 @@ fn body(
     typing.neatness = typed.pending.or(typing.neatness);
 
     buttons(ui, state, snap, o, &draft, &typing, writes, actions);
-    let differs = !writes && typing.has_changes() && typing.ask(o).is_some();
+    let differs = !writes && typing.has_changes() && typing.ask(o, &snap.hands).is_some();
     if differs {
         ui.add_space(metrics::SPACE_8);
         discard(ui, state, &draft);
@@ -441,7 +479,7 @@ fn body(
     progress_or_agent(ui, state, writes, t, actions);
     let mut shown: Vec<(String, egui::Color32)> = Vec::new();
     // Why Apply is dimmed, for all who do not rest the mouse on it.
-    let refused = match typing.ask(o).filter(|_| differs) {
+    let refused = match typing.ask(o, &snap.hands).filter(|_| differs) {
         Some(ask) => refused(state, snap, o, &ask),
         None => None,
     };
@@ -507,33 +545,49 @@ fn progress_or_agent(
     }
 }
 
-/// The Hand row, `whose` is what it shows and `None` is "Mixed". Gives the
-/// hand that was picked.
+/// What the Hand row shows.
+struct HandRow<'a> {
+    /// `None` is "Mixed".
+    whose: Option<&'a Whose>,
+    /// It is only picked and wrote nothing here yet.
+    picked: bool,
+    /// For a new handwriting.
+    new: bool,
+    /// Why nothing can be picked now.
+    wait: Option<&'a str>,
+}
+
+/// The Hand row. Gives the hand that was picked.
 fn hand_row(
     ui: &mut Ui,
     snap: &Snapshot,
     env: &mut Env<'_>,
-    whose: Option<&Whose>,
-    wait: Option<&str>,
+    row: &HandRow<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> Option<HandRef> {
-    let here = match whose {
+    let wait = row.wait;
+    let here = match row.whose {
         Some(Whose::Here(hand)) => Some(hand),
         _ => None,
     };
-    let (label, lost) = match whose {
+    let (label, lost) = match row.whose {
         None => ("Mixed".into(), None),
         Some(Whose::Here(hand)) => (hand.name.clone(), None),
         Some(Whose::NotHere(name)) => (
             NOT_ON_THIS_COMPUTER.replace("{name}", name),
-            Some((NOT_HERE, NOT_HERE_CARD)),
+            Some(match row.picked {
+                true => (PICK_GONE, PICK_GONE_CARD),
+                false => (NOT_HERE, NOT_HERE_CARD),
+            }),
         ),
         Some(Whose::NotKnown) => (NOT_KNOWN_NAME.into(), Some((NOT_KNOWN, NOT_KNOWN_CARD))),
     };
+    let about = if row.new { HAND_NEW_CARD } else { HAND_CARD };
     let card = match lost {
-        Some((_, card)) => format!("{card}\n\n{HAND_CARD}"),
-        None => HAND_CARD.into(),
+        // The button may cut the name.
+        Some((_, card)) => format!("{label}. {card}\n\n{about}"),
+        None => about.into(),
     };
     let mut picked = None;
     blocks::row_dimmed(ui, HAND, &card, wait, None, |ui| {
@@ -628,7 +682,14 @@ fn several_body(
     let first = every.next();
     let common = first.filter(|first| every.all(|w| w == *first));
     let wait = writes.then_some(FIELDS_WAIT);
-    if let Some(hand) = hand_row(ui, snap, env, common.as_ref(), wait, t, actions) {
+    let picked = |o: &&ObjView| state.draft_of(snap, Of::Object(o.id)).hand.is_some();
+    let row = HandRow {
+        whose: common.as_ref(),
+        picked: all.iter().any(picked),
+        new: false,
+        wait,
+    };
+    if let Some(hand) = hand_row(ui, snap, env, &row, t, actions) {
         for o in all {
             let mut draft = state.draft_of(snap, Of::Object(o.id));
             let own = Draft::new(draft.doc_id, draft.of).whose(Some(o), &snap.hands);
@@ -643,12 +704,14 @@ fn several_body(
     ui.add_space(metrics::SPACE_4);
 
     let asks = hand_asks(state, snap, all);
+    let wrong = wrong_ones(state, snap, &asks);
     if writes {
         blocks::actions_row(ui, "", SEVERAL_CARD, |ui| {
             stop_own(ui, state, STOP, STOP_CARD, actions);
         });
     } else {
         let mut why = asks.is_empty().then(|| NOTHING_PICKED.to_string());
+        why = why.or_else(|| wrong.first().map(|(_, named)| named.clone()));
         for (o, ask) in &asks {
             why = why.or_else(|| why_not(state, snap, Some(o), ask, APPLY));
         }
@@ -694,13 +757,14 @@ fn several_body(
     if (all.iter()).any(|o| state.stops(snap, Of::Object(o.id))) {
         add(STOPPING.into(), t.text_dim);
     }
-    for (o, ask) in &asks {
-        if let Some(why) = refused(state, snap, Some(o), ask) {
-            add(why, t.warn_text);
-        }
+    for (_, named) in &wrong {
+        add(named.clone(), t.warn_text);
     }
     for o in all {
-        if let Some(why) = state.draft_of(snap, Of::Object(o.id)).failed {
+        let failed = state.draft_of(snap, Of::Object(o.id)).failed;
+        // What is still wrong is told above, with a name.
+        let told = |failed: &String| wrong.iter().any(|(why, _)| why == failed);
+        if let Some(why) = failed.filter(|failed| !told(failed)) {
             let ink = match was_stopped(&why) {
                 true => t.text_dim,
                 false => t.warn_text,
@@ -713,6 +777,52 @@ fn several_body(
             ui.add_space(metrics::SPACE_4);
         }
         blocks::note(ui, note, *ink);
+    }
+}
+
+/// Why some of `asks` cannot be written: the reason, and the same with the
+/// first words of the handwriting it is about. What is wrong with all of
+/// them needs no name.
+fn wrong_ones(
+    state: &mut State,
+    snap: &Snapshot,
+    asks: &[(&ObjView, Ask)],
+) -> Vec<(String, String)> {
+    let mut wrong = Vec::new();
+    for (o, ask) in asks {
+        if let Some(why) = refused(state, snap, Some(o), ask) {
+            wrong.push((*o, why));
+        }
+    }
+    let first = wrong.first().map(|(_, why)| why.clone());
+    let all = asks.len() > 1
+        && wrong.len() == asks.len()
+        && wrong.iter().all(|(_, why)| Some(why) == first.as_ref());
+    let named = |(o, why): (&ObjView, String)| {
+        let words = o.handwriting.as_ref().map(first_words);
+        match words.filter(|_| !all) {
+            Some(words) => (why.clone(), format!("\"{words}\": {why}")),
+            None => (why.clone(), why),
+        }
+    };
+    wrong.into_iter().map(named).collect()
+}
+
+/// The first words of `h`, enough to know it by.
+fn first_words(h: &Handwriting) -> String {
+    let mut lines = h.lines.iter().map(|l| l.words.trim());
+    let line = lines.find(|l| !l.is_empty()).unwrap_or_default();
+    match line.char_indices().nth(FIRST_WORDS) {
+        Some((end, _)) => {
+            let cut = &line[..end];
+            // Not in the middle of a word, when there are several.
+            let whole = cut.rfind(' ').filter(|_| !line[end..].starts_with(' '));
+            format!(
+                "{}...",
+                cut[..whole.unwrap_or(end)].trim_end_matches(|c: char| !c.is_alphanumeric())
+            )
+        }
+        None => line.to_owned(),
     }
 }
 
@@ -842,10 +952,16 @@ fn buttons(
         });
         return;
     }
-    let changes = typing.ask(o);
+    let changes = typing.ask(o, &snap.hands);
     let apply_why = match &changes {
         None => Some(NOTHING_CHANGED.to_string()),
         Some(ask) => why_not(state, snap, o, ask, APPLY),
+    };
+    let all_lines = typing.hand.is_some() || typing.neatness.is_some();
+    let apply_card = match (o, all_lines) {
+        (None, _) => APPLY_NEW_CARD,
+        (Some(_), true) => APPLY_ALL_CARD,
+        (Some(_), false) => APPLY_CARD,
     };
     let again = o.map(|o| Ask {
         again: true,
@@ -858,7 +974,7 @@ fn buttons(
     };
     blocks::actions_row(ui, "", SECTION_CARD, |ui| {
         for (name, card, why, ask) in [
-            (APPLY, APPLY_CARD, apply_why, draft.ask(o)),
+            (APPLY, apply_card, apply_why, draft.ask(o, &snap.hands)),
             (AGAIN, AGAIN_CARD, again_why, again),
         ] {
             let r = ui.add_enabled(why.is_none(), egui::Button::new(name));

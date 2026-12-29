@@ -35,7 +35,8 @@ pub struct Draft {
     pub line_spacing: Option<f64>,
     pub align: Option<Align>,
     pub neatness: Option<f64>,
-    /// The hand that is picked in place of the one it has.
+    /// The hand that is picked in place of the one it has; for a new
+    /// handwriting every pick, also of the one used last.
     pub hand: Option<HandRef>,
     /// Why the last try to write it did not work.
     pub failed: Option<String>,
@@ -86,8 +87,10 @@ impl Draft {
     }
 
     /// What Apply asks for: only what differs from `o`, the object it is
-    /// for. `None` when nothing does. A new handwriting is always asked for.
-    pub fn ask(&self, o: Option<&ObjView>) -> Option<Ask> {
+    /// for. `None` when nothing does. A new handwriting is always asked for,
+    /// with the hand it shows: another one may be the last by the time it is
+    /// written.
+    pub fn ask(&self, o: Option<&ObjView>, hands: &Hands) -> Option<Ask> {
         let lines = |words: &str| lines_of(words).map(str::to_owned).collect();
         match self.of {
             Of::New { at } => Some(Ask {
@@ -96,7 +99,10 @@ impl Draft {
                 line_spacing: self.line_spacing,
                 align: self.align,
                 neatness: self.neatness,
-                hand: self.hand.clone(),
+                hand: Some(match &self.hand {
+                    Some(hand) => hand.clone(),
+                    None => hands.last().hand.clone(),
+                }),
                 ..Ask::new(Target::New { at })
             }),
             Of::Object(id) => {

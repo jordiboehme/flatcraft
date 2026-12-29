@@ -306,6 +306,12 @@ impl HandwritingState {
             }
         };
         let sent: Vec<Draft> = asks.iter().map(sent).collect();
+        // A new one stays with this hand from here on, also after a stop or
+        // when somebody just removed it: the reason is about this one.
+        for d in sent.iter().filter(|d| matches!(d.of, Of::New { .. })) {
+            let hand = d.hand.clone();
+            self.drafts.change(doc_id, d.of, |d| d.hand = hand);
+        }
         match (self.worker).start_all(ctx, Arc::clone(session), doc_id, asks) {
             Ok(()) => {
                 for d in &sent {

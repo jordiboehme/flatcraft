@@ -74,22 +74,16 @@ impl Session {
     }
 
     /// The person wrote with the hand they picked: the next new handwriting
-    /// starts with it. When that cannot be stored, it counts until FlatCraft
-    /// closes. No registry command calls this.
+    /// starts with it. When that cannot be stored, it counts here anyway, and
+    /// the next store takes it along ([`Session::write_prefs`]). No registry
+    /// command calls this.
     pub fn hand_used(&mut self, hand: &HandRef) {
         let last = HandId::parse(&hand.id);
-        if self.prefs.handwriting.last == last {
+        if self.prefs.handwriting.last == last && self.hand_not_stored.is_none() {
             return;
         }
-        let _ = self.update_prefs(|p| {
-            // Another window may have removed it.
-            if last
-                .as_ref()
-                .is_none_or(|id| p.handwriting.find(id).is_some())
-            {
-                p.handwriting.last = last;
-            }
-        });
+        self.hand_not_stored = Some(last);
+        let _ = self.update_prefs(|_| {});
     }
 
     /// The hands there are to write with, and which was used last.

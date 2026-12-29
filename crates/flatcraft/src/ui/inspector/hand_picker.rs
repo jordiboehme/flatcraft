@@ -139,9 +139,10 @@ fn body(
         ui.memory_mut(|m| m.request_focus(*id));
         ui.ctx().request_repaint();
     } else if let Some(at) = at {
-        // Up and Down belong to the list.
+        // Up and Down belong to the list, and there is nothing at its sides.
         let filter = EventFilter {
             vertical_arrows: true,
+            horizontal_arrows: true,
             ..EventFilter::default()
         };
         ui.memory_mut(|m| m.set_focus_lock_filter(ids[at], filter));

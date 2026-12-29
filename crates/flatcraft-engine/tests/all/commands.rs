@@ -2652,6 +2652,64 @@ fn agents_lose_the_permission_when_the_store_fails() {
     assert!(s.prefs.allow_agent_cuts);
 }
 
+/// The hand used last could not be stored: the next store takes it along,
+/// and writing with it again tries again.
+#[cfg(unix)]
+#[test]
+fn a_last_hand_that_was_not_stored_is_stored_later() {
+    use flatcraft_engine::handwriting::hands::{Hand, HandId};
+    use std::os::unix::fs::PermissionsExt as _;
+    for again in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = prefs_session(&dir);
+        s.watch_prefs_file();
+        let locked = |on: bool| {
+            let mode = std::fs::Permissions::from_mode(if on { 0o555 } else { 0o755 });
+            std::fs::set_permissions(dir.path(), mode).unwrap();
+            std::fs::write(dir.path().join("probe"), "").is_err()
+        };
+        let id = HandId::of(&[b"Marta"]);
+        let hand = Hand {
+            id: id.clone(),
+            name: "Marta".into(),
+            passed: 30,
+            tries: 60,
+            sample: None,
+            letters_from: "made-up".into(),
+        };
+        s.update_prefs(|p| p.handwriting.add(hand)).unwrap();
+        let used = s.hands().find(id.as_str()).unwrap().hand.clone();
+        if !locked(true) {
+            return; // The administrator may write everywhere.
+        }
+        s.hand_used(&used);
+        locked(false);
+        let last = || Preferences::read(dir.path()).unwrap().handwriting.last;
+        assert_eq!(
+            (last(), &s.prefs.handwriting.last),
+            (None, &Some(id.clone()))
+        );
+        // Another window stores something: it still counts here.
+        let now = Preferences::load(dir.path());
+        let other = Preferences::update(dir.path(), &now, |p| p.auto_reload = !p.auto_reload);
+        other.1.unwrap();
+        s.refresh_prefs_now();
+        assert_eq!(s.prefs.handwriting.last, Some(id.clone()));
+        match again {
+            true => s.hand_used(&used),
+            false => s.update_prefs(|p| p.rotate_each = true).unwrap(),
+        }
+        assert_eq!(last(), Some(id.clone()), "{again}");
+        // It is done: another window may use another one now.
+        let now = Preferences::load(dir.path());
+        let other = Preferences::update(dir.path(), &now, |p| p.handwriting.last = None);
+        other.1.unwrap();
+        s.refresh_prefs_now();
+        s.update_prefs(|p| p.rotate_each = false).unwrap();
+        assert_eq!(last(), None, "{again}");
+    }
+}
+
 #[test]
 fn new_documents_start_on_a_mat_the_default_plotter_has() {
     let dir = tempfile::tempdir().unwrap();

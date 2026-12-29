@@ -275,6 +275,150 @@ fn a_stopped_hand_was_not_used() {
     assert_eq!(d.hand(), "Marta", "the pick stays");
 }
 
+/// What another window did.
+impl Desk {
+    fn elsewhere(&self, change: impl FnOnce(&mut Preferences)) {
+        let now = Preferences::load(self.dir.path());
+        Preferences::update(self.dir.path(), &now, change)
+            .1
+            .unwrap();
+    }
+
+    fn count(&self) -> usize {
+        self.s.lock().unwrap().doc().document.objects.len()
+    }
+}
+
+/// A pick stays, also when it is the hand used last and that changes.
+#[test]
+fn a_new_handwriting_keeps_the_hand_that_was_picked() {
+    let mut d = desk();
+    d.hands(&["Marta", "Jon"]);
+    let last = |d: &mut Desk, name: &str| {
+        let id = id(name);
+        (d.s.lock().unwrap())
+            .update_prefs(|p| p.handwriting.last = Some(id))
+            .unwrap();
+        d.show();
+    };
+    last(&mut d, "Marta");
+    d.new_card();
+    d.type_in(WORDS, "ab");
+    d.pick("Jon");
+    d.pick("Marta");
+    last(&mut d, "Jon");
+    assert_eq!(d.hand(), "Marta");
+    d.click(APPLY);
+    d.done();
+    let new = d.s.lock().unwrap().doc().document.objects[0].id.0;
+    assert_eq!(d.models(new), ["Marta-model"]);
+}
+
+#[test]
+fn a_new_handwriting_says_when_its_pick_is_gone() {
+    let mut d = desk();
+    d.hands(&["Marta", "Jon"]);
+    d.new_card();
+    d.type_in(WORDS, "ab");
+    d.pick(BUILT_IN);
+    d.pick("Jon");
+    (d.s.lock().unwrap())
+        .update_prefs(|p| p.handwriting.last = Some(id("Jon")))
+        .unwrap();
+    d.show();
+    d.remove("Jon");
+    assert_eq!(d.hand(), "Jon (not on this computer)");
+    assert!(d.has(PICK_GONE) && !d.has(NOT_HERE));
+    assert!(d.card_says(HAND, PICK_GONE_CARD));
+    d.dimmed(APPLY, NO_HAND);
+    d.click(TAKE_BACK);
+    d.h.step();
+    assert_eq!((d.hand(), d.text(WORDS)), (BUILT_IN.into(), "ab".into()));
+    assert!(!d.has(TAKE_BACK) && d.on(APPLY));
+}
+
+/// What the row shows is what writes, whatever another window did just
+/// before the click.
+#[test]
+fn a_new_handwriting_is_written_by_the_hand_it_shows() {
+    let mut d = desk();
+    d.hands(&["Marta", "Jon"]);
+    (d.s.lock().unwrap())
+        .update_prefs(|p| p.handwriting.last = Some(id("Marta")))
+        .unwrap();
+    d.new_card();
+    d.type_in(WORDS, "ab");
+    let blind = |d: &Desk| {
+        // The window looks at the file only when something is written.
+        let mut s = d.s.lock().unwrap();
+        s.watch_prefs_file();
+        let later = std::time::Duration::from_secs(3600);
+        s.refresh_prefs(std::time::Instant::now() + later);
+    };
+    blind(&d);
+    d.elsewhere(|p| p.handwriting.remove(&id("Marta")));
+    assert_eq!(d.hand(), "Marta");
+    d.click(APPLY);
+    d.done();
+    assert_eq!(d.count(), 0);
+    assert_eq!(d.hand(), "Marta (not on this computer)");
+    assert!(d.has(NO_HAND));
+    assert_eq!(d.text(WORDS), "ab");
+
+    // The other one wrote with another hand.
+    d.hands(&["Marta"]);
+    blind(&d);
+    d.elsewhere(|p| p.handwriting.last = Some(id("Jon")));
+    d.click(APPLY);
+    d.done();
+    let new = d.s.lock().unwrap().doc().document.objects[0].id.0;
+    assert_eq!(d.models(new), ["Marta-model"]);
+    assert_eq!(d.last(), Some(id("Marta")));
+}
+
+/// Only the pick goes, the words stay: the old hand is in no list.
+#[test]
+fn a_pick_can_be_taken_back_alone() {
+    let mut d = desk();
+    d.hands(&["Marta", "Jon"]);
+    d.card_by("Marta", &["ab"]);
+    d.remove("Marta");
+    d.type_in(WORDS, "xy");
+    assert!(!d.has(TAKE_BACK));
+    d.pick("Jon");
+    assert!(d.card_says(TAKE_BACK, TAKE_BACK_CARD));
+    d.remove("Jon");
+    assert_eq!(d.hand(), "Jon (not on this computer)");
+    assert!(d.has(PICK_GONE) && !d.card_says(HAND, NOT_HERE_CARD));
+    d.click(TAKE_BACK);
+    d.h.step();
+    assert_eq!(d.hand(), "Marta (not on this computer)");
+    assert!(d.has(NOT_HERE) && !d.has(TAKE_BACK));
+    assert_eq!(d.text(WORDS), "xy");
+}
+
+/// The cards say what happens in each case.
+#[test]
+fn the_cards_are_true_for_every_case() {
+    let mut d = desk();
+    d.hands(&["Marta"]);
+    let card = d.card_by(BUILT_IN, &["ab"]);
+    d.type_in(WORDS, "xy");
+    assert!(d.card_says(APPLY, APPLY_CARD));
+    d.pick("Marta");
+    assert!(d.card_says(APPLY, APPLY_ALL_CARD) && !d.card_says(APPLY, APPLY_CARD));
+    d.pick(BUILT_IN);
+    d.set(NEATNESS_VALUE, "80");
+    assert!(d.card_says(APPLY, APPLY_ALL_CARD));
+    d.click(DISCARD);
+    d.new_card();
+    d.type_in(WORDS, "ab");
+    assert!(d.card_says(APPLY, APPLY_NEW_CARD));
+    assert!(d.card_says(HAND, HAND_NEW_CARD) && !d.card_says(HAND, "Undo brings"));
+    d.select(&[card]);
+    assert!(d.card_says(HAND, HAND_CARD));
+}
+
 // ------------------------------------------------- several
 
 #[test]
@@ -386,6 +530,33 @@ fn several_that_stop_change_nothing() {
         d.select(&[a, b]);
         assert_eq!(d.hand(), "Marta", "{gone}");
     }
+}
+
+/// One of them keeps the others waiting: it is named.
+#[test]
+fn several_name_the_one_that_cannot_be_written() {
+    let mut d = desk();
+    d.hands(&["Marta"]);
+    let a = d.card_by(BUILT_IN, &["ab"]);
+    let b = d.card_by(BUILT_IN, &["cd"]);
+    {
+        // As a project of somebody else may have it.
+        let mut s = d.s.lock().unwrap();
+        let o = s.doc_mut().document.get_mut(ObjectId(b)).unwrap();
+        o.handwriting.as_mut().unwrap().lines[0].words =
+            "Happy birthday to you, dear \u{42f}".into();
+    }
+    d.run("object.rename", json!({ "id": b, "name": "card" }));
+    d.select(&[a, b]);
+    d.pick("Marta");
+    let named = "\"Happy birthday to you...\": ";
+    assert!(d.h.query_all_by_label_contains(named).count() > 0);
+    d.dimmed(APPLY, named);
+    assert_eq!(
+        d.h.query_all_by_label_contains("\"ab\": ").count(),
+        0,
+        "the other one is fine"
+    );
 }
 
 // ------------------------------------------------- a hand that is not here
@@ -584,6 +755,10 @@ fn keys_work_in_the_list() {
     assert!(d.is_open());
     // It begins at the hand it has.
     assert!(d.row("Marta").is_focused());
+    for side in [Key::ArrowLeft, Key::ArrowRight] {
+        d.keys(&[side, side]);
+        assert!(d.is_open() && d.row("Marta").is_focused(), "{side:?}");
+    }
     d.keys(&[Key::ArrowDown]);
     assert!(d.row("Jon").is_focused());
     d.keys(&[Key::ArrowDown]);
@@ -682,4 +857,10 @@ fn the_card_explains_a_hand() {
     assert!(d.card_says(HAND, HAND_CARD));
     d.remove("Marta");
     assert!(d.card_says(HAND, NOT_HERE_CARD));
+    // A long name fits only there.
+    let long = "Grandma from the house at the end of the long road up north";
+    d.hands(&[long]);
+    d.card_by(long, &["ab"]);
+    d.remove(long);
+    assert!(d.card_says(HAND, &format!("{long} (not on this computer)")));
 }

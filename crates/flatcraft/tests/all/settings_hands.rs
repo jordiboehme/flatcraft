@@ -493,7 +493,6 @@ fn every_page_waits_after_a_failed_store() {
     assert_eq!(d.s.lock().unwrap().prefs.auto_reload, was);
 }
 
-/// One that was never stored has nothing to wait for.
 /// Agents lose the permission at once. Given back, it waits for Apply.
 #[cfg(unix)]
 #[test]
@@ -526,6 +525,40 @@ fn a_permission_taken_from_agents_is_gone_at_once() {
     assert!(!may(&d) && !stored(&d));
 }
 
+/// The file still says yes after Cancel: the row says so, and Apply can
+/// store it later.
+#[cfg(unix)]
+#[test]
+fn a_permission_that_is_off_only_here_says_so() {
+    use flatcraft::ui::settings_window::AGENTS_OFF_NOT_SAVED;
+    let allow = "Allow agents to start jobs";
+    let mut d = desk();
+    let stored = |d: &Desk| Preferences::load(d.dir.path()).allow_agent_cuts;
+    (d.s.lock().unwrap())
+        .update_prefs(|p| p.allow_agent_cuts = true)
+        .unwrap();
+    d.open();
+    d.tab("Agents");
+    assert!(!d.has(AGENTS_OFF_NOT_SAVED));
+    d.click(allow);
+    if !locked(&d, true) {
+        locked(&d, false);
+        return;
+    }
+    d.click("Apply");
+    assert!(d.has(AGENTS_OFF_NOT_SAVED));
+    d.click("Cancel");
+    locked(&d, false);
+    d.open();
+    d.tab("Agents");
+    assert!(d.has(AGENTS_OFF_NOT_SAVED) && stored(&d));
+    assert!(d.on("Apply"));
+    d.click("Apply");
+    assert!(!d.has(AGENTS_OFF_NOT_SAVED) && !stored(&d) && !d.on("Apply"));
+    assert!(!d.s.lock().unwrap().prefs.allow_agent_cuts);
+}
+
+/// One that was never stored has nothing to wait for.
 #[test]
 fn a_new_hand_that_is_removed_goes_at_once() {
     let mut d = desk();
