@@ -12,7 +12,7 @@ use common::{
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::export_dialog::{self, ExportDialog};
-use flatcraft::ui::files::filter;
+use flatcraft::ui::files::{FilePicker, FileRequest, filter};
 use flatcraft::ui::menu_model::{Cmd, MenuInput, MenuModel};
 use flatcraft::ui::toasts::{Toast, ToastKind};
 use flatcraft::ui::{Action, Workspace};
@@ -135,7 +135,8 @@ fn the_default_name_follows_the_project_file() {
             format: ExportFormat::Pdf,
             scope: ExportScope::All,
             include_skipped: false,
-            layers: None,
+            picked: None,
+            layers: ExportLayers::Objects,
         })],
     );
     common::wait_for_long(&mut h);
@@ -363,6 +364,165 @@ fn a_pick_by_hand_stays() {
     click_export(&mut h);
     let text = std::fs::read_to_string(&svg).unwrap();
     assert_eq!(text.matches("inkscape:groupmode=\"layer\"").count(), 1);
+}
+
+/// The layers the file has: steps have Inkscape layers, objects have none.
+fn written_layers(path: &std::path::Path) -> ExportLayers {
+    let text = std::fs::read_to_string(path).unwrap();
+    if text.contains("inkscape:groupmode") {
+        ExportLayers::Steps
+    } else {
+        ExportLayers::Objects
+    }
+}
+
+/// A square of `side` mm with its corner at `x`, 10 mm.
+fn put_square(s: &SharedSession, side: u32, x: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}mm" height="{side}mm" viewBox="0 0 {side} {side}"><path d="M0 0H{side}V{side}H0Z"/></svg>"#
+    );
+    let id = exec(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "square" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    exec(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": 10.0 }),
+    );
+    id
+}
+
+/// A step with a line the window counts and the cut does not: a square
+/// with Visible outline that a skipped one covers. The file has the layers
+/// the window shows.
+#[test]
+fn a_covered_step_is_written_as_the_window_shows_it() {
+    let out = tempfile::tempdir().unwrap();
+    let svg = out.path().join("x.svg");
+    let (_d, s, mut h, _p, _) = rig(0, vec![svg.clone()]);
+    let back = put_square(&s, 10, 20.0);
+    let cover = put_square(&s, 40, 10.0);
+    let other = put_square(&s, 20, 100.0);
+    exec(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [back], "mode": "visible_outline" }),
+    );
+    exec(
+        &s,
+        "object.set_cut",
+        json!({ "ids": [cover], "cut": false }),
+    );
+    exec(&s, "steps.add", json!({ "ids": [other] }));
+    exec(&s, "object.select", json!({ "ids": [] }));
+    h.run_plan();
+    open_from_app_bar(&mut h);
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    click_export(&mut h);
+    assert_eq!(written_layers(&svg), ExportLayers::Steps);
+}
+
+/// The other way round: a step whose only line is None and then gets Merged
+/// outline, whose line has the style of the object and is cut.
+#[test]
+fn a_merged_none_line_is_written_as_the_window_shows_it() {
+    let out = tempfile::tempdir().unwrap();
+    let svg = out.path().join("x.svg");
+    let (_d, s, mut h, _p, _) = rig(0, vec![svg.clone()]);
+    let none = put_square(&s, 10, 20.0);
+    let other = put_square(&s, 20, 100.0);
+    exec(
+        &s,
+        "shape.set_line_style",
+        json!({ "id": none, "shapes": [{ "shape": 1 }], "style": "none" }),
+    );
+    exec(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [none], "mode": "merged_outline" }),
+    );
+    exec(&s, "steps.add", json!({ "ids": [other] }));
+    exec(&s, "object.select", json!({ "ids": [] }));
+    h.run_plan();
+    open_from_app_bar(&mut h);
+    assert_eq!(shown_layers(&h), ExportLayers::Objects);
+    click_export(&mut h);
+    assert_eq!(written_layers(&svg), ExportLayers::Objects);
+}
+
+/// A save dialog in which time passes: an agent hides an object before
+/// the person answers.
+struct SlowPicker {
+    s: SharedSession,
+    hides: u64,
+    answer: PathBuf,
+}
+
+impl FilePicker for SlowPicker {
+    fn pick_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_files(&mut self, _: &FileRequest) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn save_file(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        exec(
+            &self.s,
+            "object.set_visible",
+            json!({ "ids": [self.hides], "visible": false }),
+        );
+        Some(self.answer.clone())
+    }
+
+    fn pick_folder(&mut self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn what_was_shown_at_the_click_is_written() {
+    let out = tempfile::tempdir().unwrap();
+    let svg = out.path().join("x.svg");
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    put_square(&s, 20, 10.0);
+    let two = put_square(&s, 20, 100.0);
+    exec(&s, "steps.add", json!({ "ids": [two] }));
+    exec(&s, "object.select", json!({ "ids": [] }));
+    let picker = SlowPicker {
+        s: s.clone(),
+        hides: two,
+        answer: svg.clone(),
+    };
+    let mut h = harness_with(&dir, s, move |app| app.with_file_picker(picker));
+    to_layout(&mut h);
+    h.run_plan();
+    open_from_app_bar(&mut h);
+    assert_eq!(shown_layers(&h), ExportLayers::Steps);
+    click_export(&mut h);
+    // One step is left, and it is written the way the window said.
+    let text = std::fs::read_to_string(&svg).unwrap();
+    assert_eq!(text.matches("<g ").count(), 1, "{text}");
+    assert_eq!(written_layers(&svg), ExportLayers::Steps);
+}
+
+/// The card of "One per object" is true for each format.
+#[test]
+fn the_card_of_one_per_object_names_every_format() {
+    let card = export_dialog::layers_hint(ExportLayers::Objects);
+    for part in [
+        "In a DXF every object gets a layer of its own",
+        "in an SVG a group of its own",
+        "A PDF has neither",
+    ] {
+        assert!(card.contains(part), "{part}: {card}");
+    }
 }
 
 #[test]

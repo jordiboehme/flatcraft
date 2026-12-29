@@ -120,7 +120,7 @@ pub fn layers_hint(l: ExportLayers) -> &'static str {
             "Layers are like clear sheets in the file that other apps can show, hide or pick one by one. Each step gets one, in cut order, with its number, its name and its lines in the colour of the step, so you see which line belongs to which step. A weed box and weed lines get a layer of their own next to it."
         }
         ExportLayers::Objects => {
-            "Every object gets its own layer and all lines are black. Good for a design with one step, or when you want to pick single objects in the other app. A PDF has no layers this way."
+            "All lines are black. In a DXF every object gets a layer of its own, in an SVG a group of its own: lines the other app picks and moves as one. A PDF has neither. Good for a design with one step, or to pick single objects in the other app."
         }
     }
 }
@@ -137,7 +137,10 @@ pub struct ExportDialog {
     pub include_skipped: bool,
     /// The layers the person picked while this window is open; `None`
     /// follows the steps ([`ExportLayers::default_for`]).
-    pub layers: Option<ExportLayers>,
+    pub picked: Option<ExportLayers>,
+    /// The layers the window shows, set on every frame: what is written,
+    /// also when the project changes before the file has a name.
+    pub layers: ExportLayers,
 }
 
 impl ExportDialog {
@@ -149,7 +152,8 @@ impl ExportDialog {
             format: ExportFormat::Svg,
             scope: ExportScope::default_for(has_selection),
             include_skipped: false,
-            layers: None,
+            picked: None,
+            layers: ExportLayers::Objects,
         }
     }
 }
@@ -356,16 +360,16 @@ fn controls(
     let include = d.include_skipped && any_skipped;
     ui.add_space(metrics::SPACE_4);
     ui.label(RichText::new("Layers").strong());
-    let shown = d
-        .layers
+    d.layers = d
+        .picked
         .unwrap_or_else(|| ExportLayers::default_for(steps_in(snap, d.scope, include)));
     ui.horizontal(|ui| {
         for l in [ExportLayers::Steps, ExportLayers::Objects] {
             let label = layers_label(l);
-            let r = ui.radio(shown == l, label);
+            let r = ui.radio(d.layers == l, label);
             set_name(ui, &r, label);
             if r.clicked() {
-                d.layers = Some(l);
+                d.picked = Some(l);
             }
             groups::card(&r, label, layers_hint(l), None, false);
         }
