@@ -133,6 +133,9 @@ pub(crate) fn limit_offset_in(profiles: &flatcraft_device::ProfileStore, plotter
         .unwrap_or(0.25)
 }
 
+/// The error of a file whose shapes no place on any mat can hold.
+const ENDLESS: &str = "This drawing is over 1 km in size. Check its size in your drawing app, then save it and try again.";
+
 /// Adds an object to the active document and selects it. It keeps its
 /// position from the source page if it lies inside the cutting area;
 /// otherwise its top-left corner goes to the top-left of the cutting area.
@@ -146,6 +149,13 @@ fn add_object(
     paths: std::sync::Arc<Vec<CutPath>>,
     frame: Rect,
 ) -> Result<ObjectId, CommandError> {
+    // Such an object is refused in any place. Its bounds with the knife
+    // take very long, so this comes first.
+    let most = 2.0 * flatcraft_core::transform::MAX_PLACEMENT_MM;
+    let fits = |r: Rect| r.width() <= most && r.height() <= most;
+    if !(fits(frame) && flatcraft_core::geometry::bounds(&paths).is_none_or(fits)) {
+        return Err(CommandError::Refused(ENDLESS.into()));
+    }
     let area = cutting_area(s).ok();
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;

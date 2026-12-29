@@ -196,7 +196,7 @@ fn try_it(s: &mut Session, path: &Path) -> bool {
 }
 
 /// Nothing breaks off, whatever a file holds, and nothing takes long. When
-/// the whole test ends at once, `last` in the folder it names is the file.
+/// the whole test ends at once, `last-...` in the folder it names is the file.
 #[test]
 #[ignore = "a minute of damaged files; run with --run-ignored only"]
 fn damaged_files_never_break_off() {
@@ -212,7 +212,7 @@ fn damaged_files_never_break_off() {
     };
     let kept = std::env::temp_dir().join("flatcraft-damaged");
     std::fs::create_dir_all(&kept).unwrap();
-    println!("kept in {}", kept.display());
+    println!("findings are kept in {}", kept.display());
     // A panic is caught by the look and the import, so it is counted here.
     let broke: Arc<Mutex<Vec<String>>> = Arc::default();
     let note = Arc::clone(&broke);
@@ -265,6 +265,11 @@ fn damaged_files_never_break_off() {
         }
     }
     std::panic::set_hook(before);
+    // Only what was found stays.
+    for (name, _) in &files {
+        let _ = std::fs::remove_file(kept.join(format!("last-{name}")));
+    }
+    let _ = std::fs::remove_dir(&kept);
     println!("{tried} files, {came} still came in, the slowest: {slowest:?}");
     assert!(found.is_empty(), "{found:#?}");
 }
@@ -281,12 +286,17 @@ fn shapes(s: &Session) -> Vec<(String, usize, [i64; 4])> {
 
 /// Every file of `FLATCRAFT_SAMPLES`: all pages come in, are saved, opened
 /// and reloaded, and every object is a job of its own in the simulator. It
-/// prints what came of it.
+/// prints what came of it. Without files it fails and says so.
 #[test]
 #[ignore = "real files; run with --run-ignored only"]
 fn samples_get_to_the_simulator() {
+    let samples = samples();
+    assert!(
+        !samples.is_empty(),
+        "no files to try: name the folders with your PDF, Illustrator and DXF files in FLATCRAFT_SAMPLES"
+    );
     let mut wrong = Vec::new();
-    for (number, path) in samples().iter().enumerate() {
+    for (number, path) in samples.iter().enumerate() {
         let kind = path.extension().unwrap().to_string_lossy().into_owned();
         let d = dirs();
         let plotters = d.config.path().join("plotters");

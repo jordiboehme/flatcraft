@@ -1502,8 +1502,28 @@ mod tests {
                 first_page_svg_within(&pdf, &few_draws(11)).is_ok(),
                 "{text}"
             );
-            is_too_much(first_page_svg_within(&pdf, &few_draws(10)));
+            let r = first_page_svg_within(&pdf, &few_draws(10)).map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfTooManyLetters { page: 0 })),
+                "{text}: {r:?}"
+            );
         }
+    }
+
+    /// Letters are named only where they are what takes the most: here the
+    /// page draws a part again and again, and each has one letter.
+    #[test]
+    fn parts_with_a_letter_each_are_no_text_that_is_too_long() {
+        let pdf = testing::pdf(
+            "<< /XObject << /F 5 0 R >> >>",
+            &b"/F Do ".repeat(20),
+            &[(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+                b"BT /T 1 Tf (a) Tj ET",
+            )],
+        );
+        assert!(first_page_svg_within(&pdf, &few_draws(41)).is_ok());
+        is_too_much(first_page_svg_within(&pdf, &few_draws(40)));
     }
 
     /// hayro keeps a byte for every colour of a pixel, whatever its stream
@@ -1568,7 +1588,7 @@ mod tests {
         let too_large = |r: Result<PdfPage, ImportError>, content: &str| {
             let r = r.map(|p| p.svg.len());
             assert!(
-                matches!(r, Err(ImportError::PdfImageTooLarge)),
+                matches!(r, Err(ImportError::PdfGradientsTooLarge { page: 0 })),
                 "{content}: {r:?}"
             );
         };
@@ -1601,7 +1621,7 @@ mod tests {
         assert!(first_page_svg_within(&many, &pictures(820_000)).is_ok());
         let r = first_page_svg_within(&many, &pictures(780_000)).map(|p| p.svg.len());
         assert!(
-            matches!(r, Err(ImportError::PdfPicturesTooLarge { page: 0 })),
+            matches!(r, Err(ImportError::PdfGradientsTooLarge { page: 0 })),
             "{r:?}"
         );
         // The real limit, on a small page: 2 million x 2 million points.

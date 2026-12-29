@@ -63,6 +63,21 @@ pub enum ImportError {
         page_text(*page, "The", "Page")
     )]
     PdfDrawsTooMuch { page: usize },
+    /// The gradients on a page of a PDF that SVG does not know become
+    /// pictures: one takes more than [`pdf::MAX_IMAGE_BYTES`], or all of
+    /// them more than [`pdf::MAX_PICTURE_BYTES`].
+    #[error(
+        "The gradients on {} are too large to read. Fill those shapes with one plain colour in your drawing app, then save the PDF and try again.",
+        page_text(*page, "the", "page")
+    )]
+    PdfGradientsTooLarge { page: usize },
+    /// A page of a PDF passes [`pdf::MAX_DRAWS`], and most of that are
+    /// letters.
+    #[error(
+        "{} has far too many letters to read. Delete the text you do not want to cut in your drawing app, or save only the part you want to cut, then try again.",
+        page_text(*page, "The", "Page")
+    )]
+    PdfTooManyLetters { page: usize },
     /// An arc, circle or rounded corner that would become more than
     /// [`svg::MAX_ARC_CURVES`] curves.
     #[error(
@@ -116,7 +131,9 @@ impl ImportError {
             | ImportError::PdfImageTooLarge
             | ImportError::PdfUnpacksTooLarge { .. }
             | ImportError::PdfPicturesTooLarge { .. }
-            | ImportError::PdfDrawsTooMuch { .. } => self.to_string(),
+            | ImportError::PdfDrawsTooMuch { .. }
+            | ImportError::PdfGradientsTooLarge { .. }
+            | ImportError::PdfTooManyLetters { .. } => self.to_string(),
         }
     }
 }
@@ -277,6 +294,8 @@ mod tests {
             ImportError::PdfUnpacksTooLarge { page: 0 },
             ImportError::PdfPicturesTooLarge { page: 0 },
             ImportError::PdfDrawsTooMuch { page: 1 },
+            ImportError::PdfGradientsTooLarge { page: 0 },
+            ImportError::PdfTooManyLetters { page: 1 },
             ImportError::CurveTooLarge,
             ImportError::SvgPictureTooLarge,
             ImportError::TooManySegments,
@@ -303,7 +322,17 @@ mod tests {
     #[test]
     fn the_limit_texts_name_the_page() {
         type Limit = fn(usize) -> ImportError;
-        let limits: [(Limit, &str, &str); 3] = [
+        let limits: [(Limit, &str, &str); 5] = [
+            (
+                |page| ImportError::PdfGradientsTooLarge { page },
+                "The gradients on the first page of this PDF are too large to read. Fill those shapes with one plain colour in your drawing app, then save the PDF and try again.",
+                "The gradients on page 3 of this PDF are too large to read.",
+            ),
+            (
+                |page| ImportError::PdfTooManyLetters { page },
+                "The first page of this PDF has far too many letters to read. Delete the text you do not want to cut in your drawing app, or save only the part you want to cut, then try again.",
+                "Page 3 of this PDF has far too many letters to read.",
+            ),
             (
                 |page| ImportError::PdfUnpacksTooLarge { page },
                 "The first page of this PDF is too detailed to read (its drawing unpacks to more than 50 MB). Simplify it in your drawing app, or save only the part you want to cut, then try again.",

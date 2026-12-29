@@ -1470,12 +1470,16 @@ fn only_a_run_that_is_gone_gives_back() {
     cut_list::follow(&two);
     let done = cut_list::give_back(&two);
     assert!(done.names.is_empty() && done.failed.is_none());
+    assert!(cut_list::crashed_elsewhere(&two).is_empty());
     assert_eq!(held(&two, "a-0").unwrap().left, Some(2));
 
     // Its own marks are no crash either.
     assert!(cut_list::give_back(&one).names.is_empty());
 
     drop(one);
+    let mut crashed: Vec<EntryId> = cut_list::crashed_elsewhere(&two).into_iter().collect();
+    crashed.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(crashed, [EntryId("a-0".into()), EntryId("b-0".into())]);
     let mut names = cut_list::give_back(&two).names;
     names.sort();
     assert_eq!(names, ["Design a-0", "Design b-0"]);

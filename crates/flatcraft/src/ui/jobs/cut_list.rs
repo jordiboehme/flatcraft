@@ -35,7 +35,7 @@ use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 
 pub use fitting::Checker;
-use fitting::{Fitting, Following};
+use fitting::{BackAgain, Fitting, Following};
 use writes::{Done, Work, Writes};
 pub use writes::{Job, Writer};
 
@@ -207,6 +207,10 @@ pub struct CutListUi {
     /// Those that another run of FlatCraft has pieces out of, or had when it
     /// ended.
     marked: HashSet<EntryId>,
+    /// Those whose run was found to be gone, until a try to give their
+    /// pieces back is over.
+    gone: HashSet<EntryId>,
+    back_again: BackAgain,
     /// The rows of Recent by the ids of their log entries.
     recent: Vec<String>,
     /// What gives the checks their threads.
@@ -517,8 +521,16 @@ impl CutListUi {
                 Some(Toast::info(text).with_action(ToastAction::OpenJobs))
             }
             Done::GivenBack(back) => {
-                if let Some((name, e)) = back.failed {
-                    eprintln!("warning: the pieces of {name} on the cut list are not back: {e}");
+                self.gone.clear();
+                match back.failed {
+                    None => self.back_again.worked(),
+                    Some((name, e)) => {
+                        if self.back_again.failed(&self.checker) {
+                            eprintln!(
+                                "warning: the pieces of {name} on the cut list are not back: {e}. FlatCraft tries it again from time to time."
+                            );
+                        }
+                    }
                 }
                 // Until it is closed: the vinyl can lie there for days.
                 closed_note(&back.names).map(|text| Toast::warning(text).sticky())
@@ -555,9 +567,10 @@ impl CutListUi {
         }
     }
 
-    /// Lets the pieces come back that a FlatCraft had out which is gone.
+    /// Lets the pieces come back that a FlatCraft had out which is gone. Not
+    /// right after that failed.
     fn give_back(&mut self) {
-        if !self.writes.any(|w| matches!(w, Work::GiveBack)) {
+        if !self.back_again.waits() && !self.writes.any(|w| matches!(w, Work::GiveBack)) {
             self.writes.push(Work::GiveBack);
         }
     }
@@ -682,7 +695,8 @@ impl Cell {
     fn of(cut: &CutListUi, row: Row, how: &'static str) -> Self {
         let mut unfit = cut.why_not(&row);
         // Its number may be another one in a moment.
-        if matches!(&row, Row::Entry(id) if cut.marked.contains(id)) && cut.writes.gives_back() {
+        let gone = |id| cut.marked.contains(id) && cut.gone.contains(id);
+        if matches!(&row, Row::Entry(id) if gone(id)) && cut.writes.gives_back() {
             unfit = Some(Unfit::Gone(COUNTING.into()));
         }
         Self {
@@ -1094,7 +1108,9 @@ impl FlatCraftApp {
         let done = st.cut.take_done();
         st.cut.pictures.take(ctx);
         st.cut.fitting.take();
-        if st.cut.following.take() {
+        let gone = st.cut.following.take();
+        if !gone.is_empty() {
+            st.cut.gone = gone;
             st.cut.give_back();
         }
         let (fresh, not_read) = {

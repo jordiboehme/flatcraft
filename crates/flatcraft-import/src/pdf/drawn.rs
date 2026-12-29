@@ -243,6 +243,8 @@ impl Shown {
 #[derive(Clone, Copy, Default)]
 struct Cost {
     draws: u64,
+    /// How many of the draws are letters.
+    letters: u64,
     bytes: u64,
     pictures: u64,
 }
@@ -404,17 +406,22 @@ impl<'a> Drawn<'a, '_> {
         self.add(Cost {
             draws: 1,
             bytes,
-            pictures: 0,
+            ..Cost::default()
         })
     }
 
     fn add(&mut self, more: Cost) -> Result<(), ImportError> {
         let t = &mut self.total;
         t.draws = t.draws.saturating_add(more.draws);
+        t.letters = t.letters.saturating_add(more.letters);
         t.bytes = t.bytes.saturating_add(more.bytes);
         t.pictures = t.pictures.saturating_add(more.pictures);
         if t.pictures > self.limits.pictures {
             return Err(ImportError::PdfPicturesTooLarge { page: self.page });
+        }
+        // What takes the most is named.
+        if t.draws > self.limits.draws && t.letters > t.draws / 2 {
+            return Err(ImportError::PdfTooManyLetters { page: self.page });
         }
         if t.draws > self.limits.draws || t.bytes > self.limits.drawn {
             return Err(self.draws_too_much());
@@ -516,6 +523,7 @@ impl<'a> Drawn<'a, '_> {
     fn letters(&mut self, number: usize) -> Result<(), ImportError> {
         self.add(Cost {
             draws: number as u64,
+            letters: number as u64,
             ..Cost::default()
         })
     }
@@ -589,6 +597,7 @@ impl<'a> Drawn<'a, '_> {
             ..state.clone()
         };
         let waits = std::mem::take(&mut self.clip_waits);
+        let letters = self.total.letters;
         self.follow(
             TypedIter::new(&data),
             own.as_ref().unwrap_or(resources),
@@ -596,6 +605,9 @@ impl<'a> Drawn<'a, '_> {
             depth + 1,
         )?;
         self.clip_waits = waits;
+        // One letter, whatever its drawing has: letters in there are parts
+        // that repeat.
+        self.total.letters = letters.saturating_add(1);
         Ok(())
     }
 
@@ -626,6 +638,7 @@ impl<'a> Drawn<'a, '_> {
             let draws = t.draws.saturating_sub(before.draws);
             let bytes = t.bytes - before.bytes;
             most.draws = most.draws.max(draws);
+            most.letters = most.letters.max(t.letters.saturating_sub(before.letters));
             most.bytes = most.bytes.max(bytes);
             most.pictures = most.pictures.max(t.pictures - before.pictures);
             self.tried.draws = self.tried.draws.saturating_add(draws);
@@ -655,8 +668,8 @@ impl<'a> Drawn<'a, '_> {
         }
         self.add(Cost {
             draws: 1,
-            bytes: 0,
             pictures,
+            ..Cost::default()
         })
     }
 

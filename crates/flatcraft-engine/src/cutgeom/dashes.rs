@@ -50,12 +50,38 @@ const MIN_DASH_WIDTHS: f64 = 8.0;
 /// are one position, mm.
 const EPS: f64 = 1e-9;
 
+/// The most dashes a line gets. The largest machine is 10 m wide, so a line
+/// with more is a mistake in its file, often kilometres long: it stays whole
+/// and reaches off every mat, which the checks say.
+const MOST_DASHES: f64 = 200_000.0;
+
 /// How a line is dashed, in mat mm.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dashing {
     Fold { cut: f64, gap: f64 },
     TearOff { cut: f64, gap: f64 },
     Dashed { pattern: Vec<f64>, offset: f64 },
+}
+
+impl Dashing {
+    /// The length of a dash with its gap, on average, as [`layout`] raises
+    /// them.
+    fn period(&self, min_dash: f64) -> f64 {
+        match self {
+            Self::Fold { cut, gap } | Self::TearOff { cut, gap } => {
+                cut.max(min_dash) + gap.max(MIN_GAP_MM)
+            }
+            Self::Dashed { pattern, .. } => {
+                // An odd pattern repeats twice, dashes and gaps swapped.
+                let twice = pattern.iter().chain(pattern).enumerate();
+                let raised = twice.map(|(i, v)| match i % 2 {
+                    0 => v.max(min_dash),
+                    _ => v.max(MIN_GAP_MM),
+                });
+                raised.sum::<f64>() / pattern.len() as f64
+            }
+        }
+    }
 }
 
 /// The dashing of a line style; `None` for a solid line and for no line.
@@ -111,7 +137,8 @@ pub fn corners(line: &[Point], closed: bool) -> Vec<usize> {
 /// and direction. A tear-off dash through a corner has the corner as a
 /// middle point. Cuts shorter than `min_dash` are raised to it and gaps
 /// shorter than [`MIN_GAP_MM`] to that; a piece of a dash left shorter than
-/// `min_dash` is not cut.
+/// `min_dash` is not cut. A line that would get more than [`MOST_DASHES`]
+/// stays one piece.
 pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<Vec<Point>> {
     let pts: Vec<Point> = distinct(line, closed).iter().map(|&i| line[i]).collect();
     if pts.len() < 2 {
@@ -122,6 +149,18 @@ pub fn layout(line: &[Point], closed: bool, d: &Dashing, min_dash: f64) -> Vec<V
     } else {
         0.0
     };
+    let around = if closed {
+        pts[pts.len() - 1].distance(pts[0])
+    } else {
+        0.0
+    };
+    if (length(&pts) + around) / d.period(min_dash) > MOST_DASHES {
+        let mut whole = pts;
+        if closed {
+            whole.push(whole[0]);
+        }
+        return vec![whole];
+    }
     match d {
         Dashing::Fold { cut, gap } => perforate(&pts, closed, Kind::Fold, *cut, *gap, min_dash),
         Dashing::TearOff { cut, gap } => {

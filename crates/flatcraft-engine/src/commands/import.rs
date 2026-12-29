@@ -299,8 +299,20 @@ fn import_pages(
             _ => format!("{} - page {number}", file.name),
         };
         let source = pdf_source(file.name.clone(), file.bytes.clone(), page, &read);
-        let (id, warnings, issues) = place_vector(s, name, source, read.import.clone(), Vec::new())
-            .map_err(NoPages::File)?;
+        let placed = place_vector(s, name, source, read.import.clone(), Vec::new());
+        let (id, warnings, issues) = match placed {
+            Ok(placed) => placed,
+            // Nothing of this page was added.
+            Err(CommandError::Refused(e)) => {
+                out.failed.push(json!({
+                    "path": path,
+                    "page": number,
+                    "reason": format!("{shown}, page {number}: {e}"),
+                }));
+                continue;
+            }
+            Err(e) => return Err(NoPages::File(e)),
+        };
         object_mut(&mut s.doc_mut().document, id)
             .map_err(NoPages::File)?
             .link = file.link.clone();

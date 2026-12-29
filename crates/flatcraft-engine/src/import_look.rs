@@ -401,6 +401,7 @@ fn no_picture(path: &Path, e: ImportError) -> Picture {
             | ImportError::DxfTooDetailed
             | ImportError::PdfUnpacksTooLarge { .. }
             | ImportError::PdfDrawsTooMuch { .. }
+            | ImportError::PdfTooManyLetters { .. }
     );
     let why = clip(pdf_error(path, e));
     match too_detailed {

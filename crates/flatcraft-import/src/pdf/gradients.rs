@@ -131,10 +131,8 @@ impl Gradients<'_> {
         let pixels = u64::from(w).saturating_mul(u64::from(h));
         let bytes = pixels.saturating_mul(PIXEL_BYTES);
         self.bytes = self.bytes.saturating_add(bytes);
-        if bytes > self.limits.image {
-            self.refused = Some(ImportError::PdfImageTooLarge);
-        } else if self.bytes > self.limits.pictures {
-            self.refused = Some(ImportError::PdfPicturesTooLarge { page: self.page });
+        if bytes > self.limits.image || self.bytes > self.limits.pictures {
+            self.refused = Some(ImportError::PdfGradientsTooLarge { page: self.page });
         }
     }
 

@@ -15,7 +15,7 @@ pub mod store;
 pub mod take;
 pub mod ticks;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -370,18 +370,23 @@ pub fn follow(session: &Mutex<Session>) -> bool {
     lock(session).cut_list.took(listed, now)
 }
 
-/// Whether [`give_back`] has something to do: a process that had pieces of an
-/// entry out is gone. That changes no file, so [`follow`] does not see it.
+/// The entries that [`give_back`] has something to do for: a process that had
+/// pieces of them out is gone. That changes no file, so [`follow`] does not
+/// see it.
 ///
 /// Call it without the session lock: it looks at the disk.
-pub fn crashed_elsewhere(session: &Mutex<Session>) -> bool {
+pub fn crashed_elsewhere(session: &Mutex<Session>) -> HashSet<EntryId> {
     let (config_dir, own, entries) = {
         let list = &lock(session).cut_list;
         let marked = list.entries.iter().filter(|e| !e.out.is_empty());
         let marked: Vec<Entry> = marked.cloned().collect();
         (list.config_dir.clone(), list.run.id(), marked)
     };
-    !out::gone(&config_dir, &entries, own.as_deref()).is_empty()
+    let gone = out::gone(&config_dir, &entries, own.as_deref());
+    let back = entries
+        .into_iter()
+        .filter(|e| e.given_back(&gone).is_some());
+    back.map(|e| e.id).collect()
 }
 
 /// What [`give_back`] did.

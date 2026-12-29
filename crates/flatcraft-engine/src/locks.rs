@@ -197,8 +197,9 @@ impl MachinesFileLock {
 }
 
 /// How long [`CutListLock::wait`] waits. Another process holds the lock for
-/// one small write only, so by then it hangs.
-const CUT_LIST_WAIT: Duration = Duration::from_secs(5);
+/// one small write only, so by then it hangs. Well below the 5 seconds the
+/// window has to write the last numbers while it closes.
+const CUT_LIST_WAIT: Duration = Duration::from_secs(2);
 
 /// The lock of the cut list, held around each change of it.
 #[derive(Debug)]
@@ -350,6 +351,28 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+
+    /// Another process that hangs with the lock of the cut list stops nobody
+    /// for long.
+    #[test]
+    fn the_lock_of_the_cut_list_is_not_waited_for_without_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let short = Duration::from_millis(30);
+        let first = CutListLock::wait_for(dir.path(), short).unwrap();
+        let begun = Instant::now();
+        assert!(CutListLock::wait_for(dir.path(), short).is_none());
+        assert!(begun.elapsed() >= short);
+        // Free again while somebody waits: that one gets it.
+        let at = dir.path();
+        std::thread::scope(|s| {
+            let long = Duration::from_secs(60);
+            let waits = s.spawn(move || CutListLock::wait_for(at, long).is_some());
+            std::thread::sleep(short);
+            drop(first);
+            assert!(waits.join().unwrap());
+        });
+        assert!(CutListLock::wait_for(dir.path(), short).is_some());
+    }
 
     /// A new run deletes the files of runs that are gone. One that is still
     /// there keeps its file, and so does one that is just being made.

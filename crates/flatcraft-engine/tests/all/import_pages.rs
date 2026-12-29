@@ -329,6 +329,23 @@ fn a_broken_page_is_named_the_others_come() {
     assert_eq!(s.doc().undo.undo_len(), undo);
 }
 
+/// The curve of a damaged page is larger than any mat by far. It is refused
+/// before its points are counted, which takes long, and only that page.
+#[test]
+fn a_page_of_an_endless_size_is_named_the_others_come() {
+    let d = dirs();
+    let mut s = session(&d);
+    let huge = "q -99999999999999999999.5 0 0 0.5 10 10 cm 20 20 m 90 20 120 80 60 90 c h f Q";
+    let bytes = pdf(&[(BOX, rect(30)), (BOX, huge.into()), (BOX, rect(50))]);
+    let path = write(&d, "endless.pdf", bytes);
+    let out = import(&mut s, &path, json!("all"));
+    assert_eq!(names(&s), ["endless - page 1", "endless - page 3"]);
+    assert_eq!(out["failed"][0]["page"], 2, "{out}");
+    let reason = out["failed"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("over 1 km in size"), "{reason}");
+    assert!(out["failed"][1].is_null(), "{out}");
+}
+
 #[test]
 fn a_file_that_cannot_be_read_fails_as_without_pages() {
     let d = dirs();
