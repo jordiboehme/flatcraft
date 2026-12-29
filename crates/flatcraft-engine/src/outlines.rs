@@ -215,12 +215,7 @@ fn to_bytes(job: &FrozenJob, entry_id: &str, end: &JobEnd) -> Result<Vec<u8>, Wr
             false => OutlineMedia::Mat,
         },
         end: end.clone(),
-        steps: (job.steps.iter())
-            .map(|s| OutlineStep {
-                material_id: s.step.material_id.clone(),
-                mat_stays_loaded: s.step.mat_stays_loaded,
-            })
-            .collect(),
+        steps: steps_of(job),
         paths,
     };
     let json = to_json(&file, MAX_JSON)?;
@@ -229,6 +224,15 @@ fn to_bytes(job: &FrozenJob, entry_id: &str, end: &JobEnd) -> Result<Vec<u8>, Wr
         return Err(WriteError::TooBig);
     }
     Ok(bytes)
+}
+
+/// The steps of `job` as its outline has them.
+pub(crate) fn steps_of(job: &FrozenJob) -> Vec<OutlineStep> {
+    let steps = job.steps.iter().map(|s| OutlineStep {
+        material_id: s.step.material_id.clone(),
+        mat_stays_loaded: s.step.mat_stays_loaded,
+    });
+    steps.collect()
 }
 
 /// The points of the line `points` that are needed for it to stay within
@@ -269,13 +273,21 @@ pub(crate) fn keep(config_dir: &Path, job: &FrozenJob, entry_id: &str, end: &Job
 }
 
 /// Lets the oldest outlines go after the job `entry_id`. Its own stays: it is
-/// the newest one, whatever the clock says.
+/// the newest one, whatever the clock says. So do those that are ticked as
+/// earlier cuts, in another window too: they are read from the file right
+/// before, and while it cannot be read none goes.
 pub(crate) fn clean_up(config_dir: &Path, entry_id: &str) {
-    guarded(|| sweep(config_dir, &[entry_id.to_string()]));
+    guarded(|| {
+        let Some(mut stay) = crate::earlier::ticked(config_dir) else {
+            return;
+        };
+        stay.push(entry_id.to_string());
+        sweep(config_dir, &stay);
+    });
 }
 
 /// Does `work`; a crash in there ends here.
-fn guarded(work: impl FnOnce()) {
+pub(crate) fn guarded(work: impl FnOnce()) {
     if catch_unwind(AssertUnwindSafe(work)).is_err() {
         say_on_stderr!("warning: internal: keeping the outlines of the jobs crashed");
     }
@@ -424,6 +436,28 @@ mod tests {
     #[test]
     fn a_crash_ends_in_the_guard() {
         guarded(|| panic!("on purpose"));
+    }
+
+    /// Who is ticked is not known while the machines cannot be read, so
+    /// nothing goes then.
+    #[test]
+    fn a_broken_machines_file_lets_no_outline_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let outlines = dir.path().join(DIR);
+        std::fs::create_dir(&outlines).unwrap();
+        for i in 0..=MAX_FILES {
+            let file = path(dir.path(), &format!("job-{i}")).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        }
+        let left = || std::fs::read_dir(&outlines).unwrap().count();
+        let machines = dir.path().join(machines::FILE_NAME);
+        std::fs::write(&machines, "machine = 3").unwrap();
+        clean_up(dir.path(), "job-0");
+        assert_eq!(left(), MAX_FILES + 1);
+        // No file at all: nothing was ever ticked.
+        std::fs::remove_file(&machines).unwrap();
+        clean_up(dir.path(), "job-0");
+        assert_eq!(left(), MAX_FILES);
     }
 
     #[test]

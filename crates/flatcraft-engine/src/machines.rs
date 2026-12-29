@@ -102,7 +102,7 @@ impl From<SaveTo> for SaveToFile {
 }
 
 /// What FlatCraft remembers about a machine, never as settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Remembered {
     /// When the machine was last used, RFC 3339.
@@ -129,6 +129,10 @@ pub struct Remembered {
     /// is in: a new pen step takes it. New in 0.5.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pen: Option<String>,
+    /// What the person said is already cut on a sheet, for each mat and
+    /// material they said it for ([`crate::earlier`]). New in 0.6.0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<crate::earlier::Sheet>,
 }
 
 /// A tool that is not in the list of its machine any more.

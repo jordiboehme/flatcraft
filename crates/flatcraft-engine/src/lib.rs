@@ -36,6 +36,7 @@ pub mod debug_export;
 pub mod debug_report;
 pub mod destination;
 pub mod devices;
+pub mod earlier;
 pub mod export;
 mod file_watch;
 pub mod gate;

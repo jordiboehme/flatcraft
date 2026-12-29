@@ -32,6 +32,7 @@ use super::state::{
 };
 use super::stored;
 use crate::cutlog::{self, JobEnd, Target};
+use crate::earlier;
 use crate::machine_tools::{ToolIn, setup_is_in};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::outlines;
@@ -2350,6 +2351,8 @@ impl JobRunner {
             && let (Some(dir), Some(entry)) = (&self.config_dir, &logged)
         {
             outlines::keep(dir, job, entry, &end);
+            // After the outline: another window may read it at once.
+            earlier::tick(dir, job, entry);
         }
         {
             let mut g = self.lock();

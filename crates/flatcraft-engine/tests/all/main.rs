@@ -36,6 +36,7 @@ mod dashes;
 mod debug_export;
 mod debug_report;
 mod destination;
+mod earlier;
 mod export;
 mod groups;
 mod handwriting;
