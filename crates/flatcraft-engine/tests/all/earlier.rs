@@ -237,11 +237,9 @@ fn ticks_come_back_with_the_material() {
     assert_eq!(with_ticks.1.boxes.len(), 1);
     set_material(&mut shop, PAPER);
     assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
-    assert!(!now(&shop.s).on);
     assert_eq!(ghosts(&shop.s), Ghosts::default());
-    on(&mut shop.s);
     shop.run("job.set_media", json!({ "id": LONG_MAT }));
-    assert!(!now(&shop.s).on);
+    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
     shop.run("job.set_media", json!({ "id": MAT }));
     set_material(&mut shop, VINYL);
     assert_eq!((now(&shop.s), ghosts(&shop.s)), with_ticks);
@@ -260,10 +258,10 @@ fn a_job_cut_meanwhile_is_ticked() {
     ends.next([Err(TransportError::Refused("Load the material.".into()))]);
     cut(&mut shop.s);
     assert_eq!(now(&shop.s).jobs, [done.clone(), stopped.clone()]);
-    // On another sheet it is off.
+    // On a sheet of its own.
     set_material(&mut shop, PAPER);
-    cut(&mut shop.s);
-    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
+    let paper = cut(&mut shop.s);
+    assert_eq!(now(&shop.s).jobs, [paper]);
     set_material(&mut shop, VINYL);
     assert_eq!(now(&shop.s).jobs, [done.clone(), stopped.clone()]);
 
@@ -297,7 +295,6 @@ fn new_sheet_clears() {
     earlier::set_distance(&mut shop.s, &key, 12.5).unwrap();
     cut(&mut shop.s);
     set_material(&mut shop, PAPER);
-    on(&mut shop.s);
     let paper = cut(&mut shop.s);
     earlier::new_sheet(&mut shop.s, &key).unwrap();
     assert_eq!(now(&shop.s).jobs, [paper]);
@@ -347,7 +344,7 @@ fn a_distance_out_of_range_is_refused() {
             let text = text.replace(&odd, &format!("distance_mm = {value}"));
             let all: Machines = toml::from_str(&text).unwrap();
             let m = all.get(&key.machine).unwrap();
-            assert_eq!(m.remembered.earlier[0].distance_mm, 5.0, "{value}");
+            assert_eq!(m.remembered.earlier.distance_mm, 5.0, "{value}");
         }
     }
 }
@@ -397,7 +394,7 @@ name = "Fine"
     std::fs::write(&file, old).unwrap();
     let all = Machines::read(d.config.path()).unwrap();
     let r = &all.list[0].remembered;
-    assert_eq!(r.earlier, []);
+    assert_eq!(r.earlier, earlier::Earlier::default());
     assert_eq!(
         (r.blade.as_deref(), r.pen.as_deref()),
         (Some("3"), Some("t-2"))
@@ -415,7 +412,7 @@ name = "Fine"
     on(&mut s);
     let back = Machines::read(d.config.path()).unwrap();
     let r = &back.list[0].remembered;
-    assert!(r.earlier[0].on);
+    assert!(r.earlier.on);
     assert_eq!(r.gone, all.list[0].remembered.gone);
 }
 
@@ -436,6 +433,8 @@ fn on_a_roll_it_is_off() {
     shop.run("job.set_media", json!({ "id": MAT }));
     assert_eq!(now(&shop.s).jobs, [id]);
     assert!(!offered(&shop.s).contains(&on_the_roll));
+    assert!(now(&shop.s).on, "the roll does not switch it off");
+    assert!(!machines_text(&shop.d).contains(&on_the_roll));
 }
 
 // -------------------------------------------------------------- where they cut
@@ -606,24 +605,27 @@ fn each_colour_is_a_sheet_of_its_own() {
     on(&mut shop.s);
     next_sheet(&mut shop, VINYL, 80.0);
     colour(&mut shop, 2, Some(BLUE));
-    active(&mut shop, 2);
-    assert!(!now(&shop.s).on);
-    on(&mut shop.s);
+    // Switched on once, each step has its ticks.
     let both = cut(&mut shop.s);
+    let each = [1, 2].map(|n| format!("{both}#{n}"));
     let (left, right) = ([30.0, 40.0, 50.0, 50.0], [80.0, 40.0, 90.0, 50.0]);
     for (step, place) in [(1, left), (2, right)] {
         active(&mut shop, step);
-        assert_eq!(offered(&shop.s), [both.clone(), plain.clone()]);
-        assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&both));
+        let own = &each[step as usize - 1];
+        assert!(now(&shop.s).on);
+        assert_eq!(offered(&shop.s), [own.clone(), plain.clone()]);
+        assert_eq!(now(&shop.s).jobs, std::slice::from_ref(own));
         assert_eq!(boxes(&ghosts(&shop.s)), [place]);
     }
     let blue = (now(&shop.s), ghosts(&shop.s));
-    // No colour has its own switch and ticks, and may be any colour.
+    // No colour may be any colour.
     colour(&mut shop, 2, None);
-    assert!(!now(&shop.s).on);
-    let each = [format!("{both}#1"), format!("{both}#2"), plain.clone()];
-    assert_eq!(offered(&shop.s), each);
+    assert_eq!(now(&shop.s).jobs, each);
+    assert_eq!(boxes(&ghosts(&shop.s)), [left, right]);
+    let [one, two] = each;
+    assert_eq!(offered(&shop.s), [one, two, plain.clone()]);
     colour(&mut shop, 2, Some("#FFD400"));
+    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
     assert_eq!(offered(&shop.s), [plain]);
     // One that nobody would tell from the blue one.
     colour(&mut shop, 2, Some("#1D4FD8"));
@@ -632,6 +634,86 @@ fn each_colour_is_a_sheet_of_its_own() {
     earlier::set_distance(&mut shop.s, &key, 9.0).unwrap();
     colour(&mut shop, 2, Some(BLUE));
     assert_eq!(now(&shop.s).distance_mm, 9.0);
+}
+
+/// The switch and the distance are those of the machine, the ticks those of
+/// the sheet.
+#[test]
+fn one_switch_for_a_machine() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    on(&mut shop.s);
+    let red = key(&shop.s);
+    earlier::set_distance(&mut shop.s, &red, 8.0).unwrap();
+    let on_red = cut(&mut shop.s);
+    let here = |s: &Session| {
+        let sheet = now(s);
+        (sheet.on, sheet.distance_mm, sheet.jobs)
+    };
+    colour(&mut shop, 1, Some(BLUE));
+    assert_eq!(here(&shop.s), (true, 8.0, vec![]));
+    let on_blue = cut(&mut shop.s);
+    assert_eq!(here(&shop.s), (true, 8.0, vec![on_blue.clone()]));
+    set_material(&mut shop, PAPER);
+    assert_eq!(here(&shop.s), (true, 8.0, vec![]));
+    set_material(&mut shop, VINYL);
+    shop.run("job.set_media", json!({ "id": LONG_MAT }));
+    assert_eq!(here(&shop.s), (true, 8.0, vec![]));
+    // Off here is off there, and the ticks stay.
+    let long = key(&shop.s);
+    earlier::set(&mut shop.s, &long, false).unwrap();
+    earlier::set_distance(&mut shop.s, &long, 2.0).unwrap();
+    shop.run("job.set_media", json!({ "id": MAT }));
+    colour(&mut shop, 1, Some(RED));
+    assert_eq!(here(&shop.s), (false, 2.0, vec![on_red]));
+    colour(&mut shop, 1, Some(BLUE));
+    assert_eq!(here(&shop.s), (false, 2.0, vec![on_blue.clone()]));
+    earlier::set(&mut shop.s, &long, true).unwrap();
+    earlier::new_sheet(&mut shop.s, &red).unwrap();
+    assert_eq!(here(&shop.s), (true, 2.0, vec![on_blue]));
+
+    // Another plotter.
+    let mut all = shop.s.machines.clone();
+    let mut cellar = all.get(&shop.kitchen).unwrap().clone();
+    cellar.id = MachineId("m-cellar".into());
+    cellar.name = "Cellar".into();
+    cellar.remembered = Default::default();
+    all.list.push(cellar.clone());
+    all.save(shop.d.config.path()).unwrap();
+    shop.s.take_machines(all);
+    let doc = shop.s.doc().id();
+    shop.s.pick_machine(doc, Some(cellar.id));
+    assert_eq!(here(&shop.s), (false, 5.0, vec![]));
+    cut(&mut shop.s);
+    assert_eq!(here(&shop.s), (false, 5.0, vec![]));
+    shop.s.pick_machine(doc, Some(shop.kitchen.clone()));
+    assert!(now(&shop.s).on);
+}
+
+/// A sheet nobody opened yet begins with what may lie on it.
+#[test]
+fn a_job_without_a_colour_is_ticked_for_colours_to_come() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let plain = cut(&mut shop.s);
+    colour(&mut shop, 1, Some(RED));
+    assert_eq!(now(&shop.s).jobs, [plain.as_str()]);
+    let red = cut(&mut shop.s);
+    assert_eq!(now(&shop.s).jobs, [plain.as_str(), red.as_str()]);
+    colour(&mut shop, 1, Some(BLUE));
+    assert_eq!(now(&shop.s).jobs, [plain.as_str()], "not the red one");
+    // A new blue sheet has none, though the one without a colour does.
+    let blue = key(&shop.s);
+    earlier::new_sheet(&mut shop.s, &blue).unwrap();
+    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
+    colour(&mut shop, 1, None);
+    assert_eq!(now(&shop.s).jobs, [plain, red]);
+    // What is off that sheet is for no colour to come.
+    let none = key(&shop.s);
+    earlier::new_sheet(&mut shop.s, &none).unwrap();
+    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
+    colour(&mut shop, 1, Some("#FFD400"));
+    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
 }
 
 /// The colour of a pen says nothing about the sheet it draws on.
@@ -1232,22 +1314,35 @@ fn what_the_file_says() {
     let (mut shop, _) = shop();
     colour(&mut shop, 1, Some(RED));
     on(&mut shop.s);
-    let id = cut(&mut shop.s);
+    let red = cut(&mut shop.s);
+    // It may be on the red sheet too.
+    colour(&mut shop, 1, None);
+    let plain = cut(&mut shop.s);
     let text = machines_text(&shop.d);
     let file: toml::Value = toml::from_str(&text).unwrap();
     let machines = file["machine"].as_array().unwrap();
     let m = machines
         .iter()
         .find(|m| m["id"].as_str() == Some(&shop.kitchen.0));
-    let sheet: Value = m.unwrap()["remembered"]["earlier"][0]
+    let said: Value = m.unwrap()["remembered"]["earlier"]
         .clone()
         .try_into()
         .unwrap();
     assert_eq!(
-        sheet,
+        said,
         json!({
-            "mat_id": MAT, "material_id": VINYL, "colour": RED, "on": true,
-            "jobs": [id], "distance_mm": 5.0,
+            "on": true,
+            "distance_mm": 5.0,
+            "sheets": [
+                {
+                    "mat_id": MAT, "material_id": VINYL, "colour": RED,
+                    "jobs": [red, plain],
+                },
+                {
+                    "mat_id": MAT, "material_id": VINYL,
+                    "jobs": [red, plain], "any_colour": [plain],
+                },
+            ],
         })
     );
 }

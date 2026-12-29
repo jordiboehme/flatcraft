@@ -182,9 +182,12 @@ pub fn write(
     Ok(())
 }
 
+pub(crate) fn on_a_roll(job: &FrozenJob) -> bool {
+    (job.steps.iter()).any(|s| s.media().is_some_and(|m| m.is_roll()))
+}
+
 fn to_bytes(job: &FrozenJob, entry_id: &str, end: &JobEnd) -> Result<Vec<u8>, WriteError> {
     let first = job.steps.first().ok_or_else(|| unfit("no steps"))?;
-    let on_a_roll = (job.steps.iter()).any(|s| s.media().is_some_and(|m| m.is_roll()));
     let mut paths = Vec::new();
     for (step, s) in job.steps.iter().enumerate() {
         let (toolpaths, _) = s.toolpaths().ok_or_else(|| unfit("a step without lines"))?;
@@ -210,7 +213,7 @@ fn to_bytes(job: &FrozenJob, entry_id: &str, end: &JobEnd) -> Result<Vec<u8>, Wr
         machine_id: job.machine.clone(),
         mat_id: job.mat_id.clone(),
         material_id: first.step.material_id.clone(),
-        media: match on_a_roll {
+        media: match on_a_roll(job) {
             true => OutlineMedia::Roll,
             false => OutlineMedia::Mat,
         },

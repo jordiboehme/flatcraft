@@ -1,7 +1,7 @@
 //! What is already cut on the sheet that lies on the mat now, as the person
-//! says: per machine, mat, material and its colour the jobs they ticked, the
-//! distance a new job keeps from them, and where those jobs cut ("ghosts", from
-//! [`crate::outlines`]).
+//! says: per machine whether this is on and the distance a new job keeps, per
+//! mat, material and its colour the jobs they ticked, and where those jobs cut
+//! ("ghosts", from [`crate::outlines`]).
 //!
 //! It is remembered with the machine on this computer
 //! ([`crate::machines::Remembered::earlier`]): never in a project, and no
@@ -71,40 +71,66 @@ pub struct SheetKey {
     pub mat_id: String,
     pub material_id: String,
     /// The colour of the sheet the step is cut from; `None`: no step on this
-    /// load of the mat says one. That has a switch and ticks of its own, and
-    /// the jobs of every colour ([`may_be`]).
+    /// load of the mat says one. That sheet has ticks of its own, and the jobs
+    /// of every colour ([`may_be`]).
     pub colour: Option<[u8; 3]>,
 }
 
-/// What is remembered of one sheet of a machine.
+/// What is remembered of a machine: the switch and the distance are the same
+/// for all its sheets, each sheet has its own ticks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Sheet {
+pub struct Earlier {
+    pub on: bool,
+    /// Always in [`GAP_MM`].
+    #[serde(deserialize_with = "distance")]
+    pub distance_mm: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<Ticks>,
+}
+
+impl Default for Earlier {
+    fn default() -> Self {
+        Self {
+            on: false,
+            distance_mm: DISTANCE_MM,
+            sheets: Vec::new(),
+        }
+    }
+}
+
+/// The ticked jobs of one sheet of a machine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ticks {
     pub mat_id: String,
     pub material_id: String,
     /// As [`SheetKey::colour`].
     #[serde(skip_serializing_if = "Option::is_none", with = "colour::hex_opt")]
     pub colour: Option<[u8; 3]>,
+    /// As [`Offer::id`] names them.
+    pub jobs: Vec<String>,
+    /// Only on the sheet without a colour: those of `jobs` that were cut
+    /// without one, so a sheet of any colour begins with them
+    /// ([`Earlier::begins`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub any_colour: Vec<String>,
+}
+
+/// One sheet of a machine, with what the machine says for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sheet {
+    pub mat_id: String,
+    pub material_id: String,
+    /// As [`SheetKey::colour`].
+    pub colour: Option<[u8; 3]>,
+    /// Of the machine.
     pub on: bool,
     /// The ticked jobs, as [`Offer::id`] names them. They stay while it is
     /// off.
     pub jobs: Vec<String>,
-    /// Always in [`GAP_MM`].
-    #[serde(deserialize_with = "distance")]
+    /// Of the machine, always in [`GAP_MM`].
     pub distance_mm: f64,
-}
-
-impl Default for Sheet {
-    fn default() -> Self {
-        Self {
-            mat_id: String::new(),
-            material_id: String::new(),
-            colour: None,
-            on: false,
-            jobs: Vec::new(),
-            distance_mm: DISTANCE_MM,
-        }
-    }
 }
 
 /// Anybody can edit the file.
@@ -117,37 +143,74 @@ fn distance<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     })
 }
 
-impl Sheet {
-    fn of(key: &SheetKey) -> Self {
-        Self {
-            mat_id: key.mat_id.clone(),
-            material_id: key.material_id.clone(),
-            colour: key.colour,
-            ..Self::default()
+impl Earlier {
+    /// Nothing has to be kept.
+    pub(crate) fn is_blank(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The ticks of a sheet nobody said anything about yet: the jobs that may
+    /// lie on it, from the sheets that are remembered. A sheet with a colour
+    /// begins with those cut without one, and the sheet without a colour with
+    /// those of every colour.
+    fn begins(&self, mat_id: &str, material_id: &str, colour: Option<[u8; 3]>) -> Ticks {
+        let mut seen = HashSet::new();
+        let jobs = (self.sheets.iter())
+            .filter(|e| e.mat_id == mat_id && e.material_id == material_id)
+            .flat_map(|e| match colour {
+                Some(_) => &e.any_colour,
+                None => &e.jobs,
+            })
+            .filter(|id| seen.insert(*id))
+            .cloned()
+            .collect();
+        Ticks {
+            mat_id: mat_id.into(),
+            material_id: material_id.into(),
+            colour,
+            jobs,
+            any_colour: Vec::new(),
         }
     }
 
-    /// It says nothing that has to be kept.
-    fn is_blank(&self) -> bool {
-        !self.on && self.jobs.is_empty() && self.distance_mm == DISTANCE_MM
+    fn ticks(&self, key: &SheetKey) -> Ticks {
+        let known = find_key(&self.sheets, key).map(|i| self.sheets[i].clone());
+        known.unwrap_or_else(|| self.begins(&key.mat_id, &key.material_id, key.colour))
+    }
+
+    /// Remembers `ticks` for the sheet `key`. A sheet without ticks is kept
+    /// only when it would begin with some.
+    fn set_ticks(&mut self, key: &SheetKey, ticks: Ticks) {
+        let known = find_key(&self.sheets, key);
+        if ticks == self.ticks(key) {
+            return;
+        }
+        if let Some(i) = known {
+            self.sheets.remove(i);
+        }
+        let begins = self.begins(&key.mat_id, &key.material_id, key.colour);
+        if !ticks.jobs.is_empty() || !begins.jobs.is_empty() {
+            self.sheets
+                .insert(known.unwrap_or(self.sheets.len()), ticks);
+        }
     }
 }
 
 /// The one of `sheets` for this mat, material and colour: the very colour
 /// counts before one that looks the same.
 fn find(
-    sheets: &[Sheet],
+    sheets: &[Ticks],
     mat_id: &str,
     material_id: &str,
     colour: Option<[u8; 3]>,
 ) -> Option<usize> {
-    let by = |fits: &dyn Fn(&Sheet) -> bool| {
+    let by = |fits: &dyn Fn(&Ticks) -> bool| {
         (sheets.iter()).position(|e| e.mat_id == mat_id && e.material_id == material_id && fits(e))
     };
     by(&|e| e.colour == colour).or_else(|| by(&|e| same_colour(e.colour, colour)))
 }
 
-fn find_key(sheets: &[Sheet], key: &SheetKey) -> Option<usize> {
+fn find_key(sheets: &[Ticks], key: &SheetKey) -> Option<usize> {
     find(sheets, &key.mat_id, &key.material_id, key.colour)
 }
 
@@ -169,7 +232,7 @@ fn same_colour(a: Option<[u8; 3]>, b: Option<[u8; 3]>) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     /// What [`set_jobs`] takes: the entry id, with `#2` for the second sheet
-    /// of a job that cut this material and colour on several.
+    /// of a job that cut this material on several.
     pub id: String,
     /// The id of its entry in the cut log, with the picture.
     pub entry: String,
@@ -246,60 +309,69 @@ fn sheet_colour(doc: &Document, step: &Step) -> Option<[u8; 3]> {
     known(&on_it(at..steps.len())).or_else(|| known(&before))
 }
 
-/// What is remembered of the sheet `key`; off and without jobs when nothing
-/// is.
+/// What is remembered of the sheet `key` and its machine.
 pub fn sheet(s: &Session, key: &SheetKey) -> Sheet {
     let machine = s.machines.get(&key.machine);
-    let sheets = machine.map_or(&[][..], |m| &m.remembered.earlier);
-    let known = find_key(sheets, key).map(|i| sheets[i].clone());
-    known.unwrap_or_else(|| Sheet::of(key))
+    let earlier = machine.map(|m| m.remembered.earlier.clone());
+    let earlier = earlier.unwrap_or_default();
+    let ticks = earlier.ticks(key);
+    Sheet {
+        mat_id: ticks.mat_id,
+        material_id: ticks.material_id,
+        colour: ticks.colour,
+        on: earlier.on,
+        jobs: ticks.jobs,
+        distance_mm: earlier.distance_mm,
+    }
 }
 
-/// Switches it on or off for the sheet `key`. The ticks stay.
+/// Switches it on or off for the machine of `key`, with all its sheets. The
+/// ticks stay.
 pub fn set(s: &mut Session, key: &SheetKey, on: bool) -> Result<(), String> {
-    change(s, key, |sheet| sheet.on = on)
+    change(s, key, |earlier| earlier.on = on)
 }
 
-/// Ticks the jobs `ids` ([`Offer::id`]) and no others.
+/// Ticks the jobs `ids` ([`Offer::id`]) on the sheet `key` and no others.
 pub fn set_jobs(s: &mut Session, key: &SheetKey, ids: &[String]) -> Result<(), String> {
-    change(s, key, |sheet| {
+    change(s, key, |earlier| {
         let mut seen = HashSet::new();
-        sheet.jobs = ids.iter().filter(|id| seen.insert(*id)).cloned().collect();
+        let mut ticks = earlier.ticks(key);
+        ticks.jobs = ids.iter().filter(|id| seen.insert(*id)).cloned().collect();
+        ticks.any_colour.retain(|id| ids.contains(id));
+        earlier.set_ticks(key, ticks);
     })
 }
 
-/// How far a new job stays away from the ticked ones.
+/// How far a new job stays away from the ticked ones, on every sheet of the
+/// machine of `key`.
 pub fn set_distance(s: &mut Session, key: &SheetKey, mm: f64) -> Result<(), String> {
     if !GAP_MM.contains(&mm) {
         return Err("The distance must be from 0 to 100 mm.".into());
     }
-    change(s, key, |sheet| sheet.distance_mm = mm)
+    change(s, key, |earlier| earlier.distance_mm = mm)
 }
 
-/// A new sheet lies on the mat: nothing is ticked. It stays on, with its
-/// distance.
+/// A new sheet `key` lies on the mat: nothing is ticked on it.
 pub fn new_sheet(s: &mut Session, key: &SheetKey) -> Result<(), String> {
     set_jobs(s, key, &[])
 }
 
-/// Changes the sheet as the file has it now, so two windows lose nothing. A
-/// change that cannot be written is not made, and one that changes nothing
-/// writes nothing.
-fn change(s: &mut Session, key: &SheetKey, change: impl FnOnce(&mut Sheet)) -> Result<(), String> {
+/// Changes what is remembered of the machine of `key` as the file has it now,
+/// so two windows lose nothing. A change that cannot be written is not made,
+/// and one that changes nothing writes nothing.
+fn change(
+    s: &mut Session,
+    key: &SheetKey,
+    change: impl FnOnce(&mut Earlier),
+) -> Result<(), String> {
     let mut before = None;
     let changed = Machines::try_update(&s.config_dir, &s.machines, |all| {
         before = Some(all.clone());
         let machine = all.list.iter_mut().find(|m| m.id == key.machine);
-        let sheets = &mut machine.ok_or(Some(MACHINE_GONE))?.remembered.earlier;
-        let was = sheets.clone();
-        let known = find_key(sheets, key);
-        let mut sheet = known.map_or_else(|| Sheet::of(key), |i| sheets.remove(i));
-        change(&mut sheet);
-        // What says nothing is not kept.
-        if !sheet.is_blank() {
-            sheets.insert(known.unwrap_or(sheets.len()), sheet);
-        }
-        if *sheets == was { Err(None) } else { Ok(()) }
+        let earlier = &mut machine.ok_or(Some(MACHINE_GONE))?.remembered.earlier;
+        let was = earlier.clone();
+        change(earlier);
+        if *earlier == was { Err(None) } else { Ok(()) }
     });
     match changed {
         Ok(((), fresh, Ok(()))) => {
@@ -391,7 +463,7 @@ fn parts_of<'a>(steps: impl Iterator<Item = (CutFrom<'a>, bool, StepState)>) -> 
 struct Begun {
     /// [`Offer::id`].
     id: String,
-    /// What follows the name when the job has several of them.
+    /// What follows the name when the job has several sheets of the material.
     which: String,
     /// Its place among all the sheets the job began.
     at: usize,
@@ -400,7 +472,8 @@ struct Begun {
     sure: Vec<Option<[u8; 3]>>,
 }
 
-/// The sheets of this material and colour that the job `entry` began.
+/// The sheets of this material and colour that the job `entry` began. A sheet
+/// has the same id whatever colour is asked for.
 fn sheets_of(
     entry: &str,
     parts: &[Part],
@@ -415,7 +488,8 @@ fn sheets_of(
         let sure = colours.filter(|c| colour.is_none() || same_colour(*c, colour));
         own.entry(p.sheet).or_default().extend(sure);
     }
-    let several = own.len() > 1;
+    let of_material = parts.iter().filter(|p| p.material_id == material_id);
+    let several = of_material.map(|p| p.sheet).collect::<BTreeSet<_>>().len() > 1;
     let begun = begun.iter().enumerate();
     let sheet = |(at, sheet): (usize, &usize)| {
         let (sure, n) = (own.get(sheet)?.clone(), sheet + 1);
@@ -469,10 +543,13 @@ fn try_tick(
 ) -> Result<bool, String> {
     let all = match Machines::read_checked(config_dir) {
         Ok(all) => all,
-        // Nothing is on.
+        // It is off.
         Err(ReadError::Missing(_)) => return Ok(false),
         Err(e) => return Err(e.message(&config_dir.join(machines::FILE_NAME))),
     };
+    if outlines::on_a_roll(job) {
+        return Ok(false);
+    }
     let parts = parts_of(job.steps.iter().enumerate().map(|(i, s)| {
         let state = states.get(i).copied().unwrap_or(StepState::Done);
         ((&s.step).into(), s.step.mat_stays_loaded, state)
@@ -487,35 +564,54 @@ fn try_tick(
     written.map(|()| true).map_err(|e| e.to_string())
 }
 
-/// Ticks every sheet of a remembered one that the job began; whether that
-/// changed something. Two of them of one colour right after one another are
-/// two sheets: the mat came out for a new one, so what was ticked until then
-/// is off the mat. With another sheet between them the first one was put
-/// back, and all ticks stay. A sheet that only may be the remembered one takes
-/// no tick away.
+/// Ticks the sheets that the job began while it is on for its machine, each on
+/// every remembered sheet it may be; whether that changed something. The
+/// sheets of the job are remembered from now on.
+///
+/// Two of them of one colour right after one another are two sheets: the mat
+/// came out for a new one, so what was ticked until then is off the mat. With
+/// another sheet between them the first one was put back, and all ticks stay.
+/// A sheet that only may be the remembered one takes no tick away.
 fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) -> bool {
-    let Some(m) = all.list.iter_mut().find(|m| m.id == job.machine) else {
+    let machine = all.list.iter_mut().find(|m| m.id == job.machine);
+    let Some(earlier) = machine.map(|m| &mut m.remembered.earlier) else {
         return false;
     };
-    let mut any = false;
-    let sheets = m.remembered.earlier.iter_mut();
-    for sheet in sheets.filter(|e| e.on && e.mat_id == job.mat_id) {
-        let was = sheet.jobs.clone();
+    if !earlier.on {
+        return false;
+    }
+    let was = earlier.clone();
+    for p in parts.iter().filter(|p| p.begun) {
+        for c in p.colours.clone().unwrap_or_else(|| vec![None]) {
+            if find(&earlier.sheets, &job.mat_id, &p.material_id, c).is_none() {
+                let new = earlier.begins(&job.mat_id, &p.material_id, c);
+                earlier.sheets.push(new);
+            }
+        }
+    }
+    let sheets = earlier.sheets.iter_mut();
+    for sheet in sheets.filter(|e| e.mat_id == job.mat_id) {
         let mut last: Option<Begun> = None;
         for b in sheets_of(entry_id, parts, &sheet.material_id, sheet.colour) {
             let one_colour =
                 |a: &Begun| (a.sure.iter()).any(|x| b.sure.iter().any(|y| same_colour(*x, *y)));
             if last.is_some_and(|a| a.at + 1 == b.at && one_colour(&a)) {
                 sheet.jobs.clear();
+                sheet.any_colour.clear();
             }
-            if !sheet.jobs.contains(&b.id) {
-                sheet.jobs.push(b.id.clone());
+            let add = |to: &mut Vec<String>| {
+                if !to.contains(&b.id) {
+                    to.push(b.id.clone());
+                }
+            };
+            add(&mut sheet.jobs);
+            if sheet.colour.is_none() && b.sure.iter().all(Option::is_none) {
+                add(&mut sheet.any_colour);
             }
             last = Some(b);
         }
-        any |= sheet.jobs != was;
     }
-    any
+    *earlier != was
 }
 
 /// The entry ids of all jobs that are ticked on any sheet of any machine, as
@@ -526,7 +622,7 @@ pub(crate) fn ticked(config_dir: &Path) -> Option<Vec<String>> {
         Err(ReadError::Missing(_)) => return Some(Vec::new()),
         Err(_) => return None,
     };
-    let sheets = all.list.iter().flat_map(|m| &m.remembered.earlier);
+    let sheets = (all.list.iter()).flat_map(|m| &m.remembered.earlier.sheets);
     let jobs = sheets.flat_map(|sheet| &sheet.jobs);
     Some(jobs.map(|id| entry_of(id).to_string()).collect())
 }
