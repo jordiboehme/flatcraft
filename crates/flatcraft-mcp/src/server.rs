@@ -48,6 +48,8 @@ journal.list finds the jobs of the past (by date, machine, material or text), wi
 When the person tells you something about a cut (\"note: the vinyl lifted\"), journal.note keeps it with the job; you can only add notes, never change or remove them. \
 The cut list in Jobs collects designs, also from several projects, to cut them in one job: cut_list.get reads it, cut_list.add puts a copy of a design on it (nothing is cut), \
 and cut_list.cut_together packs the ones you name onto one sheet and sends them by the rules of job.send; tell the person what it returns in left. \
+The person may leave the vinyl on the mat and cut the next design beside the last one: earlier.get lists the jobs that were cut on such a sheet and which the person ticked. \
+Ask which of them are on the sheet, then name them in around of arrange.auto, object.place_beside or cut_list.cut_together: it counts for that call only. Only the person ticks jobs, and the check before the cut goes by the ticks. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
 and job.preview returns issues (with ready false instead of an error) when nothing can be cut, objects are off the mat or the job is too large for the roll. \
 When an import's reply has colours, ask the person whether each colour should be its own step, then run object.split_by_colour. \

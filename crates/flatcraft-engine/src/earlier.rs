@@ -252,6 +252,9 @@ pub struct Offer {
     /// more.
     pub date: String,
     pub end: JobEnd,
+    /// The width and height of all it cut on the sheet, mm; `None` without a
+    /// usable outline.
+    pub size_mm: Option<[f64; 2]>,
     /// Why it cannot be used, in a sentence.
     pub usable: Result<(), String>,
 }
@@ -892,7 +895,9 @@ impl Look {
         let outline = self.outline(entry);
         let ended = outline.as_ref().ok().map(|o| o.end.clone());
         let which = id.split_once('#').map(|(_, n)| format!(", sheet {n}"));
+        let size = (outline.as_ref().ok()).and_then(|o| self.size(o, id));
         Offer {
+            size_mm: size,
             id: id.to_string(),
             entry: entry.to_string(),
             name: format!("{}{}", self.name(entry), which.unwrap_or_default()),
@@ -921,7 +926,8 @@ impl Look {
     }
 
     fn offers_of(&self, e: &CutEntry) -> Vec<Offer> {
-        let offer = |id: String, which: &str, usable| Offer {
+        let offer = |id: String, which: &str, size_mm, usable| Offer {
+            size_mm,
             id,
             entry: e.id.clone(),
             name: format!("{}{which}", e.document),
@@ -933,7 +939,10 @@ impl Look {
         match self.outline(&e.id) {
             Ok(o) => sheets_of(&e.id, &self.parts(&e.id, &o), material, colours)
                 .into_iter()
-                .map(|b| offer(b.id, &b.which, Ok(())))
+                .map(|b| {
+                    let size = self.size(&o, &b.id);
+                    offer(b.id, &b.which, size, Ok(()))
+                })
                 .collect(),
             // Only the outline knows which steps shared a sheet: here a pen
             // may have drawn on any.
@@ -944,7 +953,7 @@ impl Look {
                         && s.material_id == *material
                         && (s.tool == Tool::Pen || fits(s.material_colour))
                 });
-                let offer = begun.then(|| offer(e.id.clone(), "", Err(why.into())));
+                let offer = begun.then(|| offer(e.id.clone(), "", None, Err(why.into())));
                 offer.into_iter().collect()
             }
         }
@@ -1041,6 +1050,15 @@ impl Look {
             })
             .collect();
         (on_it.contains(&true)).then(|| o.paths.iter().filter(|p| on_it[p.step]).collect())
+    }
+
+    /// How large all is that `o` has on the sheet that `id` names.
+    fn size(&self, o: &Outline, id: &str) -> Option<[f64; 2]> {
+        let paths = self.paths(o, id)?;
+        let mut points = paths.iter().flat_map(|p| &p.points_mm);
+        let first = points.next()?;
+        let all = points.fold(Rect::from_points(*first, *first), |b, p| b.union_pt(*p));
+        Some([all.width(), all.height()])
     }
 
     fn name(&self, entry: &str) -> &str {

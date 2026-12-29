@@ -1039,6 +1039,9 @@ pub struct Session {
     /// Where the ticked earlier jobs cut, read off the lock
     /// ([`crate::earlier::hand_in`]).
     pub(crate) earlier_known: Vec<Arc<crate::earlier::Known>>,
+    /// The earlier cuts that the running call names itself, only for as long
+    /// as it runs ([`crate::earlier::around::Named`]).
+    pub(crate) earlier_call: Option<Arc<crate::earlier::around::Named>>,
     /// Tests only: runs in the compute step of every command that runs off
     /// the session lock (`crate::unlocked`), without the lock, with the
     /// command id.
@@ -1239,6 +1242,7 @@ impl Session {
             save_write_hook: None,
             journal_reader: JournalReader::default(),
             earlier_known: Vec::new(),
+            earlier_call: None,
             unlocked_hook: None,
         };
         s.docs.push(s.new_doc_state());
@@ -1315,6 +1319,7 @@ impl Session {
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
             earlier_known: self.earlier_known.clone(),
+            earlier_call: self.earlier_call.clone(),
             unlocked_hook: None,
         }
     }
@@ -3120,6 +3125,8 @@ mod tests {
                 "object.copy",
                 "object.shapes",
                 "steps.list",
+                // Reads the ticks and the outlines, never changes them.
+                "earlier.get",
                 "profiles.list",
                 "profiles.get",
                 "materials.list",

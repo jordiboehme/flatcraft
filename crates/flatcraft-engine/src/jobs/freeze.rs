@@ -264,7 +264,10 @@ pub fn freeze(
         plotter: profile.clone(),
     };
     let sheets = sheets_of_job(s, st, to.clone());
-    let no_go = sheets.no_go(s);
+    let mut no_go = sheets.no_go(s);
+    if let Some(named) = &s.earlier_call {
+        no_go = no_go.and(named.no_go(&st.document, to.clone()));
+    }
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;

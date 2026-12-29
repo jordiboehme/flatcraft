@@ -15,6 +15,7 @@ use serde_json::Value;
 use super::sheet::{CHANGED, Sheet};
 use super::ticks::Row;
 use super::{CutDesign, fits, lock, store};
+use crate::earlier::around::Named;
 use crate::job::{MAX_NAME_LEN, display_name};
 use crate::jobs::Joined;
 use crate::jobs::draft::Draft;
@@ -64,7 +65,7 @@ pub fn queue(
     origin: Origin,
     still: impl FnOnce(&Session) -> Result<(), CommandError>,
 ) -> Result<JobId, CommandError> {
-    let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
+    let (click, hook) = click(session, sheet, designs, machine, (origin, None), false)?;
     click.queue_preparing_after(hook, || held_while(session, still))
 }
 
@@ -72,16 +73,18 @@ pub fn queue(
 /// planning refuses is the error and nothing is queued. The reply is that of
 /// `job.send` ([`send::Ready::send`]), also for a job that fails on a machine
 /// that is waited for. `still` is asked last, under the session lock that is
-/// held until the job is queued. Slow: call it without the session lock.
+/// held until the job is queued. Its warm-up cut also goes around `around`, the
+/// jobs an agent named. Slow: call it without the session lock.
 pub(crate) fn cut_now(
     session: &Mutex<Session>,
     sheet: &Sheet,
     designs: Vec<CutDesign>,
     machine: &MachineId,
     origin: Origin,
+    around: Option<Arc<Named>>,
     still: impl FnOnce(&Session) -> Result<(), CommandError>,
 ) -> Result<Value, CommandError> {
-    let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
+    let (click, hook) = click(session, sheet, designs, machine, (origin, around), false)?;
     let ready = unlocked::compute("job.send", hook, || click.freeze(None))?;
     let sent = ready.send_after(|| held_while(session, still))?;
     Ok(sent.value)
@@ -107,7 +110,7 @@ pub fn freeze_for_file(
     machine: &MachineId,
     origin: Origin,
 ) -> Result<FrozenJob, CommandError> {
-    let (click, hook) = click(session, sheet, designs, machine, origin, true)?;
+    let (click, hook) = click(session, sheet, designs, machine, (origin, None), true)?;
     let ready = unlocked::compute("job.save_file", hook, || click.freeze(None))?;
     Ok(ready.into_job())
 }
@@ -185,7 +188,7 @@ fn click(
     sheet: &Sheet,
     designs: Vec<CutDesign>,
     machine: &MachineId,
-    origin: Origin,
+    (origin, around): (Origin, Option<Arc<Named>>),
     for_file: bool,
 ) -> Result<(Click, Option<UnlockedHook>), CommandError> {
     let on_sheet = designs.len() == sheet.placed.len()
@@ -219,7 +222,9 @@ fn click(
     let (own, hook) = {
         let mut s = session.lock().unwrap_or_else(PoisonError::into_inner);
         unlocked::begin(&mut s, origin);
-        (s.for_sheet(document, machine), s.unlocked_hook.clone())
+        let mut own = s.for_sheet(document, machine);
+        own.earlier_call = around;
+        (own, s.unlocked_hook.clone())
     };
     if own.machines.get(machine).is_none() {
         return Err(send::unknown_machine(&machine.0));

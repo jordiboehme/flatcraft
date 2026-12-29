@@ -543,15 +543,15 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
     let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
     use super::arrange::Placed;
     // An import never fails for this: the files are on the mat already.
-    let unread = crate::earlier::around::Around::of(s, s.doc()).unread;
-    if unread {
+    let earlier = crate::earlier::around::Around::of(s, s.doc());
+    if earlier.unread {
         out["placed_beside"] = false.into();
         if let Some(w) = out["warnings"].as_array_mut() {
             w.push(crate::earlier::around::UNREAD.into());
         }
         return Ok(());
     }
-    let placed = super::arrange::place_beside(s, &ids, spacing)?;
+    let placed = super::arrange::place_beside(s, &ids, spacing, &earlier)?;
     out["placed_beside"] = matches!(placed, Placed::Moved(_)).into();
     let why = match placed {
         Placed::NoRoom => Some(super::arrange::NO_ROOM),

@@ -1136,4 +1136,14 @@ async fn an_agent_goes_around_earlier_cuts() {
     assert_eq!(missing.len(), 1, "{arranged}");
     let warnings = earlier["warnings"].to_string();
     assert!(warnings.contains("I do not know where"), "{warnings}");
+    // It reads what is ticked, and names a job itself for one call.
+    let told = execute("earlier.get", json!({})).await;
+    assert_eq!(told["on"], true, "{told}");
+    let ticked = &told["sheets"][0]["ticked"];
+    assert_eq!(*ticked, json!(["then-0", "gone-0"]), "{told}");
+    let named = json!({ "ids": [id], "around": ["then-0"] });
+    let placed = execute("object.place_beside", named).await;
+    assert_eq!(placed["around"]["jobs"][0]["id"], "then-0", "{placed}");
+    assert_eq!(placed["around"]["too_near"], json!([]), "{placed}");
+    assert_eq!(execute("earlier.get", json!({})).await, told);
 }

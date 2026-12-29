@@ -30,6 +30,10 @@ use crate::start::{clipped, drawn_bounds, is_drawn};
 use flatcraft_path::align::{ALIGN_CLEAR_MM, OtherStep};
 use flatcraft_path::weed::merge_groups;
 
+mod named;
+
+pub(crate) use named::{Asked, Named};
+
 /// Why nothing is placed while the files are not read.
 pub const UNREAD: &str = "The outlines of the earlier cuts are not read yet, so nothing was moved. Try again in a moment.";
 
@@ -583,6 +587,15 @@ pub struct NoGo {
 }
 
 impl NoGo {
+    /// Both together.
+    pub(crate) fn and(mut self, other: Self) -> Self {
+        self.unread |= other.unread;
+        for (step, boxes) in other.steps {
+            self.steps.entry(step).or_default().extend(boxes);
+        }
+        self
+    }
+
     /// Whether earlier cuts take room on the sheet of `step`, or may.
     pub(crate) fn takes_room(&self, step: StepId) -> bool {
         self.unread || self.steps.get(&step).is_some_and(|b| !b.is_empty())
@@ -1156,48 +1169,66 @@ impl OnSheet {
     /// roll and without a tick. Slow: call it without the session lock.
     pub fn read(s: &Session, picks: &[Pick]) -> Self {
         let mut reading = Reading::default();
-        let mut own = Self::NOTHING;
-        for pick in picks.iter().filter(|p| p.count > 0) {
-            let job = &pick.entry.job;
-            let to = s.destination_of(pick.entry.machine.as_ref(), &job.plotter_id);
-            let to = to.map_err(crate::cut_list::fits::reason);
-            let at = match to.and_then(|to| OnMat::of(to, job)) {
-                Ok(at) => at,
-                Err(why) => {
-                    own.why_not.get_or_insert(why);
-                    continue;
-                }
-            };
-            let mut doc = (*pick.design).clone();
-            doc.job = job.clone();
-            let left = left_out(&doc);
-            let cut = |o: &&flatcraft_core::document::Object| is_cut(o, &left);
-            let used: BTreeSet<StepId> = doc.objects.iter().filter(cut).map(|o| o.step).collect();
-            for step in doc.job.steps.iter().filter(|s| used.contains(&s.id)) {
-                let key = at.key(&doc, step);
-                if own.read_for.iter().any(|(k, _)| *k == key) {
-                    continue;
-                }
-                let ticks = sheet(s, &key);
-                if ticks.on {
-                    own.distance_mm = ticks.distance_mm;
-                    reading.add(s, key.clone(), |_, _, _| true);
-                }
-                own.read_for.push((key, ticks));
+        let (keys, why_not) = sheets_of_picks(s, picks);
+        let mut own = Self {
+            why_not,
+            ..Self::NOTHING
+        };
+        for key in keys {
+            let ticks = sheet(s, &key);
+            if ticks.on {
+                own.distance_mm = ticks.distance_mm;
+                reading.add(s, key.clone(), |_, _, _| true);
             }
+            own.read_for.push((key, ticks));
         }
         for known in reading.read() {
-            if !known.ghosts.boxes.is_empty() {
-                own.taken.push(known.key);
-            }
-            own.boxes.extend(known.ghosts.boxes);
-            own.rings.extend(known.ghosts.rings);
-            for why in known.ghosts.missing {
-                if !own.missing.contains(&why) {
-                    own.missing.push(why);
-                }
-            }
+            own.take(&known.key, &known.ghosts);
         }
         own
     }
+
+    /// Adds what is cut on the sheet `key`.
+    fn take(&mut self, key: &SheetKey, ghosts: &Ghosts) {
+        if !ghosts.boxes.is_empty() {
+            self.taken.push(key.clone());
+        }
+        self.boxes.extend(&ghosts.boxes);
+        self.rings.extend(ghosts.rings.iter().cloned());
+        for why in &ghosts.missing {
+            if !self.missing.contains(why) {
+                self.missing.push(why.clone());
+            }
+        }
+    }
+}
+
+/// The sheets `picks` are cut from, each once, and why one of them has none,
+/// as [`super::key`] says it.
+pub(crate) fn sheets_of_picks(s: &Session, picks: &[Pick]) -> (Vec<SheetKey>, Option<String>) {
+    let (mut keys, mut why_not) = (Vec::new(), None);
+    for pick in picks.iter().filter(|p| p.count > 0) {
+        let job = &pick.entry.job;
+        let to = s.destination_of(pick.entry.machine.as_ref(), &job.plotter_id);
+        let to = to.map_err(super::reason);
+        let at = match to.and_then(|to| OnMat::of(to, job)) {
+            Ok(at) => at,
+            Err(why) => {
+                why_not.get_or_insert(why);
+                continue;
+            }
+        };
+        let mut doc = (*pick.design).clone();
+        doc.job = job.clone();
+        let left = left_out(&doc);
+        let cut = |o: &&flatcraft_core::document::Object| is_cut(o, &left);
+        let used: BTreeSet<StepId> = doc.objects.iter().filter(cut).map(|o| o.step).collect();
+        for step in doc.job.steps.iter().filter(|s| used.contains(&s.id)) {
+            let key = at.key(&doc, step);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    (keys, why_not)
 }

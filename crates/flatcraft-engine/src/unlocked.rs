@@ -104,7 +104,8 @@ pub fn runs_unlocked(id: &str) -> bool {
 /// reads the whole journal off the lock, `journal.note`, which reads
 /// the archives off it, and `object.handwriting` and
 /// `object.set_handwriting`, which write off it, and the commands of the
-/// cut list, which read, join, plan and write off it. A caller that does not hold the
+/// cut list, which read, join, plan and write off it, and `earlier.get`,
+/// which reads the outlines off it. A caller that does not hold the
 /// lock sends these through [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
     runs_unlocked(id)
@@ -115,6 +116,7 @@ pub fn may_run_unlocked(id: &str) -> bool {
         || crate::commands::journal::reads_off_the_lock(id)
         || crate::commands::handwriting::writes(id)
         || crate::commands::cut_list::is_one(id)
+        || id == crate::commands::earlier::GET
 }
 
 /// The error of a command whose document changed on both tries.
@@ -369,6 +371,12 @@ fn execute_on(
     if crate::commands::cut_list::is_one(id) {
         return crate::commands::cut_list::execute(session, id, params, origin);
     }
+    if id == crate::commands::earlier::GET {
+        return crate::commands::earlier::execute(session, params, origin);
+    }
+    if let Some(ids) = crate::commands::earlier::named_in(id, &params) {
+        return around_named(session, doc, id, params, origin, ids);
+    }
     if crate::commands::handwriting::writes(id) {
         return by_hand(session, doc, id, params, origin, pace.unwrap_or_default());
     }
@@ -407,6 +415,28 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// `id` under the lock, around the earlier cuts `ids` that this call names
+/// ([`crate::earlier::around::Named`]). Their outlines are read before, off the
+/// lock.
+fn around_named(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    ids: Vec<String>,
+) -> Result<Value, CommandError> {
+    let (asked, hook) = {
+        let mut s = lock(session);
+        begin(&mut s, origin);
+        let st = &s.docs[target(&s, doc, id)?];
+        let asked = crate::earlier::around::Asked::of_design(&s, st, ids);
+        (asked, s.unlocked_hook.clone())
+    };
+    let named = Arc::new(compute(id, hook, || asked.read())?);
+    locked_with(session, doc, id, params, origin, Some(named))
 }
 
 /// Writes by hand ([`crate::handwriting`]): checked and planned under the
@@ -461,6 +491,19 @@ fn locked(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
+    locked_with(session, doc, id, params, origin, None)
+}
+
+/// [`locked`] with the earlier cuts the call names, and how the design lies to
+/// them in the answer.
+fn locked_with(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    named: Option<Arc<crate::earlier::around::Named>>,
+) -> Result<Value, CommandError> {
     let mut s = lock(session);
     match doc {
         Some(d) if s.doc_index(d).is_err() => Err(closed(id)),
@@ -474,7 +517,16 @@ fn locked(
             );
             Err(internal_error(id))
         }
-        Some(_) | None => s.execute(id, params, origin),
+        Some(_) | None => {
+            s.earlier_call.clone_from(&named);
+            let done = s.execute(id, params, origin);
+            s.earlier_call = None;
+            let mut reply = done?;
+            if let Some(named) = named {
+                reply["around"] = named.answer_in(&s, s.doc());
+            }
+            Ok(reply)
+        }
     }
 }
 
