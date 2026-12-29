@@ -627,6 +627,28 @@ fn what_flips_on_the_spot_keeps_the_distance_as_it_is_cut() {
     }
 }
 
+/// A group that holds something that is not cut flips about the middle of what
+/// is cut, which is not the middle of its box: then it counts by that box.
+#[test]
+fn what_flips_about_another_middle_keeps_the_distance_too() {
+    let mut shop = Shop::new(MAT);
+    for n in 0..4 {
+        let x = 6.0 + 70.0 * f64::from(n);
+        let l = shop.shape("l", [x, 6.0, 50.0, 50.0], &ell(50.0, 50.0, 8.0));
+        let off = shop.rect("off", [x + 60.0, 6.0, 4.0, 4.0]);
+        shop.run("object.set_cut", json!({ "ids": [off], "cut": false }));
+        shop.run("object.group", json!({ "ids": [l, off] }));
+        // It goes into the bay of the "L", and where the upright of that is
+        // as it is cut.
+        shop.rect("in", [x, 90.0, 40.0, 34.0]);
+    }
+    shop.run("job.set_mirror", json!({ "mirror": "each_group" }));
+    let params = json!({ "fit": "shapes", "allow_turning": false });
+    let done = arrange(&mut shop, params);
+    assert_eq!(done["did_not_fit"], json!([]), "{done}");
+    keeps(&shop, 2.0);
+}
+
 /// Next to earlier cuts a layout that flips as a whole stays one block.
 #[test]
 fn a_design_that_flips_as_one_stays_by_boxes_next_to_earlier_cuts() {
