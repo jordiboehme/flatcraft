@@ -637,13 +637,18 @@ impl Setup {
             (area.x1 - x).max(area.x0 + x),
             (area.y1 - y).max(area.y0 + y),
         );
-        Ok((area, margin.unwrap_or(0.0) + out))
+        let beside = designs.iter().filter_map(|design| {
+            let b = cut_box(design, self.knife)?;
+            let out = bridges_out(design, &left_out(design), b);
+            Some(out.x.max(out.y))
+        });
+        Ok((area, margin.unwrap_or(0.0) + beside.fold(0.0, f64::max)))
     }
 
     /// Whether a step cuts one weed box, or its lines, around all pieces.
     fn one_weeding(&self, designs: &[Document]) -> bool {
         let mut steps = blade_steps(&designs[0]).into_iter();
-        steps.any(|s| s.weed.any() && !s.weed.per_object)
+        steps.any(|s| s.weed.any() && !(s.weed.per_object && s.weed.weed_box))
     }
 
     /// The distance between two pieces for the chosen one `gap_mm`.

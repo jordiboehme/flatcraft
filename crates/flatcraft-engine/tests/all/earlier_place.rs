@@ -29,10 +29,10 @@ use crate::earlier::{
 };
 
 /// How much nearer than asked for a packed box may be, mm.
-const SLACK: f64 = 3e-3;
+pub(crate) const SLACK: f64 = 3e-3;
 
 /// A new design on the sheet where an earlier job cut `boxes`.
-fn beside(boxes: &[[f64; 4]]) -> Shop {
+pub(crate) fn beside(boxes: &[[f64; 4]]) -> Shop {
     beside_job(boxes, |_| ())
 }
 
@@ -52,18 +52,18 @@ fn beside_job(boxes: &[[f64; 4]], with: impl FnOnce(&mut Shop)) -> Shop {
 }
 
 /// An empty design in a window of its own.
-fn fresh(shop: &mut Shop) {
+pub(crate) fn fresh(shop: &mut Shop) {
     shop.s = window(shop);
     values(shop, 1);
 }
 
 /// Reads the earlier cuts, as the window does on a worker.
-fn read(s: &mut Session) {
+pub(crate) fn read(s: &mut Session) {
     let known = Reading::of(s, false).read();
     earlier::hand_in(s, known);
 }
 
-fn off_lock<T>(shop: &mut Shop, f: impl FnOnce(&Mutex<Session>) -> T) -> T {
+pub(crate) fn off_lock<T>(shop: &mut Shop, f: impl FnOnce(&Mutex<Session>) -> T) -> T {
     let other = window(shop);
     let session = Mutex::new(std::mem::replace(&mut shop.s, other));
     let out = f(&session);
@@ -71,25 +71,25 @@ fn off_lock<T>(shop: &mut Shop, f: impl FnOnce(&Mutex<Session>) -> T) -> T {
     out
 }
 
-fn place(shop: &mut Shop) -> Placed {
+pub(crate) fn place(shop: &mut Shop) -> Placed {
     let done = off_lock(shop, earlier::place).unwrap();
     assert_eq!(done.missing, [] as [String; 0]);
     done.placed
 }
 
-fn agent(shop: &mut Shop, id: &str, params: Value) -> Value {
+pub(crate) fn agent(shop: &mut Shop, id: &str, params: Value) -> Value {
     off_lock(shop, |s| unlocked::execute(s, id, params, Origin::Agent))
         .unwrap_or_else(|e| panic!("{id}: {e}"))
 }
 
 /// Arranges all of the design.
-fn arrange(shop: &mut Shop) -> Value {
+pub(crate) fn arrange(shop: &mut Shop) -> Value {
     let all = shop.s.doc().document.objects.iter().map(|o| o.id.0);
     let ids: Vec<u64> = all.collect();
     agent(shop, "arrange.auto", json!({ "ids": ids }))
 }
 
-fn at(s: &Session, id: u64) -> Rect {
+pub(crate) fn at(s: &Session, id: u64) -> Rect {
     let o = s.doc().document.get(ObjectId(id)).unwrap();
     placed_bounds(o, flatcraft_engine::commands::knife_of(s)).unwrap()
 }
@@ -100,7 +100,7 @@ fn design_of(s: &Session) -> String {
 }
 
 /// The boxes of the ticked jobs on the sheet of the active step.
-fn taken(s: &Session) -> Vec<Rect> {
+pub(crate) fn taken(s: &Session) -> Vec<Rect> {
     Look::of(s).unwrap().ghosts().boxes
 }
 
@@ -111,12 +111,12 @@ fn apart(a: Rect, b: Rect) -> f64 {
     x.max((b.y0 - a.y1).max(a.y0 - b.y1))
 }
 
-fn nearest(boxes: &[Rect], b: Rect) -> f64 {
+pub(crate) fn nearest(boxes: &[Rect], b: Rect) -> f64 {
     let all = boxes.iter().map(|g| apart(*g, b));
     all.reduce(f64::min).unwrap()
 }
 
-fn bounds(line: &Toolpath) -> Rect {
+pub(crate) fn bounds(line: &Toolpath) -> Rect {
     let first = Rect::from_points(line.points[0], line.points[0]);
     line.points.iter().fold(first, |b, p| b.union_pt(*p))
 }
@@ -128,7 +128,7 @@ fn lines(job: &FrozenJob, step: usize) -> Vec<Rect> {
 }
 
 #[track_caller]
-fn clear_as_cut(s: &Session, distance: f64) {
+pub(crate) fn clear_as_cut(s: &Session, distance: f64) {
     let taken = taken(s);
     for line in lines(&frozen(s), 0) {
         let gap = nearest(&taken, line);
@@ -140,7 +140,7 @@ fn undo(s: &mut Session) -> Result<Value, CommandError> {
     s.execute("edit.undo", json!({}), Origin::User)
 }
 
-fn near_ids(reply: &Value) -> Vec<u64> {
+pub(crate) fn near_ids(reply: &Value) -> Vec<u64> {
     serde_json::from_value(reply["earlier_cuts"]["too_near"].clone()).unwrap()
 }
 
@@ -350,7 +350,10 @@ fn auto_groups_keep_clear() {
 
 // ---------------------------------------------------------------- the cut list
 
-fn on_the_sheet(shop: &Shop, picks: &[flatcraft_engine::cut_list::sheet::Pick]) -> Options {
+pub(crate) fn on_the_sheet(
+    shop: &Shop,
+    picks: &[flatcraft_engine::cut_list::sheet::Pick],
+) -> Options {
     Options {
         earlier: OnSheet::read(&shop.s, picks),
         ..PLAIN

@@ -621,9 +621,22 @@ pub(crate) fn place_beside(
     let earlier = Around::of(s, s.doc()).ready()?;
     let as_one = !earlier.is_idle() && around::flips_as_one(s, &s.doc().document);
     let doc = &mut s.doc_mut().document;
-    let mut beside = beside_of(doc, leaves, mw);
+    let mut beside = match earlier.is_idle() {
+        true => beside_of(doc, leaves, mw),
+        // A bridge follows the objects it holds: it is not in their way.
+        false => {
+            let moving = moving(doc, leaves);
+            let held = |o: &&flatcraft_core::document::Object| {
+                let hosts = o.bridge.as_ref().map_or(&[][..], |b| &b.hosts);
+                !hosts.is_empty() && hosts.iter().all(|h| moving.contains(h))
+            };
+            let bridges = doc.objects.iter().filter(held).map(|o| o.id);
+            let with: Vec<ObjectId> = leaves.iter().copied().chain(bridges).collect();
+            beside_of(doc, &with, mw)
+        }
+    };
     beside.earlier = earlier.boxes_for(doc, leaves);
-    beside.earlier_mm = earlier.distance_mm;
+    beside.earlier_mm = earlier.room_mm();
     beside.as_one = as_one;
     if beside.block().is_none() {
         return Ok(Placed::Nothing);

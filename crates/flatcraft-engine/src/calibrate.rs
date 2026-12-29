@@ -163,6 +163,9 @@ pub struct SeriesInput {
     /// What earlier cuts take on the sheet, for a search that keeps
     /// [`GAP_MM`].
     pub earlier: Vec<Rect>,
+    /// Each ticked job whose place is not known
+    /// ([`crate::earlier::around::Around::missing`]).
+    pub missing: Vec<String>,
 }
 
 /// Step 1, under the lock: checks the offsets, the send gate (with
@@ -203,6 +206,7 @@ pub fn prepare(
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let gap = s.prefs.roll_start_gap();
     let earlier = crate::earlier::around::Around::of(s, st).ready()?;
+    let input = input.keeping_off(&earlier.no_go());
     let placing = s.plotter_of_job(doc, &plotter, machine.as_ref());
     let start = crate::start::cut_place(doc, &facts, &placing, input.knife(), gap).start;
     Ok(SeriesInput {
@@ -212,6 +216,7 @@ pub fn prepare(
         },
         offsets_mm: offsets_mm.to_vec(),
         earlier: earlier.of_step(doc.job.primary().id, GAP_MM),
+        missing: earlier.missing,
     })
 }
 
@@ -564,6 +569,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));
     }
+    warnings.extend((input.missing.iter()).map(|why| crate::earlier::around::not_known(why)));
     Ok(Series {
         job: JobResult {
             plan: merged,

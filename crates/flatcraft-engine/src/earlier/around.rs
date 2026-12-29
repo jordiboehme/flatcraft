@@ -14,23 +14,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Mirror, ObjectId, StepId, Tool, WeedLines};
 use flatcraft_core::nodes::Tree;
-use kurbo::{Rect, Vec2};
+use kurbo::{Point, Rect, Vec2};
 use serde_json::{Value, json};
 
 use super::{Ghosts, Look, OnMat, SheetKey, sheet};
 use crate::cut_list::sheet::Pick;
 use crate::cutgeom::Knife;
+use crate::destination::Destination;
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
 use crate::offset::links::{is_cut, left_out};
 use crate::placement::{EarlierCuts, FRAME_FIT_MM, keep_off, nearer};
 use crate::session::{CommandError, CutLogKey, DocState, Origin, Session};
-use crate::start::drawn_bounds;
+use crate::start::{clipped, drawn_bounds, is_drawn};
+use flatcraft_path::align::{ALIGN_CLEAR_MM, OtherStep};
+use flatcraft_path::weed::merge_groups;
 
 /// Why nothing is placed while the files are not read.
 pub const UNREAD: &str = "The outlines of the earlier cuts are not read yet, so nothing was moved. Try again in a moment.";
 
 /// Why a whole mirrored design finds no room so easily.
-pub const AS_ONE: &str = "Whole layout mirrors the design as one, so it only goes where all of it is clear of the earlier cuts.";
+pub const AS_ONE: &str = "Whole layout mirrors the design as one, so all of it has to be clear of the earlier cuts together. I found no such spot.";
 
 /// The command that [`place`] runs.
 pub const PLACE: &str = "arrange.next_to_earlier_cuts";
@@ -187,11 +190,13 @@ fn switched_on(s: &Session, st: &DocState) -> Option<OnMat> {
     if !(s.machines.list.iter()).any(|m| m.remembered.earlier.on) {
         return None;
     }
-    let to = s.destination(st.id()).ok()?;
-    if !to.machine.as_ref()?.remembered.earlier.on {
-        return None;
-    }
-    OnMat::of(to, &st.document.job).ok()
+    on_mat(s.destination(st.id()).ok()?, &st.document)
+}
+
+/// The mat of `doc` at `to` when it is on for that machine.
+fn on_mat(to: Destination, doc: &Document) -> Option<OnMat> {
+    let on = to.machine.as_ref()?.remembered.earlier.on;
+    OnMat::of(to, &doc.job).ok().filter(|_| on)
 }
 
 /// The steps of `doc` that hold something, and the active one, which gets
@@ -213,6 +218,9 @@ pub struct Around {
     pub missing: Vec<String>,
     /// Something ticked was not read yet.
     pub unread: bool,
+    /// How far a bridge may cut beside the objects it holds, mm. What looks
+    /// for a place by the boxes of objects keeps that much more.
+    beside_mm: f64,
     sheets: Vec<Arc<Known>>,
     /// Which of `sheets` a step is cut from; none for a sheet where nothing
     /// is ticked.
@@ -241,8 +249,22 @@ impl Around {
         let Some(at) = switched_on(s, st) else {
             return Self::default();
         };
+        let mut around = Self::on(s, &st.document, &at, |key, ticks| current(s, key, ticks));
+        if !around.sheets.is_empty() {
+            let knife = crate::commands::knife_for(&s.profiles, &st.document.job.plotter_id);
+            around.beside_mm = bridges_beside(&st.document, knife);
+        }
+        around
+    }
+
+    /// Around what `known` has for each sheet of `doc` on `at`.
+    fn on(
+        s: &Session,
+        doc: &Document,
+        at: &OnMat,
+        known: impl Fn(&SheetKey, &super::Sheet) -> Option<Arc<Known>>,
+    ) -> Self {
         let mut around = Self::default();
-        let doc = &st.document;
         for step in needed(doc) {
             let key = at.key(doc, step);
             let ticks = sheet(s, &key);
@@ -250,7 +272,7 @@ impl Around {
             if ticks.jobs.is_empty() {
                 continue;
             }
-            let Some(known) = current(s, &key, &ticks) else {
+            let Some(known) = known(&key, &ticks) else {
                 around.unread = true;
                 continue;
             };
@@ -299,7 +321,31 @@ impl Around {
     }
 
     fn obstacles(&self, steps: &BTreeSet<StepId>, spacing: f64) -> Vec<Rect> {
-        keep_off(&self.boxes(steps), self.distance_mm, spacing)
+        keep_off(&self.boxes(steps), self.room_mm(), spacing)
+    }
+
+    /// The distance for a search by the boxes of objects, which know nothing
+    /// of the bridges, mm.
+    pub(crate) fn room_mm(&self) -> f64 {
+        self.distance_mm + self.beside_mm
+    }
+
+    /// Where the alignment cut of each step may not go.
+    pub fn no_go(&self) -> NoGo {
+        let by = (self.distance_mm - ALIGN_CLEAR_MM).max(0.0);
+        let boxes = |i: &usize| {
+            self.sheets[*i]
+                .ghosts
+                .boxes
+                .iter()
+                .map(|b| b.inflate(by, by))
+        };
+        NoGo {
+            unread: self.unread,
+            steps: (self.of.iter())
+                .map(|(s, i)| (*s, boxes(i).collect()))
+                .collect(),
+        }
     }
 
     /// The boxes that the objects `ids` must not come near, with those of
@@ -318,7 +364,7 @@ impl Around {
         ids: &[ObjectId],
         spacing: f64,
     ) -> Vec<Rect> {
-        keep_off(&self.boxes_for(doc, ids), self.distance_mm, spacing)
+        keep_off(&self.boxes_for(doc, ids), self.room_mm(), spacing)
     }
 
     /// The obstacles of the Auto-arrange group `g`, whether it arranges
@@ -341,7 +387,7 @@ impl Around {
         as_one: bool,
     ) -> EarlierCuts<ObjectId> {
         let mut cuts = EarlierCuts {
-            distance: self.distance_mm,
+            distance: self.room_mm(),
             as_one,
             ..Default::default()
         };
@@ -408,10 +454,10 @@ impl Around {
     }
 
     /// Whether the weeding `zone` may run over an earlier cut. A box alone is
-    /// only its four sides.
+    /// only its four sides, which lie somewhere around what is cut.
     fn is_crossed(&self, zone: &Weeding) -> bool {
         let distance = self.distance_mm - NEAR_SLACK_MM;
-        let inside = zone.around.inflate(-self.distance_mm, -self.distance_mm);
+        let inside = zone.cut.inflate(-self.distance_mm, -self.distance_mm);
         self.ghosts(zone.step).iter().any(|g| {
             let within =
                 g.x0 > inside.x0 && g.y0 > inside.y0 && g.x1 < inside.x1 && g.y1 < inside.y1;
@@ -477,6 +523,50 @@ impl Around {
     }
 }
 
+/// Where the alignment cut of a job may not go because of earlier cuts: the
+/// boxes on the sheet of each step, as wide as the distance asks for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NoGo {
+    /// Something ticked was not read: it may be anywhere.
+    unread: bool,
+    steps: BTreeMap<StepId, Vec<Rect>>,
+}
+
+impl NoGo {
+    /// For a job of the design `st` that goes to `to`. What was not handed in
+    /// is read here: call it without the session lock.
+    pub(crate) fn of_job(s: &Session, st: &DocState, to: Destination) -> Self {
+        let doc = &st.document;
+        let Some(at) = on_mat(to, doc) else {
+            return Self::default();
+        };
+        let mut reading = Reading::default();
+        for key in needed(doc).map(|step| at.key(doc, step)) {
+            reading.add(s, key, |s, key, ticks| current(s, key, ticks).is_none());
+        }
+        let read: Vec<Arc<Known>> = reading.read().into_iter().map(Arc::new).collect();
+        let known = |key: &SheetKey, ticks: &super::Sheet| {
+            let new = read.iter().find(|k| k.key == *key).cloned();
+            new.or_else(|| current(s, key, ticks))
+        };
+        Around::on(s, doc, &at, known).no_go()
+    }
+
+    /// What lies there for the search of a step on the sheet `area`.
+    pub(crate) fn of_step(&self, step: StepId, area: Rect) -> Option<OtherStep> {
+        let everywhere = [area.inflate(100.0, 100.0)];
+        let boxes = match (self.unread, self.steps.get(&step)) {
+            (true, _) => &everywhere[..],
+            (false, boxes) => boxes?,
+        };
+        let ring = |r: &Rect| {
+            let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+            corners.map(Point::from).to_vec()
+        };
+        Some(OtherStep::outlines(boxes.iter().map(ring).collect(), area))
+    }
+}
+
 /// The steps an object is cut in: its own, and those of what moves with it,
 /// which are its projections, its original and its outlines.
 struct Kin {
@@ -523,45 +613,120 @@ impl Kin {
 fn as_cut(doc: &Document, flip: Option<&CutFlip>, knife: Knife) -> Vec<(ObjectId, StepId, Rect)> {
     let left = left_out(doc);
     let cut = (doc.objects.iter()).filter(|o| o.bridge.is_none() && is_cut(o, &left));
-    let lies = cut.filter_map(|o| {
-        let b = drawn_bounds(doc, o, knife)?;
-        let b = match flip.and_then(|f| f.axes.get(&o.id)) {
-            Some(x) => Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1),
-            None => b,
+    let boxes = cut.filter_map(|o| Some((o.id, o.step, drawn_bounds(doc, o, knife)?)));
+    let mut lies: Vec<(ObjectId, StepId, Rect)> = boxes.collect();
+    lies.extend(bridges(doc, &lies));
+    for (id, _, b) in &mut lies {
+        if let Some(x) = flip.and_then(|f| f.axes.get(id)) {
+            *b = Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1);
+        }
+    }
+    lies
+}
+
+/// The box each bridge of `doc` may cut in, between and beside the objects
+/// that are cut at `lies`. A pen draws without bridges.
+fn bridges(doc: &Document, lies: &[(ObjectId, StepId, Rect)]) -> Vec<(ObjectId, StepId, Rect)> {
+    let left = left_out(doc);
+    let cut = (doc.objects.iter()).filter(|o| is_cut(o, &left) && !is_drawn(doc, o));
+    let boxes = cut.filter_map(|o| {
+        let half = o.bridge.as_ref()?.width_mm / 2.0;
+        let own = lies.iter().filter(|(_, step, _)| *step == o.step);
+        let all = own.map(|(.., b)| *b).reduce(|a, b| a.union(b))?;
+        let line = crate::bridge::object::placed_points(o);
+        let part = |w: &[[f64; 2]]| {
+            let (p, q) = (
+                Point::from((w[0][0], w[0][1])),
+                Point::from((w[1][0], w[1][1])),
+            );
+            // It holds nothing further from what is cut than that.
+            let (p, q) = clipped(p, q, all.inflate(half, half))?;
+            Some(Rect::from_points(p, q).inflate(half, half))
         };
+        let b = line.windows(2).filter_map(part).reduce(|a, b| a.union(b))?;
         Some((o.id, o.step, b))
     });
-    lies.collect()
+    boxes.collect()
+}
+
+/// How far a bridge of `doc` may cut beside the objects it holds, mm.
+fn bridges_beside(doc: &Document, knife: Knife) -> f64 {
+    if doc.objects.iter().all(|o| o.bridge.is_none()) {
+        return 0.0;
+    }
+    let lies = as_cut(doc, None, knife);
+    let at = |id: &ObjectId| lies.iter().find(|(i, ..)| i == id).map(|(.., b)| *b);
+    let beside = doc.objects.iter().filter_map(|o| {
+        let hosts = o.bridge.as_ref()?.hosts.iter();
+        let hosts = hosts.filter_map(at).reduce(|a, b| a.union(b))?;
+        let b = at(&o.id)?;
+        let x = (hosts.x0 - b.x0).max(b.x1 - hosts.x1);
+        Some(x.max((hosts.y0 - b.y0).max(b.y1 - hosts.y1)))
+    });
+    beside.fold(0.0, f64::max)
 }
 
 /// Where a step cuts its weeding.
 struct Weeding {
     step: StepId,
+    /// The box of the objects that are cut, without their bridges.
+    cut: Rect,
+    /// As far as the weeding goes at most.
     around: Rect,
     /// Lines across it too.
     lines: bool,
 }
 
-/// The weeding of `doc`, whose objects are cut at `lies`: around each object
-/// or around all of a step, as the step has it.
+/// The weeding of `doc`, whose objects are cut at `lies`, around what
+/// [`flatcraft_path::weed::generate`] puts it around: all of a step, or each
+/// object or whole group, where boxes that would touch are one.
 fn weeding(doc: &Document, lies: &[(ObjectId, StepId, Rect)]) -> Vec<Weeding> {
+    let steps: Vec<_> = (doc.job.steps.iter())
+        .filter(|s| s.tool == Tool::Blade && s.weed.any())
+        .collect();
     let mut all = Vec::new();
-    let steps = doc.job.steps.iter();
-    for step in steps.filter(|s| s.tool == Tool::Blade && s.weed.any()) {
-        let own = lies
-            .iter()
-            .filter(|(_, s, _)| *s == step.id)
-            .map(|(.., b)| *b);
-        let boxes: Vec<Rect> = match step.weed.per_object {
-            true => own.collect(),
-            false => own.reduce(|a, b| a.union(b)).into_iter().collect(),
-        };
+    if steps.is_empty() {
+        return all;
+    }
+    let tops = doc.tree().top_of_each();
+    let hosts: BTreeMap<ObjectId, &[ObjectId]> = (doc.objects.iter())
+        .filter_map(|o| Some((o.id, o.bridge.as_ref()?.hosts.as_slice())))
+        .collect();
+    let union = |a: Option<Rect>, b: Rect| Some(a.map_or(b, |a| a.union(b)));
+    for step in steps {
+        let own: Vec<_> = lies.iter().filter(|(_, s, _)| *s == step.id).collect();
+        let objects = own.iter().filter(|(id, ..)| !hosts.contains_key(id));
+        // Lines without a box always go across all of it.
+        let each = step.weed.per_object && step.weed.weed_box;
+        let unit = |id: &ObjectId| each.then(|| tops.get(id).copied().unwrap_or(*id));
+        let mut units: BTreeMap<Option<ObjectId>, (Option<Rect>, Option<Rect>)> = BTreeMap::new();
+        for (id, _, b) in objects {
+            let (cut, with) = units.entry(unit(id)).or_default();
+            (*cut, *with) = (union(*cut, *b), union(*with, *b));
+        }
+        for (id, _, b) in &own {
+            // What a bridge holds together may be cut as one piece.
+            let hosts = hosts.get(id).copied().unwrap_or_default();
+            let held = own.iter().filter(|(host, ..)| hosts.contains(host));
+            let piece = held.fold(*b, |all, (.., b)| all.union(*b));
+            for host in hosts {
+                if let Some((_, with)) = units.get_mut(&unit(host)) {
+                    *with = union(*with, piece);
+                }
+            }
+        }
         let margin = step.weed.margin_mm;
-        all.extend(boxes.into_iter().map(|b| Weeding {
-            step: step.id,
-            around: b.inflate(margin, margin),
-            lines: step.weed.lines != WeedLines::Off,
-        }));
+        let units: Vec<(Rect, Rect)> = units.into_values().filter_map(|(a, b)| a.zip(b)).collect();
+        for around in merge_groups(units.iter().map(|(_, with)| *with).collect(), margin) {
+            let in_it = |b: &&(Rect, Rect)| around.union(b.1) == around;
+            let cut = units.iter().filter(in_it).map(|(cut, _)| *cut);
+            all.extend(cut.reduce(|a, b| a.union(b)).map(|cut| Weeding {
+                step: step.id,
+                cut,
+                around: around.inflate(margin, margin),
+                lines: step.weed.lines != WeedLines::Off,
+            }));
+        }
     }
     all
 }
@@ -640,7 +805,11 @@ pub(crate) fn not_known(why: &str) -> String {
 /// when it has not, else whether it asks again for a job without an outline.
 /// A command that changes a design may arrange its Auto-arrange groups.
 pub(crate) fn reads(id: &str) -> Option<bool> {
-    let places = answers(id) || matches!(id, "document.check" | "tools.offset_series");
+    let places = answers(id)
+        || matches!(
+            id,
+            "document.check" | "tools.offset_series" | "job.preview" | "job.simulate"
+        );
     let changes = || crate::registry::get(id).is_some_and(|c| c.mutates_document());
     (places || changes()).then_some(places)
 }
@@ -663,6 +832,9 @@ fn answers(id: &str) -> bool {
             id,
             "object.place_beside"
                 | "object.duplicate"
+                | "object.move"
+                | "object.copies"
+                | "object.circular_copies"
                 | "tools.test_patterns"
                 | "materials.force_ladder"
         )
@@ -744,8 +916,8 @@ pub struct OnSheet {
     pub distance_mm: f64,
     /// As [`Around::missing`].
     pub missing: Vec<String>,
-    /// The ticks it was read for.
-    pub ticks: Vec<(SheetKey, Vec<String>)>,
+    /// What was set for each sheet when it was read, off or on.
+    pub read_for: Vec<(SheetKey, super::Sheet)>,
 }
 
 impl OnSheet {
@@ -754,13 +926,17 @@ impl OnSheet {
         boxes: Vec::new(),
         distance_mm: 0.0,
         missing: Vec::new(),
-        ticks: Vec::new(),
+        read_for: Vec::new(),
     };
 
-    /// Whether the same jobs are ticked in `s`: one may have ended since.
+    /// Whether it is still set in `s` as it was read: another window may have
+    /// changed the ticks, the distance or the switch since.
     pub fn is_current(&self, s: &Session) -> bool {
-        let same = |(key, jobs): &(SheetKey, Vec<String>)| sheet(s, key).jobs == *jobs;
-        self.ticks.iter().all(same)
+        let same = |(key, was): &(SheetKey, super::Sheet)| {
+            let now = sheet(s, key);
+            now == *was || !(now.on || was.on)
+        };
+        self.read_for.iter().all(same)
     }
 
     /// Reads it for `picks`; nothing while it is off for their machine, on a
@@ -771,10 +947,7 @@ impl OnSheet {
         for pick in picks.iter().filter(|p| p.count > 0) {
             let job = &pick.entry.job;
             let to = s.destination_of(pick.entry.machine.as_ref(), &job.plotter_id);
-            let on = |to: &crate::destination::Destination| {
-                to.machine.as_ref().is_some_and(|m| m.remembered.earlier.on)
-            };
-            let at = to.ok().filter(on).and_then(|to| OnMat::of(to, job).ok());
+            let at = to.ok().and_then(|to| OnMat::of(to, job).ok());
             let Some(at) = at else {
                 continue;
             };
@@ -786,9 +959,11 @@ impl OnSheet {
             for step in doc.job.steps.iter().filter(|s| used.contains(&s.id)) {
                 let key = at.key(&doc, step);
                 let ticks = sheet(s, &key);
-                own.distance_mm = ticks.distance_mm;
-                own.ticks.push((key.clone(), ticks.jobs));
-                reading.add(s, key, |_, _, _| true);
+                if ticks.on {
+                    own.distance_mm = ticks.distance_mm;
+                    reading.add(s, key.clone(), |_, _, _| true);
+                }
+                own.read_for.push((key, ticks));
             }
         }
         for known in reading.read() {

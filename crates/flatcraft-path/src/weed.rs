@@ -355,7 +355,7 @@ fn touch(a: Rect, b: Rect) -> bool {
 /// boxes touch: the bounds of each group. A merged box
 /// is bigger and may touch more, so it repeats; each round is a sweep over
 /// x with a union-find, not a scan of every pair.
-pub(crate) fn merge_groups(mut groups: Vec<Rect>, margin: f64) -> Vec<Rect> {
+pub fn merge_groups(mut groups: Vec<Rect>, margin: f64) -> Vec<Rect> {
     loop {
         let n = groups.len();
         let boxes: Vec<Rect> = groups.iter().map(|b| b.inflate(margin, margin)).collect();

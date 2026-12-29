@@ -19,6 +19,8 @@ use super::state::{
 use crate::commands::{effective_media, profile_error};
 use crate::cut_list::take;
 use crate::cutgeom::Knife;
+use crate::destination::Destination;
+use crate::earlier::around::NoGo;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
@@ -256,6 +258,11 @@ pub fn freeze(
         Sheet::of(around).with_runs(runs)
     });
     let offsets = s.offsets_of_steps(&st.document, &profile, Some(&machine.id));
+    let to = Destination {
+        machine: Some(machine.clone()),
+        plotter: profile.clone(),
+    };
+    let no_go = NoGo::of_job(s, st, to);
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -295,6 +302,7 @@ pub fn freeze(
             .with_mirror(facts.clone())
             .ending(end)
             .with_offsets_of(&offsets)
+            .keeping_off(&no_go)
             .in_job_on(&placing);
         // The start check's drawing shows the design the right way round,
         // at its place on the roll.

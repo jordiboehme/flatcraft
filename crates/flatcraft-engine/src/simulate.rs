@@ -265,6 +265,7 @@ pub fn snapshot_step(
     // the knife itself.
     .with_sheet(&sheet)
     .with_offsets_of(&s.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+    .keeping_off(&crate::earlier::around::Around::of(s, st).no_go())
     // The Simulator plays the cut: flipped and moved as a send does it.
     .for_cut(
         doc,

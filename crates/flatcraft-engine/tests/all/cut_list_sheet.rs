@@ -107,7 +107,7 @@ impl Shop {
         self.shape(name, [x, y, w, h], &format!("M0 0H{a}V{b}H{w}V{h}H0Z"))
     }
 
-    fn shape(&mut self, name: &str, [x, y, w, h]: [f64; 4], path: &str) -> u64 {
+    pub(crate) fn shape(&mut self, name: &str, [x, y, w, h]: [f64; 4], path: &str) -> u64 {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="{path}"/></svg>"#,
         );

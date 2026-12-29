@@ -867,6 +867,9 @@ pub struct JobInput {
     /// How the design lies to the earlier cuts on its sheets. Only the
     /// report reads it, and only who asks for one fills it in.
     pub earlier: Option<crate::earlier::around::Found>,
+    /// Where the alignment cut may not go because of earlier cuts
+    /// ([`JobInput::keeping_off`]).
+    pub no_go: crate::earlier::around::NoGo,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1460,6 +1463,7 @@ impl JobInput {
             .with_seed(st.cached_cut_geometry())
             .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session))
             .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+            .keeping_off(&crate::earlier::around::Around::of(session, st).no_go())
             .in_job_on(&session.plotter_of_job(doc, &to.plotter, to.machine_id())))
     }
 
@@ -1506,6 +1510,7 @@ impl JobInput {
         Ok(Self::for_step(doc, step, plotter, &material)
             .with_seed(Some(whole))
             .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
+            .keeping_off(&crate::earlier::around::Around::of(session, st).no_go())
             .for_cut(doc, &facts, &placing, gap))
     }
 
@@ -1642,6 +1647,15 @@ impl JobInput {
         self
     }
 
+    /// The input whose alignment cut keeps off earlier cuts. Nothing changes
+    /// for a step that gets none.
+    pub fn keeping_off(mut self, no_go: &crate::earlier::around::NoGo) -> Self {
+        if self.steers_a_blade() {
+            self.no_go = no_go.clone();
+        }
+        self
+    }
+
     /// Whether FlatCraft steers the blade of this input's step itself.
     pub fn steers_a_blade(&self) -> bool {
         !self.pen()
@@ -1680,6 +1694,7 @@ impl JobInput {
             placing_offset_mm: self.placing_offset_mm,
             too_large: self.too_large.clone(),
             earlier: None,
+            no_go: Default::default(),
         }
     }
 
@@ -1743,6 +1758,7 @@ impl JobInput {
             placing_offset_mm: None,
             too_large: None,
             earlier: None,
+            no_go: Default::default(),
         }
     }
 

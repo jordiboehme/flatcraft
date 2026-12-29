@@ -3314,8 +3314,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             Some(p) if want_job => s.offsets_of_steps(&st.document, p, pick),
             _ => Default::default(),
         };
+        let no_go = match want_job {
+            true => flatcraft_engine::earlier::around::Around::of(&s, st).no_go(),
+            false => Default::default(),
+        };
         let in_job = |input: JobInput| {
-            let input = input.with_offsets_of(&offsets);
+            let input = input.with_offsets_of(&offsets).keeping_off(&no_go);
             match &placing {
                 Some(placing) => input.in_job_on(placing),
                 None => input,
