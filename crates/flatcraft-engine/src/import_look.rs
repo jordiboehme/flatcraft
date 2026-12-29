@@ -215,6 +215,9 @@ fn look_into(path: &Path, usable: Option<Usable>, stopped: &dyn Fn() -> bool) ->
         return match pdf::sheets(&bytes) {
             Ok(sheets) if sheets.len() == 1 => Some(Look::Plain),
             Ok(sheets) => Some(Look::Pages((1..).zip(sheets).map(page_look).collect())),
+            // The import's text says to pick fewer pages, which nobody can
+            // without their list.
+            Err(ImportError::TooManyPages { .. }) => failed(too_many_pages()),
             Err(e) => failed(pdf_error(path, e)),
         };
     }
@@ -224,6 +227,13 @@ fn look_into(path: &Path, usable: Option<Usable>, stopped: &dyn Fn() -> bool) ->
         Ok(d) => Some(Look::Size(size_look(d.size, usable))),
         Err(e) => failed(e.to_string()),
     }
+}
+
+fn too_many_pages() -> String {
+    format!(
+        "It has more than {} pages, that is more than I can read. Split it into smaller files.",
+        pdf::MAX_LISTED_PAGES
+    )
 }
 
 fn page_look((page, sheet): (u32, Option<pdf::Sheet>)) -> PageLook {

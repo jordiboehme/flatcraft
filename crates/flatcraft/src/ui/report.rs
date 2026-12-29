@@ -78,6 +78,8 @@ pub struct ColourOffer {
     pub steps: usize,
     /// The objects the import added.
     pub ids: Vec<u64>,
+    /// All of them are pages of files.
+    pub pages: bool,
 }
 
 impl ColourOffer {
@@ -95,6 +97,7 @@ impl ColourOffer {
             colours,
             steps: result["colour_steps"].as_u64()? as usize,
             ids: ids.to_vec(),
+            pages: result["pages"].as_u64() == Some(ids.len() as u64),
         })
     }
 
@@ -141,10 +144,10 @@ impl ColourOffer {
 /// The question of the offer.
 pub fn colours_lead(o: &ColourOffer) -> String {
     let n = o.colours.len();
-    let design = if o.ids.len() > 1 {
-        "These files have"
-    } else {
-        "This design has"
+    let design = match (o.ids.len(), o.pages) {
+        (0 | 1, _) => "This design has",
+        (_, true) => "These pages have",
+        (_, false) => "These files have",
     };
     if o.steps < n {
         format!(

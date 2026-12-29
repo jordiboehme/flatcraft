@@ -33,6 +33,7 @@ pub mod handwriting;
 pub mod help;
 pub mod home;
 pub mod icons;
+pub mod import_ask;
 pub mod import_dialog;
 pub mod inside;
 pub mod inspector;
@@ -361,6 +362,8 @@ pub struct UiState {
     pub untitled: BTreeMap<u64, usize>,
     /// The open Trace dialog.
     pub trace: Option<import_dialog::TraceDialog>,
+    /// What an import asks before it begins.
+    pub import_ask: import_ask::ImportAsks,
     pub cut: cut::CutState,
     pub debug: debug::DebugState,
     /// The open unsaved-changes dialog.
@@ -2784,7 +2787,7 @@ impl FlatCraftApp {
             sysclip::Read::Files(_) if lock(&self.session).doc().id() != req.doc_id => {
                 self.toast(Toast::warning(OTHER_DOC_ACTIVE));
             }
-            sysclip::Read::Files(files) => self.import_files(None, files),
+            sysclip::Read::Files(files) => self.import_into(import_ask::Target::Active, files),
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
@@ -2862,6 +2865,14 @@ impl FlatCraftApp {
             }
             return;
         }
+        // The files that could not even be looked at are said also when the
+        // others do not come in.
+        if let (long::Then::ImportToPrepare { failed }, Err(_)) = (&job.then, &result)
+            && let Some(toast) =
+                import_ask::said::failed_notice(&import_ask::with_failed(json!({}), failed))
+        {
+            self.toast(toast);
+        }
         let v = match result {
             Err(e) if e == flatcraft_engine::unlocked::not_active() => {
                 self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
@@ -2917,8 +2928,11 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare => {
-                let mut v = v;
+            long::Then::ImportToPrepare { failed } => {
+                let mut v = match failed.as_slice() {
+                    [] => v,
+                    failed => import_ask::with_failed(v, failed),
+                };
                 if let Some(d) = landed {
                     self.arrange_imported(d, &mut v);
                 }
@@ -2965,7 +2979,14 @@ impl FlatCraftApp {
     /// The reply `v` then reports the new places, and says at which revision
     /// under `arranged` when something moved. Fewer than two files are a
     /// single import and stay.
+    /// Pages come arranged already, in one step with their import.
     fn arrange_imported(&mut self, doc_id: u64, v: &mut Value) {
+        if let Some(moved) = v["own_places"].as_array().map(|m| !m.is_empty()) {
+            if moved {
+                v["arranged"] = v["revision"].clone();
+            }
+            return;
+        }
         let Some(ids) = v["imported"].as_array().filter(|ids| ids.len() > 1) else {
             return;
         };
@@ -3028,20 +3049,12 @@ impl FlatCraftApp {
                 format!("{n} {many}")
             }
         };
-        let failed: Vec<String> = v["failed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f["path"].as_str())
-            .map(|path| display_name(Path::new(path)))
-            .collect();
+        let failed = import_ask::said::failed_names(v);
         let warnings = v["warnings"].as_array().map_or(0, Vec::len);
         let mut text = match command {
             "object.import" | "object.import_svg" => match v["imported"].as_array() {
-                Some(ids) => format!(
-                    "Imported {} into {name}.",
-                    count(ids.len(), "file", "files")
-                ),
+                Some(ids) if ids.is_empty() => format!("Nothing was imported into {name}."),
+                Some(_) => format!("Imported {} into {name}.", import_ask::said::came(v)),
                 None => format!("Imported into {name}."),
             },
             "object.paste_data" => format!("Pasted into {name}."),
@@ -3057,13 +3070,14 @@ impl FlatCraftApp {
                 failed.join(", ")
             ));
         }
-        if warnings > 0 {
+        if let Some(left_out) = import_ask::said::left_out(v) {
+            text.push_str(&format!(" {}", left_out.replace('\n', " ")));
+        } else if warnings > 0 {
             text.push_str(&format!(" {}.", count(warnings, "warning", "warnings")));
         }
         // The card waits for its tab.
         let title = match v["imported"].as_array() {
-            Some(ids) if ids.len() == 1 => Some("Imported 1 file".to_string()),
-            Some(ids) => Some(format!("Imported {} files", ids.len())),
+            Some(_) => Some(format!("Imported {}", import_ask::said::came(v))),
             None if command == "object.import" || command == "object.import_svg" => {
                 let id = v["id"].as_u64();
                 let s = lock(&self.session);
@@ -3106,13 +3120,14 @@ impl FlatCraftApp {
         let later = "The report shows when you open its tab.";
         self.toast(match v["arranged"].as_u64() {
             Some(revision) => toast
-                .with_detail(format!("{later} {}", toasts::OWN_PLACES_ASK))
+                .with_detail(format!("{later} {}", own_places_ask(v)))
                 .with_action(toasts::ToastAction::OwnPlaces {
                     doc_id,
                     revision,
                     after: Some(later.into()),
                     asked: None,
                     split: None,
+                    back: own_places(v),
                 }),
             None => toast.with_detail(later),
         });
@@ -3375,41 +3390,28 @@ impl FlatCraftApp {
             "object.import" if result.get("imported").is_some() => {
                 // Several files: their report, and one toast that names
                 // the files that could not be imported.
-                let n = result["imported"].as_array().map_or(0, Vec::len);
-                let title = if n == 1 {
-                    "Imported 1 file".to_string()
-                } else {
-                    format!("Imported {n} files")
-                };
+                let title = format!("Imported {}", import_ask::said::came(result));
                 p.report = report::ImportCard::from_result(doc_id, title, result);
-                let failed: Vec<String> = result["failed"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|f| f["path"].as_str())
-                    .map(|path| display_name(Path::new(path)))
-                    .collect();
-                let failure = result["failed"].get(0).map(|first| {
-                    let path = Path::new(first["path"].as_str().unwrap_or_default());
-                    let one = unreadable(path, first["reason"].as_str().unwrap_or_default());
-                    match (failed.len(), one.detail.clone()) {
-                        (2.., Some(why)) => {
-                            Toast::error(format!("Could not import {}.", failed.join(", ")))
-                                .with_detail(format!("The first one says: {why}"))
-                        }
-                        _ => one.with_reveal(path.to_path_buf()),
-                    }
-                });
+                let failure = import_ask::said::failed_notice(result);
                 // One notice: the files that moved, and those that failed.
                 match result["arranged"].as_u64() {
                     Some(revision) => {
-                        self.toast(arranged_notice(doc_id, revision, n, failure));
+                        self.toast(arranged_notice(doc_id, revision, result, failure));
                     }
                     None => {
                         if let Some(failure) = failure {
                             self.toast(failure);
                         }
                     }
+                }
+                // Pages with nothing on them. When they were all, nothing
+                // else says that the import is over.
+                if let Some(left_out) = import_ask::said::left_out(result) {
+                    let nothing = result["imported"].as_array().is_some_and(Vec::is_empty);
+                    self.toast(match nothing {
+                        true => Toast::warning("Nothing was imported.").with_detail(left_out),
+                        false => Toast::warning(left_out),
+                    });
                 }
             }
             "object.import" => {
@@ -3968,7 +3970,7 @@ impl FlatCraftApp {
                 // left first, also when the dialog is cancelled.
                 inside::leave(&mut self.ui.prepare);
                 let files = self.pick_imports();
-                self.import_picked(doc_id, files);
+                self.import_into(import_ask::Target::Doc(doc_id), files);
             }
             Action::GoInside {
                 doc_id,
@@ -4022,12 +4024,23 @@ impl FlatCraftApp {
                 // Files next to each other in the drop are imported as one
                 // command (one undo step); a project in between opens and
                 // the files after it go into the document active then.
+                // Files that have to be asked about first hold back what
+                // comes behind them, so the order stays.
                 let mut files: Vec<PathBuf> = Vec::new();
-                for path in paths {
+                let mut paths = paths.into_iter();
+                while let Some(path) = paths.next() {
                     match import_dialog::drop_kind(&path) {
-                        import_dialog::DropKind::Project => {
-                            self.import_files(None, std::mem::take(&mut files));
+                        import_dialog::DropKind::Project if files.is_empty() => {
                             self.apply_one(ctx, Action::Open(path));
+                        }
+                        import_dialog::DropKind::Project => {
+                            let rest = std::iter::once(path).chain(paths).collect();
+                            self.request_import(import_ask::Request {
+                                files,
+                                target: import_ask::Target::Active,
+                                rest,
+                            });
+                            return;
                         }
                         import_dialog::DropKind::Import => files.push(path),
                         import_dialog::DropKind::Unsupported => {
@@ -4035,7 +4048,7 @@ impl FlatCraftApp {
                         }
                     }
                 }
-                self.import_files(None, files);
+                self.import_into(import_ask::Target::Active, files);
             }
             Action::Reconnect { doc_id, id } => {
                 use flatcraft_engine::commands::sources::{FileKind, source_kind};
@@ -4630,12 +4643,7 @@ impl FlatCraftApp {
             home::Start::Open => self.apply_one(ctx, Action::OpenDialog),
             home::Start::Import => {
                 let files = self.pick_imports();
-                if files.is_empty() {
-                    return;
-                }
-                if let Some(doc_id) = self.new_project() {
-                    self.import_picked(doc_id, files);
-                }
+                self.import_into(import_ask::Target::NewProject, files);
             }
             // No question first: the Quick check is the usual start, and
             // its panel fits it to any piece.
@@ -5042,29 +5050,32 @@ impl FlatCraftApp {
         files
     }
 
-    /// Imports the files picked in the Import dialog into `doc_id`. One
-    /// file is imported on its own, several go as a drop of them does.
-    fn import_picked(&mut self, doc_id: u64, files: Vec<PathBuf>) {
-        match files.as_slice() {
-            [one] => {
-                self.run_on(doc_id, "object.import", json!({ "path": one }));
-            }
-            _ => self.import_files(Some(doc_id), files),
+    /// Imports `files`, and asks first what has to be asked.
+    fn import_into(&mut self, target: import_ask::Target, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.request_import(import_ask::Request {
+                files,
+                target,
+                rest: Vec::new(),
+            });
         }
     }
 
-    /// Imports dropped, pasted or picked files as one command, into the
-    /// document `doc_id` or else the active one.
-    fn import_files(&mut self, doc_id: Option<u64>, files: Vec<PathBuf>) {
-        if files.is_empty() {
-            return;
-        }
+    /// Imports dropped, pasted or picked files whole as one command, into the
+    /// document `doc_id` or else the active one. `failed` were looked at and
+    /// cannot be read: the notice names them too.
+    fn import_files(
+        &mut self,
+        doc_id: Option<u64>,
+        files: Vec<PathBuf>,
+        failed: Vec<(PathBuf, String)>,
+    ) {
         // The active document now: an earlier file of the same drop may
         // have opened a project.
         // That project opens before them (one long command at a time), so
         // the files go into the document active when their import begins.
         let params = match files.as_slice() {
-            [one] => json!({ "path": one }),
+            [one] if failed.is_empty() => json!({ "path": one }),
             _ => json!({ "paths": files }),
         };
         self.run_long(long::LongJob {
@@ -5073,7 +5084,7 @@ impl FlatCraftApp {
                 command: "object.import",
                 params,
             },
-            then: long::Then::ImportToPrepare,
+            then: long::Then::ImportToPrepare { failed },
         });
     }
 
@@ -5828,13 +5839,27 @@ fn unreadable(path: &Path, why: &str) -> Toast {
     Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
 }
 
-/// The notice of `n` imported files that were put next to each other in
-/// document `doc_id` at `revision`, with the way back to the places the
-/// files gave. `failure` is the notice of the files that did not come in;
-/// both are one.
-fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>) -> Toast {
-    let mut title = format!("{n} files imported side by side");
-    let mut detail = toasts::OWN_PLACES_ASK.to_string();
+/// What moves the imported pages of the reply `v` back to where their file
+/// has them; empty for whole files, whose arranging is an undo step.
+fn own_places(v: &Value) -> Vec<(u64, f64, f64)> {
+    serde_json::from_value(v["own_places"].clone()).unwrap_or_default()
+}
+
+/// The question above "Use their own places" for the reply `v`.
+fn own_places_ask(v: &Value) -> &'static str {
+    match v.get("own_places") {
+        Some(_) => toasts::PAGE_PLACES_ASK,
+        None => toasts::OWN_PLACES_ASK,
+    }
+}
+
+/// The notice of the imported files or pages of the reply `v` that were put
+/// next to each other in document `doc_id` at `revision`, with the way back
+/// to the places the files gave. `failure` is the notice of what did not
+/// come in; both are one.
+fn arranged_notice(doc_id: u64, revision: u64, v: &Value, failure: Option<Toast>) -> Toast {
+    let mut title = format!("{} imported side by side", import_ask::said::came(v));
+    let mut detail = own_places_ask(v).to_string();
     let (mut after, mut toast) = (None, Toast::info(""));
     if let Some(f) = failure {
         title = format!("{title}. {}", f.text);
@@ -5852,6 +5877,7 @@ fn arranged_notice(doc_id: u64, revision: u64, n: usize, failure: Option<Toast>)
         after,
         asked: None,
         split: None,
+        back: own_places(v),
     })
 }
 
@@ -6104,6 +6130,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_together(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
+    app.pump_import_ask();
     // A cut's "How did it go?" waits until no other dialog is open;
     // held-back questions come one after another.
     if !app.ui.outcome_next.is_empty() && !modal_open(app) {
@@ -6537,6 +6564,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
     home::discard_dialog(&ctx, app, &mut actions);
+    app.show_import_ask(&ctx);
 
     app.note_workspace();
     if app.ui.workspace != Workspace::Home {
@@ -6580,6 +6608,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let behind = app.ui.materials.form_open()
         || app.ui.manage.remove.is_some()
         || app.ui.manage.add_tool.is_some()
+        || app.ui.import_ask.shows()
         || profiles_window::asking(&app.ui.profiles);
     for t in &mut app.ui.toasts {
         t.set_behind(behind, now);
@@ -6716,33 +6745,28 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
-                let mut again = None;
+                let (mut again, mut places) = (None, Vec::new());
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
-                    && let Some(toasts::ToastAction::OwnPlaces { after, split, .. }) =
-                        t.action.take()
+                    && let Some(toasts::ToastAction::OwnPlaces {
+                        after, split, back, ..
+                    }) = t.action.take()
                 {
                     t.detail = after;
                     again = split;
+                    places = back;
                 }
                 // The notice names the change it takes back, so its Undo
                 // works in every workspace (the app bar's does not).
-                if current == Some(revision) {
+                if current == Some(revision) && !places.is_empty() {
+                    app.pages_to_own_places(doc_id, &places, again);
+                } else if current == Some(revision) {
                     app.execute("edit.undo", json!({ "doc_id": doc_id }));
                     // A colour split lies on top of the arranging: it was
                     // just taken back, the next step is the arranging, and
                     // the split runs again on the files' own places.
                     if let Some(params) = again {
                         app.execute("edit.undo", json!({ "doc_id": doc_id }));
-                        app.run_long(long::LongJob {
-                            work: long::Work::Command {
-                                doc_id: Some(doc_id),
-                                command: "object.split_by_colour",
-                                params,
-                            },
-                            then: long::Then::Command {
-                                doc_id: Some(doc_id),
-                            },
-                        });
+                        app.split_again(doc_id, params);
                     }
                 }
                 ctx.request_repaint();
@@ -6758,6 +6782,45 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
 }
 
 impl FlatCraftApp {
+    /// Runs a colour split again that was taken back for the arranging.
+    fn split_again(&mut self, doc_id: u64, params: Value) {
+        self.run_long(long::LongJob {
+            work: long::Work::Command {
+                doc_id: Some(doc_id),
+                command: "object.split_by_colour",
+                params,
+            },
+            then: long::Then::Command {
+                doc_id: Some(doc_id),
+            },
+        });
+    }
+
+    /// Moves imported pages back to where their file has them, one undo step
+    /// of its own: their arranging and their import are one, so an Undo would
+    /// take the pages away. A colour split that lies on top (`split`) runs
+    /// again on the places of the file.
+    fn pages_to_own_places(
+        &mut self,
+        doc_id: u64,
+        places: &[(u64, f64, f64)],
+        split: Option<Value>,
+    ) {
+        if split.is_some() {
+            self.execute("edit.undo", json!({ "doc_id": doc_id }));
+        }
+        let moved = {
+            let mut s = lock(&self.session);
+            flatcraft_engine::unlocked::to_own_places(&mut s, doc_id, places)
+        };
+        if let Err(e) = moved {
+            self.toast(Toast::error(person_text(&e)));
+        }
+        if let Some(params) = split {
+            self.split_again(doc_id, params);
+        }
+    }
+
     /// The menu bar's actions that may run now. The menu lives outside
     /// egui, so a dialog does not block it: while one is open (see
     /// [`modal_open`]) only Quit goes through, which asks about unsaved
@@ -6817,6 +6880,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.manage.add_tool.is_some()
         || ui.materials.form_open()
         || ui.home.discard.is_some()
+        || ui.import_ask.shows()
         || profiles_window::asking(&ui.profiles)
 }
 
@@ -7148,13 +7212,12 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
         ));
         let rect = ctx.content_rect();
         painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            DROP_HINT,
-            fonts::medium(metrics::TEXT_DISPLAY),
-            t.text,
-        );
+        let font = fonts::medium(metrics::TEXT_DISPLAY);
+        let mut job = egui::text::LayoutJob::simple(DROP_HINT.into(), font, t.text, f32::INFINITY);
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(egui::pos2(rect.center().x, top), galley, t.text);
     }
 }
 

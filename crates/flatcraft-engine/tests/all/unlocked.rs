@@ -1341,3 +1341,101 @@ fn a_design_that_changed_meanwhile_is_not_split() {
         assert_eq!(objects(&s), before - gone, "{command}");
     }
 }
+
+/// Three pages with a rectangle each at the same place, and an empty one.
+fn four_pages(dir: &std::path::Path) -> std::path::PathBuf {
+    let page = "/MediaBox [0 0 200 200]";
+    let drawn: &[u8] = b"20 20 50 30 re S";
+    let pages = [(page, drawn), (page, b""), (page, drawn), (page, drawn)];
+    let path = dir.join("art.pdf");
+    let pdf = flatcraft_import::pdf::testing::pages_pdf(&pages, &[]);
+    std::fs::write(&path, pdf).unwrap();
+    path
+}
+
+/// The centre of each object, in the order they came.
+fn centres(s: &Shared) -> Vec<(f64, f64)> {
+    let s = s.lock().unwrap();
+    let centre = |o: &flatcraft_core::document::Object| {
+        let c = o.transform.center_mm;
+        (c.x, c.y)
+    };
+    s.doc().document.objects.iter().map(centre).collect()
+}
+
+fn own_places(reply: &Value) -> Vec<(u64, f64, f64)> {
+    serde_json::from_value(reply["own_places"].clone()).unwrap()
+}
+
+#[test]
+fn pages_side_by_side_are_one_undo_step_with_a_way_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = four_pages(dir.path());
+    let svg = dir.path().join("a.svg");
+    std::fs::write(&svg, SVG).unwrap();
+    let gone = dir.path().join("gone.svg");
+    let files = json!([{ "path": pdf, "pages": [1, 2, 3] }, { "path": svg }, { "path": gone }]);
+
+    // Where the files put them.
+    let own = shared(dir.path());
+    locked_run(&own, "object.import", json!({ "files": files })).unwrap();
+    let own = centres(&own);
+
+    let s = shared(dir.path());
+    let undo = undo_len(&s);
+    let r = unlocked::import_side_by_side(&s, None, files).unwrap();
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(r["imported"].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(r["pages"], 2);
+    assert_eq!(
+        r["left_out"],
+        json!([{ "path": pdf, "pages": [2], "only_pictures": false }])
+    );
+    assert_eq!(r["failed"].as_array().unwrap().len(), 1);
+    assert_eq!(r["revision"], s.lock().unwrap().doc().revision());
+    let arranged = centres(&s);
+    assert_ne!(arranged[0], arranged[1], "side by side");
+
+    let doc_id = s.lock().unwrap().doc().id();
+    let back = own_places(&r);
+    unlocked::to_own_places(&mut s.lock().unwrap(), doc_id, &back).unwrap();
+    for (a, b) in centres(&s).iter().zip(&own) {
+        assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+    }
+    assert_eq!(undo_len(&s), undo + 2);
+    locked_run(&s, "edit.undo", json!({})).unwrap();
+    assert_eq!(centres(&s), arranged);
+    locked_run(&s, "edit.undo", json!({})).unwrap();
+    assert_eq!(objects(&s), 0);
+}
+
+#[test]
+fn one_page_alone_stays_where_its_file_puts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = json!([{ "path": four_pages(dir.path()), "pages": [3] }]);
+    let own = shared(dir.path());
+    locked_run(&own, "object.import", json!({ "files": files })).unwrap();
+    let s = shared(dir.path());
+    let r = unlocked::import_side_by_side(&s, None, files).unwrap();
+    assert_eq!(centres(&s), centres(&own));
+    assert_eq!(r["own_places"], json!([]));
+}
+
+#[test]
+fn pages_land_side_by_side_on_the_document_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let id = add_svg(&s);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let t = tries.clone();
+    set_hook(&s, move |s, _| {
+        t.fetch_add(1, Ordering::SeqCst);
+        nudge(s, id);
+    });
+    let undo = undo_len(&s);
+    let files = json!([{ "path": four_pages(dir.path()), "pages": [1, 3, 4] }]);
+    unlocked::import_side_by_side(&s, None, files).unwrap();
+    assert_eq!(tries.load(Ordering::SeqCst), 1, "read once, then replayed");
+    assert_eq!(objects(&s), 4);
+    assert_eq!(undo_len(&s), undo + 2, "the move and the import");
+}

@@ -219,6 +219,10 @@ struct Imported {
     /// Each names the file.
     warnings: Vec<String>,
     report: Report,
+    /// How many of `ids` are pages asked for by their number.
+    pages: usize,
+    /// The pages with nothing to cut, `{path, pages, only_pictures}`.
+    left_out: Vec<Value>,
 }
 
 /// Imports the pages `pages` of the file at `path`, each as an object. A
@@ -307,6 +311,16 @@ fn import_pages(
             .map(|w| format!("{shown}, page {number}: {w}"));
         out.warnings.extend(named);
     }
+    out.pages = out.ids.len();
+    for (pages, only_pictures) in [(&empty, false), (&only_pictures, true)] {
+        if !pages.is_empty() {
+            out.left_out.push(json!({
+                "path": path,
+                "pages": pages,
+                "only_pictures": only_pictures,
+            }));
+        }
+    }
     let left_out = [
         (empty, "is empty", "are empty"),
         (
@@ -356,7 +370,7 @@ fn left_out_text(pages: &[u32], is: &str, are: &str) -> Option<String> {
 }
 
 /// "page 7" or "pages 1 to 4, 6 and 9", in their order in the file.
-fn pages_text(pages: &[u32]) -> String {
+pub fn pages_text(pages: &[u32]) -> String {
     let mut runs: Vec<[u32; 2]> = Vec::new();
     for &page in &pages.iter().copied().collect::<BTreeSet<u32>>() {
         match runs.last_mut() {
@@ -391,6 +405,8 @@ fn import_whole(
     let name = path.display();
     let warnings = out["warnings"].as_array().into_iter().flatten();
     Ok(Imported {
+        pages: 0,
+        left_out: Vec::new(),
         ids: out["id"].as_u64().map(ObjectId).into_iter().collect(),
         failed: Vec::new(),
         warnings: warnings
@@ -466,7 +482,8 @@ fn run_import_within(s: &mut Session, p: ImportParams, max: usize) -> Result<Val
                 unit,
             },
         ] if single => import_one(s, path, *unit),
-        files => crate::memo::within_segments(max, || import_many(s, files, single)),
+        files => crate::memo::within_segments(max, || import_many(s, files, single))
+            .map(|all| all.reply()),
     }?;
     if p.place == ImportPlace::Beside {
         import_beside(s, &mut out)?;
@@ -556,7 +573,11 @@ pub(crate) fn import_only_issues(out: &Value) -> Vec<Issue> {
 /// call that imported nothing changes nothing (no undo step, not dirty).
 /// Only when the call names a page that does not exist it fails, and with
 /// `single` also when its one file cannot be read.
-fn import_many(s: &mut Session, files: &[ImportFile], single: bool) -> Result<Value, CommandError> {
+fn import_many(
+    s: &mut Session,
+    files: &[ImportFile],
+    single: bool,
+) -> Result<Imported, CommandError> {
     let mut all = Imported::default();
     for ImportFile { path, pages, unit } in files {
         let one = match pages {
@@ -569,6 +590,8 @@ fn import_many(s: &mut Session, files: &[ImportFile], single: bool) -> Result<Va
                 all.failed.extend(one.failed);
                 all.warnings.extend(one.warnings);
                 all.report.extend(one.report);
+                all.pages += one.pages;
+                all.left_out.extend(one.left_out);
             }
             Err(NoPages::Asked(e)) => return Err(e),
             Err(NoPages::File(e)) if single => return Err(e),
@@ -584,12 +607,115 @@ fn import_many(s: &mut Session, files: &[ImportFile], single: bool) -> Result<Va
     if !all.ids.is_empty() {
         s.doc_mut().selection = all.ids.iter().copied().collect();
     }
-    Ok(json!({
-        "imported": ids_json(&all.ids),
-        "failed": all.failed,
-        "warnings": all.warnings,
-        "report": all.report.to_json(),
-    }))
+    Ok(all)
+}
+
+impl Imported {
+    /// The reply of `object.import` with several files or pages.
+    fn reply(&self) -> Value {
+        json!({
+            "imported": ids_json(&self.ids),
+            "failed": self.failed,
+            "warnings": self.warnings,
+            "report": self.report.to_json(),
+        })
+    }
+}
+
+/// `object.import` and `arrange.side_by_side` in one undo step, for
+/// [`crate::unlocked::import_side_by_side`]. No agent reaches it.
+pub(crate) struct ImportSideBySide(Vec<ImportFile>);
+
+impl ImportSideBySide {
+    /// `files` as `object.import` takes them.
+    pub(crate) fn new(files: Value) -> Result<Self, CommandError> {
+        let files: Vec<ImportFile> = serde_json::from_value(files)
+            .map_err(|e| CommandError::InvalidParams(e.to_string()))?;
+        for pages in files.iter().filter_map(|f| f.pages.as_ref()) {
+            pages.check()?;
+        }
+        Ok(Self(files))
+    }
+
+    fn import(&self, s: &mut Session) -> Result<Value, CommandError> {
+        let all =
+            crate::memo::within_segments(MAX_IMPORT_SEGMENTS, || import_many(s, &self.0, false))?;
+        let mut out = all.reply();
+        out["pages"] = all.pages.into();
+        out["left_out"] = all.left_out.into();
+        let mut own_places = Vec::new();
+        if all.ids.len() > 1 {
+            let place = |s: &Session, id: ObjectId| {
+                let object = s.doc().document.get(id);
+                object.map(|o| o.transform.center_mm)
+            };
+            let before: Vec<_> = all.ids.iter().map(|id| place(s, *id)).collect();
+            let arranged = super::arrange::side_by_side(s, &all.ids)?;
+            for (id, before) in all.ids.iter().zip(before) {
+                if let (Some(a), Some(b)) = (before, place(s, *id))
+                    && a != b
+                {
+                    own_places.push(json!([id.0, a.x - b.x, a.y - b.y]));
+                }
+            }
+            let mut report = arranged;
+            report.issues.splice(0..0, import_only_issues(&out));
+            out["report"] = report.to_json();
+        }
+        out["own_places"] = own_places.into();
+        add_colours(s, &mut out);
+        Ok(out)
+    }
+}
+
+impl crate::registry::Command for ImportSideBySide {
+    fn id(&self) -> &'static str {
+        "object.import"
+    }
+    fn title(&self) -> &'static str {
+        "Import file"
+    }
+    fn description(&self) -> &'static str {
+        "Imports files and pages and puts them next to each other, in one undo step."
+    }
+    fn params_schema(&self) -> schemars::Schema {
+        schemars::schema_for!(super::NoParams)
+    }
+    fn mutates_document(&self) -> bool {
+        true
+    }
+    fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
+        crate::memo::keep_pdf_open(|| self.import(s)).map(|v| super::landed(s, v))
+    }
+}
+
+/// Moves each object by its own way, for [`crate::unlocked::to_own_places`].
+/// No agent reaches it.
+pub(crate) struct ToOwnPlaces(pub(crate) Vec<(u64, f64, f64)>);
+
+impl crate::registry::Command for ToOwnPlaces {
+    fn id(&self) -> &'static str {
+        "arrange.side_by_side"
+    }
+    fn title(&self) -> &'static str {
+        "Use their own places"
+    }
+    fn description(&self) -> &'static str {
+        "Moves imported objects back to the places their files give them, in one undo step."
+    }
+    fn params_schema(&self) -> schemars::Schema {
+        schemars::schema_for!(super::NoParams)
+    }
+    fn mutates_document(&self) -> bool {
+        true
+    }
+    fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
+        let doc = &mut s.doc_mut().document;
+        for &(id, dx, dy) in &self.0 {
+            super::translate(object_mut(doc, ObjectId(id))?, Vec2::new(dx, dy));
+        }
+        Ok(Value::Null)
+    }
 }
 
 command!(

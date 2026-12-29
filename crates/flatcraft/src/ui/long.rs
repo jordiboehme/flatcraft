@@ -42,6 +42,11 @@ pub enum Work {
         command: &'static str,
         params: Value,
     },
+    /// The import the window "Which pages do you want?" asks for: `files` of
+    /// `object.import`, put side by side in the same undo step
+    /// ([`flatcraft_engine::unlocked::import_side_by_side`]). `None` is the
+    /// document active when it begins.
+    ImportPages { doc_id: Option<u64>, files: Value },
     /// `project.open` of a file.
     Open(PathBuf),
     /// The design of a project file, for a job's settings: its tab when it
@@ -126,8 +131,9 @@ impl Work {
 pub enum Then {
     /// `after_command` while `doc_id` is still active.
     Command { doc_id: Option<u64> },
-    /// The same, then Layout (a drop of files).
-    ImportToPrepare,
+    /// The same, then Layout (a drop of files). `failed` are files that were
+    /// looked at and cannot be read, and why.
+    ImportToPrepare { failed: Vec<(PathBuf, String)> },
     /// The "Exported" toast for `path`.
     Export(PathBuf),
     /// The "Debug report saved" toast for `path`.
@@ -165,6 +171,7 @@ impl LongJob {
     pub fn command(&self) -> &'static str {
         match &self.work {
             Work::Command { command, .. } => command,
+            Work::ImportPages { .. } => "object.import",
             Work::Open(_) | Work::Design { .. } | Work::Sample { .. } | Work::Recover { .. } => {
                 "project.open"
             }
@@ -254,6 +261,11 @@ impl LongJobs {
         f: impl Fn(&SharedSession, Work) -> Result<Value, CommandError> + Send + Sync + 'static,
     ) {
         self.runner = Arc::new(f);
+    }
+
+    /// The window its commands wake up.
+    pub(super) fn context(&self) -> &egui::Context {
+        &self.repaint
     }
 
     /// The busy note while a long command runs or waits: what runs, and
@@ -411,6 +423,9 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             command,
             params,
         } => unlocked::execute(session, command, params, Origin::User),
+        Work::ImportPages { doc_id, files } => {
+            unlocked::import_side_by_side(session, doc_id, files)
+        }
         Work::Open(path) => unlocked::execute(
             session,
             "project.open",

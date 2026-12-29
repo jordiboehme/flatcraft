@@ -216,7 +216,7 @@ pub fn is_importable(path: &Path) -> bool {
 }
 
 /// The file kind by extension (case does not matter).
-pub(crate) fn file_kind(path: &Path) -> Result<FileKind, CommandError> {
+pub fn file_kind(path: &Path) -> Result<FileKind, CommandError> {
     if let Some(t) = import_type(path) {
         return Ok(t.kind);
     }

@@ -384,7 +384,7 @@ fn execute_on(
             PreparedExport::write,
         ),
         "tools.offset_series" => series(session, doc, params, origin, what),
-        _ if rebases(id) => rebase(session, doc, id, params, origin, what),
+        _ if rebases(id) => rebase(session, doc, id, params, origin, what, None),
         _ => split(
             session,
             doc,
@@ -921,6 +921,54 @@ pub fn rebases(id: &str) -> bool {
     )
 }
 
+/// The import of the window's "Which pages do you want?": `object.import`
+/// with `files` (its parameter of that name), and with more than one new
+/// object also `arrange.side_by_side`, together one undo step. Off the lock,
+/// in `doc` or else the active document, as [`execute_in`] and [`execute`]
+/// run an import.
+///
+/// The reply is the one of `object.import` with the report of the new places,
+/// and besides:
+/// - `pages`: how many of the new objects are pages.
+/// - `left_out`: `{path, pages, only_pictures}` of the pages with nothing to
+///   cut; they are in `warnings` too.
+/// - `own_places`: `[id, dx, dy]` of each object that was moved, what moves
+///   it back to the place its file gives it ([`to_own_places`]).
+/// - `revision`: the document's revision with it.
+pub fn import_side_by_side(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    files: Value,
+) -> Result<Value, CommandError> {
+    let id = "object.import";
+    let command = crate::commands::import::ImportSideBySide::new(files)?;
+    let what = stale_policy(id).unwrap_or_default();
+    rebase(
+        session,
+        doc,
+        id,
+        Value::Null,
+        Origin::User,
+        what,
+        Some(&command),
+    )
+}
+
+/// Moves objects of the open document `doc_id` back by the `own_places` of
+/// [`import_side_by_side`], as one undo step. The active document stays.
+pub fn to_own_places(
+    s: &mut Session,
+    doc_id: u64,
+    places: &[(u64, f64, f64)],
+) -> Result<Value, CommandError> {
+    let index = s.doc_index(doc_id)?;
+    let active = std::mem::replace(&mut s.active, index);
+    let command = crate::commands::import::ToOwnPlaces(places.to_vec());
+    let result = s.run_prepared(&command, Origin::User);
+    s.active = active.min(s.docs.len().saturating_sub(1));
+    result
+}
+
 /// The command that splits a design by colour.
 const SPLIT: &str = "object.split_by_colour";
 
@@ -996,7 +1044,8 @@ fn stored_at(
 /// import lands whatever happened to the other objects. Only when the
 /// replay needs a slow step the record did not make (the target object's
 /// bytes or settings, or the blade offset changed) is the result dropped
-/// and the command tried once more.
+/// and the command tried once more. `prepared` runs instead of the registry
+/// command `id`, with its own parameters.
 fn rebase(
     session: &Mutex<Session>,
     doc: Option<u64>,
@@ -1004,7 +1053,12 @@ fn rebase(
     params: Value,
     origin: Origin,
     what: &str,
+    prepared: Option<&dyn Command>,
 ) -> Result<Value, CommandError> {
+    let go = |s: &mut Session, params: Value| match prepared {
+        Some(command) => s.run_prepared(command, origin),
+        None => s.execute(id, params, origin),
+    };
     // The document it runs in is pinned at the first snapshot, also for
     // an agent: a tab switch meanwhile never moves it to another one.
     let mut doc = doc;
@@ -1028,7 +1082,7 @@ fn rebase(
         };
         let mut memo = None;
         let result = compute(id, hook, || {
-            let (r, m) = crate::memo::record(|| scratch.execute(id, params.clone(), origin));
+            let (r, m) = crate::memo::record(|| go(&mut scratch, params.clone()));
             memo = Some(m);
             r
         });
@@ -1062,7 +1116,7 @@ fn rebase(
         let current_base = s.docs[index].twin_base();
         let mut missed = false;
         let applied = compute(id, None, || {
-            let (r, m) = crate::memo::replay(memo, || current.execute(id, params.clone(), origin));
+            let (r, m) = crate::memo::replay(memo, || go(&mut current, params.clone()));
             missed = m;
             r
         });

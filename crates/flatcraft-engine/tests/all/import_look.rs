@@ -410,3 +410,14 @@ fn everything_can_go_to_another_thread() {
     send::<Entry>();
     send::<Usable>();
 }
+
+#[test]
+fn a_file_of_too_many_pages_says_to_split_it() {
+    let d = dirs();
+    let pages = vec![(PAGE, b"" as &[u8]); 2001];
+    let path = write(&d, "long.pdf", pages_pdf(&pages, &[]));
+    assert_eq!(
+        failed(&path),
+        "It has more than 2000 pages, that is more than I can read. Split it into smaller files."
+    );
+}

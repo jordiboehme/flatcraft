@@ -1,0 +1,635 @@
+//! The window "Which pages do you want?": a head, the pages in a list that
+//! scrolls, and a foot with the buttons. Head and foot stay in sight.
+
+use egui::{Align, Key, Layout, Modifiers, RichText, Sense, Ui, pos2, vec2};
+
+use super::list::{self, Shown};
+use super::pages::{self, COLUMNS, Cell, GAP, PITCH, ROW_W, TICK};
+use super::said::amount;
+use super::{Answer, At, ImportAsk, State};
+use crate::ui::dialog::{Dialog, Kind};
+use crate::ui::groups::card;
+use crate::ui::metrics;
+use crate::ui::settings::{painted_label, set_name};
+use crate::ui::theme::Tokens;
+
+pub const TITLE: &str = "Which pages do you want?";
+pub const PAGES_CARD: &str =
+    "The pages to import. Write single pages and ranges, like 1-3, 7-8. The ticks below follow.";
+const ALL_CARD: &str = "Picks every page that can be imported.";
+const NONE_CARD: &str = "Leaves out every page. Use it when you want only a few pages of a long file, then click those.";
+const IMPORT_CARD: &str = "Imports the picked pages, side by side. One Undo takes all of it back.";
+const CANCEL_CARD: &str = "Closes this window and imports nothing.";
+
+/// The width of what is in the window: the pages and the room for the bar.
+const WIDTH: f32 = ROW_W + list::BAR_ROOM;
+/// A line of the head.
+const LINE: f32 = metrics::ROW;
+/// The heading of a file, with the room under it.
+const HEADING: f32 = metrics::ROW + metrics::SPACE_8;
+/// A file that cannot be read: its reason in two lines.
+const REASON: f32 = 2.0 * metrics::CONTROL;
+/// The "Pages" field.
+const FIELD_W: f32 = 160.0;
+/// The least of the list that stays in a very small window.
+const LIST_MIN: f32 = HEADING;
+
+/// A row of the list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Row {
+    Heading(usize),
+    /// Why a file cannot be read.
+    Reason(usize),
+    /// The pages from this one, up to [`COLUMNS`].
+    Pages(At),
+}
+
+/// What the window keeps from frame to frame.
+#[derive(Default)]
+pub(super) struct View {
+    rows: Vec<Row>,
+    heights: Vec<f32>,
+    shown: Shown,
+    /// Where the list scrolls to in the next frame.
+    scroll: Option<f32>,
+    /// The file whose field is typed in.
+    pub typing: Option<usize>,
+    /// The keyboard moved last, so the page it is on shows.
+    keyed: bool,
+    /// Every key that was down when the window opened is up again.
+    armed: bool,
+    opened: bool,
+}
+
+impl View {
+    /// The pages in sight, and a test for those at most `views` times the
+    /// list's height away.
+    pub fn in_sight(&self, views: f32) -> (Vec<At>, impl Fn(At) -> bool + use<>) {
+        let mut visible = Vec::new();
+        for row in &self.rows[self.shown.rows.clone()] {
+            if let Row::Pages(first) = *row {
+                visible.extend((0..COLUMNS).map(|i| At {
+                    page: first.page + i,
+                    ..first
+                }));
+            }
+        }
+        let from = self.shown.offset - views * self.shown.height;
+        let to = self.shown.offset + (views + 1.0) * self.shown.height;
+        let mut top = 0.0;
+        let mut near = std::collections::BTreeSet::new();
+        for (row, height) in self.rows.iter().zip(&self.heights) {
+            if let Row::Pages(first) = *row
+                && top + height > from
+                && top < to
+            {
+                near.insert(first);
+            }
+            top += height;
+        }
+        let row_of = |at: At| At {
+            page: at.page - at.page % COLUMNS,
+            ..at
+        };
+        (visible, move |at| near.contains(&row_of(at)))
+    }
+
+    fn row_of(&self, at: At) -> Option<usize> {
+        let is = |r: &Row| matches!(r, Row::Pages(first) if first.file == at.file && at.page - at.page % COLUMNS == first.page);
+        self.rows.iter().position(is)
+    }
+}
+
+fn list_id() -> egui::Id {
+    egui::Id::unique("flatcraft-import-pages")
+}
+
+fn field_id(file: usize) -> egui::Id {
+    egui::Id::unique(("flatcraft-import-field", file))
+}
+
+impl ImportAsk {
+    /// The dialog while the files are looked at.
+    pub(super) fn show_looking(&self, ctx: &egui::Context, t: &Tokens) -> Option<Answer> {
+        let title = match self.files.as_slice() {
+            [one] => format!("Looking into {}", one.name),
+            files => format!("Looking into {} files", files.len()),
+        };
+        let answer = Dialog::new("import-look", Kind::Info, title)
+            .cancel_hint(CANCEL_CARD)
+            .show(ctx, t, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(metrics::ICON_COMPACT));
+                    ui.label(RichText::new("I count the pages.").color(t.text_dim));
+                });
+            });
+        answer.map(|_| Answer::Cancel)
+    }
+
+    /// Whether every file has its own heading and field.
+    fn headed(&self) -> bool {
+        let shown = |f: &&super::AskFile| matches!(f.state, State::Pages(_) | State::Failed(_));
+        self.files.iter().filter(shown).count() > 1
+    }
+
+    fn layout(&mut self) {
+        let headed = self.headed();
+        let mut rows = Vec::new();
+        for (file, f) in self.files.iter().enumerate() {
+            match &f.state {
+                State::Pages(pages) => {
+                    if headed {
+                        rows.push(Row::Heading(file));
+                    }
+                    let firsts = (0..pages.len()).step_by(COLUMNS);
+                    rows.extend(firsts.map(|page| Row::Pages(At { file, page })));
+                }
+                State::Failed(_) => rows.extend([Row::Heading(file), Row::Reason(file)]),
+                State::Plain | State::Looking => {}
+            }
+        }
+        let height = |row: &Row| match row {
+            Row::Heading(_) => HEADING,
+            Row::Reason(_) => REASON,
+            Row::Pages(_) => PITCH,
+        };
+        self.view.heights = rows.iter().map(height).collect();
+        self.view.rows = rows;
+    }
+
+    /// The keys of the list, before it draws.
+    fn list_keys(&mut self, ctx: &egui::Context) {
+        let events = ctx.input(|i| i.events.clone());
+        for e in events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = e
+            else {
+                continue;
+            };
+            if modifiers.command || modifiers.alt {
+                continue;
+            }
+            let height = self.view.shown.height;
+            let to = match key {
+                Key::Space if !repeat => {
+                    self.view.keyed = true;
+                    self.toggle(self.cursor);
+                    Some(self.cursor)
+                }
+                Key::ArrowLeft => self.step(-1),
+                Key::ArrowRight => self.step(1),
+                Key::ArrowUp => self.row_step(-1),
+                Key::ArrowDown => self.row_step(1),
+                Key::Home => self.end(false),
+                Key::End => self.end(true),
+                Key::PageUp | Key::PageDown => {
+                    let way = if key == Key::PageUp { -height } else { height };
+                    let from = self.view.scroll.unwrap_or(self.view.shown.offset);
+                    self.view.scroll = Some(from + way);
+                    None
+                }
+                _ => None,
+            };
+            let Some(to) = to else { continue };
+            self.view.keyed = true;
+            if key != Key::Space {
+                if modifiers.shift {
+                    self.range(to);
+                } else {
+                    self.cursor = to;
+                    self.anchor = None;
+                }
+            }
+            if let Some(row) = self.view.row_of(to) {
+                let shown = Shown {
+                    offset: self.view.scroll.unwrap_or(self.view.shown.offset),
+                    ..self.view.shown.clone()
+                };
+                self.view.scroll = Some(shown.bring(&self.view.heights, row));
+            }
+        }
+    }
+
+    /// The page before or after the cursor, across files.
+    fn step(&self, way: isize) -> Option<At> {
+        let At { file, page } = self.cursor;
+        if let Some(page) = page.checked_add_signed(way)
+            && page < self.files.get(file)?.pages().len()
+        {
+            return Some(At { file, page });
+        }
+        let has = |i: &usize| !self.files[*i].pages().is_empty();
+        if way < 0 {
+            let file = (0..file).rev().find(has)?;
+            let page = self.files[file].pages().len() - 1;
+            Some(At { file, page })
+        } else {
+            let file = (file + 1..self.files.len()).find(has)?;
+            Some(At { file, page: 0 })
+        }
+    }
+
+    /// The page above or below the cursor.
+    fn row_step(&self, way: isize) -> Option<At> {
+        let mut row = self.view.row_of(self.cursor)?;
+        loop {
+            row = row.checked_add_signed(way)?;
+            if let Row::Pages(first) = *self.view.rows.get(row)? {
+                let last = self.files[first.file].pages().len() - 1;
+                let page = first.page + self.cursor.page % COLUMNS;
+                let page = page.min(last);
+                return Some(At { page, ..first });
+            }
+        }
+    }
+
+    fn end(&self, last: bool) -> Option<At> {
+        let mut firsts = (self.files.iter().enumerate()).filter(|(_, f)| !f.pages().is_empty());
+        if last {
+            let (file, f) = firsts.next_back()?;
+            let page = f.pages().len() - 1;
+            return Some(At { file, page });
+        }
+        firsts.next().map(|(file, _)| At { file, page: 0 })
+    }
+
+    /// Draws the window.
+    pub(super) fn show(&mut self, ctx: &egui::Context, t: &Tokens) -> Option<Answer> {
+        self.layout();
+        let focused = ctx.memory(|m| m.focused());
+        let typing = (0..self.files.len()).find(|i| focused == Some(field_id(*i)));
+        let on_list = focused.is_none() || focused == Some(list_id());
+        // A key that was down as the window opened was meant for something
+        // else.
+        self.view.armed |= ctx.input(|i| i.keys_down.is_empty());
+        let armed = self.view.armed;
+        if armed && on_list {
+            self.list_keys(ctx);
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.view.keyed = false;
+        }
+
+        let mut answer = None;
+        let frame = egui::Frame::new()
+            .fill(t.panel)
+            .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+            .corner_radius(t.ribbon_radius * 3)
+            .inner_margin(egui::Margin::symmetric(metrics::WINDOW_PAD as i8, 0));
+        let most = ctx.content_rect().height() - 2.0 * metrics::SPACE_24;
+        let modal = egui::Modal::new(egui::Id::unique("flatcraft-import-ask"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(WIDTH);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.head(ui, t);
+                let room = most - ui.min_rect().height() - metrics::WINDOW_BAR;
+                self.list(ui, room.max(LIST_MIN), t);
+                answer = self.foot(ui, t);
+            });
+        self.view.typing =
+            (0..self.files.len()).find(|i| ctx.memory(|m| m.has_focus(field_id(*i))));
+        if let Some(file) = typing
+            && self.view.typing != typing
+            && let Some(f) = self.files.get_mut(file)
+            && f.error.is_none()
+        {
+            // Done typing: "3,1-2" reads "1-3".
+            f.write();
+        }
+        if !self.view.opened {
+            self.view.opened = true;
+            ctx.memory_mut(|m| m.request_focus(list_id()));
+        }
+        if answer.is_some() || !armed || !modal.is_top_modal {
+            return answer;
+        }
+        let pressed = |key: Key| {
+            ctx.input_mut(|i| {
+                let fresh = |e: &egui::Event| {
+                    matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
+                        if *k == key && *modifiers == Modifiers::NONE)
+                };
+                let is = i.events.iter().any(fresh);
+                i.events.retain(|e| !fresh(e));
+                is
+            })
+        };
+        if pressed(Key::Escape) {
+            return Some(Answer::Cancel);
+        }
+        // A button that has the keyboard takes Enter for itself.
+        let free = on_list || typing.is_some();
+        (free && pressed(Key::Enter) && self.blocked().is_none()).then_some(Answer::Import)
+    }
+
+    fn head(&mut self, ui: &mut Ui, t: &Tokens) {
+        ui.add_space(metrics::WINDOW_PAD);
+        ui.label(RichText::new(TITLE).font(metrics::title()).color(t.text));
+        ui.add_space(metrics::SPACE_4);
+        ui.add(egui::Label::new(RichText::new(self.intro()).color(t.text_dim)).wrap());
+        if let Some(message) = &self.message {
+            ui.add_space(metrics::SPACE_8);
+            ui.add(egui::Label::new(RichText::new(message).color(t.warn_text)).wrap());
+        }
+        ui.add_space(metrics::SPACE_8);
+        let headed = self.headed();
+        let one = self.files.iter().position(|f| !f.pages().is_empty());
+        let line = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, LINE));
+        ui.allocate_rect(line, Sense::hover());
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("line")
+                .max_rect(line)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let (ticked, all) = (self.files.iter().flat_map(|f| f.pages()))
+            .fold((0, 0), |(on, all), p| (on + usize::from(p.ticked), all + 1));
+        let picked = match headed {
+            true => format!("{ticked} of {all} pages picked"),
+            false => format!("{ticked} of {all} picked"),
+        };
+        if let Some(file) = one.filter(|_| !headed) {
+            painted_label(&mut ui, "Pages");
+            self.field(&mut ui, file, "Pages", t);
+            ui.add_space(metrics::SPACE_8);
+        }
+        ui.label(
+            RichText::new(picked)
+                .font(metrics::section_title())
+                .color(t.text),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Not over the list's bar.
+            ui.add_space(list::BAR_ROOM);
+            let none = ui.button("None");
+            card(&none, "None", NONE_CARD, None, false);
+            let all = ui.button("All");
+            card(&all, "All", ALL_CARD, None, false);
+            if none.clicked() || all.clicked() {
+                self.all(None, all.clicked());
+            }
+        });
+    }
+
+    /// What the window is about, in one or two sentences.
+    fn intro(&self) -> String {
+        let sheet = self.sheet();
+        let mut with = self.files.iter().filter(|f| !f.pages().is_empty());
+        let files = with.clone().count();
+        let mut text = match (with.next(), files) {
+            (None, _) => "There are no pages to pick any more.".to_string(),
+            (Some(f), 1) => format!(
+                "{} has {} pages. Every page becomes an object of its own, side by side on your {sheet}.",
+                f.name,
+                f.pages().len()
+            ),
+            (Some(_), n) => format!(
+                "{n} files have several pages. Every page becomes an object of its own, side by side on your {sheet}."
+            ),
+        };
+        match self.amount().1 {
+            0 => {}
+            1 => text.push_str(" 1 more file comes in with them."),
+            n => text.push_str(&format!(" {n} more files come in with them.")),
+        }
+        text
+    }
+
+    /// The field that names the picked pages of `file`.
+    fn field(&mut self, ui: &mut Ui, file: usize, name: &str, t: &Tokens) {
+        let f = &mut self.files[file];
+        let wrong = f.error.is_some();
+        ui.scope(|ui| {
+            if wrong {
+                let line = egui::Stroke::new(metrics::HAIRLINE, t.danger);
+                let visuals = ui.visuals_mut();
+                visuals.widgets.inactive.bg_stroke = line;
+                visuals.widgets.hovered.bg_stroke = line;
+                visuals.selection.stroke.color = t.danger;
+            }
+            let edit = egui::TextEdit::singleline(&mut f.field)
+                .id(field_id(file))
+                .hint_text("1-3, 7-8")
+                .desired_width(FIELD_W);
+            let r = ui.add(edit);
+            set_name(ui, &r, name);
+            card(&r, "Pages", PAGES_CARD, f.error.as_deref(), false);
+            if r.changed() {
+                f.read();
+                self.fits = None;
+                self.anchor = None;
+            }
+        });
+    }
+
+    fn list(&mut self, ui: &mut Ui, room: f32, t: &Tokens) {
+        let top = ui.cursor().top() + metrics::SPACE_4;
+        ui.add_space(metrics::SPACE_4 + metrics::HAIRLINE);
+        let room = room - metrics::SPACE_4 - 2.0 * metrics::HAIRLINE;
+        let ctx = ui.ctx().clone();
+        // The list has the keyboard, not each page.
+        let place = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, room));
+        let r = ui.interact(place, list_id(), Sense::focusable_noninteractive());
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, "Pages of the files")
+        });
+        if r.has_focus() {
+            let filter = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ctx.memory_mut(|m| m.set_focus_lock_filter(list_id(), filter));
+        }
+        let marked = (self.view.keyed && r.has_focus()).then_some(self.cursor);
+        let headed = self.headed();
+        let (rows, heights) = (self.view.rows.clone(), self.view.heights.clone());
+        let scroll = self.view.scroll.take();
+        let shown = ui
+            .scope(|ui| {
+                list::show(ui, &heights, room, scroll, |ui, i| match rows[i] {
+                    Row::Heading(file) => self.heading(ui, file, t),
+                    Row::Reason(file) => {
+                        if let State::Failed(why) = &self.files[file].state {
+                            let text = RichText::new(why).color(t.text_dim);
+                            ui.add(egui::Label::new(text).wrap());
+                        }
+                    }
+                    Row::Pages(first) => self.pages(ui, first, marked, headed, t),
+                })
+            })
+            .inner;
+        // Lines where more is above or below.
+        let x = ui.min_rect().x_range();
+        let line = egui::Stroke::new(metrics::HAIRLINE, t.border);
+        let total: f32 = heights.iter().sum();
+        if shown.offset > 0.0 {
+            ui.painter().hline(x, top, line);
+        }
+        ui.add_space(metrics::HAIRLINE);
+        if shown.offset + shown.height < total - 0.5 {
+            ui.painter().hline(x, ui.cursor().top(), line);
+        }
+        self.view.shown = shown;
+    }
+
+    fn heading(&mut self, ui: &mut Ui, file: usize, t: &Tokens) {
+        let row =
+            egui::Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), metrics::ROW));
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("heading")
+                .max_rect(row)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let ui = &mut ui;
+        let f = &self.files[file];
+        let (name, count) = (f.name.clone(), f.pages().len());
+        let can = f.pages().iter().any(|p| p.why.is_none());
+        let on = f.pages().iter().any(|p| p.ticked);
+        if count > 0 {
+            let (rect, _) = ui.allocate_exact_size(vec2(TICK, TICK), Sense::hover());
+            let sense = if can { Sense::click() } else { Sense::hover() };
+            let r = ui.interact(
+                rect.expand(metrics::SPACE_4),
+                ui.scope_id().with("tick"),
+                sense,
+            );
+            let role = egui::accesskit::Role::CheckBox;
+            let label = format!("All pages of {name}");
+            r.widget_info(|| egui::WidgetInfo::selected(role, can, on, &label));
+            let why = (!can).then_some("No page of this file can be imported.");
+            let hint = "Leaves out all pages of this file, or picks them all when none is picked.";
+            card(&r, &label, hint, why, false);
+            if can {
+                pages::tick(ui, rect, on, t);
+            }
+            if r.has_focus() {
+                let line = egui::Stroke::new(metrics::HAIRLINE, t.accent_layout);
+                let ring = rect.expand(metrics::SPACE_2);
+                let kind = egui::StrokeKind::Outside;
+                ui.painter().rect_stroke(ring, metrics::SPACE_4, line, kind);
+            }
+            if r.clicked() {
+                self.all(Some(file), !on);
+            }
+        }
+        // The field keeps its place at the right, a long name is cut.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if count > 0 {
+                self.field(ui, file, &format!("Pages of {name}"), t);
+                painted_label(ui, "Pages");
+                ui.add_space(metrics::SPACE_8);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let note = match count {
+                    0 => "cannot be read".to_string(),
+                    n => format!("{n} pages"),
+                };
+                let note = RichText::new(note).color(t.text_dim);
+                let noted = egui::WidgetText::from(note.clone())
+                    .into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body)
+                    .size()
+                    .x;
+                let text = RichText::new(&name)
+                    .font(metrics::section_title())
+                    .color(t.text);
+                let room = ui.available_width() - noted - ui.spacing().item_spacing.x;
+                ui.scope(|ui| {
+                    ui.set_max_width(room.max(0.0));
+                    ui.add(egui::Label::new(text).truncate());
+                });
+                ui.label(note);
+            });
+        });
+    }
+
+    fn pages(&mut self, ui: &mut Ui, first: At, marked: Option<At>, headed: bool, t: &Tokens) {
+        let origin = ui.max_rect().min;
+        let mut clicked = None;
+        let f = &self.files[first.file];
+        for (i, page) in f.pages().iter().enumerate().skip(first.page).take(COLUMNS) {
+            let at = At { page: i, ..first };
+            let x = origin.x + (i - first.page) as f32 * (pages::BOX.x + GAP);
+            let name = match headed {
+                true => format!("Page {} of {}", page.number, f.name),
+                false => format!("Page {}", page.number),
+            };
+            let cell = Cell {
+                name: &name,
+                marked: marked == Some(at),
+            };
+            // Half the room above, so the mark of the keyboard has some.
+            let place = pos2(x, origin.y + metrics::SPACE_4);
+            if pages::cell(ui, place, page, &cell, t) {
+                clicked = Some(at);
+            }
+        }
+        if let Some(at) = clicked {
+            ui.memory_mut(|m| m.request_focus(list_id()));
+            match ui.input(|i| i.modifiers.shift) && self.anchor.is_some() {
+                true => self.range(at),
+                false => self.toggle(at),
+            }
+        }
+    }
+
+    fn foot(&mut self, ui: &mut Ui, t: &Tokens) -> Option<Answer> {
+        let blocked = self.blocked();
+        let wrong = self.files.iter().any(|f| f.error.is_some());
+        let note = match &blocked {
+            Some(why) => Some((why.clone(), if wrong { t.danger } else { t.text_dim })),
+            None if self.too_many() => {
+                let sheet = self.sheet();
+                let text = format!(
+                    "More pages than fit your {sheet}. You can arrange them after the import."
+                );
+                Some((text, t.text_dim))
+            }
+            None => None,
+        };
+        let bar = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, metrics::WINDOW_BAR));
+        ui.allocate_rect(bar, Sense::hover());
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("foot")
+                .max_rect(bar)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let mut answer = None;
+        // Right to left: the primary action is last.
+        let (pages, files) = self.amount();
+        let label = match (pages, files) {
+            (0, 0) => "Import".to_string(),
+            _ => format!("Import {}", amount(pages, files)),
+        };
+        let (fill, ink) = t.prepare_button();
+        let b = egui::Button::new(RichText::new(&label).color(ink).strong()).fill(fill);
+        let r = ui.add_enabled(blocked.is_none(), b);
+        card(&r, &label, IMPORT_CARD, blocked.as_deref(), false);
+        if r.clicked() {
+            answer = Some(Answer::Import);
+        }
+        let r = ui.button("Cancel");
+        card(&r, "Cancel", CANCEL_CARD, None, false);
+        if r.clicked() {
+            answer = Some(Answer::Cancel);
+        }
+        if self.files.iter().any(|f| f.again) {
+            ui.add(egui::Spinner::new().size(metrics::ICON_COMPACT));
+        }
+        if let Some((text, colour)) = note {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = RichText::new(text).font(metrics::secondary()).color(colour);
+                ui.add(egui::Label::new(text).wrap());
+            });
+        }
+        answer
+    }
+}

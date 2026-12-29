@@ -95,6 +95,12 @@ pub const OWN_PLACES_ASK: &str = "Do they belong on top of each other, like one 
 /// The button of that notice.
 pub const OWN_PLACES: &str = "Use their own places";
 
+/// [`OWN_PLACES_ASK`] when pages of a file came in.
+pub const PAGE_PLACES_ASK: &str = "Do they belong on top of each other, like one page per colour? Put them back where the file has them.";
+
+/// The hover card of [`OWN_PLACES`] when pages of a file came in.
+pub const PAGE_PLACES_CARD: &str = "Takes back the arranging only, the pages stay imported. Each goes where its own page puts it, so layers of one design lie on each other again.";
+
 /// The hover card of [`OWN_PLACES`].
 pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Each goes where its own file puts it, so layers of one design lie on each other again. Pictures have no place of their own and may pile up.";
 
@@ -154,6 +160,10 @@ pub enum ToastAction {
         /// Those of the one colour split that landed since. The button
         /// takes it back with the arranging and runs it again.
         split: Option<serde_json::Value>,
+        /// What moves each object back, when the arranging is one undo step
+        /// with the import (pages): `(id, dx, dy)` in mm. Else it is a step
+        /// of its own and this is empty.
+        back: Vec<(u64, f64, f64)>,
     },
     /// Gives machine `machine` its preset `preset` back
     /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
@@ -267,6 +277,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
+            Self::OwnPlaces { back, .. } if !back.is_empty() => PAGE_PLACES_CARD,
             Self::OwnPlaces { .. } => OWN_PLACES_CARD,
             Self::ShowFile { card, .. } => card,
             Self::PresetBack { card, .. }
