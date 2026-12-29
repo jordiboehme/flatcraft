@@ -518,16 +518,32 @@ fn locked_with(
             Err(internal_error(id))
         }
         Some(_) | None => {
-            s.earlier_call.clone_from(&named);
-            let done = s.execute(id, params, origin);
-            s.earlier_call = None;
-            let mut reply = done?;
+            let mut reply = knowing(&mut s, named.clone(), |s| s.execute(id, params, origin))?;
             if let Some(named) = named {
                 reply["around"] = named.answer_in(&s, s.doc());
             }
             Ok(reply)
         }
     }
+}
+
+/// Runs `run` with the earlier cuts that one call names. They are gone after
+/// it, also when it panics: the session goes on, and the next call names its
+/// own.
+fn knowing<T>(
+    s: &mut Session,
+    named: Option<Arc<crate::earlier::around::Named>>,
+    run: impl FnOnce(&mut Session) -> T,
+) -> T {
+    struct Call<'a>(&'a mut Session);
+    impl Drop for Call<'_> {
+        fn drop(&mut self) {
+            self.0.earlier_call = None;
+        }
+    }
+    s.earlier_call = named;
+    let call = Call(s);
+    run(&mut *call.0)
 }
 
 /// The refusal of a send whose plotter is no longer the one the person
@@ -1859,6 +1875,23 @@ mod tests {
             .unwrap();
         let prefs = crate::prefs::Preferences::default();
         Arc::new(Mutex::new(Session::new(profiles, prefs, false, config)))
+    }
+
+    /// A command that panics leaves nothing of its call to the next one.
+    #[test]
+    fn what_one_call_names_is_gone_after_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = empty_session(dir.path());
+        let call = || {
+            let mut s = lock(&s);
+            knowing(&mut s, Some(Arc::default()), |s| {
+                assert!(s.earlier_call.is_some());
+                panic!("a command")
+            })
+        };
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+        assert!(ended.is_err());
+        assert_eq!(lock(&s).earlier_call, None);
     }
 
     /// An import of pages is checked once, at the final places, and never

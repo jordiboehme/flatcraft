@@ -219,7 +219,7 @@ impl Asked {
 const NOT_AROUND: &str = "This job cannot be used in around, so nothing was done.";
 
 /// The jobs named in one call, with what was read of them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Named {
     /// `None` where there is no sheet to ask about.
     distance_mm: Option<f64>,
@@ -249,7 +249,7 @@ impl Named {
     fn of_design(&self, s: &Session, st: &DocState) -> Around {
         let doc = &st.document;
         let Ok(to) = s.destination(st.id()) else {
-            return Around::default();
+            return self.nowhere();
         };
         let mut around = self.on(doc, to);
         if !around.sheets.is_empty() {
@@ -262,10 +262,19 @@ impl Named {
     /// On the sheets of `doc` when it goes to `to`.
     fn on(&self, doc: &Document, to: Destination) -> Around {
         let Ok(at) = OnMat::of(to, &doc.job) else {
-            return Around::default();
+            return self.nowhere();
         };
         let steps = needed(doc).map(|step| (step.id, at.key(doc, step)));
         self.over(steps)
+    }
+
+    /// Without a mat no sheet is known: the design went to a roll since the
+    /// call read the jobs it names.
+    fn nowhere(&self) -> Around {
+        Around {
+            unread: !self.jobs.is_empty(),
+            ..Around::default()
+        }
     }
 
     fn over(&self, steps: impl Iterator<Item = (StepId, SheetKey)>) -> Around {

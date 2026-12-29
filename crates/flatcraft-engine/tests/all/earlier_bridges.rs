@@ -299,6 +299,52 @@ fn copies_and_moves_say_what_they_lie_on() {
     assert_eq!(near_ids(&made), [id]);
 }
 
+/// `id` with `params` puts something new on a mat that is taken but for its
+/// edge, and says so.
+#[track_caller]
+fn new_one_is_said(id: &str, params: Value) {
+    let mut shop = beside(&[[8.0, 8.0, 280.0, 280.0]]);
+    shop.s
+        .set_fonts(flatcraft_import::text::testing::fixed_library());
+    let made = agent(&mut shop, id, params);
+    let new = made["id"].as_u64().unwrap_or_else(|| panic!("{made}"));
+    assert_eq!(made["earlier_cuts"]["too_near"], json!([new]), "{made}");
+}
+
+/// Beside an earlier cut a square is free as it is, and `id` with `params`
+/// brings it too near.
+#[track_caller]
+fn larger_one_is_said(id: &str, mut params: Value) {
+    let mut shop = beside(&[[100.0, 40.0, 30.0, 30.0]]);
+    let r = shop.rect("r", [70.0, 45.0, 20.0, 20.0]);
+    params["ids"] = json!([r]);
+    let made = agent(&mut shop, id, params);
+    let near = made["earlier_cuts"]["too_near"].as_array();
+    assert!(near.is_some_and(|near| !near.is_empty()), "{made}");
+}
+
+#[test]
+fn a_new_text_says_what_it_lies_on() {
+    let at = json!({ "x": 100.0, "y": 100.0 });
+    let params = json!({ "text": "Hi", "size_mm": 20.0, "at": at });
+    new_one_is_said("object.text", params);
+}
+
+#[test]
+fn a_new_basic_shape_says_what_it_lies_on() {
+    new_one_is_said("object.add_basic_shape", json!({ "kind": "rectangle" }));
+}
+
+#[test]
+fn a_larger_object_says_what_it_lies_on() {
+    larger_one_is_said("object.scale", json!({ "factor": 3.0 }));
+}
+
+#[test]
+fn an_outline_around_an_object_says_what_it_lies_on() {
+    larger_one_is_said("object.offset", json!({ "distance_mm": 8.0 }));
+}
+
 fn undo(shop: &mut Shop) {
     shop.run("edit.undo", json!({}));
 }

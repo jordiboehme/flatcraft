@@ -19,7 +19,8 @@
 //!
 //! Anybody can edit the files, so [`read`] bounds what it reads and says
 //! [`Unusable`] to anything odd. The files stay on this computer: no report
-//! and no reply to an agent holds anything of them.
+//! holds anything of them, and a reply to an agent only the size of what was
+//! cut (`earlier.get`), never a line.
 
 use std::collections::HashSet;
 use std::io;

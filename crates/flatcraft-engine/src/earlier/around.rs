@@ -1038,7 +1038,7 @@ pub fn may_read(id: &str) -> bool {
 }
 
 /// Whether the answer of the command `id` says how the design lies to the
-/// earlier cuts: those that place objects.
+/// earlier cuts: those that place objects or make them larger.
 fn answers(id: &str) -> bool {
     id.starts_with("arrange.")
         || id.starts_with("group.auto_")
@@ -1052,6 +1052,10 @@ fn answers(id: &str) -> bool {
                 | "object.move"
                 | "object.copies"
                 | "object.circular_copies"
+                | "object.text"
+                | "object.add_basic_shape"
+                | "object.scale"
+                | "object.offset"
                 | "tools.test_patterns"
                 | "materials.force_ladder"
         )
