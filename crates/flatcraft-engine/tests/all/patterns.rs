@@ -2085,6 +2085,7 @@ fn each_guide_line_names_a_setting() {
     let numbers: Vec<u8> = patterns::GUIDE.iter().map(|t| t.number).collect();
     assert_eq!(numbers, (1..=10).collect::<Vec<u8>>());
     // Force and speed live in the material, offset in the plotter.
+    assert!(!patterns::GuideSetting::FcValue.in_material());
     use patterns::GuideSetting as G;
     assert!(G::Force.in_material() && G::Speed.in_material() && G::Overcut.in_material());
     assert!(!G::BladeOffset.in_material() && !G::Scale.in_material());
@@ -2752,5 +2753,68 @@ fn a_test_pattern_has_no_thin_strip_warning() {
         run(&mut s, "tools.test_patterns", params.clone());
         let found = thin_slivers(&mut s);
         assert!(found.is_empty(), "{params}: {found:?}");
+    }
+}
+
+/// FlatCraft steers the blade: the blade offset helps, up or down. The
+/// plotter corrects the corners itself: only the FC value does, and nobody
+/// knows yet which way.
+#[test]
+fn the_advice_fits_who_corrects_the_corners() {
+    use patterns::GuideSetting as G;
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    let on = |id: &str| profiles.plotter(id).unwrap();
+    let test = |n: u8| patterns::GUIDE.iter().find(|t| t.number == n).unwrap();
+    let texts = |n: u8, p: Option<&flatcraft_device::PlotterProfile>| -> Vec<(String, G)> {
+        let lines = test(n).lines_on(p);
+        lines
+            .iter()
+            .map(|l| (format!("{}: {}.", l.seen, l.fix), l.setting))
+            .collect()
+    };
+    let jinka = on("jinka-xl-pro-721");
+    for p in [Some(&jinka), None] {
+        for (n, fixes) in [(2, 3), (6, 1)] {
+            let lines = texts(n, p);
+            assert_eq!(lines.len(), test(n).lines.len());
+            let offset = lines.iter().filter(|(_, s)| *s == G::BladeOffset);
+            assert_eq!(offset.count(), fixes, "test {n}");
+            assert!(lines.iter().all(|(_, s)| *s != G::FcValue));
+        }
+    }
+    // A wrong offset shows on small circles too.
+    let circle = "The start and the end of a circle do not meet";
+    assert!(
+        texts(2, Some(&jinka))
+            .iter()
+            .any(|(t, _)| t.contains(circle))
+    );
+
+    let cameo = on("silhouette-cameo-2");
+    for n in [2, 6] {
+        let lines = texts(n, Some(&cameo));
+        assert!(lines.iter().all(|(_, s)| *s != G::BladeOffset));
+        let fc: Vec<_> = lines.iter().filter(|(_, s)| *s == G::FcValue).collect();
+        let [(text, _)] = fc[..] else {
+            panic!("test {n}: one line about the FC value: {fc:?}")
+        };
+        assert!(text.contains("the blade offset changes nothing in the cut"));
+        assert!(text.contains("change it a little and cut the test again"));
+        for direction in ["raise", "lower", "higher", "smaller", "bigger"] {
+            assert!(!text.contains(direction), "{text}");
+        }
+    }
+    assert!(
+        texts(2, Some(&cameo))[0]
+            .0
+            .contains("a small circle do not meet")
+    );
+    // The other tests read the same on both.
+    for t in patterns::GUIDE
+        .iter()
+        .filter(|t| ![2, 6].contains(&t.number))
+    {
+        assert_eq!(texts(t.number, Some(&cameo)), texts(t.number, None));
     }
 }

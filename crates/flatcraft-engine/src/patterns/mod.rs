@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::test_pattern::PatternTest;
+use flatcraft_device::{KnifeCompensation, PlotterProfile};
 
 mod items;
 mod layout;
@@ -218,6 +219,8 @@ pub enum GuideSetting {
     Overcut,
     /// The plotter's blade offset.
     BladeOffset,
+    /// The FC value of a plotter that corrects the corners itself.
+    FcValue,
     /// The plotter's scale x and scale y.
     Scale,
     /// The plotter's mirror x and mirror y.
@@ -232,6 +235,7 @@ impl GuideSetting {
             GuideSetting::Speed => "speed",
             GuideSetting::Overcut => "overcut",
             GuideSetting::BladeOffset => "blade offset",
+            GuideSetting::FcValue => "FC value",
             GuideSetting::Scale => "scale",
             GuideSetting::Mirror => "mirror",
         }
@@ -265,6 +269,44 @@ pub struct GuideTest {
     pub look: &'static str,
     pub lines: &'static [GuideLine],
 }
+
+impl GuideTest {
+    /// Its lines for a job on `plotter`. The blade offset helps where
+    /// FlatCraft steers the blade. A plotter that corrects the corners itself
+    /// ignores it in the cut, so the advice there is the FC value, without a
+    /// direction: nobody has tested which way it goes.
+    pub fn lines_on(&self, plotter: Option<&PlotterProfile>) -> Vec<GuideLine> {
+        if !plotter.is_some_and(corrects_corners) {
+            return self.lines.to_vec();
+        }
+        let mut lines: Vec<GuideLine> = Vec::new();
+        for l in self.lines {
+            if l.setting != GuideSetting::BladeOffset {
+                lines.push(*l);
+            } else if self.number != CLOSURE {
+                lines.push(gl(l.seen, FC_FIX, GuideSetting::FcValue));
+            } else if lines.is_empty() {
+                // One line for all of them: the advice is the same.
+                lines.push(gl(FC_SEEN, FC_FIX, GuideSetting::FcValue));
+            }
+        }
+        lines
+    }
+}
+
+/// Whether `plotter` corrects the corners itself, so the blade offset
+/// changes nothing in its cuts.
+pub fn corrects_corners(plotter: &PlotterProfile) -> bool {
+    matches!(
+        plotter.knife_compensation,
+        KnifeCompensation::Firmware { .. }
+    )
+}
+
+/// The number of "Offset and closure".
+const CLOSURE: u8 = 2;
+const FC_SEEN: &str = "The corners are rounded or have little horns, or the start and the end of a small circle do not meet";
+const FC_FIX: &str = "your plotter corrects the corners itself, so the blade offset changes nothing in the cut. The FC value in its preset does: change it a little and cut the test again";
 
 /// The guide's title.
 pub const GUIDE_TITLE: &str = "How to read this test";
@@ -313,6 +355,11 @@ pub const GUIDE: [GuideTest; 10] = [
             gl(
                 "The corners have little horns that stick out",
                 "lower the blade offset",
+                GuideSetting::BladeOffset,
+            ),
+            gl(
+                "The start and the end of a circle do not meet but lie side by side, most of all on a small one",
+                "the blade offset does not fit your blade: change it a little and cut the test again",
                 GuideSetting::BladeOffset,
             ),
             gl(

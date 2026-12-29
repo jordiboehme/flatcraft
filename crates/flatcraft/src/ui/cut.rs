@@ -2376,7 +2376,7 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                 );
                 super::groups::card(&r, &heading, test.look, None, false);
                 blocks::note(ui, test.look, t.text_dim);
-                for (i, line) in test.lines.iter().enumerate() {
+                for (i, line) in test.lines_on(snap.plotter.as_ref()).iter().enumerate() {
                     ui.add_space(metrics::SPACE_4);
                     ui.add(
                         egui::Label::new(

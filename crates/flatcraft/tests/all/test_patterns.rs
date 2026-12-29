@@ -205,16 +205,15 @@ fn each_guide_line_links_its_setting() {
         .unwrap();
     });
     // Everything holds every test, the force ladder (10) too.
-    let shown = || GUIDE.iter();
-    let lines: usize = shown().map(|t| t.lines.len()).sum();
-    let links: usize = shown()
-        .flat_map(|t| t.lines.iter())
+    let lines = guide_lines(&h);
+    let links: usize = lines
+        .iter()
         .map(|l| flatcraft::ui::cut::guide_link(l.setting))
         .collect::<std::collections::BTreeSet<_>>()
         .iter()
         .map(|label| h.query_all_by_role_and_label(Role::Button, label).count())
         .sum();
-    assert_eq!(links, lines, "one link per line");
+    assert_eq!(links, lines.len(), "one link per line");
 
     // Force is a material setting: it is not dimmed.
     let material = h
@@ -223,13 +222,18 @@ fn each_guide_line_links_its_setting() {
         .unwrap();
     assert!(!material.accesskit_node().is_disabled());
 
-    // The blade offset opens the preset in Machines.
-    h.query_all_by_role_and_label(Role::Button, "Blade offset...")
+    // This plotter corrects the corners itself: its FC value opens the
+    // preset in Machines.
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Blade offset...")
+            .is_none()
+    );
+    h.query_all_by_role_and_label(Role::Button, "FC value...")
         .next()
         .unwrap()
         .scroll_to_me();
     h.run_plan();
-    h.query_all_by_role_and_label(Role::Button, "Blade offset...")
+    h.query_all_by_role_and_label(Role::Button, "FC value...")
         .next()
         .unwrap()
         .click();
@@ -238,6 +242,39 @@ fn each_guide_line_links_its_setting() {
     assert!(!a.ui.show_settings);
     assert_eq!(a.ui.workspace, Workspace::Machines);
     assert_eq!(a.ui.manage.tab, flatcraft::ui::machines::Tab::Presets);
+}
+
+/// The lines of the whole guide for the plotter of the job.
+fn guide_lines(h: &common::AppHarness) -> Vec<flatcraft_engine::patterns::GuideLine> {
+    let s = app(h).session.lock().unwrap();
+    let plotter = s.destination(s.doc().id()).unwrap().plotter;
+    let of = |t: &flatcraft_engine::patterns::GuideTest| t.lines_on(Some(&plotter));
+    GUIDE.iter().flat_map(of).collect()
+}
+
+/// Where FlatCraft steers the blade, the guide and the switch of the test
+/// speak of the blade offset, elsewhere of the FC value.
+#[test]
+fn the_advice_fits_who_corrects_the_corners() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = cut_with(&dir, |s| {
+        let mut run = |id, params| s.execute(id, params, Origin::User).unwrap();
+        run("job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+        run(
+            "tools.test_patterns",
+            json!({ "preset": "everything", "width_mm": 280 }),
+        );
+    });
+    let links = |name| h.query_all_by_role_and_label(Role::Button, name).count();
+    assert_eq!((links("Blade offset..."), links("FC value...")), (4, 0));
+    let s = app(&h).session.lock().unwrap();
+    let host = s.profiles.plotter("jinka-xl-pro-721").unwrap();
+    let firmware = s.profiles.plotter("silhouette-cameo-2").unwrap();
+    let card = |p| switch_card(PatternTest::Offset, Some(p));
+    assert!(card(&host).contains("mean the blade offset is off"));
+    assert!(card(&host).contains("small circle"));
+    assert!(card(&firmware).contains("the blade offset changes nothing in the cut"));
+    assert!(card(&firmware).contains("the FC value in its preset does"));
 }
 
 #[test]
@@ -510,11 +547,16 @@ fn the_section_lists_every_test_with_its_card() {
         })
         .count();
     assert_eq!(switches, 11);
+    // As the plotter of the job needs it.
+    let plotter = {
+        let s = app(&h).session.lock().unwrap();
+        s.destination(s.doc().id()).unwrap().plotter
+    };
     for t in PatternTest::ALL {
-        let card = test_card(t);
-        assert!(!card.is_empty(), "{t:?}");
+        let card = switch_card(t, Some(&plotter));
+        assert!(!card.is_empty() && !test_card(t).is_empty(), "{t:?}");
         assert!(!card.contains('\u{2014}'), "{t:?}");
-        assert!(card_says(&mut h, Role::CheckBox, t.label(), card), "{t:?}");
+        assert!(card_says(&mut h, Role::CheckBox, t.label(), &card), "{t:?}");
     }
     for p in Preset::ALL {
         assert!(!preset_card(p).is_empty());

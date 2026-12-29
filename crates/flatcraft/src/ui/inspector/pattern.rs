@@ -11,7 +11,7 @@ use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest, Preset, TestPattern};
 use flatcraft_device::{PlotterProfile, Protocol};
 use flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
-use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM};
+use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM, corrects_corners};
 use serde_json::{Value, json};
 
 use super::super::calc::{self, Number};
@@ -93,7 +93,7 @@ pub fn test_card(t: PatternTest) -> &'static str {
             "Two 20 mm squares, one with a triangle inside, one with a circle. Shows if the blade cuts through the material but not the backing. Use it before every job with a new material or blade."
         }
         PatternTest::Offset => {
-            "A square, a circle and a star. Rounded corners or little horns mean the blade offset is off; a gap where a cut ends means more overcut. Use it with a new blade or after you changed the blade offset."
+            "A square, a circle and a star. Rounded corners, little horns or a small circle whose start and end do not meet mean the blade offset is off; a gap where a cut ends means more overcut. Use it with a new blade or after you changed the blade offset."
         }
         PatternTest::Details => {
             "Slits, bars, tiny islands and small letters. Shows the smallest detail your blade and material survive. Use it before a design with fine text or thin lines."
@@ -124,6 +124,10 @@ pub fn test_card(t: PatternTest) -> &'static str {
         }
     }
 }
+
+/// The card of "Offset and closure" on a plotter that corrects the corners
+/// itself.
+pub const OFFSET_FIRMWARE: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle whose start and end do not meet: your plotter corrects the corners itself, so the blade offset changes nothing in the cut, but the FC value in its preset does. A gap where a cut ends means more overcut. Use it with a new blade or after you changed the FC value.";
 
 /// The hover card of the preset `p`.
 pub fn preset_card(p: Preset) -> &'static str {
@@ -174,6 +178,9 @@ pub fn switch_card(t: PatternTest, plotter: Option<&PlotterProfile>) -> Cow<'sta
         Some(p) if matches!(p.protocol, Protocol::Hpgl { .. }) => Some(ladder_hpgl_line(p)),
         _ => None,
     };
+    if t == PatternTest::Offset && plotter.is_some_and(corrects_corners) {
+        return Cow::Borrowed(OFFSET_FIRMWARE);
+    }
     match line {
         Some(line) if t == PatternTest::ForceLadder => {
             Cow::Owned(format!("{} {line}", test_card(t)))
