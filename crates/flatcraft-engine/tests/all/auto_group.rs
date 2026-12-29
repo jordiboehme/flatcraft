@@ -1353,6 +1353,29 @@ fn plain_true_turns_the_group_off_like_null() {
     );
 }
 
+/// The command turns the objects back, and the change after it not once more.
+#[test]
+fn turning_off_by_command_gives_the_own_angle_back() {
+    for change in [
+        json!({ "allow_turning": false }),
+        json!({ "layout": "grid" }),
+    ] {
+        let d = dirs();
+        let mut s = session(&d);
+        let (g, a, _) = turned_group(&mut s);
+        let angle = |s: &Session| {
+            let doc = &s.doc().document;
+            doc.get(ObjectId(a)).unwrap().transform.rotation_deg
+        };
+        assert_eq!(angle(&s), 90.0);
+        let mut p = change.clone();
+        p["group_id"] = json!(g);
+        run(&mut s, "group.set_auto_arrange", p);
+        assert_eq!(angle(&s), 0.0, "{change}");
+        assert!(settings(&s, g).turned.is_empty(), "{change}");
+    }
+}
+
 #[test]
 fn a_project_keeps_its_auto_arrange_groups() {
     let d = dirs();

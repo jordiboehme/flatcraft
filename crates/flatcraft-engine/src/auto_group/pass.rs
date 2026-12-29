@@ -679,7 +679,10 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
                     && tree.parent(*c) != Some(g)
                     && !tree.parent(*c).is_some_and(still_turned)
             });
-            if !(all_back || left) {
+            // The command that changed the settings may have turned it back.
+            let is_back = settings_of(doc, g)
+                .is_some_and(|a| !u.children.iter().any(|c| a.turned.contains(c)));
+            if !(left || all_back && !is_back) {
                 continue;
             }
             let objects: Vec<ObjectId> = u
