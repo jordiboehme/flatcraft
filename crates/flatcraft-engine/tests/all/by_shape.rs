@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::cut_list_sheet::Shop;
 use crate::earlier::{MAT, frozen, key, window};
 use crate::earlier_place::{agent, at, fresh, near_ids, off_lock};
-use crate::shape_pack::{distance, in_a_hole};
+use crate::shape_pack::{Rng, distance, in_a_hole};
 
 /// The cutting area of the mat, with the slack of a box.
 const AREA: Rect = Rect::new(4.998, 4.998, 299.802, 299.802);
@@ -741,4 +741,74 @@ fn it_works_in_a_session_of_ones_own() {
     });
     assert_eq!(other.unwrap(), done);
     assert!(design(&shop) == there);
+}
+
+// -------------------------------------------------------------------- random
+
+/// A drawing of about `k` mm.
+fn drawing(r: &mut Rng, k: f64) -> String {
+    let t = k * r.range(0.12, 0.3);
+    match r.below(6) {
+        0 => ell(k, k * r.range(0.6, 1.4), t),
+        1 => cee(k, k * r.range(0.8, 1.5), t),
+        2 => format!("M0 0H{k}L{t} {k}Z"),
+        3 => {
+            let (a, b) = (k * r.range(0.3, 1.6), k * r.range(-0.4, 0.4));
+            format!("M0 {t}C{a} {b} {b} {a} {k} {k}Q{t} {k} 0 {t}Z")
+        }
+        4 => format!("M0 0H{k}V{t}H0Z M{} {k}h{t}v{t}h-{t}Z", k / 2.0),
+        _ => {
+            let point = |r: &mut Rng| format!("{} {}", r.range(0.0, k), r.range(0.0, k));
+            let points: Vec<String> = (0..5).map(|_| point(r)).collect();
+            format!("M{}Z", points.join("L"))
+        }
+    }
+}
+
+/// Whatever is on the mat keeps the distance as it is cut, by boxes and by
+/// shape, and by shape it is never longer.
+#[test]
+fn random_drawings_keep_the_distance_both_ways() {
+    let mut by_shape = 0;
+    for seed in 0..12 {
+        let r = &mut Rng(seed);
+        let mut shop = Shop::new(MAT);
+        for n in 0..5 + r.below(5) {
+            let k = r.range(12.0, 60.0);
+            let path = drawing(r, k);
+            let at = [6.0 + 20.0 * n as f64, 6.0, k, k];
+            let id = shop.shape("d", at, &path);
+            if r.below(3) == 0 {
+                let deg = r.range(0.0, 360.0);
+                let turn = json!({ "ids": [id], "degrees": deg });
+                shop.run("object.rotate", turn);
+            }
+        }
+        let ids = all(&shop);
+        if r.below(2) == 0 {
+            shop.run("object.group", json!({ "ids": ids[..2] }));
+        }
+        // It stays, and the others go around it.
+        let k = r.range(30.0, 90.0);
+        shop.shape("stays", [k, k, 90.0, 80.0], &cee(90.0, 80.0, 9.0));
+        if r.below(3) == 0 {
+            shop.run("job.set_mirror", json!({ "mirror": "each_group" }));
+        }
+        let (spacing, turning) = (r.range(0.0, 6.0), r.below(2) == 0);
+        let mut bottoms = Vec::new();
+        for fit in ["boxes", "shapes"] {
+            let done = arrange(
+                &mut shop,
+                json!({ "ids": ids, "fit": fit, "spacing_mm": spacing, "allow_turning": turning }),
+            );
+            assert_eq!(done["did_not_fit"], json!([]), "{seed}: {done}");
+            keeps_by_group(&shop, spacing);
+            let own = ids.iter().map(|id| at(&shop.s, *id).y1);
+            bottoms.push(own.fold(0.0, f64::max));
+            by_shape += usize::from(done["fit_used"] == "shapes");
+            undo(&mut shop);
+        }
+        assert!(bottoms[1] <= bottoms[0] + 1e-6, "{seed}: {bottoms:?}");
+    }
+    assert!(by_shape > 3, "{by_shape} by shape");
 }
