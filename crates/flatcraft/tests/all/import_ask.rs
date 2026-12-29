@@ -689,19 +689,23 @@ fn drop_and_menu_ask_the_same() {
     assert_eq!(texts(&h), dropped);
 }
 
+/// A project file with an object "in the project".
+fn saved_project(dir: &tempfile::TempDir) -> PathBuf {
+    let project = dir.path().join("p.flatcraft");
+    let other = session(dir);
+    let mut o = other.lock().unwrap();
+    let svg = json!({ "svg": SVG, "name": "in the project" });
+    o.execute("object.import_svg", svg, Origin::User).unwrap();
+    o.execute("project.save", json!({ "path": project }), Origin::User)
+        .unwrap();
+    project
+}
+
 /// What was dropped behind the pages waits for the answer.
 #[test]
 fn a_project_dropped_behind_the_pages_opens_after_them() {
     let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("p.flatcraft");
-    {
-        let other = session(&dir);
-        let mut o = other.lock().unwrap();
-        let svg = json!({ "svg": SVG, "name": "in the project" });
-        o.execute("object.import_svg", svg, Origin::User).unwrap();
-        o.execute("project.save", json!({ "path": project }), Origin::User)
-            .unwrap();
-    }
+    let project = saved_project(&dir);
     let s = session(&dir);
     let files = [pdf(&dir, "a.pdf", 2), project, svg(&dir, "b.svg")];
     let mut h = dropped(&dir, &s, &files);
@@ -717,14 +721,178 @@ fn a_project_dropped_behind_the_pages_opens_after_them() {
     assert_eq!(of(1), ["in the project", "b"]);
 }
 
+/// The project dropped with the pages opens, but none of the files comes in,
+/// also not those behind it.
+#[test]
+fn cancel_imports_none_of_the_drop_and_opens_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = saved_project(&dir);
+    let s = session(&dir);
+    let files = [pdf(&dir, "a.pdf", 2), project, svg(&dir, "b.svg")];
+    let mut h = dropped(&dir, &s, &files);
+    dialog_button(&h, TITLE, "Cancel").hover();
+    h.run_plan();
+    assert_says(&h, "The project you dropped with the files still opens.");
+    click(&mut h, "Cancel");
+    wait_for_long(&mut h);
+    assert!(!is_open(&h));
+    assert_eq!(names(&s), ["in the project"]);
+}
+
+/// Another tab is in front when Import is clicked: an agent opened it.
+fn other_tab(s: &SharedSession) {
+    let mut s = s.lock().unwrap();
+    s.execute("document.new", json!({}), Origin::Agent).unwrap();
+}
+
+/// The names of the objects of each open document.
+fn names_of_all(s: &SharedSession) -> Vec<Vec<String>> {
+    let s = s.lock().unwrap();
+    let of = |d: &flatcraft_engine::session::DocState| {
+        let names = d.document.objects.iter().map(|o| o.name.clone());
+        names.collect()
+    };
+    s.docs.iter().map(of).collect()
+}
+
+/// A session whose document has an object, so a new one is another tab.
+fn used_session(dir: &tempfile::TempDir) -> SharedSession {
+    let s = session(dir);
+    let old = json!({ "svg": SVG, "name": "old" });
+    s.lock()
+        .unwrap()
+        .execute("object.import_svg", old, Origin::User)
+        .unwrap();
+    s
+}
+
+#[test]
+fn dropped_pages_land_where_they_were_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2)]);
+    other_tab(&s);
+    h.run_plan();
+    import(&mut h, "Import 2 pages");
+    let pages = ["old", "a - page 1", "a - page 2"].map(String::from);
+    assert_eq!(names_of_all(&s), [pages.to_vec(), vec![]]);
+}
+
+#[test]
+fn pasted_pages_land_where_they_were_pasted() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let file = pdf(&dir, "a.pdf", 2);
+    let clipboard = FakeClipboard::working();
+    clipboard.copy_in_other_app(&[], Some("a.pdf"));
+    clipboard.link_files(&[&file]);
+    let mut h = harness_with(&dir, s.clone(), |app| app.with_system_clipboard(clipboard));
+    to_layout(&mut h);
+    h.run_plan();
+    wait_for_clipboard(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::V);
+    h.run_plan();
+    wait_for_clipboard(&mut h);
+    wait_for_long(&mut h);
+    assert!(is_open(&h));
+    other_tab(&s);
+    h.run_plan();
+    import(&mut h, "Import 2 pages");
+    let pages = ["old", "a - page 1", "a - page 2"].map(String::from);
+    assert_eq!(names_of_all(&s), [pages.to_vec(), vec![]]);
+}
+
+/// Files that need no question are looked at first as well, and a tab can
+/// come to the front meanwhile.
+#[test]
+fn files_without_a_question_land_where_they_were_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let (go, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let mut h = harness_with(&dir, s.clone(), |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(move |step: Step<'_>| {
+            if matches!(step, Step::Look(_)) {
+                let _ = held.lock().unwrap().recv();
+            }
+        }));
+        app
+    });
+    for file in [pdf(&dir, "one.pdf", 1), svg(&dir, "b.svg")] {
+        let file = Arc::new(crate::import_dialog::Dropped(file));
+        h.input_mut().dropped_files.push(file);
+    }
+    h.step();
+    assert!(app(&h).ui.import_ask.looking());
+    other_tab(&s);
+    h.step();
+    drop(go);
+    wait_for_long(&mut h);
+    let all = ["old", "one", "b"].map(String::from);
+    assert_eq!(names_of_all(&s), [all.to_vec(), vec![]]);
+}
+
+#[test]
+fn pages_of_a_closed_project_are_not_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2)]);
+    let doc = s.lock().unwrap().doc().id();
+    other_tab(&s);
+    let close = json!({ "doc_id": doc, "discard_changes": true });
+    s.lock()
+        .unwrap()
+        .execute("document.close", close, Origin::Agent)
+        .unwrap();
+    h.run_plan();
+    import(&mut h, "Import 2 pages");
+    assert!(!is_open(&h));
+    assert_eq!(names_of_all(&s), [Vec::<String>::new()]);
+    assert_eq!(
+        toasts(&h),
+        ["The import was not added: its document was closed."]
+    );
+}
+
+/// The project in front of the pages opens while they are looked at.
+#[test]
+fn pages_behind_a_project_land_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = saved_project(&dir);
+    let s = used_session(&dir);
+    let mut h = dropped(&dir, &s, &[project, pdf(&dir, "a.pdf", 2)]);
+    assert!(is_open(&h));
+    other_tab(&s);
+    h.run_plan();
+    import(&mut h, "Import 2 pages");
+    let pages = ["in the project", "a - page 1", "a - page 2"].map(String::from);
+    assert_eq!(
+        names_of_all(&s),
+        [vec!["old".to_string()], pages.to_vec(), vec![]]
+    );
+}
+
 #[test]
 fn a_file_gone_meanwhile_is_said() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let undo = undo_len(&s);
     let (a, b) = (pdf(&dir, "a.pdf", 3), pdf(&dir, "b.pdf", 3));
-    let mut h = dropped(&dir, &s, &[a.clone(), b.clone()]);
+    // What nobody is asked about counts as well.
+    let c = svg(&dir, "c.svg");
+    let mut h = dropped(&dir, &s, &[a.clone(), c.clone(), b.clone()]);
     write_field(&mut h, "Pages of b.pdf", "2");
+    // Only the SVG first: no half import either.
+    std::fs::remove_file(&c).unwrap();
+    import(&mut h, "Import 4 pages and 1 file");
+    assert!(is_open(&h));
+    assert_eq!((objects(&s), undo_len(&s)), (0, undo));
+    assert_says(&h, "c.svg has changed or is gone.");
+    let State::Failed(why) = &ask(&h).files[1].state else {
+        panic!("c.svg is gone");
+    };
+    assert_eq!(why, "The file was not found.");
+
     std::fs::remove_file(&a).unwrap();
     std::fs::write(
         &b,
@@ -743,7 +911,7 @@ fn a_file_gone_meanwhile_is_said() {
     );
     assert_says(&h, "a.pdf, b.pdf");
     assert!(matches!(ask(&h).files[0].state, State::Failed(_)));
-    assert_eq!(picked(&h, 1), [2], "what was picked stays");
+    assert_eq!(picked(&h, 2), [2], "what was picked stays");
     import(&mut h, "Import 1 page");
     assert_eq!(names(&s), ["b - page 2"]);
 }
@@ -791,4 +959,267 @@ fn pages_left_out_are_said() {
         toasts(&h),
         ["Nothing was imported. | Pages 1 and 2 of a.pdf are empty, so I left them out."]
     );
+}
+
+/// A tick in one file leaves what is typed in another one alone.
+#[test]
+fn a_tick_keeps_a_wrong_text_of_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 3), pdf(&dir, "b.pdf", 3)]);
+    write_field(&mut h, "Pages of a.pdf", "1-9");
+    click_page(&mut h, "Page 2 of b.pdf");
+    assert_eq!(field_text(&h, "Pages of a.pdf"), "1-9");
+    assert_eq!(field_text(&h, "Pages of b.pdf"), "1, 3");
+    assert_says(&h, "a.pdf: There are only 3 pages.");
+    // A tick of its own, or All, writes it again.
+    click_page(&mut h, "Page 2 of a.pdf");
+    assert_eq!(field_text(&h, "Pages of a.pdf"), "1, 3");
+    write_field(&mut h, "Pages of a.pdf", "1-9");
+    click(&mut h, "All");
+    assert_eq!(field_text(&h, "Pages of a.pdf"), "1-3");
+}
+
+/// A screen reader hears the page the arrows are on and whether it is picked.
+#[test]
+fn the_list_says_which_page_the_keyboard_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let some = pages_pdf(&[(PAGE, SQUARE), (PAGE, SQUARE), (PAGE, b"")], &[]);
+    let mut h = dropped(&dir, &s, &[write(&dir, "a.pdf", some)]);
+    let says = |h: &AppHarness, text: &str| {
+        let text = format!("Pages of the files. {text}");
+        assert!(
+            h.query_by_role_and_label(Role::Group, &text).is_some(),
+            "{text}"
+        );
+    };
+    says(&h, "Page 1, picked");
+    h.key_press(Key::ArrowRight);
+    h.run_plan();
+    says(&h, "Page 2, picked");
+    h.key_press(Key::Space);
+    h.run_plan();
+    says(&h, "Page 2, not picked");
+    h.key_press(Key::ArrowRight);
+    h.run_plan();
+    says(&h, "Page 3, cannot be picked: Empty page");
+}
+
+/// Something breaks while a page is drawn: that page has no picture, can be
+/// picked, and the others are drawn.
+#[test]
+fn a_page_whose_picture_breaks_can_be_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_with(&dir, s.clone(), |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(|step: Step<'_>| {
+            if let Step::Picture(_, Entry::Page(2)) = step {
+                panic!("test: drawing breaks");
+            }
+        }));
+        app
+    });
+    drop_files(&mut h, &[pdf(&dir, "a.pdf", 3)]);
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    let ready = |i: usize| matches!(ask(&h).files[0].pages()[i].pic, Pic::Ready(_));
+    assert_eq!([0, 1, 2].map(ready), [true, false, true]);
+    assert_says(&h, "No picture");
+    assert_eq!(picked(&h, 0), [1, 2, 3]);
+    click_page(&mut h, "Page 2");
+    click_page(&mut h, "Page 2");
+    import(&mut h, "Import 3 pages");
+    assert_eq!(objects(&s), 3);
+}
+
+/// The same while a file is looked into: it says so and the others go on.
+#[test]
+fn a_file_whose_look_breaks_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_with(&dir, s, |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(|step: Step<'_>| {
+            if matches!(step, Step::Look(path) if path.ends_with("a.pdf")) {
+                panic!("test: looking breaks");
+            }
+        }));
+        app
+    });
+    drop_files(&mut h, &[pdf(&dir, "a.pdf", 3), pdf(&dir, "b.pdf", 3)]);
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    assert!(matches!(ask(&h).files[0].state, State::Failed(_)));
+    assert_eq!(picked(&h, 1), [1, 2, 3]);
+}
+
+/// What cannot be cut on a page turns up with its picture, and the list stays
+/// where it is.
+#[test]
+fn pages_that_cannot_be_picked_do_not_move_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (go, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let mut h = harness_with(&dir, s, |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(move |step: Step<'_>| {
+            if matches!(step, Step::Picture(..)) {
+                let _ = held.lock().unwrap().recv();
+            }
+        }));
+        app
+    });
+    // Page 30 repeats too much, page 31 is only a picture, page 32 is empty.
+    let saves = b"q ".repeat(flatcraft_import::pdf::MAX_OPEN_SAVES + 1);
+    let picture = format!(
+        "{PAGE} /Resources << /XObject << /Im0 {} 0 R >> >>",
+        3 + 2 * 60
+    );
+    let mut pages: Vec<(&str, &[u8])> = vec![(PAGE, SQUARE); 60];
+    pages[29] = (PAGE, &saves);
+    pages[30] = (&picture, b"q 80 0 0 80 10 10 cm /Im0 Do Q");
+    pages[31] = (PAGE, b"");
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let file = write(&dir, "a.pdf", pages_pdf(&pages, &[(image, b"\x80")]));
+    drop_files(&mut h, &[file]);
+    wait_for_long(&mut h);
+    let mut place = None;
+    for _ in 0..40 {
+        place = h
+            .query_by_role_and_label(Role::CheckBox, "Page 32")
+            .map(|n| n.rect());
+        if place.is_some() {
+            break;
+        }
+        h.key_press(Key::ArrowDown);
+        h.step();
+        h.step();
+    }
+    let place = place.expect("scrolled there");
+    drop(go);
+    wait_for_pictures(&mut h);
+    let now = h.get_by_role_and_label(Role::CheckBox, "Page 32").rect();
+    assert_eq!(now, place, "the list stays");
+    let why = |i: usize| {
+        let why = ask(&h).files[0].pages()[i].why.as_ref();
+        why.expect("it cannot be picked").reason.clone()
+    };
+    assert!(
+        why(29).contains("repeats its parts far too often"),
+        "{}",
+        why(29)
+    );
+    assert!(why(30).contains("only pictures"), "{}", why(30));
+    assert!(why(31).contains("Nothing on this page"), "{}", why(31));
+    assert_says(&h, "57 of 60 picked");
+    assert_eq!(field_text(&h, "Pages"), "1-29, 33-60");
+    assert!(enabled(&h, "Import 57 pages"));
+}
+
+fn rgb(c: egui::Color32) -> [u8; 3] {
+    [c.r(), c.g(), c.b()]
+}
+
+#[test]
+fn the_scroll_bar_and_the_drop_hint_are_seen_in_both_themes() {
+    use flatcraft::ui::theme::Tokens;
+    use flatcraft_core::colour::contrast_ratio;
+    use flatcraft_engine::prefs::Theme;
+    for theme in [Theme::Dark, Theme::Light] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        s.lock().unwrap().prefs.theme = theme;
+        let t = match theme {
+            Theme::Light => Tokens::light(),
+            _ => Tokens::dark(),
+        };
+        let mut h = harness(&dir, s, false);
+        h.input_mut().hovered_files.push(Default::default());
+        h.step();
+        let ink = crate::common::painted(&h)
+            .into_iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Drop it!") => {
+                    Some(text.galley.job.sections[0].format.color)
+                }
+                _ => None,
+            });
+        // The lightest thing under it, dimmed.
+        let veil = crate::common::painted(&h)
+            .into_iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect == h.ctx.content_rect() && r.fill.a() < 255 => {
+                    (r.fill.a() > 0).then_some(r.fill)
+                }
+                _ => None,
+            });
+        let light = if t.is_dark() {
+            t.panel
+        } else {
+            egui::Color32::WHITE
+        };
+        let under = light.blend(veil.expect("the window is dimmed"));
+        let ratio = contrast_ratio(rgb(ink.expect("the hint")), rgb(under));
+        assert!(ratio >= 4.5, "{theme:?}: {ratio}");
+        h.input_mut().hovered_files.clear();
+
+        drop_files(&mut h, &[pdf(&dir, "a.pdf", 60)]);
+        wait_for_long(&mut h);
+        wait_for_pictures(&mut h);
+        // Right of the pages, above the buttons.
+        let page = h.get_by_role_and_label(Role::CheckBox, "Page 4").rect();
+        let foot = dialog_button(&h, TITLE, "Import 60 pages").rect();
+        let shapes = crate::common::painted(&h).into_iter();
+        let bars = shapes.filter_map(|s| match s {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - 8.0).abs() < 0.1
+                    && r.rect.height() > 20.0
+                    && r.rect.left() >= page.right()
+                    && r.rect.right() <= foot.right() + 1.0
+                    && r.rect.bottom() <= foot.top() =>
+            {
+                Some((r.rect.height(), r.fill))
+            }
+            _ => None,
+        });
+        // The track is as high as the list, the handle is shorter.
+        let handle = bars.min_by(|a, b| a.0.total_cmp(&b.0)).expect("a bar");
+        let ratio = contrast_ratio(rgb(handle.1), rgb(t.panel));
+        assert!(ratio >= 3.0, "{theme:?}: {ratio} {handle:?}");
+    }
+}
+
+/// The note of an import that landed in another tab counts pages as pages.
+#[test]
+fn failed_pages_in_another_tab_are_counted_as_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let doc_id = s.lock().unwrap().doc().id();
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).long.set_runner(move |_, _| {
+        Ok(json!({
+            "doc_id": doc_id,
+            "imported": [1],
+            "pages": 1,
+            "own_places": [],
+            "warnings": [],
+            "failed": [
+                { "path": "/a/art.pdf", "page": 3, "reason": "/a/art.pdf, page 3: It broke." },
+                { "path": "/a/art.pdf", "page": 5, "reason": "/a/art.pdf, page 5: It broke." },
+                { "path": "/a/b.svg", "reason": "/a/b.svg: It is gone." },
+            ],
+        }))
+    });
+    other_tab(&s);
+    app_mut(&mut h).long.push(flatcraft::ui::long::LongJob {
+        work: flatcraft::ui::long::Work::ImportPages {
+            doc_id: Some(doc_id),
+            files: json!([]),
+        },
+        then: flatcraft::ui::long::Then::ImportToPrepare { failed: Vec::new() },
+    });
+    wait_for_long(&mut h);
+    let said = toasts(&h);
+    let text = "2 pages and 1 file could not be imported: art.pdf (pages 3 and 5), b.svg.";
+    assert!(said.iter().any(|t| t.contains(text)), "{said:?}");
 }

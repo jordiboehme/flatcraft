@@ -15,7 +15,7 @@ pub mod worker;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::Instant;
 
 use flatcraft_engine::import_look::{Entry, Look, Looked, Sheet, Usable};
@@ -39,8 +39,11 @@ const SPACING_MM: f64 = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
 pub enum Target {
     /// Into this document (the Import dialog of its tab).
     Doc(u64),
-    /// Into the document active when the import begins (a drop, a paste).
-    Active,
+    /// Into this document, the active one as the files were dropped or
+    /// pasted, and then Layout.
+    Dropped(u64),
+    /// Into the project that opens before them.
+    Opening,
     /// Into a new project, which begins with the import: Cancel leaves none
     /// behind (Home).
     NewProject,
@@ -101,8 +104,7 @@ pub struct AskFile {
     pub path: PathBuf,
     pub name: String,
     pub state: State,
-    /// `None` for a file nobody needs to look into, and while it is looked
-    /// at again.
+    /// `None` while it is looked at.
     looked: Option<Looked>,
     /// It changed, so it is looked at again. The window shows it as it was.
     again: bool,
@@ -116,14 +118,10 @@ pub struct AskFile {
 
 impl AskFile {
     fn new(path: PathBuf) -> Self {
-        let state = match needs_look(&path) {
-            true => State::Looking,
-            false => State::Plain,
-        };
         Self {
             name: display_name(&path),
             path,
-            state,
+            state: State::Looking,
             looked: None,
             again: false,
             round: 0,
@@ -172,6 +170,14 @@ impl AskFile {
         }
     }
 
+    /// Something went wrong while it was looked at.
+    fn broke(&mut self) {
+        self.round += 1;
+        self.again = false;
+        self.state = State::Failed(BROKE_OFF.into());
+        self.write();
+    }
+
     /// Takes a look. After a second one the picks stay when the file has as
     /// many pages as before.
     fn take(&mut self, looked: Looked) {
@@ -197,6 +203,9 @@ impl AskFile {
         self.write();
     }
 }
+
+/// Why a file cannot be picked when looking into it broke off.
+const BROKE_OFF: &str = "Something went wrong while I looked into this file.";
 
 /// Whether the file at `path` may have several pages.
 fn needs_look(path: &Path) -> bool {
@@ -265,10 +274,9 @@ impl ImportAsk {
     ) -> std::io::Result<Self> {
         let worker = Worker::start(ctx, usable, hook)?;
         let files: Vec<AskFile> = request.files.into_iter().map(AskFile::new).collect();
+        // Those without pages too: the window has to notice when one goes.
         for (i, f) in files.iter().enumerate() {
-            if matches!(f.state, State::Looking) {
-                worker.look(i, f.path.clone());
-            }
+            worker.look(i, f.path.clone());
         }
         Ok(Self {
             files,
@@ -293,6 +301,11 @@ impl ImportAsk {
         (self.files.iter()).any(|f| matches!(f.state, State::Looking))
     }
 
+    /// Whether a project dropped with the files waits behind them.
+    fn opens_project(&self) -> bool {
+        self.rest.iter().any(|p| is_project(p))
+    }
+
     fn asks(&self) -> bool {
         self.files.iter().any(|f| !f.pages().is_empty())
     }
@@ -306,11 +319,32 @@ impl ImportAsk {
                     let left = deadline.saturating_duration_since(Instant::now());
                     self.worker.said.recv_timeout(left)
                 }
-                None => (self.worker.said.try_recv()).map_err(|_| RecvTimeoutError::Timeout),
+                None => self.worker.said.try_recv().map_err(|e| match e {
+                    TryRecvError::Empty => RecvTimeoutError::Timeout,
+                    TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                }),
             };
             match said {
                 Ok(said) => self.take(ctx, said),
-                Err(_) => return,
+                Err(RecvTimeoutError::Timeout) => return,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.lost();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The thread is gone, so nothing it was asked for comes any more.
+    fn lost(&mut self) {
+        for f in &mut self.files {
+            if f.again || matches!(f.state, State::Looking) {
+                f.broke();
+            }
+            for page in f.pages_mut() {
+                if matches!(page.pic, Pic::Asked) {
+                    page.pic = Pic::Broken;
+                }
             }
         }
     }
@@ -355,8 +389,24 @@ impl ImportAsk {
                     f.write();
                 }
             }
+            Said::Broke { file, page: None } => {
+                self.files[file].broke();
+                self.anchor = None;
+                self.cursor = self.near(self.cursor);
+            }
+            Said::Broke {
+                file,
+                page: Some((round, Entry::Page(number))),
+            } => {
+                let f = &mut self.files[file];
+                let same = f.round == round;
+                let mut pages = f.pages_mut().iter_mut();
+                if let Some(page) = pages.find(|p| same && p.number == number) {
+                    page.pic = Pic::Broken;
+                }
+            }
             // Only pages are asked for.
-            Said::Drawn { .. } => {}
+            Said::Drawn { .. } | Said::Broke { .. } => {}
         }
     }
 
@@ -382,17 +432,22 @@ impl ImportAsk {
         self.files.iter().map(ticks).collect()
     }
 
-    /// After the ticks changed: the fields and the note follow.
-    fn ticked(&mut self) {
+    /// After the ticks changed from `before`: the note follows, and the
+    /// fields of the files that changed. What is typed in another one stays.
+    fn ticked(&mut self, before: &[Vec<bool>]) {
         self.fits = None;
-        for f in &mut self.files {
-            f.write();
+        let now = self.ticks();
+        for (f, (now, before)) in self.files.iter_mut().zip(now.iter().zip(before)) {
+            if now != before {
+                f.write();
+            }
         }
     }
 
     /// Picks the page `at` or leaves it out. A range can begin there.
     fn toggle(&mut self, at: At) {
         self.cursor = at;
+        let before = self.ticks();
         let Some(page) = self.page_mut(at).filter(|p| p.why.is_none()) else {
             return;
         };
@@ -403,12 +458,13 @@ impl ImportAsk {
             on,
             before: self.ticks(),
         });
-        self.ticked();
+        self.ticked(&before);
     }
 
     /// Does to all pages from where the range began to `to` what was done to
     /// its first page.
     fn range(&mut self, to: At) {
+        let was = self.ticks();
         let anchor = self.anchor.take().unwrap_or_else(|| Anchor {
             at: self.cursor,
             on: true,
@@ -427,7 +483,7 @@ impl ImportAsk {
         }
         self.cursor = to;
         self.anchor = Some(anchor);
-        self.ticked();
+        self.ticked(&was);
     }
 
     /// Picks all pages of `file`, or of every file, or none.
@@ -437,10 +493,12 @@ impl ImportAsk {
                 for page in f.pages_mut() {
                     page.ticked = on && page.why.is_none();
                 }
+                // Asked for this file: a wrong text goes in any case.
+                f.write();
             }
         }
         self.anchor = None;
-        self.ticked();
+        self.fits = None;
     }
 
     /// How many pages and how many whole files the import takes.
@@ -640,6 +698,16 @@ impl FlatCraftApp {
     /// nothing to ask, else opens the window. Every frame calls it.
     pub fn pump_import_ask(&mut self) {
         let ctx = self.long.context().clone();
+        if let Some(target) = self.ui.import_ask.current.as_ref().map(|a| a.target) {
+            let target = self.settled(target);
+            if let Some(ask) = &mut self.ui.import_ask.current {
+                ask.target = target;
+            }
+        }
+        for i in 0..self.ui.import_ask.next.len() {
+            let target = self.settled(self.ui.import_ask.next[i].target);
+            self.ui.import_ask.next[i].target = target;
+        }
         loop {
             let mut started = false;
             if self.ui.import_ask.current.is_none() {
@@ -702,6 +770,23 @@ impl FlatCraftApp {
         }
     }
 
+    /// Where files dropped now go.
+    pub(super) fn drop_target(&self) -> Target {
+        match self.long.has("project.open") {
+            true => Target::Opening,
+            false => Target::Dropped(lock(&self.session).doc().id()),
+        }
+    }
+
+    /// `target`, and the project itself once it is open: another tab may come
+    /// to the front after that.
+    fn settled(&self, target: Target) -> Target {
+        match target {
+            Target::Opening => self.drop_target(),
+            known => known,
+        }
+    }
+
     fn drop_rest(&mut self, rest: Vec<PathBuf>) {
         if !rest.is_empty() {
             let ctx = self.long.context().clone();
@@ -722,16 +807,19 @@ impl FlatCraftApp {
             }
             return;
         }
+        let target = self.settled(target);
         let doc_id = match target {
-            Target::Active => None,
-            Target::Doc(id) => Some(id),
+            Target::Opening => None,
+            Target::Doc(id) | Target::Dropped(id) => Some(id),
             Target::NewProject => match self.new_project() {
                 Some(id) => Some(id),
                 None => return,
             },
         };
         // One picked file stays in the workspace it was asked from.
-        if let ([one], [], Some(doc_id)) = (files.as_slice(), failed.as_slice(), doc_id) {
+        if let ([one], [], Some(doc_id)) = (files.as_slice(), failed.as_slice(), doc_id)
+            && !matches!(target, Target::Dropped(_))
+        {
             self.run_on(doc_id, "object.import", json!({ "path": one }));
             return;
         }
@@ -755,7 +843,9 @@ impl FlatCraftApp {
             Some(Answer::Cancel) => {
                 // Dropping it stops the thread, nobody waits for it.
                 if let Some(ask) = self.ui.import_ask.current.take() {
-                    self.drop_rest(ask.rest);
+                    // None of the files, but a project is no import.
+                    let projects = ask.rest.into_iter().filter(|p| is_project(p));
+                    self.drop_rest(projects.collect());
                 }
                 ctx.request_repaint();
             }
@@ -773,12 +863,21 @@ impl FlatCraftApp {
             self.ui.import_ask.current = Some(ask);
             return;
         }
-        let doc_id = match ask.target {
-            Target::Active => None,
-            Target::Doc(id) => {
+        let doc_id = match self.settled(ask.target) {
+            Target::Opening => None,
+            Target::Doc(id) | Target::Dropped(id) => {
                 // An agent may have brought another tab to the front under
                 // the window. The picks are not lost for that.
-                let other = lock(&self.session).doc().id() != id;
+                let (gone, other) = {
+                    let s = lock(&self.session);
+                    (s.doc_index(id).is_err(), s.doc().id() != id)
+                };
+                if gone {
+                    let closed = flatcraft_engine::unlocked::closed("object.import");
+                    self.toast(Toast::warning(super::person_text(&closed)));
+                    self.drop_rest(ask.rest);
+                    return;
+                }
                 let params = json!({ "doc_id": id });
                 if other && self.execute("document.switch", params).is_none() {
                     return;
@@ -799,6 +898,12 @@ impl FlatCraftApp {
         });
         self.drop_rest(std::mem::take(&mut ask.rest));
     }
+}
+
+/// Whether the dropped file at `path` is a project, which opens.
+fn is_project(path: &Path) -> bool {
+    use super::import_dialog::{DropKind, drop_kind};
+    matches!(drop_kind(path), DropKind::Project)
 }
 
 /// The reply `v` of an import with the files that `failed` before it.

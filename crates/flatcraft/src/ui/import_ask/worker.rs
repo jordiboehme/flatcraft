@@ -3,6 +3,7 @@
 //! picture is drawn once, into an image.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
@@ -73,6 +74,12 @@ pub enum Said {
         round: u32,
         entry: Entry,
         drawn: Drawn,
+    },
+    /// Something went wrong with a look, or with the picture of an entry of
+    /// this round. The thread goes on.
+    Broke {
+        file: usize,
+        page: Option<(u32, Entry)>,
     },
 }
 
@@ -197,7 +204,17 @@ fn run(
     // One loop for all pictures: a file is opened once for all its pages.
     import_look::reading(|reader| {
         while let Some(next) = next(shared) {
-            let answer = match next {
+            let broke = match &next {
+                Next::Look(file, _) => Said::Broke {
+                    file: *file,
+                    page: None,
+                },
+                Next::Draw(want) => Said::Broke {
+                    file: want.file,
+                    page: Some((want.round, want.entry)),
+                },
+            };
+            let step = || match next {
                 Next::Look(file, path) => {
                     begin(Step::Look(&path));
                     import_look::look(&path, usable, &shared.stop)
@@ -215,6 +232,7 @@ fn run(
                         })
                 }
             };
+            let answer = catch_unwind(AssertUnwindSafe(step)).unwrap_or(Some(broke));
             // `None` only when it was stopped.
             let Some(answer) = answer else { return };
             if said.send(answer).is_err() {

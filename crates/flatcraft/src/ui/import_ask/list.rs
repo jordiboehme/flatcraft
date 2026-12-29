@@ -6,6 +6,7 @@ use std::ops::Range;
 use egui::{Rect, Ui, pos2, vec2};
 
 use crate::ui::metrics;
+use crate::ui::theme::Tokens;
 
 /// The room right of the rows a list that scrolls takes for its bar.
 pub const BAR_ROOM: f32 = metrics::SPACE_16;
@@ -45,6 +46,17 @@ impl Shown {
     }
 }
 
+/// Gives the bar a handle that is easy to see. Returns the look of all other
+/// parts, for what is in the list.
+fn bar_look(ui: &mut Ui, t: &Tokens) -> egui::Visuals {
+    let others = ui.visuals().clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = t.text_dim;
+    widgets.hovered.bg_fill = t.text;
+    widgets.active.bg_fill = t.text;
+    others
+}
+
 /// Draws the rows of `heights` that are in sight, with `row(ui, i)`, in a list
 /// at most `max_height` high. With `offset` it scrolls there. A row that is
 /// not drawn keeps its room, so nothing moves when one changes.
@@ -53,6 +65,7 @@ pub fn show(
     heights: &[f32],
     max_height: f32,
     offset: Option<f32>,
+    t: &Tokens,
     mut row: impl FnMut(&mut Ui, usize),
 ) -> Shown {
     let total: f32 = heights.iter().sum();
@@ -61,6 +74,7 @@ pub fn show(
     style.bar_width = metrics::SPACE_8;
     style.bar_inner_margin = BAR_ROOM - metrics::SPACE_8;
     ui.spacing_mut().scroll = style;
+    let others = bar_look(ui, t);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("flatcraft-long-list")
         .max_height(height)
@@ -71,6 +85,7 @@ pub fn show(
     }
     let mut rows = 0..0;
     let out = area.show_viewport(ui, |ui, view| {
+        *ui.visuals_mut() = others;
         let (all, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
         let mut top = 0.0;

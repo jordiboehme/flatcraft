@@ -28,9 +28,18 @@ const REASON_LINES: usize = 4;
 /// What the field says when it cannot be read at all.
 pub const WRITE_LIKE: &str = "Write pages like 1-3, 7-8.";
 
+/// The most letters the field takes. Every other page of the longest file
+/// is about 5000.
+pub const MAX_FIELD: usize = 10_000;
+/// What the field says to more.
+pub const TOO_LONG: &str = "That is too long. Write pages like 1-3, 7-8.";
+
 /// The pages `text` names in a file of `count` pages, from 1, each once and
 /// in their order, or what is wrong with it. An empty text names none.
 pub fn parse_pages(text: &str, count: usize) -> Result<Vec<usize>, String> {
+    if text.chars().nth(MAX_FIELD).is_some() {
+        return Err(TOO_LONG.into());
+    }
     let number = |text: &str| -> Result<usize, String> {
         let text = text.trim();
         if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
@@ -44,7 +53,7 @@ pub fn parse_pages(text: &str, count: usize) -> Result<Vec<usize>, String> {
             _ => Err(format!("There are only {count} pages.")),
         }
     };
-    let mut named = std::collections::BTreeSet::new();
+    let mut named = vec![false; count];
     // What a word processor makes of a hyphen.
     let text = text.replace(['\u{2013}', '\u{2014}', '\u{2212}'], "-");
     for part in text.split([',', ';']) {
@@ -58,9 +67,9 @@ pub fn parse_pages(text: &str, count: usize) -> Result<Vec<usize>, String> {
         if first > last {
             return Err(format!("Write {last}-{first}, the smaller page first."));
         }
-        named.extend(first..=last);
+        named[first - 1..last].fill(true);
     }
-    Ok(named.into_iter().collect())
+    Ok((1..=count).filter(|n| named[n - 1]).collect())
 }
 
 /// `pages`, from 1 and in their order, as the field shows them.
@@ -115,6 +124,8 @@ pub enum Pic {
     /// The thread has it on its list, or draws it.
     Asked,
     Ready(TextureHandle),
+    /// Drawing it broke off. The page can be imported all the same.
+    Broken,
 }
 
 /// A page and whether it is picked.
@@ -212,12 +223,15 @@ pub fn cell(ui: &mut Ui, at: Pos2, page: &Page, cell: &Cell<'_>, t: &Tokens) -> 
         egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, can, page.ticked, cell.name)
     });
     let title = format!("Page {}", page.number);
-    let what = match page.size() {
+    let mut what = match page.size() {
         Some(size) => format!(
             "{size}. A click picks this page or leaves it out. A click with Shift picks all pages from the last click to this one."
         ),
         None => "I cannot tell the size of this page.".into(),
     };
+    if matches!(page.pic, Pic::Broken) && can {
+        what.push_str(" Something went wrong while I drew its picture. You can still import it.");
+    }
     card(
         &r,
         &title,
@@ -239,20 +253,22 @@ pub fn cell(ui: &mut Ui, at: Pos2, page: &Page, cell: &Cell<'_>, t: &Tokens) -> 
         let line = Stroke::new(metrics::SPACE_2, t.accent_layout);
         painter.rect_stroke(ring, t.radius, line, StrokeKind::Inside);
     }
+    let say = |text: &str| {
+        let mut job = egui::text::LayoutJob::simple(
+            text.into(),
+            metrics::secondary(),
+            t.text_dim,
+            BOX.x - 2.0 * metrics::SPACE_12,
+        );
+        job.wrap.max_rows = REASON_LINES;
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(rect.center().x, top), galley, t.text_dim);
+    };
     match (&page.why, &page.pic) {
-        (Some(why), _) => {
-            let mut job = egui::text::LayoutJob::simple(
-                why.short.clone(),
-                metrics::secondary(),
-                t.text_dim,
-                BOX.x - 2.0 * metrics::SPACE_12,
-            );
-            job.wrap.max_rows = REASON_LINES;
-            job.halign = egui::Align::Center;
-            let galley = painter.layout_job(job);
-            let top = rect.center().y - galley.size().y / 2.0;
-            painter.galley(pos2(rect.center().x, top), galley, t.text_dim);
-        }
+        (Some(why), _) => say(&why.short),
+        (None, Pic::Broken) => say("No picture"),
         (None, Pic::Ready(texture)) => {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             let place = picture_rect(rect, texture.resolution_vec2());
@@ -292,6 +308,7 @@ pub fn cell(ui: &mut Ui, at: Pos2, page: &Page, cell: &Cell<'_>, t: &Tokens) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flatcraft_import::pdf::MAX_LISTED_PAGES;
 
     #[test]
     fn a_field_of_pages_is_read() {
@@ -321,6 +338,19 @@ mod tests {
             assert_eq!(why(text), WRITE_LIKE, "{text}");
         }
         assert_eq!(parse_pages("2", 1).unwrap_err(), "There is only page 1.");
+    }
+
+    #[test]
+    fn a_field_has_a_longest_text() {
+        let long = "1-2000,".repeat(20_000);
+        assert_eq!(parse_pages(&long, 2000).unwrap_err(), TOO_LONG);
+        // Whatever can be picked can be written: every other page.
+        let every_other: Vec<usize> = (1..=MAX_LISTED_PAGES).step_by(2).collect();
+        let text = write_pages(&every_other);
+        assert!(text.len() < MAX_FIELD, "{}", text.len());
+        assert_eq!(parse_pages(&text, MAX_LISTED_PAGES), Ok(every_other));
+        let most = "1-2000,".repeat(MAX_FIELD / 7);
+        assert_eq!(parse_pages(&most, 2000).unwrap().len(), 2000);
     }
 
     #[test]

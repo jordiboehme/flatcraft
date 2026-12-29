@@ -2787,7 +2787,9 @@ impl FlatCraftApp {
             sysclip::Read::Files(_) if lock(&self.session).doc().id() != req.doc_id => {
                 self.toast(Toast::warning(OTHER_DOC_ACTIVE));
             }
-            sysclip::Read::Files(files) => self.import_into(import_ask::Target::Active, files),
+            sysclip::Read::Files(files) => {
+                self.import_into(import_ask::Target::Dropped(req.doc_id), files);
+            }
             sysclip::Read::Nothing(u) => {
                 let (title, detail) = sysclip::nothing_usable_text(u);
                 self.toast(Toast::info(title).with_detail(detail));
@@ -3066,7 +3068,7 @@ impl FlatCraftApp {
         if !failed.is_empty() {
             text.push_str(&format!(
                 " {} could not be imported: {}.",
-                count(failed.len(), "file", "files"),
+                import_ask::said::failed_amount(v),
                 failed.join(", ")
             ));
         }
@@ -4023,7 +4025,8 @@ impl FlatCraftApp {
             Action::Dropped(paths) => {
                 // Files next to each other in the drop are imported as one
                 // command (one undo step); a project in between opens and
-                // the files after it go into the document active then.
+                // the files after it go into that one. The others go into
+                // the document active now, whatever is active later.
                 // Files that have to be asked about first hold back what
                 // comes behind them, so the order stays.
                 let mut files: Vec<PathBuf> = Vec::new();
@@ -4037,7 +4040,7 @@ impl FlatCraftApp {
                             let rest = std::iter::once(path).chain(paths).collect();
                             self.request_import(import_ask::Request {
                                 files,
-                                target: import_ask::Target::Active,
+                                target: self.drop_target(),
                                 rest,
                             });
                             return;
@@ -4048,7 +4051,7 @@ impl FlatCraftApp {
                         }
                     }
                 }
-                self.import_into(import_ask::Target::Active, files);
+                self.import_into(self.drop_target(), files);
             }
             Action::Reconnect { doc_id, id } => {
                 use flatcraft_engine::commands::sources::{FileKind, source_kind};
@@ -5062,7 +5065,9 @@ impl FlatCraftApp {
     }
 
     /// Imports dropped, pasted or picked files whole as one command, into the
-    /// document `doc_id` or else the active one. `failed` were looked at and
+    /// document `doc_id`, or without it into the one active when the import
+    /// begins: a project that opens before them (one long command at a
+    /// time). `failed` were looked at and
     /// cannot be read: the notice names them too.
     fn import_files(
         &mut self,
@@ -5070,10 +5075,6 @@ impl FlatCraftApp {
         files: Vec<PathBuf>,
         failed: Vec<(PathBuf, String)>,
     ) {
-        // The active document now: an earlier file of the same drop may
-        // have opened a project.
-        // That project opens before them (one long command at a time), so
-        // the files go into the document active when their import begins.
         let params = match files.as_slice() {
             [one] if failed.is_empty() => json!({ "path": one }),
             _ => json!({ "paths": files }),
@@ -6201,7 +6202,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         let events = std::mem::take(&mut app.injected);
         ctx.input_mut(|i| i.events.extend(events));
     }
-    dropped_files(&ctx, &app.tokens, &mut actions);
+    dropped_files(&ctx, &mut actions);
     let focus_event = |want: bool| {
         ctx.input(|i| {
             i.raw
@@ -7192,7 +7193,7 @@ fn follow_tips(
 
 /// Files dropped on the window this frame become one action; while files
 /// hover over the window, a hint says what dropping does.
-fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
+fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
     let (dropped, hovering) = ctx.input(|i| {
         let dropped: Vec<PathBuf> = i
             .raw
@@ -7211,13 +7212,15 @@ fn dropped_files(ctx: &egui::Context, t: &Tokens, actions: &mut Vec<Action>) {
             egui::Id::unique("flatcraft-drop-hint"),
         ));
         let rect = ctx.content_rect();
-        painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
+        painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
+        // The window is dark under it in both themes.
+        let ink = Tokens::dark().text;
         let font = fonts::medium(metrics::TEXT_DISPLAY);
-        let mut job = egui::text::LayoutJob::simple(DROP_HINT.into(), font, t.text, f32::INFINITY);
+        let mut job = egui::text::LayoutJob::simple(DROP_HINT.into(), font, ink, f32::INFINITY);
         job.halign = egui::Align::Center;
         let galley = painter.layout_job(job);
         let top = rect.center().y - galley.size().y / 2.0;
-        painter.galley(egui::pos2(rect.center().x, top), galley, t.text);
+        painter.galley(egui::pos2(rect.center().x, top), galley, ink);
     }
 }
 

@@ -79,6 +79,13 @@ pub fn failed_names(v: &Value) -> Vec<String> {
     failed(v).iter().map(Failed::name).collect()
 }
 
+/// How much of [`failed`] there is: "2 pages and 1 file".
+pub fn failed_amount(v: &Value) -> String {
+    let failed = failed(v);
+    let pages = failed.iter().map(|f| f.pages.len()).sum();
+    amount(pages, failed.iter().filter(|f| f.pages.is_empty()).count())
+}
+
 /// The notice of what did not come in; `None` when all did.
 pub fn failed_notice(v: &Value) -> Option<Toast> {
     let failed = failed(v);

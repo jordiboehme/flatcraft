@@ -20,6 +20,8 @@ const ALL_CARD: &str = "Picks every page that can be imported.";
 const NONE_CARD: &str = "Leaves out every page. Use it when you want only a few pages of a long file, then click those.";
 const IMPORT_CARD: &str = "Imports the picked pages, side by side. One Undo takes all of it back.";
 const CANCEL_CARD: &str = "Closes this window and imports nothing.";
+const CANCEL_OPENS_CARD: &str =
+    "Closes this window and imports nothing. The project you dropped with the files still opens.";
 
 /// The width of what is in the window: the pages and the room for the bar.
 const WIDTH: f32 = ROW_W + list::BAR_ROOM;
@@ -116,7 +118,7 @@ impl ImportAsk {
             files => format!("Looking into {} files", files.len()),
         };
         let answer = Dialog::new("import-look", Kind::Info, title)
-            .cancel_hint(CANCEL_CARD)
+            .cancel_hint(self.cancel_card())
             .show(ctx, t, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(metrics::ICON_COMPACT));
@@ -124,6 +126,39 @@ impl ImportAsk {
                 });
             });
         answer.map(|_| Answer::Cancel)
+    }
+
+    fn cancel_card(&self) -> &'static str {
+        match self.opens_project() {
+            true => CANCEL_OPENS_CARD,
+            false => CANCEL_CARD,
+        }
+    }
+
+    /// The name of the page `at` for a screen reader.
+    fn page_name(&self, at: At) -> Option<String> {
+        let f = self.files.get(at.file)?;
+        let number = f.pages().get(at.page)?.number;
+        Some(match self.headed() {
+            true => format!("Page {number} of {}", f.name),
+            false => format!("Page {number}"),
+        })
+    }
+
+    /// The name of the list: the page the keyboard is on, and whether it is
+    /// picked. Only the list has the focus, so nothing else would say it.
+    fn list_name(&self) -> String {
+        const LIST: &str = "Pages of the files";
+        let At { file, page } = self.cursor;
+        let Some(name) = self.page_name(self.cursor) else {
+            return LIST.into();
+        };
+        let page = &self.files[file].pages()[page];
+        match (&page.why, page.ticked) {
+            (Some(why), _) => format!("{LIST}. {name}, cannot be picked: {}", why.short),
+            (None, true) => format!("{LIST}. {name}, picked"),
+            (None, false) => format!("{LIST}. {name}, not picked"),
+        }
     }
 
     /// Whether every file has its own heading and field.
@@ -416,6 +451,8 @@ impl ImportAsk {
             let edit = egui::TextEdit::singleline(&mut f.field)
                 .id(field_id(file))
                 .hint_text("1-3, 7-8")
+                // One more than it takes, so a longer text is wrong, not cut.
+                .char_limit(pages::MAX_FIELD + 1)
                 .desired_width(FIELD_W);
             let r = ui.add(edit);
             set_name(ui, &r, name);
@@ -437,7 +474,7 @@ impl ImportAsk {
         let place = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, room));
         let r = ui.interact(place, list_id(), Sense::focusable_noninteractive());
         r.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, "Pages of the files")
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, self.list_name())
         });
         if r.has_focus() {
             let filter = egui::EventFilter {
@@ -448,12 +485,11 @@ impl ImportAsk {
             ctx.memory_mut(|m| m.set_focus_lock_filter(list_id(), filter));
         }
         let marked = (self.view.keyed && r.has_focus()).then_some(self.cursor);
-        let headed = self.headed();
         let (rows, heights) = (self.view.rows.clone(), self.view.heights.clone());
         let scroll = self.view.scroll.take();
         let shown = ui
             .scope(|ui| {
-                list::show(ui, &heights, room, scroll, |ui, i| match rows[i] {
+                list::show(ui, &heights, room, scroll, t, |ui, i| match rows[i] {
                     Row::Heading(file) => self.heading(ui, file, t),
                     Row::Reason(file) => {
                         if let State::Failed(why) = &self.files[file].state {
@@ -461,7 +497,7 @@ impl ImportAsk {
                             ui.add(egui::Label::new(text).wrap());
                         }
                     }
-                    Row::Pages(first) => self.pages(ui, first, marked, headed, t),
+                    Row::Pages(first) => self.pages(ui, first, marked, t),
                 })
             })
             .inner;
@@ -550,17 +586,14 @@ impl ImportAsk {
         });
     }
 
-    fn pages(&mut self, ui: &mut Ui, first: At, marked: Option<At>, headed: bool, t: &Tokens) {
+    fn pages(&mut self, ui: &mut Ui, first: At, marked: Option<At>, t: &Tokens) {
         let origin = ui.max_rect().min;
         let mut clicked = None;
         let f = &self.files[first.file];
         for (i, page) in f.pages().iter().enumerate().skip(first.page).take(COLUMNS) {
             let at = At { page: i, ..first };
             let x = origin.x + (i - first.page) as f32 * (pages::BOX.x + GAP);
-            let name = match headed {
-                true => format!("Page {} of {}", page.number, f.name),
-                false => format!("Page {}", page.number),
-            };
+            let name = self.page_name(at).unwrap_or_default();
             let cell = Cell {
                 name: &name,
                 marked: marked == Some(at),
@@ -617,7 +650,7 @@ impl ImportAsk {
             answer = Some(Answer::Import);
         }
         let r = ui.button("Cancel");
-        card(&r, "Cancel", CANCEL_CARD, None, false);
+        card(&r, "Cancel", self.cancel_card(), None, false);
         if r.clicked() {
             answer = Some(Answer::Cancel);
         }
