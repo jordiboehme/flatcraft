@@ -450,15 +450,15 @@ fn units_switch_shows_grams_and_mm_s() {
     open(&mut h);
     search(&mut h, "copy");
     let cell = |h: &AppHarness| st(h).cell_text("copy-paper", Column::Suggests).unwrap();
-    assert_eq!(cell(&h), "5 · 10 · 1");
+    assert_eq!(cell(&h), "10 · 15 · 1");
     // The machine's numbers are named after its model.
     in_window(&h, Role::Button, "Cameo 2");
     in_window(&h, Role::Button, text::GRAMS).click();
     h.run_plan();
-    assert_eq!(cell(&h), "50 mm/s · 70 g · 1");
+    assert_eq!(cell(&h), "100 mm/s · 105 g · 1");
     in_window(&h, Role::Button, "Cameo 2").click();
     h.run_plan();
-    assert_eq!(cell(&h), "5 · 10 · 1");
+    assert_eq!(cell(&h), "10 · 15 · 1");
 }
 
 /// Adds a machine of the export preset `preset` and returns it.
@@ -4588,7 +4588,7 @@ fn a_value_an_agent_set_meanwhile_is_never_taken() {
                     json!({ "id": last, "objects": "delete" }),
                 );
             }
-            run_cmd(&s, "job.set_overrides", json!({ "force": 10 }));
+            run_cmd(&s, "job.set_overrides", json!({ "force": 20 }));
             let mut h = tall(&dir, &s);
             go(&mut h, Workspace::Prepare);
             open(&mut h);

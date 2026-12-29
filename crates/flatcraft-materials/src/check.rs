@@ -156,15 +156,11 @@ pub fn check_tree(root: &Path, profiles: &[(String, Option<String>)]) -> Vec<Pro
             continue;
         }
         for material in &all {
-            let starts: Vec<&Start> = material
-                .start
-                .iter()
-                .filter(|s| s.machine == machine.id)
-                .collect();
+            let starts = machine.starts_in(&material.start);
             let runs: Vec<Option<&Start>> = if starts.is_empty() {
                 vec![None]
             } else {
-                starts.into_iter().map(Some).collect()
+                starts.iter().map(Some).collect()
             };
             for start in runs {
                 let got = suggestion_at(&materials, machine, material, start);

@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Step, StepId, Tool};
-use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
+use flatcraft_device::profile::{
+    GpglDialect, PlotterProfile, Protocol, TransportSpec, imitated_or_self,
+};
 use flatcraft_device::store::ProfileStore;
 use flatcraft_materials::layers::{IdResolution, Kind, MaterialRef};
 use flatcraft_materials::mapping::Mapping;
@@ -24,7 +26,7 @@ use flatcraft_materials::{
     Database, MaterialProfile, Materials, OwnLayer, Timestamp, ValueSource, mapping,
 };
 
-use crate::cutlog::{CutLog, WorkedBlade};
+use crate::cutlog::{CutEntry, CutLog, WorkedBlade};
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId, blade_id};
 use crate::session::{CommandError, CutLogKey, Session};
@@ -48,10 +50,11 @@ pub fn material_machine_of(profiles: &ProfileStore, plotter_id: &str) -> Option<
         .material_machine
 }
 
-/// The own records "Your setting" reads: all but those of an HPGL cut
-/// (ruling X2). The setting is the 1-10 speed and force, which an HPGL job
-/// never sends (force not at all, speed only as the preset's VS), so such
-/// a record neither makes nor ends it; its passes alone make no setting.
+/// The own records "Your setting" reads: all but those that named no machine
+/// model when they were written ([`CutLog::named_later`]), and those of an
+/// HPGL cut (ruling X2). The setting is the 1-10 speed and force, which an
+/// HPGL job never sends (force not at all, speed only as the preset's VS), so
+/// such a record neither makes nor ends it; its passes alone make no setting.
 /// It still counts everywhere else (the fit, the results list). The reader
 /// sees only the log: an HPGL entry rated through `record_rating_loaded`
 /// after it was archived still counts. A compaction keeps rated HPGL cuts
@@ -68,13 +71,14 @@ fn setting_records_of<'a>(log: &CutLog, records: Cow<'a, [OwnRecord]>) -> Cow<'a
         .filter(|e| e.language == crate::cutlog::CutLanguage::Hpgl)
         .map(|e| e.id.as_str())
         .collect();
-    if hpgl.is_empty() {
+    if hpgl.is_empty() && log.named_later.is_empty() {
         return records;
     }
     Cow::Owned(
         records
             .iter()
             .filter(|r| r.local.entry.as_deref().is_none_or(|e| !hpgl.contains(e)))
+            .filter(|r| !log.named_later.contains(&r.local.id))
             .cloned()
             .collect(),
     )
@@ -474,7 +478,51 @@ impl Session {
     /// Uses `m` from now on (tests, and later a downloaded layer).
     pub fn replace_materials(&mut self, m: Materials) {
         self.materials.data = m;
+        self.keep_known_starts();
         self.materials.revision += 1;
+    }
+
+    /// The types the person rated cuts of before their start values changed
+    /// keep the old ones ([`Materials::keep_starts_of`]).
+    pub(crate) fn keep_known_starts(&mut self) {
+        let log = self.cut_log();
+        let this_app = env!("CARGO_PKG_VERSION");
+        (self.materials.data).keep_starts_of(log.records(), this_app);
+    }
+
+    /// The machine model of the result `r`, whose line names none, and the
+    /// first blade of that model: that of the plotter the cut `e` went to,
+    /// else, for a cut that is archived, of the machine it was cut on. `None`
+    /// while that plotter has no material machine.
+    pub(crate) fn model_of_result(
+        &self,
+        r: &OwnRecord,
+        e: Option<&CutEntry>,
+    ) -> Option<(String, String)> {
+        let model = match e {
+            Some(e) if e.language == crate::cutlog::CutLanguage::Hpgl => None,
+            Some(e) => material_machine_of(&self.profiles, &e.plotter_id),
+            None => {
+                let m = self.machines.get(&MachineId(r.local.machine_id.clone()))?;
+                let preset = self.profiles.plotter(&m.profile_id).ok()?;
+                // One that writes files may have had any format then.
+                let files = matches!(preset.transport, TransportSpec::File { .. });
+                preset.material_machine.filter(|_| !files)
+            }
+        }?;
+        let file = self.materials.data.machine(&model)?;
+        Some((model, file.blades.first()?.clone()))
+    }
+
+    /// `blade` (a blade id of a cut or of a tool) of `machine` as cuts have it
+    /// now: a plotter that got a material machine since calls its first blade
+    /// by the id it has there.
+    pub(crate) fn blade_id_now(&self, machine: Option<&MachineId>, blade: &str) -> String {
+        let m = machine.and_then(|id| self.machines.get(id));
+        let file = m
+            .and_then(|m| material_machine_of(&self.profiles, &m.profile_id))
+            .and_then(|model| self.materials.data.machine(&model));
+        file.map_or(blade, |f| blade_id(blade, f)).to_string()
     }
 
     /// The person's machine: `machine` when it is one of theirs, else the
@@ -713,9 +761,11 @@ impl Session {
         was: (Option<&MachineId>, &str),
         now: (Option<&MachineId>, &str),
     ) -> Option<(String, String)> {
-        if was.1 == now.1 {
+        let [id, id_now] = [was, now].map(|(machine, blade)| self.blade_id_now(machine, blade));
+        if id == id_now {
             return None;
         }
+        let (was, now) = ((was.0, &*id), (now.0, &*id_now));
         let [then, today] = [was, now].map(|(machine, blade)| self.blade_name(machine, blade));
         let then = match then == today {
             false => then,

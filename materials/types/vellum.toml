@@ -2,8 +2,9 @@
 # check them with a test cut first.
 # Found: blade 1, force 19, speed 6; paper cutters slow down for vellum;
 # paper wants blade 2 to 3.
-# Picked: blade 1, force 19, speed 3. Vellum cracks along fast curves, so
-# the speed is lower than the source.
+# Picked: blade 1, force 19, speed 6, the plotter maker's own value.
+# Nothing solid for the Portrait 3 and 4 and the Cameo 5 models: no value
+# there.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S7: https://www.silhouetteschoolblog.com/2016/09/cutting-cardstock-with-silhouette-cameo.html
@@ -22,6 +23,17 @@ reverse_alternate_passes = false
 tips = "Vellum cracks when it bends, so cut slowly and keep thin parts wide. Peel the mat away from the sheet, not the sheet from the mat."
 
 [[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 6
+force = 19
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+# The start value up to 0.5.0. It stays for a person who rated a cut of this
+# type back then, so the suggestion they know does not move.
+[[start_before]]
 machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
 blade_depth = 1

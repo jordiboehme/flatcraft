@@ -172,7 +172,7 @@ fn the_picker_card_shows_the_resolved_values() {
     assert!(shows(&h, "Mat: light grip."));
     assert!(shows(
         &h,
-        "FlatCraft suggests speed 5, force 10, 1 pass, blade 2"
+        "FlatCraft suggests speed 10, force 15, 1 pass, blade 2"
     ));
     // A cut that worked on this machine is your setting from now on.
     let machine = {

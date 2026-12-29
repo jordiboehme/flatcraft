@@ -551,6 +551,9 @@ pub struct CutLog {
     /// The angle of each blade that has one, by machine id and blade id:
     /// that of the last line for it.
     pub blade_angles: std::collections::HashMap<(String, String), f64>,
+    /// The results (their `local.id`) whose line names no machine model,
+    /// while their plotter has one by now ([`CutLog::name_models`]).
+    pub named_later: HashSet<String>,
     /// One text per skipped line, like "cut-log.jsonl line 3: ...", with
     /// the reason in detail, for the window.
     pub diagnostics: Vec<String>,
@@ -759,6 +762,47 @@ impl Here {
 }
 
 impl CutLog {
+    /// Gives the results that name no machine model the one their plotter
+    /// has now: `model_of` says it for a result and the cut it rates, with
+    /// the first blade of that model. The first blade of such a plotter had
+    /// no id of the material data then, so it gets that, too. The file stays
+    /// as it is.
+    ///
+    /// They count from now on where cuts are counted, the fit too. "Your
+    /// setting" never reads them ([`CutLog::named_later`]): the person never
+    /// saw one on that plotter.
+    pub(crate) fn name_models(
+        &mut self,
+        model_of: impl Fn(&OwnRecord, Option<&CutEntry>) -> Option<(String, String)>,
+    ) {
+        if self.records.iter().all(|r| !r.record.machine.is_empty()) {
+            return;
+        }
+        let entries: HashMap<&str, &CutEntry> =
+            self.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        for r in &mut self.records {
+            if !r.record.machine.is_empty() {
+                continue;
+            }
+            let entry = r.local.entry.as_deref().and_then(|id| entries.get(id));
+            let Some((model, first)) = model_of(r, entry.copied()) else {
+                continue;
+            };
+            r.record.machine = model;
+            if r.record.blade.is_empty() || r.record.blade == crate::machine_tools::FIRST_BLADE {
+                let key = |blade: &str| (r.local.machine_id.clone(), blade.to_string());
+                let was = self
+                    .blade_angles
+                    .get(&key(crate::machine_tools::FIRST_BLADE));
+                if let Some(deg) = was.copied() {
+                    self.blade_angles.entry(key(&first)).or_insert(deg);
+                }
+                r.record.blade = first;
+            }
+            self.named_later.insert(r.local.id.clone());
+        }
+    }
+
     /// The angle the blade `blade` (a blade id of a cut) of the machine
     /// `machine_id` had when it last cut or was rated, when it was known. A blade
     /// that is still there has the one in the machine's list.

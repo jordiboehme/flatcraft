@@ -290,3 +290,120 @@ fn corner_mode_reads_the_documented_toml_form() {
     let t: T = toml::from_str("corner_mode = \"Arc\"").unwrap();
     assert_eq!(t.corner_mode, CornerModeSpec::Arc);
 }
+
+fn machine(id: &str, like: &str) -> String {
+    let like = match like {
+        "" => String::new(),
+        id => format!("starts_like = \"{id}\"\n"),
+    };
+    let (_, text) = MACHINE;
+    text.replace("\"m\"", &format!("\"{id}\"")) + &like + AXES
+}
+
+const AXES: &str = r#"
+[force]
+word = "force"
+range = [1, 10]
+anchors = [{ value = 1, grams = 10.0 }, { value = 5, grams = 50.0 }, { value = 10, grams = 100.0 }]
+source = "A test"
+[speed]
+word = "speed"
+range = [1, 10]
+anchors = [{ value = 1, mm_s = 10.0 }, { value = 5, mm_s = 50.0 }, { value = 10, mm_s = 100.0 }]
+source = "A test"
+"#;
+
+fn start(kind: &str, machine: &str, force: u8) -> String {
+    format!(
+        "\n[[{kind}]]\nmachine = \"{machine}\"\nblade = \"b\"\nspeed = 5\nforce = {force}\npasses = 1\nsource = \"A test\"\n"
+    )
+}
+
+/// `starts_like` takes the start values of that machine for every type
+/// without one for this machine, and those of no other machine.
+#[test]
+fn a_machine_starts_like_the_one_it_names() {
+    let (a, b, c) = (machine("a", ""), machine("b", "a"), machine("c", ""));
+    let one = ty("one", &start("start", "a", 3));
+    let both = ty("both", &(start("start", "a", 3) + &start("start", "b", 7)));
+    let db = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &a),
+        ("machines/b.toml", &b),
+        ("machines/c.toml", &c),
+        ("types/one.toml", &one),
+        ("types/both.toml", &both),
+    ])
+    .unwrap();
+    let starts = |machine: &str, ty: &str| -> Vec<(String, u8)> {
+        let starts = db.machines[machine].starts_in(&db.types[ty].start);
+        starts.into_iter().map(|s| (s.machine, s.force)).collect()
+    };
+    assert_eq!(starts("a", "one"), [("a".into(), 3)]);
+    assert_eq!(starts("b", "one"), [("b".into(), 3)], "as its own");
+    assert_eq!(starts("b", "both"), [("b".into(), 7)], "its own one wins");
+    assert_eq!(starts("c", "one"), [], "of no other machine");
+}
+
+/// One level only: a name nobody has, the machine itself and a machine that
+/// is like another one are errors of the data.
+#[test]
+fn a_wrong_starts_like_is_refused() {
+    let a = machine("a", "");
+    for (b, c, says) in [
+        ("x", "", "does not exist"),
+        ("b", "", "like itself"),
+        ("c", "a", "name that one"),
+    ] {
+        let (b, c) = (machine("b", b), machine("c", c));
+        let e = load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &a),
+            ("machines/b.toml", &b),
+            ("machines/c.toml", &c),
+        ])
+        .unwrap_err();
+        assert_eq!(e.path, "machines/b.toml");
+        assert!(e.message.contains(says), "{e}");
+    }
+}
+
+/// A start value that a machine takes over must fit its own ranges, and so
+/// must one of before.
+#[test]
+fn taken_and_former_starts_fit_the_machine() {
+    let a = machine("a", "");
+    let small = machine("b", "a").replace("range = [1, 10]", "range = [1, 5]");
+    let small = small
+        .replace(
+            "{ value = 10, grams = 100.0 }",
+            "{ value = 4, grams = 40.0 }",
+        )
+        .replace("{ value = 10, mm_s = 100.0 }", "{ value = 4, mm_s = 40.0 }");
+    let small = small
+        .replace(
+            "{ value = 5, grams = 50.0 }, { value = 4, grams = 40.0 }",
+            "{ value = 4, grams = 40.0 }, { value = 5, grams = 50.0 }",
+        )
+        .replace(
+            "{ value = 5, mm_s = 50.0 }, { value = 4, mm_s = 40.0 }",
+            "{ value = 4, mm_s = 40.0 }, { value = 5, mm_s = 50.0 }",
+        );
+    let load_with = |t: &str| {
+        load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &a),
+            ("machines/b.toml", &small),
+            ("types/t.toml", t),
+        ])
+    };
+    let fits = ty("t", &start("start", "a", 4));
+    load_with(&fits).unwrap();
+    for wrong in [start("start", "a", 8), start("start_before", "a", 11)] {
+        let e = load_with(&ty("t", &wrong)).unwrap_err();
+        assert_eq!(e.path, "types/t.toml", "{e}");
+    }
+}

@@ -136,6 +136,7 @@ mod snap_pref;
 mod snapping;
 mod split_by_colour;
 mod start_at_origin;
+mod start_values;
 mod step_extent;
 mod step_jobs;
 mod steps;

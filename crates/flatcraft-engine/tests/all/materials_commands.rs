@@ -69,10 +69,13 @@ fn materials_list_returns_what_the_window_shows() {
     let sug = &paper["suggestion"];
     assert_eq!(
         (&sug["speed"], &sug["force"], &sug["passes"]),
-        (&json!(5), &json!(10), &json!(1)),
+        (&json!(10), &json!(15), &json!(1)),
         "{paper}"
     );
-    assert!((sug["grams"].as_f64().unwrap() - 70.0).abs() < 0.5, "{sug}");
+    assert!(
+        (sug["grams"].as_f64().unwrap() - 105.0).abs() < 0.5,
+        "{sug}"
+    );
     assert_eq!(sug["confidence"], "starting_guess");
     assert_eq!(paper["setting"], Value::Null);
     assert_eq!(paper["brand"], Value::Null);
@@ -317,12 +320,12 @@ fn materials_force_ladder_adds_a_step_and_a_ladder() {
         json!({ "id": "copy-paper" }),
     )
     .unwrap();
-    // 70 g: 49 g is force 7, 99 g force 14, so step 1 around 10.
+    // 105 g: 73 g is force 10, 148 g force 21, so step 2 around 15.
     assert_eq!(
         r["ladder"],
-        json!({ "start_force": 7, "step": 1, "count": 7 })
+        json!({ "start_force": 9, "step": 2, "count": 7 })
     );
-    assert_eq!(r["forces"], json!([7, 8, 9, 10, 11, 12, 13]));
+    assert_eq!(r["forces"], json!([9, 11, 13, 15, 17, 19, 21]));
     let doc = &s.doc().document;
     let step = doc.job.steps.last().unwrap();
     assert_eq!(step.name, LADDER_STEP);
@@ -341,8 +344,8 @@ fn materials_force_ladder_adds_a_step_and_a_ladder() {
     assert_eq!(
         p.ladder,
         Ladder {
-            start_force: 7,
-            step: 1,
+            start_force: 9,
+            step: 2,
             count: 7
         }
     );
@@ -486,7 +489,7 @@ fn job_set_material_returns_setting_and_suggestion() {
     let mut s = cut_and_rate(&d);
     let r = run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
     assert_eq!(r["your_setting"], Value::Null);
-    assert_eq!(r["suggestion"]["force"], 10);
+    assert_eq!(r["suggestion"]["force"], 15);
     assert_eq!(r["cleared_overrides"], json!(["force"]));
     let r = run(
         &mut s,

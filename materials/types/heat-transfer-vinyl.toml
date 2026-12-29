@@ -2,11 +2,13 @@
 # check them with a test cut first.
 # Found: blade 2 (all sources), force 2 to 6, speed 4 to 8. One maker's
 # chart gives force 2 for its thinnest film; most give 4 to 6.
-# Picked: blade 2, force 4, speed 5.
+# Picked: blade 2, force 4, speed 8, the plotter maker's own value. The
+# one list that names the Cameo 5 has speed 8, too.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S2: https://assets.stahls.com/stahls/content/pdf/education/craft-cutter-settings-stahls-htv.pdf
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+#   S17: https://atlantavinylstore.com/pages/siser-cut-settings-application-instructions
 id = "heat-transfer-vinyl"
 name = "Heat transfer vinyl (smooth)"
 group = "iron_on"
@@ -21,6 +23,35 @@ reverse_alternate_passes = false
 tips = "Cut with the shiny carrier side down, and leave the design the right way round: FlatCraft cuts it mirrored. Weed from the dull side: the clear carrier keeps every letter in place for the iron."
 
 [[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 2
+speed = 8
+force = 4
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+[[start]]
+machine = "silhouette-portrait-3"
+blade = "silhouette-ratchet"
+blade_depth = 2
+speed = 8
+force = 4
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+[[start]]
+machine = "silhouette-cameo-5"
+blade = "silhouette-ratchet"
+blade_depth = 2
+speed = 8
+force = 4
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+# The start value up to 0.5.0. It stays for a person who rated a cut of this
+# type back then, so the suggestion they know does not move.
+[[start_before]]
 machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
 blade_depth = 2

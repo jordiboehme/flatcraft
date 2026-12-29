@@ -1141,6 +1141,13 @@ fn show_switches_wait_for_the_first_plan() {
 #[test]
 fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
     let (_d, s, mut h) = cut_with_square();
+    // A material that is not at the top speed already.
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    h.run_plan();
     type_into(&mut h, "Speed", "99");
     let top = s
         .lock()

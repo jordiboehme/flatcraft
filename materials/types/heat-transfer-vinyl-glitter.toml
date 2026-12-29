@@ -5,12 +5,14 @@
 # one automatic-blade row says 11.
 # Picked: blade 3, force 18, speed 4. The gentle end of the middle group.
 # The sources are far apart (force 11 to 33): one of the two least certain
-# starting values.
+# starting values. On the Cameo 5 models force 11, what a dealer prints
+# for them. Nothing solid for the Portrait 3 and 4: no value there.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S2: https://assets.stahls.com/stahls/content/pdf/education/craft-cutter-settings-stahls-htv.pdf
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
 #   S10: https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
+#   S17: https://atlantavinylstore.com/pages/siser-cut-settings-application-instructions
 id = "heat-transfer-vinyl-glitter"
 name = "Heat transfer vinyl (glitter)"
 group = "iron_on"
@@ -32,3 +34,12 @@ speed = 4
 force = 18
 passes = 1
 source = "docs/materials.md: gentle end of the middle group, least sure of all"
+
+[[start]]
+machine = "silhouette-cameo-5"
+blade = "silhouette-ratchet"
+blade_depth = 3
+speed = 4
+force = 11
+passes = 1
+source = "docs/materials.md: the force a dealer prints for this model"

@@ -455,6 +455,20 @@ impl Database {
         Ok(())
     }
 
+    /// Checks start values: each for its machine, and for every machine that
+    /// takes it over (`starts_like`).
+    fn check_starts(&self, path: &str, starts: &[Start]) -> Result<(), DataError> {
+        for s in starts {
+            self.check_start(path, s)?;
+        }
+        for m in self.machines.values().filter(|m| m.starts_like.is_some()) {
+            for s in m.starts_in(starts) {
+                self.check_start(path, &s)?;
+            }
+        }
+        Ok(())
+    }
+
     fn check_references(&self) -> Result<(), DataError> {
         for (id, m) in &self.machines {
             let path = format!("machines/{id}.toml");
@@ -467,11 +481,22 @@ impl Database {
                 }
             }
         }
+        for (id, m) in &self.machines {
+            let Some(like) = &m.starts_like else { continue };
+            let wrong = match self.machines.get(like) {
+                None => format!("starts_like: the machine \"{like}\" does not exist"),
+                Some(_) if like == id => "starts_like: a machine cannot be like itself".into(),
+                Some(o) if o.starts_like.is_some() => format!(
+                    "starts_like: \"{like}\" takes its start values from another machine itself, name that one"
+                ),
+                Some(_) => continue,
+            };
+            return Err(DataError::new(format!("machines/{id}.toml"), wrong));
+        }
         for (id, t) in &self.types {
             let path = format!("types/{id}.toml");
-            t.start
-                .iter()
-                .try_for_each(|s| self.check_start(&path, s))?;
+            self.check_starts(&path, &t.start)?;
+            self.check_starts(&path, &t.start_before)?;
         }
         for (id, p) in &self.products {
             let path = format!("products/{id}.toml");
@@ -489,9 +514,7 @@ impl Database {
                     format!("based_on: the product \"{b}\" does not exist"),
                 ));
             }
-            p.start
-                .iter()
-                .try_for_each(|s| self.check_start(&path, s))?;
+            self.check_starts(&path, &p.start)?;
         }
         Ok(())
     }

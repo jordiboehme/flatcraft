@@ -16,6 +16,7 @@ ring_direction = "ccw"
 blade_offset_mm = 0.45
 detail_offset_mm = 0.25
 holders = 2
+material_machine = "silhouette-cameo-3"
 speed_range = [1, 10]
 force_range = [1, 33]
 passes_range = [1, 20]

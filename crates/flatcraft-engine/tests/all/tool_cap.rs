@@ -168,7 +168,7 @@ fn the_number_of_the_material_is_only_for_the_same_angle() {
     let got = with(&s, &m, &same);
     assert_eq!(
         (got.no_cap, got.blade_depth, got.force),
-        (false, Some(2), 10)
+        (false, Some(2), 15)
     );
     let got = with(&s, &m, &sixty);
     assert_eq!((got.no_cap, got.blade_depth), (false, None));

@@ -5,12 +5,14 @@
 # magnet sheet needs blade 6, force 33 and two passes. Thicker sheets (0.5
 # mm and more) need more than the manual blade and the top force give, so
 # they are left out.
-# Picked: blade 4, force 24, speed 1, one pass. Below the maker's 30, above
-# the single 15 for a newer machine. The tip says to add a pass instead of
-# more force.
+# Picked: blade 4, force 30, speed 1, one pass, the plotter maker's own
+# value. On the Cameo 4 models force 15 and on the Portrait 3 and 4 force
+# 25, what one shop prints for each. The tip says to add a pass instead of
+# more force. Nothing solid for the Cameo 5 models: no value there.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
+#   S5: https://www.gmcrafts.co.uk/silhouette-portrait-3-cut-settings-2/
 id = "magnet-sheet-thin"
 name = "Printable magnet sheet (thin)"
 group = "other"
@@ -28,6 +30,53 @@ reverse_alternate_passes = false
 tips = "Only for thin sheets, about 0.3 mm. Printed side up. If a piece does not come free, add a second pass rather than more force."
 
 [[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 1
+force = 30
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+[[start]]
+machine = "silhouette-cameo-4"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 1
+force = 15
+passes = 1
+source = "docs/materials.md: the force a shop prints for this model"
+
+[[start]]
+machine = "silhouette-cameo-4-plus"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 1
+force = 15
+passes = 1
+source = "docs/materials.md: the force a shop prints for this model"
+
+[[start]]
+machine = "silhouette-cameo-4-pro"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 1
+force = 15
+passes = 1
+source = "docs/materials.md: the force a shop prints for this model"
+
+[[start]]
+machine = "silhouette-portrait-3"
+blade = "silhouette-ratchet"
+blade_depth = 4
+speed = 1
+force = 25
+passes = 1
+source = "docs/materials.md: the force a shop prints for this model"
+
+# The start value up to 0.5.0. It stays for a person who rated a cut of this
+# type back then, so the suggestion they know does not move.
+[[start_before]]
 machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
 blade_depth = 4

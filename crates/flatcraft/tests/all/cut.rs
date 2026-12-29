@@ -736,7 +736,7 @@ fn debug_listing_shows_preview_and_last_sent() {
         h.query_by_label(&format!("Last sent: {gpgl}.txt"))
             .is_some()
     );
-    assert!(h.query_by_label("!5\t# speed 5").is_some());
+    assert!(h.query_by_label("!10\t# speed 10").is_some());
     h.get_by_role_and_label(Role::RadioButton, "Preview")
         .click();
     h.run_plan();
@@ -3568,11 +3568,11 @@ fn the_line_follows_the_default_material() {
             .and_then(|(_, r)| r.first())
             .map(|r| flatcraft_engine::recall::line(r, false))
     };
-    // The vinyl cuts at speed 5, force 8 on this machine.
+    // The vinyl cuts at speed 5, force 10 on this machine.
     let vinyl = line(&h);
     assert_eq!(
         vinyl.as_deref(),
-        Some("Force 8 (last good: 5), speed 5 (last good: 3)")
+        Some("Force 10 (last good: 5), speed 5 (last good: 3)")
     );
     // The light cardstock cuts at speed 3 (the good cut's), and another
     // force.

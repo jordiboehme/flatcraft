@@ -3,8 +3,9 @@
 # Found: for adhesive stencil film on a liner: blade 1 to 2, force 4 to 10,
 # speed 5 to 8.
 # Picked: blade 1, force 4, speed 5. The gentle end: thin masking film is
-# the softest film here. Thick reusable stencil sheets without a liner are a
-# different material (blade 3 to 6, force 10 to 33, slow).
+# the softest film here. Thick reusable stencil sheets without a liner are
+# a different material (blade 3 to 6, force 10 to 33, slow). Nothing solid
+# for the Portrait 3 and 4 and the Cameo 5 models: no value there.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/

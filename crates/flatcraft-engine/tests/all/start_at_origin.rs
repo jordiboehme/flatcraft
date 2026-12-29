@@ -1110,6 +1110,12 @@ fn off_cuts_as_before() {
     assert_eq!(bytes(&s), jinka_before);
     let mut s = on(&d, CAMEO, "no-mat");
     square_at(&mut s, 100.0, 500.0);
+    // The values of then.
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 5, "force": 10 }),
+    );
     set(&mut s, json!({ "on": false }));
     assert_eq!(bytes(&s), cameo_before);
 }

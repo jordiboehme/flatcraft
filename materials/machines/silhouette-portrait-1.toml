@@ -1,0 +1,27 @@
+id = "silhouette-portrait-1"
+name = "Silhouette Portrait"
+brand = "Silhouette"
+profiles = ["silhouette-portrait-1"]
+blades = ["silhouette-ratchet"]
+starts_like = "silhouette-cameo-2"   # its start values, for every type without one for this machine
+mapping = "2026-12-29"
+
+[force]
+word = "force"
+range = [1, 33]
+anchors = [
+  { value = 1, grams = 7.0 },
+  { value = 16, grams = 112.0 },
+  { value = 33, grams = 231.0 },
+]
+source = "As the Cameo 2: about 7 g per unit from public sources, 2026-11-30"
+
+[speed]
+word = "speed"
+range = [1, 10]
+anchors = [
+  { value = 1, mm_s = 10.0 },
+  { value = 5, mm_s = 50.0 },
+  { value = 10, mm_s = 100.0 },
+]
+source = "The number is centimetres per second on every model, says the plotter maker"

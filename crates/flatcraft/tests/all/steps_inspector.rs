@@ -308,7 +308,10 @@ fn pen_dims_blade_only_settings() {
     );
     h.hover_at(egui::pos2(700.0, 500.0));
     h.run_plan();
-    assert!(has(&h, "Force"), "a pen still has its force");
+    assert!(
+        has(&h, "Force") || has(&h, "Force (modified)"),
+        "a pen still has its force"
+    );
     // The Cut bar's Blade line stays too, dimmed.
     to_cut(&mut h);
     wait_for_workers(&mut h);

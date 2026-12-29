@@ -450,6 +450,8 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         return Ok(d);
     };
     d.blade = s.name_among_several(&t);
+    // Those of other models say nothing here.
+    d.material.start = t.file.starts_in(&d.material.start);
     let Some(fm) = s.fit_material(id) else {
         return Ok(d);
     };

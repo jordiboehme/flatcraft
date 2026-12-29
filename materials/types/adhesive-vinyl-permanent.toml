@@ -2,7 +2,9 @@
 # check them with a test cut first.
 # Found: blade 1 to 2, force 8 to 15, speed 5. Most sources give blade 1 and
 # force 8 to 11.
-# Picked: blade 1, force 8, speed 5. The gentle end of where most agree.
+# Picked: blade 1, force 10, speed 5, the plotter maker's own value and
+# inside the range of the others. On the Cameo 5 models force 8, the
+# gentle end: they press up to 300 g instead of 210 g.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
@@ -25,6 +27,35 @@ reverse_alternate_passes = false
 tips = "Put it on the mat with the coloured side up and the paper backing down. Weed soon after the cut, while the lines are fresh, and lift the design with transfer tape."
 
 [[start]]
+machine = "silhouette-cameo-2"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 10
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+[[start]]
+machine = "silhouette-portrait-3"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 10
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+[[start]]
+machine = "silhouette-cameo-5"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
+force = 8
+passes = 1
+source = "docs/materials.md: the gentle end, this model presses harder"
+
+# The start value up to 0.5.0. It stays for a person who rated a cut of this
+# type back then, so the suggestion they know does not move.
+[[start_before]]
 machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
 blade_depth = 1

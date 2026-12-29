@@ -164,7 +164,7 @@ fn without_a_setting_only_the_suggestion_line() {
     let s = session(&dir);
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
-    let line = "Suggested: speed 5 · force 10 · 1 pass";
+    let line = "Suggested: speed 10 · force 15 · 1 pass";
     assert_eq!(job::suggestion_line(&suggestion(&s)), line);
     h.get_by_label(line);
     assert!(!line_starting(&h, "Your setting:"));
@@ -314,10 +314,10 @@ fn values_set_by_hand_show_this_job_and_back_to_my_setting() {
     // No setting: back to the suggestion.
     run(&s, "job.set_overrides", json!({ "force": 14 }));
     h.run_plan();
-    h.get_by_label(&job::this_job_line(5, 14));
+    h.get_by_label(&job::this_job_line(10, 14));
     assert_eq!(
-        job::this_job_line(5, 14),
-        "This job: speed 5, force 14 (set by hand)"
+        job::this_job_line(10, 14),
+        "This job: speed 10, force 14 (set by hand)"
     );
     assert!(card_says(
         &mut h,
@@ -348,7 +348,7 @@ fn values_set_by_hand_show_this_job_and_back_to_my_setting() {
         .expect("the This job line");
     assert_eq!(
         now,
-        "This job: speed 5, force 11, 2 passes, blade 3 (set by hand)"
+        "This job: speed 10, force 11, 2 passes, blade 3 (set by hand)"
     );
     assert!(!line_starting(&h, "Your setting:"));
     assert!(card_says(
@@ -637,7 +637,7 @@ fn the_card_follows_the_blade_of_its_step() {
     };
     for _ in 0..2 {
         show(1);
-        assert_eq!(paper(), (false, 10));
+        assert_eq!(paper(), (false, 15));
         show(2);
         assert_eq!(paper(), (true, 17));
     }
