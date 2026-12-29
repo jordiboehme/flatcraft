@@ -2865,6 +2865,10 @@ fn without_knife_compensation_the_advice_leads_there() {
         assert!(fix.contains("FlatCraft does not steer the blade"), "{fix}");
         assert!(fix.contains("the blade offset changes nothing"), "{fix}");
         assert!(fix.contains("Knife compensation in its preset"), "{fix}");
+        assert!(
+            fix.contains("who corrects the corners, FlatCraft or the plotter"),
+            "{fix}"
+        );
     }
 }
 

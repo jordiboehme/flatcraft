@@ -2281,8 +2281,13 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
             "Opens your material in Materials: your setting and what FlatCraft suggests. Try another {name} for this step in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
+        let what = if setting == GuideSetting::KnifeCompensation {
+            ": who corrects the corners, FlatCraft or the plotter"
+        } else {
+            ""
+        };
         format!(
-            "Opens the preset of your plotter in Machines, where you change its {name}. Change one value at a time and cut the test again."
+            "Opens the preset of your plotter in Machines, where you change its {name}{what}. Change one value at a time and cut the test again."
         )
     }
 }

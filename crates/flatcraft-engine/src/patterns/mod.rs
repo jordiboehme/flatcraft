@@ -352,7 +352,7 @@ pub fn corners(plotter: &PlotterProfile) -> Corners {
 const CLOSURE: u8 = 2;
 const CORNERS_SEEN: &str = "The corners are rounded or have little horns, or the start and the end of a small circle do not meet";
 const FC_FIX: &str = "your plotter corrects the corners itself, so the blade offset changes nothing here: change the FC value in its preset a little and cut the test again";
-const NOBODY_FIX: &str = "FlatCraft does not steer the blade on this plotter, so the blade offset changes nothing here: pick another Knife compensation in its preset and cut the test again";
+const NOBODY_FIX: &str = "FlatCraft does not steer the blade on this plotter, so the blade offset changes nothing here: pick another Knife compensation in its preset (who corrects the corners, FlatCraft or the plotter) and cut the test again";
 const FOR_A_BLADE: &str = "This test is for a blade. A pen has no offset to set.";
 const OTHER_APP: &str = "Here the app of your cutter steers the blade, so the blade offset in FlatCraft changes nothing.";
 

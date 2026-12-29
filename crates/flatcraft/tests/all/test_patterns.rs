@@ -280,9 +280,25 @@ fn the_advice_fits_who_corrects_the_corners() {
     let card = switch_card(PatternTest::Offset, Some(&nobody));
     assert!(card.contains("Knife compensation in the preset"), "{card}");
     assert!(!card.contains("the blade offset is off"), "{card}");
+    assert!(
+        card.contains("who corrects the corners, FlatCraft or the plotter"),
+        "{card}"
+    );
+    let link = flatcraft::ui::cut::guide_link_card(
+        flatcraft_engine::patterns::GuideSetting::KnifeCompensation,
+    );
+    assert!(
+        link.contains("who corrects the corners, FlatCraft or the plotter"),
+        "{link}"
+    );
     let export = s.profiles.plotter("cricut-design-space-svg").unwrap();
     let card = switch_card(PatternTest::Offset, Some(&export));
-    assert!(card.contains("The app of your cutter steers the blade"));
+    // Some of those apps have nothing to set, so it sends nobody there.
+    assert!(
+        card.contains("The app of your cutter steers the blade, so the blade offset in FlatCraft changes nothing."),
+        "{card}"
+    );
+    assert!(!card.contains("change it there"), "{card}");
 }
 
 #[test]

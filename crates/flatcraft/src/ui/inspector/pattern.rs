@@ -129,9 +129,9 @@ pub fn test_card(t: PatternTest) -> &'static str {
 /// itself.
 pub const OFFSET_FIRMWARE: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle that does not close: change the FC value in the preset, because your plotter corrects the corners itself. A gap where a cut ends means more overcut.";
 /// The same with Knife compensation off.
-pub const OFFSET_NOBODY: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle that does not close: pick another Knife compensation in the preset, because FlatCraft does not steer the blade here. A gap where a cut ends means more overcut.";
+pub const OFFSET_NOBODY: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle that does not close: pick another Knife compensation in the preset (who corrects the corners, FlatCraft or the plotter), because FlatCraft does not steer the blade here. A gap where a cut ends means more overcut.";
 /// The same for an export.
-pub const OFFSET_OTHER_APP: &str = "A square, a circle and a star. Shows if the corners are sharp and the cuts close. The app of your cutter steers the blade, so change it there.";
+pub const OFFSET_OTHER_APP: &str = "A square, a circle and a star. Shows if the corners are sharp and the cuts close. The app of your cutter steers the blade, so the blade offset in FlatCraft changes nothing.";
 
 /// The hover card of the preset `p`.
 pub fn preset_card(p: Preset) -> &'static str {
