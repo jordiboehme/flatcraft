@@ -553,6 +553,18 @@ fn a_permission_that_is_off_only_here_says_so() {
     d.tab("Agents");
     assert!(d.has(AGENTS_OFF_NOT_SAVED) && stored(&d));
     assert!(d.on("Apply"));
+    // Nothing was changed here, so nothing is lost on the way out.
+    let ways = ["Go to Machines", "Go to Materials"];
+    let open = |d: &mut Desk| {
+        d.tab("Jobs");
+        let on = ways.map(|way| d.on(way));
+        d.tab("Agents");
+        on
+    };
+    assert_eq!(open(&mut d), [true; 2]);
+    d.click(allow);
+    assert_eq!(open(&mut d), [false; 2], "a change of the person");
+    d.click(allow);
     d.click("Apply");
     assert!(!d.has(AGENTS_OFF_NOT_SAVED) && !stored(&d) && !d.on("Apply"));
     assert!(!d.s.lock().unwrap().prefs.allow_agent_cuts);

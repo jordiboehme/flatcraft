@@ -97,13 +97,15 @@ pub const NOT_HERE_CARD: &str = "Another computer has the hand that wrote these 
 pub const NOT_KNOWN: &str = "Nobody noted which hand wrote these lines. They keep their look.";
 pub const NOT_KNOWN_CARD: &str = "These lines are from before FlatCraft kept the hand of each handwriting, and no hand on this computer fits them for sure. They keep their look, and you can still change their size, spacing and side. For new words pick a hand.";
 
-/// The same for a hand that is only picked: it wrote nothing here yet.
-pub const PICK_GONE: &str = "The hand you picked is not on this computer any more.";
-pub const PICK_GONE_CARD: &str = "This hand was removed after you picked it, and it wrote nothing here yet. Your words stay. Pick another hand, add this one again in Settings, or take the pick back.";
-/// Under the row: forgets only the pick.
+/// The same for a hand that wrote nothing here yet: it was picked, or a new
+/// handwriting began with it.
+pub const PICK_GONE: &str = "This hand is not on this computer any more.";
+/// `{link}` is the link that forgets it: [`TAKE_BACK`], or [`DISCARD`] with
+/// several.
+pub const PICK_GONE_CARD: &str = "Pick another hand, or add this one again in Settings. \"{link}\" forgets it here, and your words stay.";
+/// Under the row: forgets only this hand.
 pub const TAKE_BACK: &str = "Take back the hand";
-pub const TAKE_BACK_CARD: &str =
-    "Forgets only the hand you picked here. Your words and the other settings stay.";
+pub const TAKE_BACK_CARD: &str = "Forgets only this hand. Your words and the other settings stay.";
 
 /// Several handwritings at once: only their hand can be picked.
 pub const SEVERAL_CARD: &str = "Gives all selected handwritings the same hand. To change the words or the size, select one alone.";
@@ -370,7 +372,7 @@ fn body(
     let its_own = Draft::new(draft.doc_id, draft.of).whose(o, &snap.hands);
     let row = HandRow {
         whose: Some(&whose),
-        picked: draft.hand.is_some(),
+        picked: draft.hand.is_some().then_some(TAKE_BACK),
         new: o.is_none(),
         wait,
     };
@@ -383,7 +385,7 @@ fn body(
     // The list does not have the way back.
     let here = |w: &Whose| matches!(w, Whose::Here(_));
     let stuck = !here(&whose) || (o.is_some() && !here(&its_own));
-    if row.picked && stuck && !writes {
+    if row.picked.is_some() && stuck && !writes {
         blocks::actions_row(ui, "", TAKE_BACK_CARD, |ui| {
             let r = ui.link(TAKE_BACK);
             set_name(ui, &r, TAKE_BACK);
@@ -549,8 +551,8 @@ fn progress_or_agent(
 struct HandRow<'a> {
     /// `None` is "Mixed".
     whose: Option<&'a Whose>,
-    /// It is only picked and wrote nothing here yet.
-    picked: bool,
+    /// It wrote nothing here yet; the link that forgets it.
+    picked: Option<&'static str>,
     /// For a new handwriting.
     new: bool,
     /// Why nothing can be picked now.
@@ -577,14 +579,17 @@ fn hand_row(
         Some(Whose::NotHere(name)) => (
             NOT_ON_THIS_COMPUTER.replace("{name}", name),
             Some(match row.picked {
-                true => (PICK_GONE, PICK_GONE_CARD),
-                false => (NOT_HERE, NOT_HERE_CARD),
+                Some(link) => (PICK_GONE, PICK_GONE_CARD.replace("{link}", link)),
+                None => (NOT_HERE, NOT_HERE_CARD.into()),
             }),
         ),
-        Some(Whose::NotKnown) => (NOT_KNOWN_NAME.into(), Some((NOT_KNOWN, NOT_KNOWN_CARD))),
+        Some(Whose::NotKnown) => (
+            NOT_KNOWN_NAME.into(),
+            Some((NOT_KNOWN, NOT_KNOWN_CARD.into())),
+        ),
     };
     let about = if row.new { HAND_NEW_CARD } else { HAND_CARD };
-    let card = match lost {
+    let card = match &lost {
         // The button may cut the name.
         Some((_, card)) => format!("{label}. {card}\n\n{about}"),
         None => about.into(),
@@ -685,7 +690,8 @@ fn several_body(
     let picked = |o: &&ObjView| state.draft_of(snap, Of::Object(o.id)).hand.is_some();
     let row = HandRow {
         whose: common.as_ref(),
-        picked: all.iter().any(picked),
+        // One without a pick has it as its own: its lines are from it.
+        picked: all.iter().all(picked).then_some(DISCARD),
         new: false,
         wait,
     };
