@@ -91,7 +91,7 @@ impl Check {
 
     /// The name of the file it checks, for the person.
     pub(super) fn file(&self) -> String {
-        let (Pick::Writer(file) | Pick::Pair { reader: file, .. }) = &self.pick;
+        let (Pick::Writer(file) | Pick::Pair { writer: file, .. }) = &self.pick;
         file_name(file)
     }
 

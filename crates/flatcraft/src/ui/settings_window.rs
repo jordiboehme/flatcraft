@@ -8,8 +8,8 @@
 //!   right.
 //! - Preference changes are staged in a draft copy of [`Preferences`].
 //!   Apply and OK store the fields the draft changed (read-modify-write
-//!   through `Session::update_prefs`), Cancel, × and Escape drop them. The
-//!   theme shows at once while it is staged; Cancel takes it back.
+//!   through `Session::store_prefs`), Cancel, × and Escape drop them. When
+//!   that fails the window stays open with all of it. The theme shows at once while it is staged; Cancel takes it back.
 //! - The plotter presets and the mats are in Machines
 //!   ([`super::machines`]); the Machines row has their words for the search.
 //!
@@ -37,7 +37,7 @@ use super::settings::set_name;
 use super::settings_handwriting as hand;
 use super::theme::{self, Tokens};
 use super::tools::Setting;
-use super::{Action, FlatCraftApp, Toast, fonts, help, lock};
+use super::{Action, FlatCraftApp, fonts, help, lock};
 
 /// The card of Restore page defaults.
 pub const RESTORE: &str = "Puts the settings of this page back to how a new install has them. Other pages keep their values. Apply or OK stores it.";
@@ -827,6 +827,8 @@ pub struct SettingsState {
     pub preview_theme: Option<Theme>,
     /// The Handwriting page: the file it checks and its sample.
     pub handwriting: hand::HandwritingPage,
+    /// Why the last store failed: nothing of the draft is saved then.
+    failed: Option<String>,
     focus_search: bool,
 }
 
@@ -963,6 +965,9 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let checking = st.handwriting.checking();
     st.base = Some(base.clone());
     let dirty = fields().any(|f| differs(f, &draft, &base));
+    if !dirty {
+        st.failed = None;
+    }
     let size = window_size(ctx.content_rect().size());
     let mut footer: Option<Footer> = None;
     let mut close = false;
@@ -1006,9 +1011,11 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                     }
                 },
             );
-            footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, &t);
+            let failed = st.failed.as_deref();
+            footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, failed, &t);
         });
-    st.handwriting.question(ctx, env.config_dir, &mut draft, &t);
+    (st.handwriting).question(ctx, env.config_dir, &mut draft, &base, &t);
+    let left = st.handwriting.leaving(ctx, &draft.handwriting, &t);
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
@@ -1024,13 +1031,26 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 restore_page(page, d);
             }
         }
-        Some(Footer::Apply) => apply_staged(app, ctx),
-        Some(Footer::Ok) => finish(app, ctx, true),
+        Some(Footer::Apply) => {
+            apply_staged(app, ctx);
+        }
+        Some(Footer::Ok) => {
+            if apply_staged(app, ctx) {
+                self::close(app);
+            }
+        }
         Some(Footer::Cancel) => close = true,
         None => {}
     }
-    if close {
-        finish(app, ctx, false);
+    let st = &mut app.ui.settings;
+    if close && st.failed.is_some() {
+        // A copy may be the only one the person still has.
+        let draft = st.draft.as_ref();
+        close = !draft.is_some_and(|d| st.handwriting.asks_to_leave(&d.handwriting));
+        ctx.request_repaint();
+    }
+    if close || left {
+        self::close(app);
     }
 }
 
@@ -1043,14 +1063,6 @@ pub(crate) fn leave(app: &mut FlatCraftApp) {
     }
 }
 
-/// Closes the window, storing the staged preferences when `apply`.
-fn finish(app: &mut FlatCraftApp, ctx: &egui::Context, apply: bool) {
-    if apply {
-        apply_staged(app, ctx);
-    }
-    close(app);
-}
-
 fn close(app: &mut FlatCraftApp) {
     app.ui.settings.handwriting.close(&app.config_dir);
     app.ui.settings.reset();
@@ -1059,35 +1071,38 @@ fn close(app: &mut FlatCraftApp) {
 
 /// Stores the staged preferences: only the fields the draft changed, read
 /// again from the file first. The window state that mirrors preferences
-/// (Each object, the side panels, the theme) follows at once.
-pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
+/// (Each object, the side panels, the theme) follows at once. `false` when
+/// that failed: then nothing is stored, all of it still waits in the draft,
+/// and the footer says why.
+pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     let st = &mut app.ui.settings;
     let (Some(draft), Some(base)) = (st.draft.clone(), st.base.clone()) else {
-        return;
+        return true;
     };
     if !st.dirty() {
-        return;
+        return true;
     }
     let (result, fresh) = {
         let mut s = lock(&app.session);
-        let result = s.update_prefs(|p| {
+        let result = s.store_prefs(|p| {
             merge(&draft, &base, p);
             (st.handwriting).keep_picked(&draft.handwriting, &mut p.handwriting);
         });
         (result, s.prefs.clone())
     };
-    if result.is_ok() && differs("jobs_list", &draft, &base) {
+    st.failed = result.err().map(|e| e.to_string());
+    if st.failed.is_some() {
+        return false;
+    }
+    if differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
     }
-    st.handwriting.applied(false);
-    if result.is_ok() {
-        // The stored list keeps the models that were added, and the removed
-        // ones are not needed any more.
-        st.handwriting.applied(true);
-        app.ui.hand_samples.follow(&fresh.handwriting);
-        if differs("handwriting", &draft, &base) {
-            hand::sweep(app.config_dir.clone());
-        }
+    // The stored list keeps the models that were added, and the removed
+    // ones are not needed any more.
+    st.handwriting.applied();
+    app.ui.hand_samples.follow(&fresh.handwriting);
+    if differs("handwriting", &draft, &base) {
+        hand::sweep(app.config_dir.clone());
     }
     st.draft = Some(fresh.clone());
     st.base = Some(fresh.clone());
@@ -1100,12 +1115,15 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     app.tokens = Tokens::for_theme(fresh.theme, ctx.system_theme());
     app.follows_system = fresh.theme == Theme::System;
     theme::apply(ctx, &app.tokens, app.follows_system);
-    if let Err(e) = result {
-        app.toast(Toast::error(format!(
-            "Cannot store the preferences: {e}. The change works for now, but it is not stored. Make it again later."
-        )));
-    }
+    true
 }
+
+/// The line in the footer after a store that failed, for the reason `why`.
+pub fn not_saved(why: &str) -> String {
+    format!("Nothing was saved. Press Apply to try again. {why}")
+}
+const NOT_SAVED_TITLE: &str = "Nothing was saved";
+const NOT_SAVED_CARD: &str = "FlatCraft could not write the file with your settings. Your changes still wait here: solve what the message says, then press Apply or OK once more. Cancel drops them.";
 
 // ---------------------------------------------------------------- frame
 
@@ -1294,6 +1312,8 @@ fn sidebar(ui: &mut Ui, rect: Rect, st: &mut SettingsState, t: &Tokens) {
 }
 
 /// Restore page defaults on the left; Cancel, Apply and OK on the right.
+/// Between them stands why the last store `failed`.
+#[allow(clippy::too_many_arguments)]
 fn footer_ui(
     ui: &mut Ui,
     rect: Rect,
@@ -1301,6 +1321,7 @@ fn footer_ui(
     draft: &Preferences,
     dirty: bool,
     checking: bool,
+    failed: Option<&str>,
     t: &Tokens,
 ) -> Option<Footer> {
     let mut out = None;
@@ -1375,6 +1396,19 @@ fn footer_ui(
                 );
                 if cancel.clicked() {
                     out = Some(Footer::Cancel);
+                }
+                if let Some(why) = failed {
+                    let line = not_saved(why);
+                    let mut job = egui::text::LayoutJob::simple(
+                        line,
+                        metrics::secondary(),
+                        t.warn_text,
+                        ui.available_width() - metrics::SPACE_8,
+                    );
+                    job.wrap.max_rows = 2;
+                    let r = ui.add(egui::Label::new(job).wrap().sense(Sense::hover()));
+                    let card = format!("{NOT_SAVED_CARD}\n\n{why}");
+                    super::groups::card(&r, NOT_SAVED_TITLE, &card, None, true);
                 }
             });
         },

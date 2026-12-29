@@ -5,16 +5,16 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::{Align, Key, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 use flatcraft_engine::handwriting::Ready;
-use flatcraft_engine::handwriting::hands::{Hand, HandId, MAX_NAME_CHARS};
+use flatcraft_engine::handwriting::hands::{Hand, HandId, MAX_HANDS, MAX_NAME_CHARS};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 
 use super::samples::{self, Shown};
 use super::{
     BUILT_IN, BUILT_IN_BROKEN, BUILT_IN_BROKEN_CARD, BUILT_IN_CARD, BUILT_IN_LINE, Env,
-    HandwritingPage, NAME_CARD, NAME_CARD_TITLE, OWN_LOST, OWN_LOST_CARD, REMOVE, REMOVE_CARD,
-    REMOVE_HINT, RENAME, RENAME_CARD, RENAME_DONE, RENAME_DONE_CARD, RENAME_EMPTY, RENAME_FIELD,
-    RESULT_CARD, RESULT_TITLE, SAMPLE, SAMPLE_CARD, SAMPLE_WAITS, SAMPLE_WRITES, remove_title,
-    result,
+    HandwritingPage, NAME_CARD, NAME_CARD_TITLE, OWN_LOST, OWN_LOST_CARD, OWN_LOST_FULL_CARD,
+    REMOVE, REMOVE_CARD, REMOVE_HINT, RENAME, RENAME_CARD, RENAME_DONE, RENAME_DONE_CARD,
+    RENAME_EMPTY, RENAME_FIELD, RESULT_CARD, RESULT_TITLE, SAMPLE, SAMPLE_CARD, SAMPLE_WAITS,
+    SAMPLE_WRITES, remove_title, result,
 };
 use crate::ui::dialog::{Answer, Dialog, Kind};
 use crate::ui::settings::set_name;
@@ -28,8 +28,8 @@ const NAME_W: f32 = 200.0;
 /// The list shows at least so many rows. Then the whole page scrolls.
 const MIN_ROWS: f32 = 2.0;
 
-/// The name of a hand being typed.
-#[derive(Debug)]
+/// The name of a hand being typed. No `Debug`: names are nobody's business
+/// in a log.
 pub(super) struct Rename {
     pub(super) id: HandId,
     text: String,
@@ -208,7 +208,11 @@ fn own_row(
         text(ui, at.note, note_text(RENAME_EMPTY, t.warn_text));
     } else if lost {
         let note = text(ui, at.note, note_text(OWN_LOST, t.warn_text));
-        groups::card(&note, OWN_LOST, OWN_LOST_CARD, None, true);
+        let card = match list.hands.len() >= MAX_HANDS {
+            true => OWN_LOST_FULL_CARD,
+            false => OWN_LOST_CARD,
+        };
+        groups::card(&note, OWN_LOST, card, None, true);
     } else {
         let note = text(ui, at.note, note_text(&result(hand), t.text_dim));
         groups::card(&note, RESULT_TITLE, RESULT_CARD, None, true);
@@ -396,6 +400,7 @@ pub(super) fn question(
     ctx: &egui::Context,
     page: &mut HandwritingPage,
     d: &mut Preferences,
+    stored: &HandwritingPrefs,
     t: &Tokens,
 ) -> Option<HandId> {
     let id = page.remove.clone()?;
@@ -408,7 +413,12 @@ pub(super) fn question(
         Kind::Warning,
         remove_title(&hand.name),
     );
-    for line in super::REMOVE_BODY {
+    let new = page.picked.iter().any(|p| p.hand.id == id) && stored.find(&id).is_none();
+    let (body, hint) = match new {
+        true => (super::REMOVE_NEW_BODY, super::REMOVE_NEW_HINT),
+        false => (super::REMOVE_BODY, REMOVE_HINT),
+    };
+    for line in body {
         ask = ask.body(line);
     }
     if d.handwriting.last.as_ref() == Some(&id) {
@@ -417,7 +427,7 @@ pub(super) fn question(
     let answer = ask
         .safe_default()
         .primary(REMOVE)
-        .primary_hint(REMOVE_HINT)
+        .primary_hint(hint)
         .cancel(super::KEEP)
         .cancel_hint(super::KEEP_HINT)
         .show(ctx, t, |_| {})?;

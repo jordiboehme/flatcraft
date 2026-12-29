@@ -515,8 +515,15 @@ fn without_the_built_in_model_it_asks_for_two_files() {
     assert!(
         d.has("First file: pretrained_model.pth. Now pick the one that reads (recognizer.pth).")
     );
+    *d.meter.held.lock().unwrap() = true;
     d.pick("reader.pth", "recognizer.pth");
+    d.meter.begun.recv_timeout(WORKER_TIMEOUT).unwrap();
+    d.h.step();
+    // The hand comes from the one that writes.
+    assert!(d.has(&checking("pretrained_model.pth", 1, 1)));
+    d.meter.go.send(()).unwrap();
     d.checked();
+    *d.meter.held.lock().unwrap() = false;
     assert!(d.has(RESULT) && d.has("pretrained_model"));
     assert!(!d.has(NO_BUILT_IN), "it is done");
     let titles: Vec<String> = (d.picker.requests.lock().unwrap().iter())
@@ -539,7 +546,7 @@ fn without_the_built_in_model_it_asks_for_two_files() {
     d.pick("writer.pth", "pretrained_model.pth");
     d.checked();
     assert!(d.has(
-        "pretrained_model.pth: This file reads writing, it does not write. Pick the other one. The list stays as it is."
+        "recognizer.pth: This file reads writing, it does not write. Pick the other one. The list stays as it is."
     ));
     d.click(ADD);
     let requests = d.picker.requests.lock().unwrap();
@@ -560,7 +567,12 @@ fn a_file_of_notedown_needs_no_built_in_model() {
         }
         let file = d.dir.path().join("Sunday.fchw");
         std::fs::copy(fixture("tiny.fchw"), &file).unwrap();
+        *d.meter.held.lock().unwrap() = true;
         d.pick_this(&file);
+        d.meter.begun.recv_timeout(WORKER_TIMEOUT).unwrap();
+        d.h.step();
+        assert!(d.has(&checking("Sunday.fchw", 1, 1)));
+        d.meter.go.send(()).unwrap();
         d.checked();
         assert!(d.has("Sunday") && !d.has(NO_BUILT_IN));
         d.click("OK");

@@ -520,8 +520,11 @@ fn the_window_fits_at_900_by_600() {
         // Machines rail behind it, at the window's right edge, is not the
         // page.
         let shapes = common::painted_in(&h, window.expand(1.0));
-        // A list with one hand has the fewest.
-        assert!(shapes.len() > 10, "the page paints: {}", shapes.len());
+        // The page is there: its first row shows a name of its own.
+        let first = |(id, _): &&(&str, &[&str])| settings_window::row(id).page == page;
+        let (_, own) = REACHABLE.iter().find(first).unwrap();
+        let own = own[0];
+        assert!(h.query_by_label(own).is_some(), "{own} on {}", page.name());
         for shape in shapes {
             let r = shape.visual_bounding_rect();
             let inside = r.is_finite()

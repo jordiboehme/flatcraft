@@ -362,6 +362,134 @@ fn cancel_leaves_the_list_alone() {
     assert!(!d.on("Apply") && !d.has(RENAME_FIELD));
 }
 
+/// Whether nothing can be stored. An administrator may write everywhere.
+#[cfg(unix)]
+fn locked(d: &Desk, on: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = if on { 0o555 } else { 0o755 };
+    let mode = std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(d.dir.path(), mode).unwrap();
+    std::fs::write(d.dir.path().join("probe"), "").is_err()
+}
+
+#[cfg(unix)]
+const NOT_SAVED: &str = "Nothing was saved. Press Apply to try again.";
+
+#[cfg(unix)]
+fn says_not_saved(d: &Desk) -> bool {
+    d.h.query_all_by_label_contains(NOT_SAVED).count() > 0
+}
+
+/// The original of an added hand may be deleted by now.
+#[cfg(unix)]
+#[test]
+fn a_store_that_fails_loses_nothing() {
+    let mut d = desk();
+    stored(&d, &["Marta", "Jon"]);
+    d.open();
+    d.pick("writer.pth", "new.pth");
+    d.checked();
+    d.click("Rename Jon");
+    types(&mut d, "Jonny");
+    d.click("Remove Marta");
+    d.click(REMOVE);
+    if !locked(&d, true) {
+        locked(&d, false);
+        return;
+    }
+    for button in ["OK", "Apply"] {
+        d.click(button);
+        assert!(app(&d.h).ui.show_settings, "{button}");
+        assert!(says_not_saved(&d) && d.on("Apply"), "{button}");
+        assert_eq!(rows(&d), ["Jonny", "new"], "{button}");
+    }
+    own::sweep(d.dir.path());
+    assert_eq!(d.models().len(), 3);
+    locked(&d, false);
+    // What the session has is what is stored.
+    assert_eq!(d.names(), ["Marta", "Jon"]);
+    // Something else is stored first.
+    (d.s.lock().unwrap())
+        .update_prefs(|p| p.rotate_each = true)
+        .unwrap();
+    own::sweep(d.dir.path());
+    d.settle();
+    assert_eq!(rows(&d), ["Jonny", "new"]);
+    d.click("Apply");
+    assert!(!says_not_saved(&d) && !d.on("Apply"));
+    assert_eq!(d.names(), ["Jonny", "new"]);
+    assert!(Preferences::load(d.dir.path()).rotate_each);
+    d.until("the sweep", |d| d.models().len() == 2);
+    d.click("OK");
+    assert!(!app(&d.h).ui.show_settings);
+    assert_eq!(d.writes("new"), "new");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_after_a_failed_store_says_what_is_lost() {
+    let lost = "new was not saved. Cancel removes FlatCraft's copy.";
+    let mut d = desk();
+    d.open();
+    d.pick("writer.pth", "new.pth");
+    d.checked();
+    if !locked(&d, true) {
+        locked(&d, false);
+        return;
+    }
+    d.click("OK");
+    locked(&d, false);
+    for how in ["Cancel", "escape"] {
+        match how {
+            "escape" => {
+                d.h.key_press(egui::Key::Escape);
+                d.settle();
+            }
+            name => d.click(name),
+        }
+        assert!(d.has(lost), "{how}");
+        // Enter is the safe way.
+        d.h.key_press(egui::Key::Enter);
+        d.settle();
+        assert!(!d.has(lost) && app(&d.h).ui.show_settings, "{how}");
+        assert_eq!((rows(&d).len(), d.models().len()), (1, 1), "{how}");
+    }
+    d.click("Cancel");
+    d.click("Cancel anyway");
+    assert!(!app(&d.h).ui.show_settings);
+    d.until("the sweep", |d| d.models().is_empty());
+    assert_eq!(d.choice(), HandwritingPrefs::default());
+    d.open();
+    assert!(rows(&d).is_empty() && !says_not_saved(&d));
+}
+
+/// Another page, and nothing that needs a question.
+#[cfg(unix)]
+#[test]
+fn every_page_waits_after_a_failed_store() {
+    let reload = "Reload changed files automatically";
+    let mut d = desk();
+    d.open();
+    d.tab("General");
+    let was = Preferences::load(d.dir.path()).auto_reload;
+    d.click(reload);
+    if !locked(&d, true) {
+        locked(&d, false);
+        return;
+    }
+    d.click("OK");
+    locked(&d, false);
+    assert!(app(&d.h).ui.show_settings && says_not_saved(&d) && d.on("Apply"));
+    assert_eq!(d.s.lock().unwrap().prefs.auto_reload, was);
+    // Taken back by hand, nothing waits any more.
+    d.click(reload);
+    assert!(!says_not_saved(&d) && !d.on("Apply"));
+    d.click(reload);
+    d.click("Cancel");
+    assert!(!app(&d.h).ui.show_settings);
+    assert_eq!(d.s.lock().unwrap().prefs.auto_reload, was);
+}
+
 /// One that was never stored has nothing to wait for.
 #[test]
 fn a_new_hand_that_is_removed_goes_at_once() {
@@ -371,6 +499,8 @@ fn a_new_hand_that_is_removed_goes_at_once() {
     d.checked();
     assert_eq!(d.models().len(), 1);
     d.click("Remove new");
+    assert!(d.has("This hand is not stored yet, so FlatCraft deletes its copy of the model at once. Cancel does not bring it back."));
+    assert!(!d.has(REMOVE_BODY[0]));
     d.click(REMOVE);
     d.until("the sweep", |d| d.models().is_empty());
     assert!(!d.on("Apply"));
@@ -470,6 +600,48 @@ fn twenty_hands_dim_add() {
     d.click("Remove a");
     d.click(REMOVE);
     assert!(d.on(ADD) && !d.has(NO_ROOM));
+}
+
+/// Add is dimmed then.
+#[test]
+fn a_lost_hand_of_a_full_list_says_what_comes_first() {
+    let mut d = desk();
+    let names = many(MAX_HANDS);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    stored(&d, &names);
+    std::fs::remove_file(own::path(d.dir.path(), &id(0))).unwrap();
+    d.s.lock().unwrap().follow_hand();
+    d.open();
+    assert!(d.card_says(OWN_LOST, "The list is full, so remove a hand first"));
+    d.click("Remove Hand 2");
+    d.click(REMOVE);
+    assert!(d.card_says(OWN_LOST, OWN_LOST_CARD));
+}
+
+/// The lines of the check above them go when it ends.
+#[test]
+fn the_links_keep_the_keyboard_when_a_check_ends() {
+    for link in [HOW_TO, REPORT] {
+        let mut d = desk();
+        d.open();
+        *d.meter.held.lock().unwrap() = true;
+        let two = files(&d, &["diary.pth", "one.pth"]);
+        std::fs::write(&two[0], b"Dear diary").unwrap();
+        d.picker.several.lock().unwrap().push(two);
+        d.add();
+        // A frame starts it, once the first one is refused.
+        d.until("the second check", |d| d.meter.begun.try_recv().is_ok());
+        d.h.step();
+        assert!(d.has(PROGRESS));
+        d.h.get_by_label(link).focus();
+        d.h.step();
+        d.h.step();
+        assert!(d.h.get_by_label(link).is_focused(), "{link}");
+        d.meter.go.send(()).unwrap();
+        d.checked();
+        assert!(!d.has(PROGRESS));
+        assert!(d.h.get_by_label(link).is_focused(), "{link}");
+    }
 }
 
 /// In a large window and in the smallest one.

@@ -17,6 +17,7 @@ use flatcraft_engine::handwriting::hands::{BUILT_IN_NAME, Hand, HandId, MAX_HAND
 use flatcraft_engine::handwriting::own::{Imported, Measure, NotImported, Pick};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 
+use super::dialog::{Answer, Dialog, Kind};
 use super::settings::set_name;
 use super::settings_window::{Cx, light};
 use super::theme::Tokens;
@@ -54,6 +55,9 @@ pub const NO_RESULT: &str = "The result of the check is not known";
 pub const OWN_LOST: &str = "Its model cannot be read";
 pub const OWN_LOST_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. Add the same file again, or remove this hand. Handwriting you already have keeps its look.";
 
+/// The same when there is no room to add it.
+pub const OWN_LOST_FULL_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. The list is full, so remove a hand first: this one or another one. Then add the same file again. Handwriting you already have keeps its look.";
+
 pub const RENAME: &str = "Rename";
 pub const RENAME_CARD: &str = "Changes what this hand is called, for example \"Grandma\". A project holds the name of each hand it uses, so everybody you give the project to can read that name. The model itself never goes into a project. Apply or OK stores it.";
 pub const RENAME_FIELD: &str = "New name";
@@ -69,12 +73,26 @@ pub const REMOVE_BODY: [&str; 2] = [
     "FlatCraft deletes its copy of the model when you press Apply or OK. Your original file is not touched.",
     "Handwriting you already have keeps its look. To write new words with this hand, add the file again.",
 ];
+/// The same for a hand that was added and is not stored yet.
+pub const REMOVE_NEW_BODY: [&str; 2] = [
+    "This hand is not stored yet, so FlatCraft deletes its copy of the model at once. Cancel does not bring it back.",
+    "Your original file is not touched. To write with this hand, add the file again.",
+];
 pub const REMOVE_LAST: &str =
     "You used this hand last. New handwriting starts with the built-in one then.";
 pub const REMOVE_HINT: &str =
     "Take the hand out of the list. Nothing is deleted before you press Apply or OK.";
+pub const REMOVE_NEW_HINT: &str = "Take the hand out of the list. Its copy is deleted at once.";
 pub const KEEP: &str = "Keep it";
 pub const KEEP_HINT: &str = "Close this question. The hand stays in the list.";
+
+/// The question before the window closes with hands that could not be saved.
+pub const LEAVE_TITLE: &str = "Cancel without saving?";
+pub const LEAVE: &str = "Cancel anyway";
+pub const LEAVE_HINT: &str =
+    "Close Settings and drop your changes. The copies of the hands you added are deleted.";
+pub const STAY: &str = "Keep open";
+pub const STAY_HINT: &str = "Go back to Settings, so you can press Apply once more.";
 
 pub const ADD: &str = "Add handwriting...";
 pub const ADD_CARD: &str = "Takes a model of a handwriting: a .fchw file from Notedown, or a .pth file you trained on your own writing with Ductus. You can pick several files at once. FlatCraft checks each one and keeps a copy, so you can move or delete the original. It only reads numbers from the file and never runs anything in it. This is new: if your file is refused, please report it with the message you see.";
@@ -118,6 +136,19 @@ pub fn result(m: &Hand) -> String {
 /// The title of the question of Remove.
 pub fn remove_title(name: &str) -> String {
     format!("Remove \"{name}\"?")
+}
+
+/// What closing the window costs, for the hands `names` that could not be
+/// saved.
+pub fn not_saved(names: &[&str]) -> String {
+    match names {
+        [one] => format!("{one} was not saved. Cancel removes FlatCraft's copy."),
+        [all @ .., last] => format!(
+            "{} and {last} were not saved. Cancel removes FlatCraft's copies.",
+            all.join(", ")
+        ),
+        [] => String::new(),
+    }
 }
 
 /// The line over the progress, for the file `file`, the `n`th of `of`.
@@ -179,6 +210,8 @@ pub struct HandwritingPage {
     rename: Option<Rename>,
     /// The hand the question of Remove is about.
     remove: Option<HandId>,
+    /// The window asks before it closes.
+    leaves: bool,
     /// How high all that stands under the list was in the last frame.
     below: f32,
 }
@@ -210,13 +243,24 @@ impl HandwritingPage {
         self.rename.as_ref().is_some_and(|r| r.typing)
     }
 
-    /// The draft is what is stored now, or as good as the disk allows.
-    pub(super) fn applied(&mut self, stored: bool) {
+    /// The draft is what is stored now.
+    pub(super) fn applied(&mut self) {
         self.rename = None;
         self.remove = None;
-        if stored {
-            self.picked.clear();
-        }
+        self.picked.clear();
+    }
+
+    /// The window is to close after a store that failed. `true` when it
+    /// asks first, for a hand of `draft` would be lost.
+    pub(super) fn asks_to_leave(&mut self, draft: &HandwritingPrefs) -> bool {
+        self.leaves = !self.not_stored(draft).is_empty();
+        self.leaves
+    }
+
+    /// The names of the hands that were picked and are not stored yet.
+    fn not_stored<'a>(&self, draft: &'a HandwritingPrefs) -> Vec<&'a str> {
+        let new = self.picked.iter().filter_map(|p| draft.find(&p.hand.id));
+        new.map(|h| &*h.name).collect()
     }
 
     /// The window closes: whatever was not stored is forgotten.
@@ -282,7 +326,7 @@ impl HandwritingPage {
         draft: &mut HandwritingPrefs,
         samples: &mut Samples,
     ) -> bool {
-        let (Pick::Writer(file) | Pick::Pair { reader: file, .. }) = &pick;
+        let (Pick::Writer(file) | Pick::Pair { writer: file, .. }) = &pick;
         match end {
             Ok(mut new) => {
                 let id = new.hand.id.clone();
@@ -336,7 +380,11 @@ impl HandwritingPage {
                 return;
             };
             let name = file_name(&file);
-            let pick = match self.writer.take() {
+            // One of Notedown is whole and needs no other file.
+            let whole = file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("fchw"));
+            let pick = match self.writer.take().filter(|_| !whole) {
                 Some(writer) => Pick::Pair {
                     writer,
                     reader: file,
@@ -366,9 +414,10 @@ impl HandwritingPage {
         ctx: &egui::Context,
         config_dir: &Path,
         draft: &mut Preferences,
+        base: &Preferences,
         t: &Tokens,
     ) {
-        let Some(gone) = list::question(ctx, self, draft, t) else {
+        let Some(gone) = list::question(ctx, self, draft, &base.handwriting, t) else {
             return;
         };
         self.rename.take_if(|r| r.id == gone);
@@ -381,6 +430,36 @@ impl HandwritingPage {
         if self.picked.len() < before {
             sweep(config_dir.to_path_buf());
         }
+    }
+}
+
+impl HandwritingPage {
+    /// The question before the window closes, while it is asked. `true` when
+    /// the window goes.
+    pub(super) fn leaving(
+        &mut self,
+        ctx: &egui::Context,
+        draft: &HandwritingPrefs,
+        t: &Tokens,
+    ) -> bool {
+        let names = self.not_stored(draft);
+        if !self.leaves || names.is_empty() {
+            self.leaves = false;
+            return false;
+        }
+        let answer = Dialog::new("flatcraft-hands-not-saved", Kind::Warning, LEAVE_TITLE)
+            .body(not_saved(&names))
+            .safe_default()
+            .primary(LEAVE)
+            .primary_hint(LEAVE_HINT)
+            .cancel(STAY)
+            .cancel_hint(STAY_HINT)
+            .show(ctx, t, |_| {});
+        if answer.is_some() {
+            self.leaves = false;
+            ctx.request_repaint();
+        }
+        answer == Some(Answer::Primary)
     }
 }
 
@@ -441,7 +520,7 @@ pub(super) fn page(
         light(ui, cx, "handwriting_add", add, bg);
         ui.add_space(metrics::SPACE_8);
         about_files(ui, page, d, env, &t, actions);
-        let r = ui.link(HOW_TO);
+        let r = link(ui, "flatcraft-hands-how-to", HOW_TO);
         groups::card(&r, HOW_TO, HOW_TO_CARD, None, false);
         if r.clicked() {
             actions.push(Action::OpenUrl(DUCTUS_URL.into()));
@@ -457,6 +536,13 @@ pub(super) fn page(
 
 fn note(ui: &mut Ui, text: &str, ink: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+}
+
+/// A link of its own id: it keeps the keyboard when lines above it come and
+/// go.
+fn link(ui: &mut Ui, id: impl egui::AsIdSalt, text: &str) -> egui::Response {
+    let place = egui::UiBuilder::new().scope_id(egui::Id::unique(id));
+    ui.scope_builder(place, |ui| ui.link(text)).inner
 }
 
 fn add_row(
@@ -526,7 +612,7 @@ fn about_files(
         match message {
             Message::Refused { file, why } => {
                 note(ui, &format!("{file}: {why}"), t.warn_text);
-                let r = ui.push_id(i, |ui| ui.link(REPORT)).inner;
+                let r = link(ui, ("flatcraft-hands-report", i), REPORT);
                 groups::card(&r, REPORT, REPORT_CARD, None, false);
                 if r.clicked() {
                     actions.push(Action::OpenUrl(help::model_url(why)));

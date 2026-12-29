@@ -150,18 +150,24 @@ pub fn import_measured(
     let (hand, hold) = match made {
         Made::Known(hand) => {
             goes_on(control)?;
-            let hold = hold(config_dir, &hand.id);
-            // Another window may have removed it since `make` looked.
-            if is_gone(&path(config_dir, &hand.id)) {
-                return Err(refused(
-                    "Another FlatCraft removed this handwriting just now. Add the file once more.",
-                ));
-            }
+            let hold = hold_known(config_dir, &hand.id)?;
             (hand, hold)
         }
         Made::New(hand, bytes) => keep(config_dir, &bytes, hand, control, &fsio::write_atomic)?,
     };
     Ok(Imported { hand, name, hold })
+}
+
+/// A [`hold`] on a model that was there when `make` looked. Another window
+/// may have removed it since.
+fn hold_known(config_dir: &Path, id: &HandId) -> Result<Option<Hold>, NotImported> {
+    let hold = hold(config_dir, id);
+    match is_gone(&path(config_dir, id)) {
+        true => Err(refused(
+            "Another FlatCraft removed this handwriting just now. Add the file once more.",
+        )),
+        false => Ok(hold),
+    }
 }
 
 /// What is in the picked files, and the name for the hand.
@@ -214,8 +220,25 @@ fn make(
     if old.is_none() && no_room && whole {
         return Err(full());
     }
-    // Made anew, a lost copy is what it was.
-    let letters = old.map_or(name, |h| &*h.letters_from);
+    let there = model_of(config_dir, &id);
+    if old.is_none()
+        && !no_room
+        && there.is_some()
+        && let Ok(stored) = Preferences::read(config_dir)
+        && let Some(hand) = stored.handwriting.find(&id)
+    {
+        // Taken out of the list here and not stored yet. The lines it wrote
+        // are found by the name in its model.
+        let mut hand = with_sample(config_dir, hand);
+        hand.name = known.unique_name(name);
+        return Ok(Made::Known(hand));
+    }
+    // Made anew, a copy is what it was.
+    let letters = match (&there, old) {
+        (Some(model), _) => model.name(),
+        (None, Some(hand)) => &hand.letters_from,
+        (None, None) => name,
+    };
     let model = network(built_in, letters, &files)?;
     if model.name().chars().count() > MAX_MODEL_NAME_CHARS {
         return Err(refused(why(&ModelError::Damaged)));
@@ -271,10 +294,13 @@ fn are_near(says: (f64, f64), measured: (f64, f64)) -> bool {
     near(says.0, measured.0) && near(says.1, measured.1)
 }
 
-/// Whether the model of the hand `id` is there and whole.
+/// The model of the hand `id`, when it is there and whole.
+fn model_of(config_dir: &Path, id: &HandId) -> Option<Model> {
+    Model::from_bytes(&fs::read(path(config_dir, id)).ok()?).ok()
+}
+
 fn is_fine(config_dir: &Path, id: &HandId) -> bool {
-    let bytes = fs::read(path(config_dir, id));
-    bytes.is_ok_and(|b| Model::from_bytes(&b).is_ok())
+    model_of(config_dir, id).is_some()
 }
 
 fn with_sample(config_dir: &Path, hand: &Hand) -> Hand {
@@ -335,7 +361,10 @@ fn keep(
         if !listed && !path.exists() {
             mark(config_dir, &hand.id)?;
         }
-        write(&path, bytes)?;
+        // One that is whole stays as it is: old lines are found by its name.
+        if !is_fine(config_dir, &hand.id) {
+            write(&path, bytes)?;
+        }
         if let Some(sample) = &hand.sample {
             hands::write_sample(config_dir, &hand.id, sample, write)?;
         }
@@ -797,6 +826,17 @@ mod tests {
         let r = keep(dir.path(), TINY, hand(), &control, &stopped);
         assert_eq!(r.err(), Some(NotImported::Stopped));
         assert_eq!(files(dir.path()), 1);
+    }
+
+    /// The check of the file takes a minute, and another window has time.
+    #[test]
+    fn a_hand_that_went_meanwhile_is_refused() {
+        let dir = given_up();
+        let id = hand().id;
+        assert!(hold_known(dir.path(), &id).unwrap().is_some());
+        sweep(dir.path());
+        let why = "Another FlatCraft removed this handwriting just now. Add the file once more.";
+        assert_eq!(hold_known(dir.path(), &id).err(), Some(refused(why)));
     }
 
     /// Whichever of the files does not fit.

@@ -339,6 +339,42 @@ fn the_same_file_is_one_hand() {
     assert_eq!(add(&d, "mine.fchw", &other(1)).id, hand.id);
 }
 
+/// Taken out of the list in a window that is not applied yet, or the list
+/// was lost: old lines are found by the name in the model, so it stays.
+#[test]
+fn a_stored_model_is_never_written_again() {
+    let d = dirs();
+    let hand = {
+        let new = with_built_in(&d, &HandwritingPrefs::default(), "mine.pth").unwrap();
+        store(&d, |l| l.add(new.hand.clone()));
+        new.hand
+    };
+    let file = own::path(d.config.path(), &hand.id);
+    let bytes = fs::read(&file).unwrap();
+    let again = || {
+        let new = with_built_in(&d, &HandwritingPrefs::default(), "other.pth").unwrap();
+        assert_eq!((&new.hand.id, &*new.hand.name), (&hand.id, "other"));
+        assert_eq!(new.hand.letters_from, "mine");
+        drop(new.hold);
+        own::sweep(d.config.path());
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    };
+    again();
+    assert_eq!(list(&d).hands[0].name, "mine");
+    fs::remove_file(d.config.path().join("preferences.toml")).unwrap();
+    again();
+}
+
+/// The network of the fixture as the file `name`, for the list `known`.
+fn with_built_in(d: &Dirs, known: &HandwritingPrefs, name: &str) -> Result<Imported, NotImported> {
+    let file = put(d, name, &fs::read(fixture("writer.pth")).unwrap());
+    let built_in = fixture("tiny.fchw");
+    let control = Control::new();
+    let pick = Pick::Writer(file);
+    let config = d.config.path();
+    import_measured(config, Some(&built_in), &pick, known, &control, &readable)
+}
+
 /// Without a built-in model FlatCraft may ask for two files.
 #[test]
 fn a_fchw_where_two_files_are_possible_is_whole() {

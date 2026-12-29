@@ -1806,6 +1806,22 @@ impl Session {
     /// when writing failed. For the GUI; no registry command calls this.
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
         let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
+        self.follow_prefs(fresh, written)
+    }
+
+    /// [`Session::update_prefs`] for a window that keeps the change and can
+    /// try again: when writing fails, the session keeps what it had.
+    pub fn store_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
+        let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
+        let warning = written?;
+        self.follow_prefs(fresh, Ok(warning))
+    }
+
+    fn follow_prefs(
+        &mut self,
+        fresh: Preferences,
+        written: std::io::Result<Option<String>>,
+    ) -> std::io::Result<()> {
         self.prefs = fresh;
         self.prefs_not_stored = written.is_err();
         self.follow_hand();
