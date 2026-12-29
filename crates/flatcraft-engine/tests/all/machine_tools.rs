@@ -819,13 +819,16 @@ fn the_first_blade_is_named_also_after_a_pen() {
         let d = dirs();
         let mut s = ready(&d);
         s.add_tool(&m, pen("Fineliner"), None).unwrap();
-        assert!(stored(&d, &m).asks_first_blade());
+        assert!(stored(&d, &m).asks_first_blade(&s.materials.data));
         assert_eq!(stored(&d, &m).tools[0].name, unknown);
         s.add_tool(&m, blade_60(), Some(45.0)).unwrap();
         let there = &stored(&d, &m).tools[0];
         assert_eq!(there.name, "45° blade");
         assert_eq!((there.angle_deg, there.offset_mm), (Some(45.0), None));
-        assert!(!stored(&d, &m).asks_first_blade(), "asked once");
+        assert!(
+            !stored(&d, &m).asks_first_blade(&s.materials.data),
+            "asked once"
+        );
         // A later angle of that blade changes nothing.
         s.add_tool(&m, blade(30.0, 0.2, "30° blade"), Some(60.0))
             .unwrap();

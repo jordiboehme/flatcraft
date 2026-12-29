@@ -419,7 +419,7 @@ impl FlatCraftApp {
         self.say_blade(machine, done);
     }
 
-    fn say_blade(&mut self, machine: &MachineId, done: Result<BladeSet, String>) {
+    pub(crate) fn say_blade(&mut self, machine: &MachineId, done: Result<BladeSet, String>) {
         match done {
             Ok(set) => {
                 let mut note = Toast::success(set_note(&set));

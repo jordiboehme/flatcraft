@@ -1098,3 +1098,40 @@ fn the_question_knows_the_size_of_a_blade() {
     click(&mut h, text::SET);
     assert_eq!(offset(&s, &id), Some(0.45));
 }
+
+/// No blade file names an offset for a 45° blade here. The angle is kept
+/// until the offset is typed, and stored with it.
+#[test]
+fn a_picked_angle_waits_for_its_offset() {
+    for typed in [Some("0.3"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id) = own_garage(&dir);
+        let mut h = prepare(&dir, &s, &id);
+        click(&mut h, text::ANOTHER);
+        pick_blade(&mut h, "45° blade");
+        let blade = || machine(&s, &id).blade_tool().unwrap().clone();
+        let empty = (None, None);
+        assert_eq!((blade().angle_deg, blade().offset_mm), empty);
+        assert_eq!(count(&h, ASKS), 1, "not answered without an offset");
+        let shown = h.get_by_role_and_label(Role::ComboBox, "Blade");
+        let shown = shown.accesskit_node().value();
+        assert_eq!(shown.as_deref(), Some("45° blade"));
+        let field = h.get_by_role_and_label(Role::TextInput, text::OFFSET);
+        assert!(field.accesskit_node().is_focused());
+        let preset = field.accesskit_node().value().unwrap();
+        if let Some(mm) = typed {
+            type_offset(&mut h, mm);
+        }
+        h.key_press(Key::Enter);
+        run(&mut h);
+        let mm: f64 = typed.unwrap_or(&preset).parse().unwrap();
+        assert_eq!(
+            (blade().angle_deg, blade().offset_mm),
+            (Some(45.0), Some(mm))
+        );
+        assert_eq!(blade().name, "45° blade");
+        assert_eq!(count(&h, ASKS), 0);
+        undo(&mut h);
+        assert_eq!((blade().angle_deg, blade().offset_mm), empty);
+    }
+}

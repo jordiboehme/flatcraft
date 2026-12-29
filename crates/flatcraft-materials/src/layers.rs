@@ -268,10 +268,12 @@ impl Materials {
         all.into_values()
     }
 
-    /// The blades to pick by name, by maker and then by name.
+    /// The blades to pick by name, by maker and then by name. Those with a
+    /// number of their maker come before those that are called by an angle:
+    /// the number is what stands on the packet.
     pub fn named_blades(&self) -> impl Iterator<Item = &Blade> {
         let mut named: Vec<&Blade> = self.blades().filter(|b| b.maker.is_some()).collect();
-        named.sort_by(|a, b| (&a.maker, &a.name).cmp(&(&b.maker, &b.name)));
+        named.sort_by_key(|b| (&b.maker, b.name.contains('°'), &b.name));
         named.into_iter()
     }
 

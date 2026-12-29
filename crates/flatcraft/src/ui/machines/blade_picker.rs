@@ -41,11 +41,13 @@ pub fn maker_card(maker: &str, open: bool) -> String {
     }
 }
 
-/// What stands beside a blade: its angle and what it is for.
+/// What stands beside a blade: its angle, unless its name says it, and what
+/// it is for.
 pub fn about(b: &Blade) -> String {
     let suits = b.suits.as_deref().unwrap_or_default();
-    match b.angle_deg {
-        Some(a) => format!("{a}°, {suits}"),
+    let angle = b.angle_deg.map(|a| format!("{a}°"));
+    match angle.filter(|a| !b.name.contains(a.as_str())) {
+        Some(angle) => format!("{angle}, {suits}"),
         None => suits.to_string(),
     }
 }
@@ -280,11 +282,14 @@ fn body(ui: &mut Ui, id: Id, blades: &Blades, current: Option<&Pick>) -> Option<
     let mut folds: Option<&str> = None;
     // As high whatever is folded, so nothing below it jumps.
     let list = picker::list(id, metrics::FONT_LIST_H).auto_shrink(false);
+    // The bar shows without a pointer on it: there are more blades.
+    let bar = &mut ui.spacing_mut().scroll;
+    bar.dormant_handle_opacity = bar.interact_handle_opacity;
     list.show(ui, |ui| {
         for (i, row) in rows.iter().enumerate() {
             let pick = row.pick();
             let selected = pick.is_some() && pick.as_ref() == current;
-            let r = draw(ui, &t, row, ids[i], selected);
+            let r = draw(ui, &t, row, blades, ids[i], selected);
             let title = match row {
                 Row::Angle(a) => blade_name(*a),
                 Row::Maker(m, ..) => m.to_string(),
@@ -370,7 +375,14 @@ fn body(ui: &mut Ui, id: Id, blades: &Blades, current: Option<&Pick>) -> Option<
 }
 
 /// One row, with its card.
-fn draw(ui: &mut Ui, t: &Tokens, row: &Row<'_>, id: Id, selected: bool) -> Response {
+fn draw(
+    ui: &mut Ui,
+    t: &Tokens,
+    row: &Row<'_>,
+    blades: &Blades,
+    id: Id,
+    selected: bool,
+) -> Response {
     let (name, right) = match row {
         Row::Angle(a) => (blade_name(*a), ANY_MAKER.to_string()),
         Row::Maker(m, n, _) => (m.to_string(), n.to_string()),
@@ -383,6 +395,20 @@ fn draw(ui: &mut Ui, t: &Tokens, row: &Row<'_>, id: Id, selected: bool) -> Respo
             node.set_expanded(*open);
         });
     }
+    // What shows beside the name, for the screen reader, and the offset.
+    let offset = match row {
+        Row::Angle(a) => blades.at(*a),
+        Row::Maker(..) => None,
+        Row::Blade(b) => b.offset_mm,
+    };
+    let says = match (row, offset) {
+        (Row::Maker(_, 1, _), _) => "1 blade".to_string(),
+        (Row::Maker(_, n, _), _) => format!("{n} blades"),
+        (_, Some(mm)) => format!("{right}, offset {} mm", millimetres(mm)),
+        (_, None) => right.clone(),
+    };
+    ui.ctx()
+        .accesskit_node_builder(r.id, |node| node.set_description(says));
     if !ui.is_rect_visible(r.rect) {
         return r;
     }
@@ -472,7 +498,7 @@ pub fn use_half(half_mm: f64) -> String {
 
 pub fn use_half_card(half_mm: f64) -> String {
     format!(
-        "Puts {} mm into the field above. Blades for a Silhouette are sold by how thick they are, 0.9 or 1.5 mm, and their tip stands half of that off the middle.",
+        "Puts {} mm into the field above. 0.9 and 1.5 mm are how thick such blades are. The tip stands half of that off the middle.",
         millimetres(half_mm)
     )
 }

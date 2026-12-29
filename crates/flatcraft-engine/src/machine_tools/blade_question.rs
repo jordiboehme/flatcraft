@@ -96,6 +96,8 @@ impl BladeSet {
 pub enum PickedBlade {
     /// A 45 or 60 degree blade of any maker.
     Angle(f64),
+    /// The same with the offset the person typed, where no file names one.
+    Typed { angle_deg: f64, offset_mm: f64 },
     /// The id of a blade to pick by name.
     Named(String),
 }
@@ -306,6 +308,13 @@ impl Session {
     ) -> Result<BladeSet, String> {
         self.store_answer(machine, |s, m| match picked {
             PickedBlade::Angle(deg) => s.said_angle(m, checked_angle(*deg)?, None),
+            PickedBlade::Typed {
+                angle_deg,
+                offset_mm,
+            } => {
+                let typed = checked_offset(*offset_mm)?;
+                s.said_angle(m, checked_angle(*angle_deg)?, Some(typed))
+            }
             PickedBlade::Named(id) => {
                 let blade = s.named_blade(id)?;
                 Ok(Said {

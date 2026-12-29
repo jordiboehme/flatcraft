@@ -11,8 +11,8 @@ use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::commands::steps::{PEN_FORCE, PEN_SPEED};
 use flatcraft_engine::machine_tools::{
-    BladeQuestion, MACHINE_GONE, MachineTool, NewTool, RemovedTool, ToolChange, ToolField,
-    blade_name, half_of_blade_size,
+    BladeQuestion, MACHINE_GONE, MachineTool, NewTool, PickedBlade, RemovedTool, ToolChange,
+    ToolField, blade_name, half_of_blade_size,
 };
 use flatcraft_engine::machines::{Machine, MachineId};
 use flatcraft_engine::session::Session;
@@ -295,6 +295,9 @@ pub(crate) struct Edit {
     /// Half of the offset that was just stored, when that looks like the
     /// size of the blade.
     half: Option<f64>,
+    /// The angle picked in the list for the blade in the machine, while its
+    /// offset is still to type: no blade file names one here.
+    angle: Option<f64>,
 }
 
 /// The list of blades of the picked tool, and the one of the dialog.
@@ -696,7 +699,10 @@ fn details(
             ui.allocate_ui_with_layout(size, layout, |ui| {
                 ui.add_enabled_ui(why.is_none(), |ui| {
                     let id = blades_id(false);
-                    let (r, picked) = blade_picker::show(ui, id, NOT_SAID, blades, None, open);
+                    let label = edit.angle.map_or(NOT_SAID.to_string(), blade_name);
+                    let now = edit.angle.map(Pick::Angle);
+                    let (r, picked) =
+                        blade_picker::show(ui, id, &label, blades, now.as_ref(), open);
                     set_name(ui, &r, manage::BLADE);
                     card(&r, manage::BLADE, blade_picker::FIELD_CARD, why, false);
                     if let Some(picked) = picked {
@@ -707,12 +713,13 @@ fn details(
         });
     }
     let half = (edit.half).filter(|h| why.is_none() && line.offset == h * 2.0);
+    let asks = row.question.is_some() || edit.angle.is_some();
     let mut field = |ui: &mut Ui,
                      field: ToolField,
                      texts: (&str, &str, &str),
                      stored: String,
                      out: &mut Vec<Do>| {
-        let confirms = field == ToolField::Offset && !line.own_offset && row.question.is_some();
+        let confirms = field == ToolField::Offset && !line.own_offset && asks;
         value_row(
             ui,
             t,
@@ -1301,7 +1308,7 @@ impl FlatCraftApp {
             };
             let runs = s.jobs.cutting_on(&d.machine) || elsewhere;
             (
-                m.asks_first_blade(),
+                m.asks_first_blade(&s.materials.data),
                 runs.then_some(flatcraft_engine::machine_tools::JOB_RUNS),
             )
         };
@@ -1349,8 +1356,22 @@ impl FlatCraftApp {
         text: &str,
         enter: bool,
     ) {
-        let done = change_of(field, text)
-            .and_then(|change| lock(&self.session).change_tool(machine, tool, change));
+        let change = change_of(field, text);
+        let done = match (change, self.waiting_angle(machine, tool)) {
+            (Ok(ToolChange::Offset(offset_mm)), Some(angle_deg)) => {
+                let picked = PickedBlade::Typed {
+                    angle_deg,
+                    offset_mm,
+                };
+                let done = lock(&self.session).pick_blade(machine, &picked);
+                done.map(|set| {
+                    self.ui.manage.edit.angle = None;
+                    self.say_blade(machine, Ok(set));
+                })
+            }
+            (Ok(change), _) => lock(&self.session).change_tool(machine, tool, change),
+            (Err(why), _) => Err(why),
+        };
         let half = (done.is_ok() && field == ToolField::Offset)
             .then(|| lock(&self.session).half_for_tool(machine, tool))
             .flatten();
@@ -1377,6 +1398,18 @@ impl FlatCraftApp {
                 self.toast(Toast::warning(format!("{why} The value stays as it was.")));
             }
         }
+    }
+
+    /// The angle that was picked for `tool` and waits for its offset, while
+    /// nobody said which blade it is.
+    fn waiting_angle(&self, machine: &MachineId, tool: &str) -> Option<f64> {
+        let edit = &self.ui.manage.edit;
+        let angle = edit.angle?;
+        let s = lock(&self.session);
+        let m = s.machines.get(machine)?;
+        let here = edit.of.as_ref() == Some(&(machine.clone(), tool.to_string()))
+            && m.blade_tool().is_some_and(|t| t.id == tool);
+        (here && s.blade_known(m) == Some(false)).then_some(angle)
     }
 
     /// Stores the value typed for a tool and not left yet: Machines is
@@ -1424,16 +1457,21 @@ impl FlatCraftApp {
     }
 
     /// Does what was picked in the list of blades of `machine`. A blade
-    /// without a known offset leads to the field for it.
+    /// without a known offset leads to the field for it, and its angle waits
+    /// until that is typed.
     pub(crate) fn pick_named(&mut self, machine: &MachineId, picked: Pick) {
-        use flatcraft_engine::machine_tools::PickedBlade;
+        self.ui.manage.edit.angle = None;
         let picked = match picked {
             Pick::Named(id) => Some(PickedBlade::Named(id)),
             Pick::Angle(deg) => {
                 let s = lock(&self.session);
                 let m = s.machines.get(machine);
-                m.and_then(|m| s.named_offset(&m.profile_id, deg))
-                    .map(|_| PickedBlade::Angle(deg))
+                let known = m.and_then(|m| s.named_offset(&m.profile_id, deg));
+                drop(s);
+                if known.is_none() {
+                    self.ui.manage.edit.angle = Some(deg);
+                }
+                known.map(|_| PickedBlade::Angle(deg))
             }
             Pick::Other => None,
         };

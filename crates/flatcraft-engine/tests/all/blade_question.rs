@@ -878,3 +878,93 @@ fn a_summa_blade_with_0_9_is_no_size() {
     assert_eq!(s.half_for_tool(&garage(), &summa), None);
     assert_eq!(s.half_for_tool(&garage(), &typed), Some(0.45));
 }
+
+/// "Add tool..." does not ask for the angle of a blade that was picked by its
+/// name, also when its maker says none.
+#[test]
+fn a_blade_picked_by_name_is_not_asked_for_its_angle() {
+    let new = || NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.23,
+        numbered_cap: false,
+        name: "Second".into(),
+    };
+    let there = |text: &str, pick: Option<&str>| {
+        let d = dirs();
+        let mut s = session_with(&d, text);
+        if let Some(id) = pick {
+            s.pick_blade(&garage(), &named(id)).unwrap();
+        }
+        s.add_tool(&garage(), new(), Some(45.0)).unwrap();
+        stored(&d).tools[0].angle_deg
+    };
+    assert_eq!(there(&plain(JINKA), Some("graphtec-cb09")), None);
+    // One FlatCraft named itself says nothing, with an own offset too.
+    assert_eq!(there(&plain(JINKA), None), Some(45.0));
+    let own = listed(JINKA, "offset_mm = 0.31\n");
+    assert_eq!(there(&own, None), Some(45.0));
+}
+
+/// A job cuts with the offset of the blade that was picked by name, and with
+/// two of them each step has its own.
+#[test]
+fn a_job_has_the_offset_of_each_named_blade() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    with_a_star(&mut s, JINKA);
+    let before = bytes(&s);
+    s.pick_blade(&garage(), &named("roland-zec-u3050")).unwrap();
+    let job = frozen(&s);
+    assert_eq!(job.steps[0].offset_mm, Some(0.5));
+    let sent = bytes(&s);
+    assert_ne!(sent, before);
+    // The same bytes as with the offset typed by hand.
+    let d = dirs();
+    let mut by_hand = session_with(&d, &listed(JINKA, "offset_mm = 0.5\n"));
+    with_a_star(&mut by_hand, JINKA);
+    assert_eq!(sent, bytes(&by_hand));
+
+    let two = |blades: [NewTool; 2]| {
+        let d = dirs();
+        let mut s = session_with(&d, &plain(JINKA));
+        with_a_star(&mut s, JINKA);
+        let [a, b] = blades.map(|new| s.add_tool(&garage(), new, None).unwrap());
+        let first = s.doc().document.job.steps[0].id.0;
+        run(&mut s, "steps.set", json!({ "id": first, "tool_id": a }));
+        let star = import_svg(&mut s, "second", include_str!("../fixtures/star.svg"));
+        let to = json!({ "ids": [star], "x_mm": 120.0, "y_mm": 20.0 });
+        run(&mut s, "object.move", to);
+        let second = run(&mut s, "steps.add", json!({ "tool": "blade" }))["id"].clone();
+        let values = json!({ "id": second, "tool_id": b, "speed": 5, "force": 10, "passes": 1 });
+        run(&mut s, "steps.set", values);
+        let onto = json!({ "ids": [star], "step": second });
+        run(&mut s, "object.set_step", onto);
+        let steps = frozen(&s).steps;
+        let of = |s: &flatcraft_engine::jobs::FrozenStep| {
+            let sent = s.result.as_ref().unwrap().job.bytes.clone();
+            (s.offset_mm, sent)
+        };
+        steps.iter().map(of).collect::<Vec<_>>()
+    };
+    let by_name = |id: &str, offset_mm: f64, name: &str| NewTool::Named {
+        blade: id.into(),
+        offset_mm,
+        numbered_cap: false,
+        name: name.into(),
+    };
+    let typed = |offset_mm: f64, name: &str| NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm,
+        numbered_cap: false,
+        name: name.into(),
+    };
+    let cuts = two([
+        by_name("roland-zec-u3050", 0.5, "Roland ZEC-U3050"),
+        by_name("graphtec-cb09", 0.45, "Graphtec CB09"),
+    ]);
+    let offsets: Vec<_> = cuts.iter().map(|c| c.0).collect();
+    assert_eq!(offsets, [Some(0.5), Some(0.45)]);
+    assert_eq!(cuts, two([typed(0.5, "A"), typed(0.45, "B")]));
+    let turned = two([typed(0.45, "A"), typed(0.5, "B")]);
+    assert!(cuts[0].1 != turned[0].1 && cuts[1].1 != turned[1].1);
+}

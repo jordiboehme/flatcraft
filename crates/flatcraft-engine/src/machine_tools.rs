@@ -251,11 +251,14 @@ pub enum ToolField {
 
 impl Machine {
     /// Whether nothing says yet which blade is there: no blade of the list
-    /// has an angle, and the person added none. The first blade that is
-    /// added asks for it.
-    pub fn asks_first_blade(&self) -> bool {
+    /// has an angle or was picked by its name, and the person added none. The
+    /// first blade that is added asks for it.
+    pub fn asks_first_blade(&self, data: &flatcraft_materials::Materials) -> bool {
+        // One picked by name can have no angle: then it has an offset, and a
+        // name that is not one FlatCraft gives a blade it does not know.
+        let by_name = |t: &MachineTool| t.offset_mm.is_some() && !t.has_given_name(data);
         (self.tools.iter().filter(|t| t.is_blade()))
-            .all(|t| t.angle_deg.is_none() && !is_added_blade(&t.id))
+            .all(|t| t.angle_deg.is_none() && !is_added_blade(&t.id) && !by_name(t))
     }
 
     /// Takes `tools` as the list. FlatCraft 0.4.0 drops the list and keeps
@@ -332,10 +335,9 @@ pub fn checked_offset(mm: f64) -> Result<f64, String> {
     }
 }
 
-/// `value` inside `range`, the preset's speed or force (`what`).
 /// Half of `offset_mm` when that is 0.9 or 1.5 on a Silhouette that
-/// FlatCraft steers: the packet of such a blade says how thick it is, and
-/// its offset is half of it. `None` on every other plotter, where a blade can
+/// FlatCraft steers: that is how thick such a blade is, and its offset is
+/// half of it. `None` on every other plotter, where a blade can
 /// really have 0.9.
 pub fn half_of_blade_size(preset: &PlotterProfile, offset_mm: f64) -> Option<f64> {
     let silhouette = matches!(preset.protocol, Protocol::Gpgl { .. });
@@ -350,6 +352,7 @@ fn half_of_size(mm: f64) -> Option<f64> {
     sizes.find(|s| (s - mm).abs() < 1e-6).map(|s| s / 2.0)
 }
 
+/// `value` inside `range`, the preset's speed or force (`what`).
 fn checked_range(what: &str, value: u8, range: [u8; 2]) -> Result<u8, String> {
     let [lo, hi] = range;
     if (lo..=hi).contains(&value) {
@@ -448,7 +451,7 @@ fn list_before(
         tools.insert(0, blade_there(s, m, first_angle));
     } else if let Some(deg) = first_angle
         && for_blade
-        && m.asks_first_blade()
+        && m.asks_first_blade(&s.materials.data)
         && let Some(at) = tools.iter().position(MachineTool::is_blade)
     {
         let name = blade_name(deg);
@@ -1029,6 +1032,9 @@ impl Session {
         let mm = blade.offset_mm?;
         let half = half_of_blade_size(&preset_of(self, m).ok()?, mm)?;
         let mut named = self.materials.data.named_blades();
+        // The tool keeps no link to its entry, only the name it got from it,
+        // and a second one is called "... 2": so the start of the name is
+        // enough. The offset has to fit as well.
         let has_it = named.any(|b| {
             blade.name.starts_with(&b.name) && b.offset_mm.is_some_and(|o| (o - mm).abs() < 1e-6)
         });

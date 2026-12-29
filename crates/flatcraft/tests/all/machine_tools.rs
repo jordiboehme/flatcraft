@@ -1767,3 +1767,71 @@ fn a_blade_that_really_has_0_9_gets_no_hint() {
     press_add(h);
     assert!(!shows(h, "That looks like the size"));
 }
+
+// ------------------------------------------------------ what a reader hears
+
+/// The screen reader hears what a row shows beside its name, and the offset.
+#[test]
+fn a_row_of_the_blades_says_what_it_is_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    open_blades(h);
+    click_button(h, "Roland");
+    for (role, name, says) in [
+        (Role::Button, "Roland", "8 blades"),
+        (
+            Role::ListBoxOption,
+            "45° blade",
+            "any maker, offset 0.38 mm",
+        ),
+        (
+            Role::ListBoxOption,
+            "Roland ZEC-U3050",
+            "60°, thick material, offset 0.5 mm",
+        ),
+        // Its name says the angle already.
+        (
+            Role::ListBoxOption,
+            "Roland 30° replacement blade",
+            "from a set of three, offset 0.25 mm",
+        ),
+    ] {
+        let node = h.get_by_role_and_label(role, name);
+        let said = node.accesskit_node().description();
+        assert_eq!(said.as_deref(), Some(says), "{name}");
+    }
+}
+
+/// The card of the button says only what is known about such blades.
+#[test]
+fn the_card_of_use_half_says_where_it_is_from() {
+    let dir = tempfile::tempdir().unwrap();
+    silhouette_host(&dir);
+    let s = session(&dir);
+    let id = add_machine(&s, "mine", "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    for (typed, half) in [("0.9", "0.45"), ("1.5", "0.75")] {
+        type_only(h, "Offset (mm)", typed);
+        let card = format!(
+            "Puts {half} mm into the field above. 0.9 and 1.5 mm are how thick such blades are. The tip stands half of that off the middle."
+        );
+        assert!(card_says(h, Role::Button, &format!("Use {half}"), &card));
+    }
+}
+
+/// A first blade picked by its name is known: the dialog does not ask.
+#[test]
+fn the_dialog_does_not_ask_about_a_blade_picked_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let picked = flatcraft_engine::machine_tools::PickedBlade::Named("graphtec-cb09".into());
+    s.lock().unwrap().pick_blade(&id, &picked).unwrap();
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    assert!(!shows(h, FIRST_ROW));
+}
