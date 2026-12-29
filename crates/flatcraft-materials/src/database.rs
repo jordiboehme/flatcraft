@@ -199,6 +199,7 @@ impl Database {
                             ));
                         }
                     }
+                    check_named(path, &b)?;
                     db.blades.insert(b.id.clone(), b);
                 }
                 ["machines", _] => {
@@ -509,4 +510,34 @@ impl Database {
             })
             .clone()
     }
+}
+
+/// A blade to pick by name has its offset and says what it is for; any other
+/// has none of the values of one.
+fn check_named(path: &str, b: &Blade) -> Result<(), DataError> {
+    let wrong = |why: String| Err(DataError::new(path, why));
+    let Some(maker) = &b.maker else {
+        if b.offset_mm.is_some() || b.suits.is_some() || b.shank_mm.is_some() || b.note.is_some() {
+            return wrong("offset_mm, suits, shank_mm and note need a maker".into());
+        }
+        return Ok(());
+    };
+    if !b.name.starts_with(maker.as_str()) || maker.trim().is_empty() {
+        return wrong("the name of a blade starts with its maker".into());
+    }
+    if !b.offsets.is_empty() {
+        return wrong("a blade with a maker has one offset_mm and no offsets".into());
+    }
+    if !(b.offset_mm).is_some_and(|mm| mm > 0.0 && mm <= MAX_HOST_OFFSET_MM) {
+        return wrong(format!(
+            "a blade with a maker needs an offset_mm above 0 and up to {MAX_HOST_OFFSET_MM}"
+        ));
+    }
+    if b.shank_mm.is_some_and(|mm| !(mm > 0.0 && mm.is_finite())) {
+        return wrong("shank_mm goes above 0".into());
+    }
+    if b.suits.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return wrong("a blade with a maker says what it suits".into());
+    }
+    Ok(())
 }

@@ -7,8 +7,8 @@ use flatcraft_core::document::{Step, Tool};
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
 
 use super::{
-    MachineTool, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset, list_before,
-    preset_of, usable,
+    MachineTool, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset,
+    half_of_blade_size, half_of_size, list_before, preset_of, usable,
 };
 use crate::jobs::FrozenJob;
 use crate::machines::{self, Machine, MachineId, Machines, blade_of_cuts};
@@ -38,9 +38,18 @@ pub struct BladeQuestion {
     /// The offsets the blade files name for 45 and for 60 degrees here, mm.
     pub at_45: Option<f64>,
     pub at_60: Option<f64>,
+    /// It is a Silhouette, whose blades have a size that is easy to take for
+    /// the offset ([`half_of_blade_size`]).
+    pub sizes: bool,
 }
 
 impl BladeQuestion {
+    /// Half of the typed `offset_mm` when that looks like the size of the
+    /// blade.
+    pub fn half_of_size(&self, offset_mm: f64) -> Option<f64> {
+        self.sizes.then(|| half_of_size(offset_mm)).flatten()
+    }
+
     pub fn named(&self, angle_deg: f64) -> Option<f64> {
         if angle_deg == 45.0 {
             self.at_45
@@ -56,12 +65,19 @@ impl BladeQuestion {
 /// ([`Session::take_blade_back`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BladeSet {
-    pub angle_deg: f64,
+    /// `None` for a blade picked by name whose maker says no angle.
+    pub angle_deg: Option<f64>,
+    /// The name of a blade picked by name.
+    pub named: Option<String>,
     pub offset_mm: f64,
     /// The person typed the offset; else it is the one of the blade files.
     pub typed: bool,
     /// The offset of before.
     pub was_mm: f64,
+    /// What the blade was called after the answer.
+    called: String,
+    /// The question was put away before the answer.
+    put_away: bool,
     /// The blade before the answer.
     before: MachineTool,
     /// The blade was not on a list; and `Machine.blade` then.
@@ -73,6 +89,23 @@ impl BladeSet {
     pub fn blade_id(&self) -> &str {
         &self.before.id
     }
+}
+
+/// A blade picked from the list of blades ([`Session::pick_blade`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PickedBlade {
+    /// A 45 or 60 degree blade of any maker.
+    Angle(f64),
+    /// The id of a blade to pick by name.
+    Named(String),
+}
+
+/// What the person said about a blade.
+struct Said {
+    angle_deg: Option<f64>,
+    offset_mm: f64,
+    typed: bool,
+    named: Option<String>,
 }
 
 /// What the start check of a job says about the blade.
@@ -147,6 +180,7 @@ impl Session {
             offset_mm: steered_mm(&preset)?,
             at_45: self.named_offset(&m.profile_id, 45.0),
             at_60: self.named_offset(&m.profile_id, 60.0),
+            sizes: half_of_blade_size(&preset, 0.9).is_some(),
         })
     }
 
@@ -254,51 +288,103 @@ impl Session {
     ) -> Result<BladeSet, String> {
         let angle_deg = checked_angle(angle_deg)?;
         let typed = typed_mm.map(checked_offset).transpose()?;
+        self.store_answer(machine, |s, m| {
+            if m.remembered.blade_answered {
+                return Err(ANSWERED.into());
+            }
+            s.said_angle(m, angle_deg, typed)
+        })
+    }
+
+    /// The blade in `machine` is the one `picked` from the list. That works
+    /// also once the question was put away, or closed by a written file,
+    /// while nobody said which blade it is.
+    pub fn pick_blade(
+        &mut self,
+        machine: &MachineId,
+        picked: &PickedBlade,
+    ) -> Result<BladeSet, String> {
+        self.store_answer(machine, |s, m| match picked {
+            PickedBlade::Angle(deg) => s.said_angle(m, checked_angle(*deg)?, None),
+            PickedBlade::Named(id) => {
+                let blade = s.named_blade(id)?;
+                Ok(Said {
+                    angle_deg: blade.angle_deg,
+                    offset_mm: checked_offset(blade.offset_mm.unwrap_or_default())?,
+                    typed: false,
+                    named: Some(blade.name.clone()),
+                })
+            }
+        })
+    }
+
+    fn said_angle(&self, m: &Machine, deg: f64, typed: Option<f64>) -> Result<Said, String> {
+        let named = self.named_offset(&m.profile_id, deg);
+        Ok(Said {
+            angle_deg: Some(deg),
+            offset_mm: (typed.or(named)).ok_or("Type the offset of the blade, in millimetres.")?,
+            typed: typed.is_some(),
+            named: None,
+        })
+    }
+
+    /// Stores what `said` gives for the blade in `machine`, while nobody
+    /// said it before.
+    fn store_answer(
+        &mut self,
+        machine: &MachineId,
+        said: impl FnOnce(&Self, &Machine) -> Result<Said, String>,
+    ) -> Result<BladeSet, String> {
         self.update_machine(machine, |s, m| {
-            if m.remembered.blade_answered || s.blade_known(m) != Some(false) {
+            if s.blade_known(m) != Some(false) {
                 return Err(ANSWERED.into());
             }
             s.no_job_cuts(machine)?;
-            let named = s.named_offset(&m.profile_id, angle_deg);
-            let offset_mm =
-                (typed.or(named)).ok_or("Type the offset of the blade, in millimetres.")?;
+            let said = said(s, m)?;
             let preset = preset_of(s, m)?;
             let was_mm = steered_mm(&preset).unwrap_or(preset.blade_offset_mm);
             let (id, unlisted) = on_the_list(s, m)?;
             let before = m.tool(&id).ok_or(TOOL_GONE)?.clone();
-            let name = blade_name(angle_deg);
-            let renamed = before.has_given_name(&s.materials.data)
-                && checked_name(&m.tools, &name, Some(&id)).is_ok();
+            let name = (said.named.clone()).or(said.angle_deg.map(blade_name));
+            // A name the person gave stays.
+            let name = name.filter(|name| {
+                before.has_given_name(&s.materials.data)
+                    && checked_name(&m.tools, name, Some(&id)).is_ok()
+            });
             let blade = usable(&mut m.tools, &id)?;
             blade.rest.remove("angle_deg");
-            blade.angle_deg = Some(angle_deg);
-            blade.set_offset(offset_mm);
-            if renamed {
+            blade.angle_deg = said.angle_deg;
+            blade.set_offset(said.offset_mm);
+            if let Some(name) = name {
                 blade.name = name;
             }
-            m.remembered.blade_answered = true;
+            let called = blade.name.clone();
+            let put_away = std::mem::replace(&mut m.remembered.blade_answered, true);
             Ok(BladeSet {
-                angle_deg,
-                offset_mm,
-                typed: typed.is_some(),
+                angle_deg: said.angle_deg,
+                named: said.named,
+                offset_mm: said.offset_mm,
+                typed: said.typed,
                 was_mm,
+                called,
+                put_away,
                 before,
                 unlisted,
             })
         })
     }
 
-    /// Undoes [`Session::answer_blade`]: the blade is as it was, and the
-    /// question is open again. Refused when the blade was changed since.
+    /// Undoes [`Session::answer_blade`] and [`Session::pick_blade`]: the
+    /// blade is as it was, and so is the question. Refused when the blade was changed since.
     pub fn take_blade_back(&mut self, machine: &MachineId, was: &BladeSet) -> Result<(), String> {
         self.update_machine(machine, |s, m| {
             s.no_job_cuts(machine)?;
             let only = m.tools.len() == 1;
             let blade = usable(&mut m.tools, &was.before.id)?;
-            if blade.angle_deg != Some(was.angle_deg) || blade.offset_mm != Some(was.offset_mm) {
+            if blade.angle_deg != was.angle_deg || blade.offset_mm != Some(was.offset_mm) {
                 return Err(BLADE_CHANGED.into());
             }
-            let set_name = blade.name == blade_name(was.angle_deg);
+            let set_name = blade.name == was.called;
             blade.angle_deg = was.before.angle_deg;
             blade.offset_mm = was.before.offset_mm;
             for (key, value) in &was.before.rest {
@@ -312,7 +398,7 @@ impl Session {
                 m.new_blade_at = m.tools.remove(0).new_blade_at;
                 m.blade.clone_from(last_in);
             }
-            m.remembered.blade_answered = false;
+            m.remembered.blade_answered = was.put_away;
             Ok(())
         })
     }

@@ -1,0 +1,9 @@
+# Roland, Cutter Blade Reference Guide 2.0, February 2024. Its drawing
+# shows 58 degrees; Roland sells it as 60.
+id = "roland-zec-u3100"
+name = "Roland ZEC-U3100"
+maker = "Roland"
+suits = "the thickest material"
+angle_deg = 60.0
+offset_mm = 1.00
+shank_mm = 2.0

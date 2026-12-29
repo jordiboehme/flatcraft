@@ -12,11 +12,12 @@ use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::commands::steps::{PEN_FORCE, PEN_SPEED};
 use flatcraft_engine::machine_tools::{
     BladeQuestion, MACHINE_GONE, MachineTool, NewTool, RemovedTool, ToolChange, ToolField,
-    blade_name,
+    blade_name, half_of_blade_size,
 };
 use flatcraft_engine::machines::{Machine, MachineId};
 use flatcraft_engine::session::Session;
 
+use super::blade_picker::{self, Blades, Pick};
 use crate::ui::calc;
 use crate::ui::dialog::{Answer, Dialog, Kind};
 use crate::ui::groups::card;
@@ -85,6 +86,8 @@ pub const FIRST_ROW: &str = "The blade in the machine now";
 pub const FIRST_ANGLE_FIELD: &str = "Angle of that blade (degrees)";
 const OTHER: &str = "Other";
 const UNKNOWN: &str = "I don't know";
+/// The Blade row of a blade nobody named.
+const NOT_SAID: &str = "Not picked yet";
 const FIRST_HINT: &str = "Names the blade that is in the machine now, so you can tell the two apart. Its offset, its cuts and its settings stay as they are. Pick I don't know if you are not sure.";
 const KIND_HINT: &str = "A blade cuts. A pen draws. Each tool keeps its own values.";
 const ANGLE_HINT: &str = "The angle of the blade's tip. It is printed on the blade or its packet. 45 degrees suits vinyl and paper, 60 degrees suits thick or fine work. Pick Other for any other.";
@@ -121,6 +124,9 @@ pub(crate) struct ToolsRow {
     pub(crate) list: Vec<Line>,
     /// "Which blade is in your ...?", while it is open.
     question: Option<BladeQuestion>,
+    /// The id of the blade in the machine while nobody said which one it is,
+    /// and the list to pick it from.
+    pick: Option<(String, Blades)>,
     /// The plotter steers the knife itself.
     firmware: bool,
     /// The plotter sets the depth of the blade itself.
@@ -229,6 +235,10 @@ pub(crate) fn read(
         one,
         list,
         question: s.blade_question(&m.id),
+        pick: m
+            .blade_tool()
+            .filter(|_| s.blade_known(m) == Some(false))
+            .map(|t| (t.id.clone(), Blades::of(s, &m.profile_id))),
         firmware: matches!(
             preset.knife_compensation,
             KnifeCompensation::Firmware { .. }
@@ -280,6 +290,16 @@ pub(crate) struct Edit {
     pub(crate) refocus: Option<ToolField>,
     /// The field typed into and not stored yet, and what it showed then.
     typed: Option<(ToolField, String)>,
+    /// Open the list of blades in the next frame.
+    pub(crate) open_blades: bool,
+    /// Half of the offset that was just stored, when that looks like the
+    /// size of the blade.
+    half: Option<f64>,
+}
+
+/// The list of blades of the picked tool, and the one of the dialog.
+fn blades_id(dialog: bool) -> egui::Id {
+    egui::Id::unique(("flatcraft-blade-picker", dialog))
 }
 
 fn field_id(field: ToolField) -> egui::Id {
@@ -666,6 +686,27 @@ fn details(
         )
         .truncate(),
     );
+    let blades = (row.pick.as_ref()).filter(|(id, _)| *id == line.id);
+    if let Some((_, blades)) = blades {
+        let open = std::mem::take(&mut edit.open_blades) && why.is_none();
+        ui.horizontal_top(|ui| {
+            manage::label(ui, t, manage::BLADE);
+            let size = vec2(metrics::SETTINGS_COMBO_WIDTH, metrics::CONTROL);
+            let layout = Layout::top_down(Align::Min);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.add_enabled_ui(why.is_none(), |ui| {
+                    let id = blades_id(false);
+                    let (r, picked) = blade_picker::show(ui, id, NOT_SAID, blades, None, open);
+                    set_name(ui, &r, manage::BLADE);
+                    card(&r, manage::BLADE, blade_picker::FIELD_CARD, why, false);
+                    if let Some(picked) = picked {
+                        out.push(Do::PickNamed(machine.clone(), picked));
+                    }
+                });
+            });
+        });
+    }
+    let half = (edit.half).filter(|h| why.is_none() && line.offset == h * 2.0);
     let mut field = |ui: &mut Ui,
                      field: ToolField,
                      texts: (&str, &str, &str),
@@ -705,6 +746,19 @@ fn details(
         let offset = (OFFSET, OFFSET, hint.as_str());
         let stored = millimetres(line.offset);
         field(ui, ToolField::Offset, offset, stored, out);
+        if let Some(half) = half {
+            ui.horizontal_top(|ui| {
+                manage::label(ui, t, "");
+                ui.vertical(|ui| {
+                    if blade_picker::size_hint(ui, t, half) {
+                        let (machine, tool) = (machine.clone(), line.id.clone());
+                        let half = millimetres(half);
+                        let field = ToolField::Offset;
+                        out.push(Do::ChangeTool(machine, tool, field, half, false));
+                    }
+                });
+            });
+        }
         ui.horizontal_top(|ui| {
             manage::label(ui, t, "");
             let mut cap = line.cap;
@@ -789,6 +843,8 @@ impl Angle {
 pub(crate) struct AddTool {
     machine: MachineId,
     kind: NewKind,
+    /// The id of the blade picked by name; then `angle` says nothing.
+    named: Option<String>,
     angle: Angle,
     other: String,
     offset: String,
@@ -812,6 +868,7 @@ impl AddTool {
         Self {
             machine,
             kind: NewKind::Blade,
+            named: None,
             angle: Angle::A60,
             other: String::new(),
             offset: String::new(),
@@ -835,6 +892,31 @@ impl AddTool {
             .flatten()
     }
 
+    /// Takes over what was picked in the list of blades.
+    fn pick(&mut self, picked: Pick) {
+        self.named = None;
+        match picked {
+            Pick::Angle(45.0) => self.angle = Angle::A45,
+            Pick::Angle(_) => self.angle = Angle::A60,
+            Pick::Other => self.angle = Angle::Other,
+            Pick::Named(id) => {
+                self.named = Some(id);
+                // A value typed for another blade is not the one of this.
+                self.offset_typed = false;
+            }
+        }
+    }
+
+    /// What is picked in that list.
+    fn picked(&self) -> Pick {
+        match (&self.named, self.angle) {
+            (Some(id), _) => Pick::Named(id.clone()),
+            (None, Angle::A45) => Pick::Angle(45.0),
+            (None, Angle::A60) => Pick::Angle(60.0),
+            (None, _) => Pick::Other,
+        }
+    }
+
     /// What would be added, or which value is not right.
     fn tool(&self, asks: bool) -> Result<NewTool, (ToolField, String)> {
         let number = |f: Field, text: &str, field, empty: &str| {
@@ -856,19 +938,25 @@ impl AddTool {
             angle_of(self.first, &self.first_other, ToolField::FirstAngle)?;
         }
         let name = self.name.clone();
-        Ok(match self.kind {
-            NewKind::Blade => NewTool::Blade {
+        let offset = || {
+            let empty = "Type the offset of the blade, in millimetres.";
+            let field = Field::new(NumKind::Length);
+            number(field, &self.offset, ToolField::Offset, empty)
+        };
+        Ok(match (self.kind, &self.named) {
+            (NewKind::Blade, Some(blade)) => NewTool::Named {
+                blade: blade.clone(),
+                offset_mm: offset()?,
                 numbered_cap: self.cap,
-                angle_deg: angle_of(self.angle, &self.other, ToolField::Angle)?,
-                offset_mm: number(
-                    Field::new(NumKind::Length),
-                    &self.offset,
-                    ToolField::Offset,
-                    "Type the offset of the blade, in millimetres.",
-                )?,
                 name,
             },
-            NewKind::Pen => {
+            (NewKind::Blade, None) => NewTool::Blade {
+                numbered_cap: self.cap,
+                angle_deg: angle_of(self.angle, &self.other, ToolField::Angle)?,
+                offset_mm: offset()?,
+                name,
+            },
+            (NewKind::Pen, _) => {
                 let whole = |text: &str, field, empty| {
                     let v = number(Field::plain().integer(), text, field, empty)?;
                     Ok(v.clamp(0.0, 255.0) as u8)
@@ -988,6 +1076,26 @@ fn angle_line(ui: &mut Ui, t: &Tokens) {
     });
 }
 
+/// The list of blades in the dialog.
+fn pick_ui(ui: &mut Ui, d: &mut AddTool, blades: &Blades) {
+    let now = d.picked();
+    let label = match &now {
+        Pick::Named(id) => blades.get(id).map_or_else(String::new, |b| b.name.clone()),
+        Pick::Angle(deg) => blade_name(*deg),
+        Pick::Other => blade_picker::OTHER.to_string(),
+    };
+    let (r, picked) = blade_picker::show(ui, blades_id(true), &label, blades, Some(&now), false);
+    set_name(ui, &r, manage::BLADE);
+    card(&r, manage::BLADE, blade_picker::FIELD_CARD, None, false);
+    if let Some(picked) = picked {
+        if picked == Pick::Other {
+            let angle = egui::Id::unique(("flatcraft-add-tool", ToolField::Angle as u8));
+            ui.memory_mut(|m| m.request_focus(angle));
+        }
+        d.pick(picked);
+    }
+}
+
 /// The content of the dialog. Returns why the tool cannot be added.
 fn dialog_content(
     ui: &mut Ui,
@@ -1029,11 +1137,23 @@ fn dialog_content(
     });
     let base = match d.kind {
         NewKind::Blade => {
-            ui.horizontal(|ui| {
-                dialog_label(ui, t, ANGLE);
-                choices(ui, t, (ANGLE, ANGLE_HINT), &mut d.angle, &angles);
-            });
-            if d.angle == Angle::Other {
+            let preset = (session.machines.get(&d.machine)).map(|m| m.profile_id.clone());
+            let plotter = (preset.as_ref()).and_then(|p| session.profiles.plotter(p).ok());
+            let steers = (plotter.as_ref())
+                .is_some_and(|p| matches!(p.knife_compensation, KnifeCompensation::Host { .. }));
+            if let Some(preset) = preset.as_ref().filter(|_| steers) {
+                ui.horizontal(|ui| {
+                    dialog_label(ui, t, manage::BLADE);
+                    pick_ui(ui, d, &Blades::of(session, preset));
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    dialog_label(ui, t, ANGLE);
+                    choices(ui, t, (ANGLE, ANGLE_HINT), &mut d.angle, &angles);
+                });
+            }
+            let by_name = (d.named.as_ref()).and_then(|id| session.named_blade(id).ok());
+            if d.named.is_none() && d.angle == Angle::Other {
                 dialog_field(
                     ui,
                     t,
@@ -1048,20 +1168,15 @@ fn dialog_content(
                 }
             }
             let angle = d.angle.degrees(&d.other);
-            let preset = session
-                .machines
-                .get(&d.machine)
-                .map(|m| m.profile_id.clone());
-            let named = angle
-                .zip(preset.as_ref())
-                .and_then(|(a, p)| session.named_offset(p, a));
+            let named = match by_name {
+                Some(b) => b.offset_mm,
+                None => (angle.zip(preset.as_ref())).and_then(|(a, p)| session.named_offset(p, a)),
+            };
             if !d.offset_typed {
                 d.offset = match &named {
                     Some(mm) => millimetres(*mm),
-                    None => preset
-                        .as_ref()
-                        .and_then(|p| session.profiles.plotter(p).ok())
-                        .map(|p| millimetres(preset_offset(&p)))
+                    None => (plotter.as_ref())
+                        .map(|p| millimetres(preset_offset(p)))
                         .unwrap_or_default(),
                 };
             }
@@ -1073,15 +1188,26 @@ fn dialog_content(
                 ToolField::Offset,
                 before.as_ref(),
             );
-            // Nothing to add to a value the person typed.
+            // Nothing to add to a value the person typed, unless it looks
+            // like the size of the blade.
             if !d.offset_typed {
                 let line = named.map_or(LOOK_UP, |_| blade_question::PACKET);
                 under_field(ui, t, line);
+            } else if let Some(half) = (Field::new(NumKind::Length).eval(&d.offset, None).ok())
+                .filter(|mm| by_name.and_then(|b| b.offset_mm) != Some(*mm))
+                .zip(plotter.as_ref())
+                .and_then(|(mm, p)| half_of_blade_size(p, mm))
+            {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_exact_size(vec2(LABEL_W, 0.0), Sense::hover());
+                    ui.vertical(|ui| {
+                        if blade_picker::size_hint(ui, t, half) {
+                            d.offset = millimetres(half);
+                        }
+                    });
+                });
             }
-            let sets_itself = preset
-                .as_ref()
-                .and_then(|p| session.profiles.plotter(p).ok())
-                .is_some_and(|p| p.capabilities.auto_blade);
+            let sets_itself = (plotter.as_ref()).is_some_and(|p| p.capabilities.auto_blade);
             ui.horizontal_top(|ui| {
                 dialog_label(ui, t, "");
                 if cap_choice(ui, &mut d.cap, None, sets_itself) {
@@ -1089,7 +1215,10 @@ fn dialog_content(
                     ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
                 }
             });
-            angle.map(blade_name)
+            match by_name {
+                Some(b) => Some(b.name.clone()),
+                None => angle.map(blade_name),
+            }
         }
         NewKind::Pen => Some("Pen".to_string()),
     };
@@ -1178,6 +1307,8 @@ impl FlatCraftApp {
         };
         let mut dialog = Dialog::new("flatcraft-add-tool", Kind::Info, DIALOG_TITLE);
         dialog.width = metrics::SMALL_DIALOG_W;
+        // A click beside the open list closes the list and nothing else.
+        let list_open = egui::Popup::is_id_open(ctx, blades_id(true));
         let answer = dialog
             .primary(DIALOG_ADD)
             .primary_hint(DIALOG_ADD_HINT)
@@ -1187,7 +1318,7 @@ impl FlatCraftApp {
                 let problem = dialog_content(ui, &t, &mut d, &s, asks);
                 why.map(str::to_string).or(problem)
             });
-        match answer {
+        match answer.filter(|_| !list_open) {
             None => self.ui.manage.add_tool = Some(d),
             Some(Answer::Primary) => {
                 let done = d
@@ -1220,7 +1351,13 @@ impl FlatCraftApp {
     ) {
         let done = change_of(field, text)
             .and_then(|change| lock(&self.session).change_tool(machine, tool, change));
+        let half = (done.is_ok() && field == ToolField::Offset)
+            .then(|| lock(&self.session).half_for_tool(machine, tool))
+            .flatten();
         let edit = &mut self.ui.manage.edit;
+        if field == ToolField::Offset {
+            edit.half = half;
+        }
         let shown = edit.of.as_ref() == Some(&(machine.clone(), tool.to_string()));
         match done {
             Ok(()) if shown => {
@@ -1276,6 +1413,34 @@ impl FlatCraftApp {
             refocus: Some(ToolField::Offset),
             ..Edit::default()
         };
+    }
+
+    /// Goes to the blade `tool` of `machine`, the list to pick it from open.
+    pub(crate) fn show_blades(&mut self, machine: &MachineId, tool: String) {
+        self.show_blade(machine, tool);
+        let edit = &mut self.ui.manage.edit;
+        edit.refocus = None;
+        edit.open_blades = true;
+    }
+
+    /// Does what was picked in the list of blades of `machine`. A blade
+    /// without a known offset leads to the field for it.
+    pub(crate) fn pick_named(&mut self, machine: &MachineId, picked: Pick) {
+        use flatcraft_engine::machine_tools::PickedBlade;
+        let picked = match picked {
+            Pick::Named(id) => Some(PickedBlade::Named(id)),
+            Pick::Angle(deg) => {
+                let s = lock(&self.session);
+                let m = s.machines.get(machine);
+                m.and_then(|m| s.named_offset(&m.profile_id, deg))
+                    .map(|_| PickedBlade::Angle(deg))
+            }
+            Pick::Other => None,
+        };
+        match picked {
+            Some(picked) => self.pick_blade(machine, &picked),
+            None => self.ui.manage.edit.refocus = Some(ToolField::Offset),
+        }
     }
 
     /// Takes `tool` off the list of `machine`, with a notice that has an

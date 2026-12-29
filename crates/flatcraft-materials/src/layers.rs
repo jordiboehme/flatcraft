@@ -268,6 +268,13 @@ impl Materials {
         all.into_values()
     }
 
+    /// The blades to pick by name, by maker and then by name.
+    pub fn named_blades(&self) -> impl Iterator<Item = &Blade> {
+        let mut named: Vec<&Blade> = self.blades().filter(|b| b.maker.is_some()).collect();
+        named.sort_by(|a, b| (&a.maker, &a.name).cmp(&(&b.maker, &b.name)));
+        named.into_iter()
+    }
+
     /// The id cuts and projects count for: the shipped id of a linked own
     /// product, else the id itself.
     pub fn canonical<'a>(&'a self, id: &'a str) -> &'a str {

@@ -1897,3 +1897,32 @@ fn an_hpgl_usb_preset_dims_speed_without_a_range() {
     let t = plotter_toml(&dir, "user-my-vevor");
     assert_eq!(t["protocol"]["Hpgl"]["speed"].as_integer(), Some(20));
 }
+
+/// On a Silhouette that FlatCraft steers 0.9 is the size of the blade.
+#[test]
+fn the_host_offset_knows_the_size_of_a_blade() {
+    let size = "That looks like the size of the blade. The offset is half of it: 0.45 mm.";
+    for (from, hints) in [("silhouette-cameo-2", true), ("jinka-xl-pro-721", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let plotters = dir.path().join("profiles/plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        let own = format!(
+            "id = \"own\"\nname = \"own\"\ninherits = \"{from}\"\nknife_compensation = {{ Host = {{ offset_mm = 0.3, pivot_threshold_deg = 0.0 }} }}\n"
+        );
+        std::fs::write(plotters.join("own.toml"), own).unwrap();
+        let s = session(&dir);
+        let mut h = harness(&dir, &s);
+        open(&mut h, "Plotters");
+        click(&mut h, "own");
+        assert!(h.query_by_label(size).is_none());
+        type_into(&mut h, "Host offset (mm)", "0.9");
+        assert_eq!(h.query_by_label(size).is_some(), hints, "{from}");
+        if hints {
+            click(&mut h, "Use 0.45");
+            assert!(h.query_by_label(size).is_none());
+            let label = value(&h, "Host offset (mm)");
+            let shown = h.get_by_label(&label).accesskit_node().value();
+            assert_eq!(shown.as_deref(), Some("0.45"));
+        }
+    }
+}

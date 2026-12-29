@@ -1,0 +1,7 @@
+# Siser, cutter settings, May 2023: "Juliet 45/60" with .250.
+id = "siser-60"
+name = "Siser 60° blade"
+maker = "Siser"
+suits = "Juliet and Romeo"
+angle_deg = 60.0
+offset_mm = 0.25

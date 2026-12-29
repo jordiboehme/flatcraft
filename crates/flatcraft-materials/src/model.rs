@@ -30,6 +30,22 @@ pub struct Blade {
     /// Its offsets. Where each is from stands in a comment of the file.
     #[serde(default)]
     pub offsets: Vec<BladeOffset>,
+    /// Who makes it. A blade with a maker is one to pick by name, on every
+    /// plotter: it has the one offset [`Self::offset_mm`] and says what it
+    /// [`Self::suits`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_mm: Option<f64>,
+    /// What it is for, in a few words: "thick material".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suits: Option<String>,
+    /// How thick its shank is, for the holder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shank_mm: Option<f64>,
+    /// One more sentence for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// The offset of a blade on some plotters.

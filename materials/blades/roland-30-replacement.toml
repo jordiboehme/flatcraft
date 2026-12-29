@@ -1,0 +1,10 @@
+# Shops that sell sets of 30, 45 and 60 degree blades for this holder (Secabo,
+# Clean Cut Blade and others). No blade of Roland itself.
+id = "roland-30-replacement"
+name = "Roland 30° replacement blade"
+maker = "Roland"
+suits = "from a set of three"
+angle_deg = 30.0
+offset_mm = 0.25
+shank_mm = 2.0
+note = "A blade of another maker for a Roland holder."

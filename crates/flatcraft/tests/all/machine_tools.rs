@@ -206,9 +206,71 @@ fn press_add(h: &mut AppHarness) {
     assert!(!dialog_open(h), "the dialog closed");
 }
 
+/// Picks a choice of the dialog. On a plotter that FlatCraft steers the angle
+/// of a new blade is in the list of blades.
 fn segment(h: &mut AppHarness, label: &str) {
+    if let Some(angle) = label.strip_prefix("Angle: ")
+        && h.query_by_role_and_label(Role::RadioButton, label)
+            .is_none()
+    {
+        open_blades(h);
+        match angle {
+            "Other" => pick_blade(h, "Other blade"),
+            angle => pick_blade(h, &format!("{angle} blade")),
+        }
+        return;
+    }
     h.get_by_role_and_label(Role::RadioButton, label).click();
     run(h);
+}
+
+const SEARCH: &str = "Search the blades";
+const MAKERS: [&str; 6] = ["GCC", "Graphtec", "Mimaki", "Roland", "Siser", "Summa"];
+
+fn open_blades(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::ComboBox, "Blade").click();
+    run(h);
+    run(h);
+    assert!(blades_open(h));
+}
+
+fn blades_open(h: &AppHarness) -> bool {
+    h.query_by_role_and_label(Role::TextInput, SEARCH).is_some()
+}
+
+fn pick_blade(h: &mut AppHarness, name: &str) {
+    // The list may have to scroll to it, like a person does.
+    h.get_by_role_and_label(Role::ListBoxOption, name)
+        .scroll_to_me();
+    run(h);
+    h.get_by_role_and_label(Role::ListBoxOption, name).click();
+    run(h);
+    assert!(!blades_open(h), "{name}");
+}
+
+/// The blades the open list shows, from top to bottom.
+fn listed(h: &AppHarness) -> Vec<String> {
+    let rows = h.query_all_by_role(Role::ListBoxOption);
+    rows.filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+/// What has the keys.
+fn has_keys(h: &AppHarness) -> String {
+    h.query_all(egui_kittest::kittest::by().predicate(|n| n.is_focused()))
+        .filter_map(|n| n.accesskit_node().label())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// A machine on a Silhouette preset of the person's own that FlatCraft
+/// steers. Call it before the session.
+fn silhouette_host(dir: &tempfile::TempDir) {
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let text = format!(
+        "id = \"mine\"\nname = \"mine\"\ninherits = \"{CAMEO}\"\nknife_compensation = {{ Host = {{ offset_mm = 0.45, pivot_threshold_deg = 0.0 }} }}\n"
+    );
+    std::fs::write(plotters.join("mine.toml"), text).unwrap();
 }
 
 /// Gives the machine file `model` a second blade.
@@ -1404,4 +1466,304 @@ fn the_card_of_a_typed_angle_has_a_title() {
     segment(h, "Angle: Other");
     let name = "Angle (degrees)";
     assert!(card_says(h, Role::TextInput, name, name));
+}
+
+// ---------------------------------------------------------------- by name
+
+#[test]
+fn a_blade_is_added_by_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    // The plain angles first, the makers folded, and the way to any other.
+    open_blades(h);
+    assert_eq!(listed(h), ["45° blade", "60° blade", "Other blade"]);
+    for maker in MAKERS {
+        h.get_by_role_and_label(Role::Button, maker);
+    }
+    let one = |h: &AppHarness| h.get_by_label("Other blade").rect();
+    let before = one(h);
+    click_button(h, "Roland");
+    assert_eq!(one(h), before, "nothing jumps");
+    assert_eq!(listed(h).len(), 3 + 8);
+    pick_blade(h, "Roland ZEC-U3050");
+    assert_eq!(value(h, "Offset (mm)"), "0.5");
+    assert_eq!(value(h, "Tool name"), "Roland ZEC-U3050");
+    h.get_by_label(PACKET);
+    // The offset follows the next one, also a typed one, and can be typed.
+    type_only(h, "Offset (mm)", "0.4");
+    open_blades(h);
+    assert!(
+        listed(h).contains(&"Roland ZEC-U3075".to_string()),
+        "still unfolded"
+    );
+    pick_blade(h, "Roland ZEC-U3100");
+    assert_eq!(value(h, "Offset (mm)"), "1");
+    type_only(h, "Offset (mm)", "0.95");
+    press_add(h);
+    let t = tool(&s, &id, "Roland ZEC-U3100");
+    assert_eq!((t.angle_deg, t.offset_mm), (Some(60.0), Some(0.95)));
+    // The same once more needs another name.
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    open_blades(h);
+    click_button(h, "Roland");
+    pick_blade(h, "Roland ZEC-U3100");
+    assert_eq!(value(h, "Tool name"), "Roland ZEC-U3100 2");
+}
+
+/// Its maker says no angle, so nobody does.
+#[test]
+fn a_blade_without_an_angle_is_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    open_blades(h);
+    click_button(h, "Graphtec");
+    pick_blade(h, "Graphtec CB09");
+    press_add(h);
+    let t = tool(&s, &id, "Graphtec CB09");
+    assert_eq!((t.angle_deg, t.offset_mm), (None, Some(0.45)));
+}
+
+#[test]
+fn the_search_finds_a_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    open_blades(h);
+    assert_eq!(has_keys(h), SEARCH);
+    for (typed, found) in [
+        ("roland small", vec!["Roland ZEC-U3017"]),
+        ("cb15u-k30", vec!["Graphtec CB15U"]),
+        ("U5025", vec!["Roland 45° blade"]),
+        ("juliet 60", vec!["Siser 60° blade"]),
+        ("nonsense", vec![]),
+    ] {
+        type_only(h, SEARCH, typed);
+        let mut expected = found.clone();
+        expected.push("Other blade");
+        assert_eq!(listed(h), expected, "{typed}");
+    }
+    h.get_by_label_contains("No blade here has that.");
+    // Enter without a match picks nothing, and adds no tool either.
+    h.key_press(Key::Enter);
+    run(h);
+    assert!(blades_open(h) && dialog_open(h));
+    type_only(h, SEARCH, "391-358");
+    h.key_press(Key::Enter);
+    run(h);
+    assert!(!blades_open(h) && dialog_open(h));
+    assert_eq!(value(h, "Tool name"), "Summa 391-358");
+    assert_eq!(value(h, "Offset (mm)"), "0.9");
+    // The next look starts without a search.
+    open_blades(h);
+    assert_eq!(value(h, SEARCH), "");
+}
+
+#[test]
+fn the_list_of_blades_works_with_the_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    let press = |h: &mut AppHarness, key| {
+        h.key_press(key);
+        run(h);
+    };
+    h.get_by_role_and_label(Role::ComboBox, "Blade").focus();
+    run(h);
+    press(h, Key::Enter);
+    assert!(blades_open(h) && dialog_open(h));
+    assert_eq!(has_keys(h), SEARCH);
+    // Escape closes the list and not the dialog.
+    press(h, Key::Escape);
+    assert!(!blades_open(h) && dialog_open(h));
+    assert_eq!(has_keys(h), "Blade");
+    press(h, Key::Enter);
+    for name in ["45° blade", "60° blade", "GCC"] {
+        press(h, Key::ArrowDown);
+        assert_eq!(has_keys(h), name);
+    }
+    press(h, Key::ArrowRight);
+    assert_eq!(has_keys(h), "GCC");
+    press(h, Key::ArrowDown);
+    assert_eq!(has_keys(h), "GCC black cap");
+    press(h, Key::ArrowLeft);
+    assert_eq!(has_keys(h), "GCC");
+    press(h, Key::ArrowLeft);
+    press(h, Key::ArrowDown);
+    assert_eq!(has_keys(h), "Graphtec");
+    press(h, Key::End);
+    assert_eq!(has_keys(h), "Other blade");
+    press(h, Key::Home);
+    press(h, Key::ArrowUp);
+    assert_eq!(has_keys(h), SEARCH);
+    for _ in 0..4 {
+        press(h, Key::ArrowDown);
+    }
+    // Enter unfolds a maker and picks a blade, and adds no tool.
+    press(h, Key::Enter);
+    press(h, Key::ArrowDown);
+    assert_eq!(has_keys(h), "Graphtec CB09");
+    press(h, Key::Enter);
+    assert!(!blades_open(h) && dialog_open(h));
+    assert_eq!(value(h, "Tool name"), "Graphtec CB09");
+}
+
+/// A click beside the open list closes the list, not the dialog.
+#[test]
+fn a_click_beside_the_list_keeps_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    open_blades(h);
+    common::click_at(h, egui::pos2(20.0, 700.0));
+    run(h);
+    assert!(!blades_open(h), "the list closed");
+    assert!(dialog_open(h), "the dialog is still there");
+}
+
+#[test]
+fn the_list_of_blades_fits_the_smallest_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window_sized(&dir, &s, &id, [900.0, 600.0]);
+    open_dialog(h);
+    open_blades(h);
+    let all = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+    let search = h.get_by_role_and_label(Role::TextInput, SEARCH).rect();
+    let other = h.get_by_role_and_label(Role::ListBoxOption, "Other blade");
+    assert!(all.contains_rect(search) && all.contains_rect(other.rect()));
+    click_button(h, "GCC");
+    pick_blade(h, "GCC green cap");
+    assert_eq!(value(h, "Offset (mm)"), "0.5");
+}
+
+/// A plotter that corrects the corners itself has the choice of before.
+#[test]
+fn a_plotter_that_steers_itself_has_no_list_of_blades() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = add_machine(&s, CAMEO, "Cameo");
+    let jinka = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &cameo);
+    open_dialog(h);
+    for angle in ["45°", "60°", "Other"] {
+        h.get_by_role_and_label(Role::RadioButton, &format!("Angle: {angle}"));
+    }
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Blade").is_none());
+    h.key_press(Key::Escape);
+    run(h);
+    app_mut(h).ui.manage.selected = Some(jinka);
+    run(h);
+    open_dialog(h);
+    assert!(
+        h.query_by_role_and_label(Role::RadioButton, "Angle: 45°")
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::ComboBox, "Blade");
+}
+
+/// The card of a blade says what it sets and which holder takes it.
+#[test]
+fn the_card_of_a_named_blade_says_which_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, JINKA, "Jinka");
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    open_blades(h);
+    let row = Role::ListBoxOption;
+    assert!(card_says(
+        h,
+        row,
+        "45° blade",
+        "Sets the offset to 0.38 mm."
+    ));
+    assert!(card_says(h, row, "Other blade", "You type its offset"));
+    assert!(card_says(
+        h,
+        Role::Button,
+        "Summa",
+        "Shows the blades of Summa."
+    ));
+    click_button(h, "Graphtec");
+    let card = "Sets the offset to 0.45 mm. It is 0.9 mm thick at its shank, the round part that goes into the holder.";
+    assert!(card_says(h, row, "Graphtec CB09", card));
+}
+
+// ---------------------------------------------------------------- the size
+
+const SIZE: &str = "That looks like the size of the blade. The offset is half of it: 0.45 mm.";
+
+#[test]
+fn the_size_of_a_blade_typed_as_its_offset_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    silhouette_host(&dir);
+    let s = session(&dir);
+    let id = add_machine(&s, "mine", "Cameo");
+    blade(&s, &id, 60.0, 0.23);
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "60° blade");
+    type_into(h, "Offset (mm)", "1");
+    assert!(!shows(h, "That looks like the size"));
+    type_into(h, "Offset (mm)", "0.9");
+    h.get_by_label(SIZE);
+    assert_eq!(
+        tool(&s, &id, "60° blade").offset_mm,
+        Some(0.9),
+        "it is the person's"
+    );
+    click_button(h, "Use 0.45");
+    assert_eq!(tool(&s, &id, "60° blade").offset_mm, Some(0.45));
+    assert_eq!(value(h, "Offset (mm)"), "0.45");
+    assert!(!shows(h, "That looks like the size"));
+    // In the dialog too.
+    let h = &mut window(&dir, &s, &id);
+    open_dialog(h);
+    type_only(h, "Offset (mm)", "1.5");
+    h.get_by_label_contains("The offset is half of it: 0.75 mm.");
+    click_button(h, "Use 0.75");
+    assert_eq!(value(h, "Offset (mm)"), "0.75");
+    assert!(dialog_open(h) && !shows(h, "That looks like the size"));
+}
+
+/// A Summa blade has 0.9, and on another plotter any blade can.
+#[test]
+fn a_blade_that_really_has_0_9_gets_no_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    silhouette_host(&dir);
+    let s = session(&dir);
+    let mine = add_machine(&s, "mine", "Cameo");
+    let jinka = add_machine(&s, JINKA, "Jinka");
+    blade(&s, &jinka, 60.0, 0.23);
+    let h = &mut window(&dir, &s, &jinka);
+    pick_tool(h, "60° blade");
+    for mm in ["0.9", "1", "1.5"] {
+        type_into(h, "Offset (mm)", mm);
+        assert!(!shows(h, "That looks like the size"), "{mm}");
+    }
+    app_mut(h).ui.manage.selected = Some(mine);
+    run(h);
+    open_dialog(h);
+    open_blades(h);
+    click_button(h, "Summa");
+    pick_blade(h, "Summa 391-358");
+    assert_eq!(value(h, "Offset (mm)"), "0.9");
+    assert!(!shows(h, "That looks like the size"));
+    type_only(h, "Offset (mm)", "0.9");
+    assert!(!shows(h, "That looks like the size"), "typed, and right");
+    press_add(h);
+    assert!(!shows(h, "That looks like the size"));
 }

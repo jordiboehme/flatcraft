@@ -9,7 +9,8 @@ use flatcraft_device::ProfileStore;
 use flatcraft_engine::Preferences;
 use flatcraft_engine::jobs::{Again, FrozenJob, Then, freeze};
 use flatcraft_engine::machine_tools::{
-    ANSWERED, BLADE_TIP, BladeOfJob, FIRST_BLADE, NewTool, ToolChange,
+    ANSWERED, BLADE_TIP, BladeOfJob, FIRST_BLADE, NewTool, PickedBlade, ToolChange,
+    half_of_blade_size,
 };
 use flatcraft_engine::machines::{FILE_NAME, Machine, MachineId, Machines};
 use flatcraft_engine::session::{Origin, Session};
@@ -721,4 +722,159 @@ fn the_simulator_does_not_ask() {
     let sim = s.profiles.plotter(&format!("simulator:{JINKA}")).unwrap();
     let step = s.doc().document.job.steps[0].clone();
     assert!(s.blade_question_of_step(&step, &sim, None).is_none());
+}
+
+fn named(id: &str) -> PickedBlade {
+    PickedBlade::Named(id.into())
+}
+
+/// A blade picked by name answers: its name, its angle and its offset.
+#[test]
+fn a_blade_picked_by_name_is_the_answer() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    let before = file(&d);
+    let set = s.pick_blade(&garage(), &named("roland-zec-u3050")).unwrap();
+    assert_eq!((set.angle_deg, set.offset_mm), (Some(60.0), 0.5));
+    assert_eq!(set.named.as_deref(), Some("Roland ZEC-U3050"));
+    assert!(!asks(&s) && known(&mut s) == json!(true));
+    let blade = stored(&d).tools[0].clone();
+    assert_eq!(blade.name, "Roland ZEC-U3050");
+    assert_eq!((blade.angle_deg, blade.offset_mm), (Some(60.0), Some(0.5)));
+    s.take_blade_back(&garage(), &set).unwrap();
+    assert_eq!(file(&d), before);
+    assert!(asks(&s));
+    // Its maker says no angle: then nobody does.
+    s.pick_blade(&garage(), &named("graphtec-cb09")).unwrap();
+    let blade = stored(&d).tools[0].clone();
+    assert_eq!((blade.angle_deg, blade.offset_mm), (None, Some(0.45)));
+    assert!(!asks(&s));
+    assert_eq!(
+        s.pick_blade(&garage(), &PickedBlade::Angle(45.0))
+            .unwrap_err(),
+        ANSWERED
+    );
+}
+
+/// A written file closes the question. The blade can still be picked, and
+/// the Undo does not ask again.
+#[test]
+fn a_blade_is_picked_after_the_question_was_put_away() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    s.leave_blade_question(&garage()).unwrap();
+    let before = file(&d);
+    for picked in [PickedBlade::Angle(45.0), named("siser-45")] {
+        let set = s.pick_blade(&garage(), &picked).unwrap();
+        assert_eq!(known(&mut s), json!(true));
+        s.take_blade_back(&garage(), &set).unwrap();
+        assert_eq!(file(&d), before, "{picked:?}");
+        assert!(!asks(&s));
+    }
+    assert!(s.pick_blade(&garage(), &named("no-such-blade")).is_err());
+    // Not one that is no blade to pick by name.
+    assert!(s.pick_blade(&garage(), &named("blade-45")).is_err());
+    assert_eq!(file(&d), before);
+}
+
+/// The person's own name for a blade stays.
+#[test]
+fn a_picked_blade_keeps_a_name_of_the_person() {
+    let d = dirs();
+    let mut s = session_with(&d, &listed(JINKA, ""));
+    let called = ToolChange::Name("Old faithful".into());
+    s.change_tool(&garage(), FIRST_BLADE, called).unwrap();
+    s.pick_blade(&garage(), &named("gcc-green-cap")).unwrap();
+    let blade = stored(&d).tools[0].clone();
+    assert_eq!(blade.name, "Old faithful");
+    assert_eq!(blade.offset_mm, Some(0.5));
+}
+
+/// The tool has the name, the angle and the offset, and no link to the blade
+/// files: a later FlatCraft can change or drop the entry.
+#[test]
+fn a_tool_by_name_stays_when_its_entry_goes() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    let new = NewTool::Named {
+        blade: "summa-391-358".into(),
+        offset_mm: 0.9,
+        numbered_cap: false,
+        name: "Summa 391-358".into(),
+    };
+    let id = s.add_tool(&garage(), new.clone(), None).unwrap();
+    let text = file(&d);
+    let mut s = again(&d);
+    let mut db = (*flatcraft_materials::Database::shipped()).clone();
+    assert!(db.blades.remove("summa-391-358").is_some());
+    let own = s.materials.data.own.clone();
+    let db = vec![std::sync::Arc::new(db)];
+    s.replace_materials(flatcraft_materials::Materials::new(db, own));
+    let tool = s
+        .machines
+        .get(&garage())
+        .unwrap()
+        .tool(&id)
+        .unwrap()
+        .clone();
+    assert_eq!(tool.name, "Summa 391-358");
+    assert_eq!((tool.angle_deg, tool.offset_mm), (Some(55.0), Some(0.9)));
+    assert_eq!(file(&d), text);
+    // An older FlatCraft knows every field of it.
+    let table: toml::Table = toml::from_str(&text).unwrap();
+    let machine = &table["machine"][0]["tools"];
+    let tools = machine.as_array().unwrap();
+    let keys: Vec<&String> = tools.last().unwrap().as_table().unwrap().keys().collect();
+    for key in keys {
+        let known = [
+            "id",
+            "kind",
+            "name",
+            "angle_deg",
+            "offset_mm",
+            "new_blade_at",
+        ];
+        assert!(known.contains(&key.as_str()), "{key}");
+    }
+    // The entry is gone: adding it says so.
+    let (_, why) = s.new_tool_problem(&garage(), &new, None).unwrap();
+    assert!(why.contains("not on the list of blades any more"), "{why}");
+}
+
+/// 0.9 and 1.5 are sizes of blades on a Silhouette, and nowhere else.
+#[test]
+fn the_size_of_a_blade_is_no_offset_on_a_silhouette() {
+    let d = dirs();
+    own_preset(&d, CAMEO, &host(0.45));
+    let s = session_with(&d, &plain("mine"));
+    let of = |id: &str, mm| half_of_blade_size(&s.profiles.plotter(id).unwrap(), mm);
+    assert_eq!((of("mine", 0.9), of("mine", 1.5)), (Some(0.45), Some(0.75)));
+    for mm in [0.45, 0.75, 0.85, 1.0] {
+        assert_eq!(of("mine", mm), None, "{mm}");
+    }
+    // It corrects the corners itself, and a Roland blade can have 1.0.
+    for id in [CAMEO, JINKA, VEVOR, FILE] {
+        for mm in [0.9, 1.0, 1.5] {
+            assert_eq!(of(id, mm), None, "{id} {mm}");
+        }
+    }
+}
+
+/// A blade picked by name really has it.
+#[test]
+fn a_summa_blade_with_0_9_is_no_size() {
+    let d = dirs();
+    own_preset(&d, CAMEO, &host(0.45));
+    let mut s = session_with(&d, &plain("mine"));
+    let blade = |blade: &str, offset_mm: f64, name: &str| NewTool::Named {
+        blade: blade.into(),
+        offset_mm,
+        numbered_cap: false,
+        name: name.into(),
+    };
+    let mut add = |new| s.add_tool(&garage(), new, None).unwrap();
+    let summa = add(blade("summa-391-358", 0.9, "Summa 391-358"));
+    let typed = add(blade("graphtec-cb09", 0.9, "Graphtec CB09"));
+    assert_eq!(s.half_for_tool(&garage(), &summa), None);
+    assert_eq!(s.half_for_tool(&garage(), &typed), Some(0.45));
 }

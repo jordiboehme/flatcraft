@@ -108,6 +108,27 @@ fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
     count(h, text) > before
 }
 
+fn blades_open(h: &AppHarness) -> bool {
+    let search = "Search the blades";
+    h.query_by_role_and_label(Role::TextInput, search).is_some()
+}
+
+fn open_blades(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::ComboBox, "Blade").click();
+    run(h);
+    assert!(blades_open(h));
+}
+
+fn pick_blade(h: &mut AppHarness, name: &str) {
+    // The list may have to scroll to it, like a person does.
+    h.get_by_role_and_label(Role::ListBoxOption, name)
+        .scroll_to_me();
+    run(h);
+    h.get_by_role_and_label(Role::ListBoxOption, name).click();
+    run(h);
+    assert!(!blades_open(h), "{name}");
+}
+
 fn type_offset(h: &mut AppHarness, value: &str) {
     h.get_by_role_and_label(Role::TextInput, text::OFFSET)
         .click();
@@ -187,9 +208,29 @@ fn no_source_is_shown() {
         let (s, id) = garage(&dir, preset);
         let mut h = machines(&dir, &s, &id);
         click(&mut h, "Add tool...");
-        for angle in ["Angle: 45°", "Angle: 60°"] {
-            h.get_by_role_and_label(Role::RadioButton, angle).click();
+        for angle in ["45° blade", "60° blade"] {
+            open_blades(&mut h);
+            for maker in ["GCC", "Graphtec", "Mimaki", "Roland", "Siser", "Summa"] {
+                if maker != "GCC" {
+                    // Fold the one before, so the next is in view.
+                    let all = h.query_all_by_role(Role::Button);
+                    let open = |n: &egui_kittest::Node<'_>| {
+                        n.accesskit_node().data().is_expanded() == Some(true)
+                    };
+                    let last = all.rev().find(open);
+                    if let Some(last) = last {
+                        last.click();
+                    }
+                    run(&mut h);
+                }
+                click(&mut h, maker);
+                assert_eq!(named(&h), None, "{maker}");
+            }
+            // Opened again it is at its top, everything folded.
+            h.key_press(Key::Escape);
             run(&mut h);
+            open_blades(&mut h);
+            pick_blade(&mut h, angle);
             assert_eq!(named(&h), None, "Add tool... {angle} {preset}");
             assert_eq!(count(&h, PACKET), 1, "{angle} {preset}");
         }
@@ -337,6 +378,17 @@ fn another_one_opens_the_blade_with_its_offset() {
     assert_eq!(app(&h).ui.workspace, Workspace::Machines);
     assert_eq!(offset(&s, &id), None);
     assert_eq!(count(&h, ASKS), 1, "it is not answered yet");
+    // The list of blades is open. "Other blade" leads to the offset.
+    let left = |role, label| h.get_by_role_and_label(role, label).rect().left();
+    let offset_at = left(Role::TextInput, text::OFFSET);
+    assert_eq!(
+        left(Role::ComboBox, "Blade"),
+        offset_at,
+        "in the column of the values"
+    );
+    assert!(blades_open(&h));
+    pick_blade(&mut h, "Other blade");
+    assert_eq!(count(&h, ASKS), 1);
     let field = h.get_by_role_and_label(Role::TextInput, text::OFFSET);
     assert!(field.accesskit_node().is_focused());
     assert_eq!(field.accesskit_node().value().as_deref(), Some("0.23"));
@@ -604,6 +656,9 @@ fn the_notice_of_the_first_file_waits_and_leads_to_the_blade() {
     assert_eq!(app(&h).ui.workspace, Workspace::Machines);
     assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&id));
     assert_eq!(offset(&s, &id), None, "nothing is set yet");
+    assert!(blades_open(&h), "the list is open");
+    h.key_press(Key::Escape);
+    run(&mut h);
     h.get_by_role_and_label(Role::TextInput, text::OFFSET);
     // The next file has the short notice.
     write_a_file(&mut h, &clock, &out);
@@ -896,6 +951,7 @@ fn the_texts_are_plain() {
         offset_mm: 0.23,
         at_45: Some(0.38),
         at_60: None,
+        sizes: true,
     };
     let unknown = |again| BladeOfJob::NotKnown {
         name: "Garage".into(),
@@ -930,6 +986,22 @@ fn the_texts_are_plain() {
         }
         guide.push(switch_card(PatternTest::Offset, Some(p)).into_owned());
     }
+    use flatcraft::ui::machines::blade_picker as list;
+    let blades = flatcraft_materials::Database::shipped();
+    for b in blades.blades.values().filter(|b| b.maker.is_some()) {
+        guide.extend([list::about(b), list::blade_card(b)]);
+    }
+    guide.extend([true, false].map(|open| list::maker_card("Roland", open)));
+    guide.extend([Some(0.25), None].map(|mm| list::angle_card(60.0, mm)));
+    guide.extend([list::size_line(0.45), list::use_half_card(0.45)]);
+    let fixed = [
+        list::SEARCH_CARD,
+        list::OTHER_CARD,
+        list::NOTHING,
+        list::FIELD_CARD,
+        text::SET_BLADE_CARD,
+    ];
+    guide.extend(fixed.map(str::to_string));
     // The lines of the guide on tests 2 and 6, and the card of the switch.
     let nobody = guide.iter().filter(|t| t.contains("Knife compensation"));
     assert_eq!(nobody.count(), 3);
@@ -967,4 +1039,62 @@ fn the_texts_are_plain() {
         assert!(!t.contains('\u{2014}'), "{t}");
         assert!(!says_we(t), "{t}");
     }
+}
+
+/// "Another one..." leads to the list, and a blade picked there is the
+/// answer.
+#[test]
+fn a_blade_picked_by_name_answers_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    let mut h = prepare(&dir, &s, &id);
+    click(&mut h, text::ANOTHER);
+    click(&mut h, "Roland");
+    pick_blade(&mut h, "Roland ZEC-U3050");
+    assert_eq!(offset(&s, &id), Some(0.5));
+    let name = machine(&s, &id).blade_tool().unwrap().name.clone();
+    assert_eq!(name, "Roland ZEC-U3050");
+    assert_eq!(count(&h, "Set to 0.5 mm for a Roland ZEC-U3050."), 1);
+    assert_eq!((count(&h, PACKET), count(&h, THICK)), (1, 0));
+    assert_eq!(count(&h, ASKS), 0);
+    // It is said now: the list is only for a blade nobody named.
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Blade").is_none());
+    undo(&mut h);
+    assert_eq!(offset(&s, &id), None);
+    assert_eq!(count(&h, ASKS), 1);
+    open_blades(&mut h);
+    pick_blade(&mut h, "45° blade");
+    assert_eq!(offset(&s, &id), Some(0.38));
+}
+
+/// After the first file the question is closed. The list still sets the
+/// blade, and Undo does not ask again.
+#[test]
+fn the_blade_is_picked_from_the_notice_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, out) = file_garage(&dir);
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    write_a_file(&mut h, &clock, &out);
+    click(&mut h, SET_BLADE);
+    click(&mut h, "Summa");
+    pick_blade(&mut h, "Summa 391-231");
+    assert_eq!(offset(&s, &id), Some(0.5));
+    undo(&mut h);
+    assert_eq!(offset(&s, &id), None);
+    assert!(machine(&s, &id).remembered.blade_answered);
+}
+
+/// The field of the question says it too.
+#[test]
+fn the_question_knows_the_size_of_a_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = own_garage(&dir);
+    let mut h = prepare(&dir, &s, &id);
+    click(&mut h, "45°");
+    type_offset(&mut h, "0.9");
+    assert_eq!(count(&h, "The offset is half of it: 0.45 mm."), 1);
+    click(&mut h, "Use 0.45");
+    assert_eq!(count(&h, "That looks like the size"), 0);
+    click(&mut h, text::SET);
+    assert_eq!(offset(&s, &id), Some(0.45));
 }

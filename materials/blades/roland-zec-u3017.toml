@@ -1,0 +1,8 @@
+# Roland, Cutter Blade Reference Guide 2.0, February 2024.
+id = "roland-zec-u3017"
+name = "Roland ZEC-U3017"
+maker = "Roland"
+suits = "small letters"
+angle_deg = 45.0
+offset_mm = 0.175
+shank_mm = 2.0

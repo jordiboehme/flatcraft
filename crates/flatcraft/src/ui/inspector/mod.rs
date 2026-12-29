@@ -22,7 +22,7 @@ pub mod job;
 pub mod object;
 pub mod offset;
 pub mod pattern;
-mod picker;
+pub(crate) mod picker;
 pub mod shape;
 pub mod text;
 pub mod tool_card;

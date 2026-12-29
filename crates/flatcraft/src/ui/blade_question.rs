@@ -7,11 +7,12 @@ use egui::{Align, Layout, RichText, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::machine_tools::{
-    ANSWERED, BladeOfJob, BladeQuestion, BladeSet, checked_offset,
+    ANSWERED, BladeOfJob, BladeQuestion, BladeSet, PickedBlade, blade_name, checked_offset,
 };
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 
 use super::inspector::blocks::{self, HIDE_TIP_TARGET};
+use super::machines::blade_picker;
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::toasts::ToastAction;
@@ -22,7 +23,7 @@ use super::{FlatCraftApp, Toast, groups, lock, metrics};
 /// The text of the card.
 pub const WHY_IT_MATTERS: &str = "The tip of a blade trails a little behind its middle, and how far depends on the blade. With the wrong value small circles do not close.";
 pub const ANOTHER: &str = "Another one...";
-pub const ANOTHER_CARD: &str = "For a blade with another angle, or when you know its offset. Opens the blade in Machines, where you type the offset.";
+pub const ANOTHER_CARD: &str = "For a blade you know by its maker and name, one with another angle, or when you know its offset. Opens the list of blades in Machines.";
 pub const UNKNOWN: &str = "I don't know";
 pub const UNKNOWN_CARD: &str = "Puts this question away and changes nothing. The angle stands on the packet of the blade. Or cut a small circle: when its start and end meet, the offset fits.";
 /// The X of the card.
@@ -47,8 +48,7 @@ pub const CHANGE_CARD: &str = "Opens the blade in Machines, where you type anoth
 
 /// The button of the notice of a written file.
 pub const SET_BLADE: &str = "Set the blade...";
-pub const SET_BLADE_CARD: &str =
-    "Opens the blade in Machines, where you set its offset. The file you wrote stays as it is.";
+pub const SET_BLADE_CARD: &str = "Opens the list of blades in Machines, where you pick yours or type its offset. The file you wrote stays as it is.";
 
 /// "Change..." when that blade was removed since.
 pub const BLADE_GONE: &str = "That blade is not in the list of tools any more.";
@@ -98,11 +98,11 @@ pub fn where_to_find(angle_deg: f64) -> String {
 
 /// The notice after an answer.
 pub fn set_note(set: &BladeSet) -> String {
-    format!(
-        "Set to {} mm for a {}° blade.",
-        mm(set.offset_mm),
-        set.angle_deg
-    )
+    let blade = match (&set.named, set.angle_deg) {
+        (Some(name), _) => name.clone(),
+        (None, angle) => blade_name(angle.unwrap_or_default()),
+    };
+    format!("Set to {} mm for a {blade}.", mm(set.offset_mm))
 }
 
 /// What stands below it: nothing for an offset the person typed, since they
@@ -110,7 +110,7 @@ pub fn set_note(set: &BladeSet) -> String {
 pub fn set_detail(set: &BladeSet) -> Option<String> {
     if set.typed {
         None
-    } else if set.angle_deg == 60.0 {
+    } else if set.named.is_none() && set.angle_deg == Some(60.0) {
         Some(format!("{PACKET}\n{THICK}"))
     } else {
         Some(PACKET.into())
@@ -223,7 +223,7 @@ pub(crate) fn show(
                 answer = Some(Answer::Leave);
             }
             let asked = match typing(ui.ctx(), q) {
-                Some(typed) => type_offset(ui, t, typed, why),
+                Some(typed) => type_offset(ui, t, q, typed, why),
                 None => pick(ui, t, q, why),
             };
             answer = answer.take().or(asked);
@@ -317,7 +317,13 @@ fn pick(ui: &mut Ui, t: &Tokens, q: &BladeQuestion, why: Option<&str>) -> Option
 }
 
 /// The offset of a blade no file knows.
-fn type_offset(ui: &mut Ui, t: &Tokens, mut typed: Typing, why: Option<&str>) -> Option<Answer> {
+fn type_offset(
+    ui: &mut Ui,
+    t: &Tokens,
+    q: &BladeQuestion,
+    mut typed: Typing,
+    why: Option<&str>,
+) -> Option<Answer> {
     let before = typed.clone();
     text(ui, t, &where_to_find(typed.angle_deg));
     let mut send = false;
@@ -342,6 +348,15 @@ fn type_offset(ui: &mut Ui, t: &Tokens, mut typed: Typing, why: Option<&str>) ->
         send |= button(ui, SET, SET_CARD, why.or(empty));
         back = button(ui, BACK, BACK_BUTTON_CARD, None);
     });
+    let value = Field::new(NumKind::Length).eval(&typed.text, None).ok();
+    if let Some(half) = value
+        .and_then(|mm| q.half_of_size(mm))
+        .filter(|_| why.is_none())
+        && blade_picker::size_hint(ui, t, half)
+    {
+        typed.text = mm(half);
+        typed.error = None;
+    }
     if let Some(e) = &typed.error {
         ui.add(egui::Label::new(RichText::new(e).color(t.warn_text)).wrap());
     }
@@ -377,20 +392,7 @@ impl FlatCraftApp {
         match answer {
             Answer::Angle(angle, typed) => {
                 let done = lock(&self.session).answer_blade(machine, angle, typed);
-                match done {
-                    Ok(set) => {
-                        let mut note = Toast::success(set_note(&set));
-                        if let Some(detail) = set_detail(&set) {
-                            note = note.with_detail(detail);
-                        }
-                        self.toast(note.with_action(ToastAction::BladeBack {
-                            machine: machine.clone(),
-                            set: Box::new(set),
-                        }));
-                    }
-                    Err(why) if why == ANSWERED => self.toast(Toast::info(why)),
-                    Err(why) => self.toast(Toast::error(why)),
-                }
+                self.say_blade(machine, done);
             }
             Answer::Another => {
                 self.open_blade(machine);
@@ -411,13 +413,36 @@ impl FlatCraftApp {
         }
     }
 
-    /// Opens the blade that is in `machine` in Machines. False when it could
+    /// The blade in `machine` was picked from the list of blades.
+    pub(crate) fn pick_blade(&mut self, machine: &MachineId, picked: &PickedBlade) {
+        let done = lock(&self.session).pick_blade(machine, picked);
+        self.say_blade(machine, done);
+    }
+
+    fn say_blade(&mut self, machine: &MachineId, done: Result<BladeSet, String>) {
+        match done {
+            Ok(set) => {
+                let mut note = Toast::success(set_note(&set));
+                if let Some(detail) = set_detail(&set) {
+                    note = note.with_detail(detail);
+                }
+                self.toast(note.with_action(ToastAction::BladeBack {
+                    machine: machine.clone(),
+                    set: Box::new(set),
+                }));
+            }
+            Err(why) if why == ANSWERED => self.toast(Toast::info(why)),
+            Err(why) => self.toast(Toast::error(why)),
+        }
+    }
+
+    /// Opens the list of blades for the one in `machine`, in Machines. False when it could
     /// not be put on the list; a notice says why.
     fn open_blade(&mut self, machine: &MachineId) -> bool {
         let listed = lock(&self.session).list_the_blade(machine);
         match listed {
             Ok(tool) => {
-                self.show_blade(machine, tool);
+                self.show_blades(machine, tool);
                 true
             }
             Err(why) => {
