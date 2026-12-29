@@ -520,12 +520,12 @@ impl ImportAsk {
             1 => text.push_str(&format!(" 1{more} file comes in{with}.")),
             n => text.push_str(&format!(" {n}{more} files come in{with}.")),
         }
-        text.push_str(&self.stays_out());
         match self.files.iter().filter(|f| f.drawing().is_some()).count() {
             0 => {}
             1 => text.push_str(" After that I ask how big 1 drawing is."),
             n => text.push_str(&format!(" After that I ask how big {n} drawings are.")),
         }
+        text.push_str(&self.stays_out());
         text
     }
 

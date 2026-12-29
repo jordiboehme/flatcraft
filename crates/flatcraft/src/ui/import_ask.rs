@@ -464,7 +464,7 @@ impl ImportAsk {
         self.view = window::View::default();
         self.anchor = None;
         self.fits = None;
-        self.cursor = self.near(At { file: 0, page: 0 });
+        self.cursor = self.first();
     }
 
     /// Takes what the thread has to say, and until `deadline` waits for the
@@ -581,23 +581,32 @@ impl ImportAsk {
         }
     }
 
-    /// `at`, or the first page or drawing the window has when it is gone.
-    fn near(&self, at: At) -> At {
-        let count = |f: &AskFile| match self.stage {
+    /// How many places `f` has for the keyboard where something is asked.
+    fn count(&self, f: &AskFile) -> usize {
+        match self.stage {
             Stage::Pages => f.pages().len(),
             Stage::Sizes => usize::from(f.drawing().is_some()),
-        };
+        }
+    }
+
+    /// The first page or drawing the window has.
+    fn first(&self) -> At {
+        let file = self.files.iter().position(|f| self.count(f) > 0);
+        At {
+            file: file.unwrap_or(0),
+            page: 0,
+        }
+    }
+
+    /// `at`, or the first page or drawing when it is gone.
+    fn near(&self, at: At) -> At {
         let is = |at: At| {
             let file = self.files.get(at.file);
-            file.is_some_and(|f| at.page < count(f).max(usize::from(f.failed())))
+            file.is_some_and(|f| at.page < self.count(f).max(usize::from(f.failed())))
         };
-        let first = self.files.iter().position(|f| count(f) > 0);
         match is(at) {
             true => at,
-            false => At {
-                file: first.unwrap_or(0),
-                page: 0,
-            },
+            false => self.first(),
         }
     }
 

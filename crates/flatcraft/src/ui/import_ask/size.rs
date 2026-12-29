@@ -195,7 +195,8 @@ fn choice_card(size: &str, why: Option<Unlikely>, other: Option<Unlikely>) -> St
             " It does not fit on your mat. You can make it smaller after the import, or cut it on a larger mat.".into()
         }
         Some(Unlikely::LargerThanYour(Sheet::Roll)) => {
-            " It is wider or longer than your roll. You can make it smaller after the import, or cut it on a larger roll.".into()
+            // Too long for one roll is too long for every roll.
+            " It is wider or longer than your roll. You can make it smaller after the import.".into()
         }
         Some(Unlikely::VerySmall) => format!(
             " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing. You can make it larger after the import."
@@ -516,7 +517,10 @@ impl ImportAsk {
         let kind = self.kind();
         let drawings = self.files.iter().filter_map(AskFile::drawing);
         let title = match drawings.clone().count() {
-            0 | 1 => "How big is this drawing?".to_string(),
+            // The last one names its unit by now, or is gone.
+            0 if self.amount() == (0, 0) => "Nothing to import".to_string(),
+            0 => "Ready to import".to_string(),
+            1 => "How big is this drawing?".to_string(),
             n => format!("How big are these {n} drawings?"),
         };
         let counts = UNITS.map(|unit| {

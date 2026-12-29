@@ -1321,6 +1321,8 @@ fn an_import_that_was_not_checked_says_so() {
 // ---------------------------------------------------------------- sizes
 
 const SIZE: &str = "How big is this drawing?";
+/// The title when no drawing is left to ask about.
+const READY: &str = "Ready to import";
 
 /// A DXF of one closed rectangle; `unit` is its `$INSUNITS`, 4 is mm.
 fn dxf_text(unit: Option<u8>, w: f64, h: f64) -> String {
@@ -2107,7 +2109,7 @@ fn no_card_advises_against_the_picked_size() {
             5000.0,
             90000.0,
             "It is wider or longer than your roll.",
-            "make it smaller after the import, or cut it on a larger roll",
+            "is wider or longer than your roll. You can make it smaller after the import. The wrong one",
         ),
         (
             false,
@@ -2229,12 +2231,19 @@ fn a_unit_gained_meanwhile_leaves_nothing_to_ask() {
         &h,
         "There are no drawings to ask about any more. 1 file comes in.",
     );
+    assert_says(&h, READY);
     assert_says(&h, "imported nothing yet. Click Import once more.");
     let all = painted_texts(&h);
-    for text in ["with them", "Check the sizes", "Use for all", "Inches"] {
+    for text in [
+        "with them",
+        "Check the sizes",
+        "Use for all",
+        "Inches",
+        "How big",
+    ] {
         assert!(!all.iter().any(|t| t.contains(text)), "{text}: {all:#?}");
     }
-    import_in(&mut h, SIZE, "Import 1 file");
+    import_in(&mut h, READY, "Import 1 file");
     assert_eq!(names(&s), ["a"]);
 }
 
@@ -2255,6 +2264,67 @@ fn nothing_left_among_the_sizes_is_said() {
             .is_some_and(|why| why.contains("again"))
     });
     assert_says(&h, "There is nothing here that I can import.");
+    assert_says(&h, "Nothing to import");
     let all = painted_texts(&h);
-    assert!(!all.iter().any(|t| t.contains("once more")), "{all:#?}");
+    for text in ["once more", "How big", READY] {
+        assert!(!all.iter().any(|t| t.contains(text)), "{text}: {all:#?}");
+    }
+}
+
+/// The keyboard begins where something can be picked, not on a file that
+/// cannot be read. The arrows get there.
+#[test]
+fn the_keyboard_begins_behind_a_broken_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let is = |h: &AppHarness, text: &str| {
+        let list = |n: &egui_kittest::Node<'_>| {
+            let label = n.accesskit_node().label();
+            label.is_some_and(|l| l.starts_with(text))
+        };
+        assert!(h.query_all_by_role(Role::Group).any(|n| list(&n)), "{text}");
+    };
+    let files = [
+        write(&dir, "broken.pdf", b"%PDF-1.4 broken"),
+        pdf(&dir, "a.pdf", 2),
+    ];
+    let mut h = dropped(&dir, &s, &files);
+    is(&h, "Pages of the files. Page 1 of a.pdf, picked");
+    h.key_press(Key::Space);
+    h.run_plan();
+    assert_eq!(picked(&h, 1), [2]);
+    h.key_press(Key::ArrowUp);
+    h.run_plan();
+    is(&h, "Pages of the files. broken.pdf, cannot be read");
+    click(&mut h, "Cancel");
+
+    let files = [
+        write(&dir, "broken.dxf", "no drawing"),
+        dxf(&dir, "a.dxf", 120.0, 80.0),
+    ];
+    drop_files(&mut h, &files);
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    is(&h, "Sizes of the drawings. a.dxf, 120 x 80 mm");
+    h.key_press(Key::ArrowUp);
+    h.run_plan();
+    is(&h, "Sizes of the drawings. broken.dxf, cannot be read");
+}
+
+/// What comes after the pages stands beside them, the files that stay out
+/// come last.
+#[test]
+fn what_stays_out_is_said_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = [
+        pdf(&dir, "a.pdf", 2),
+        write(&dir, "broken.pdf", b"%PDF-1.4 broken"),
+        dxf(&dir, "b.dxf", 120.0, 80.0),
+    ];
+    let h = dropped(&dir, &s, &files);
+    assert_says(
+        &h,
+        "side by side on your mat. After that I ask how big 1 drawing is. 1 file cannot be read and stays out.",
+    );
 }
