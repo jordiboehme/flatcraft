@@ -690,7 +690,15 @@ impl ImportSideBySide {
         out["pages"] = all.pages.into();
         out["left_out"] = all.left_out.into();
         let mut own_places = Vec::new();
-        if all.ids.len() > 1 {
+        // As in [`import_beside`]: the files come in all the same.
+        let unread = crate::earlier::around::Around::of(s, s.doc()).unread;
+        if unread
+            && all.ids.len() > 1
+            && let Some(w) = out["warnings"].as_array_mut()
+        {
+            w.push(crate::earlier::around::UNREAD.into());
+        }
+        if !unread && all.ids.len() > 1 {
             let place = |s: &Session, id: ObjectId| {
                 let object = s.doc().document.get(id);
                 object.map(|o| o.transform.center_mm)

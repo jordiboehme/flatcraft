@@ -94,6 +94,19 @@ pub const EARLIER_CHANGED: &str = "What is set for earlier cuts changed, so noth
 /// The same for a click that saves the sheet.
 pub const EARLIER_CHANGED_FILE: &str =
     "What is set for earlier cuts changed, so nothing was saved. Look at the sheet and try again.";
+
+/// The notes that ask the person to look at the sheet and to click again.
+const CHANGED_NOTES: [&str; 3] = [MIRROR_CHANGED, EARLIER_CHANGED, EARLIER_CHANGED_FILE];
+
+/// Why a sheet was not cut or saved. Nothing went wrong when only what is set
+/// changed.
+pub(crate) fn not_done(e: &CommandError) -> Toast {
+    let text = person_text(e);
+    match CHANGED_NOTES.contains(&text.as_str()) {
+        true => Toast::warning(text),
+        false => Toast::error(text),
+    }
+}
 /// Nothing fits, and it would without the earlier cuts.
 pub const NO_ROOM_NEXT: &str = "There is no room next to the earlier cuts. Try a smaller distance, or put a new sheet on the mat and press New sheet.";
 /// The same with several sheets, when it is not known which one is in the way.
@@ -871,6 +884,10 @@ impl FlatCraftApp {
             tg.question = Some(go);
             return;
         }
+        // They ask for this click.
+        self.ui
+            .toasts
+            .retain(|t| !CHANGED_NOTES.contains(&&*t.text));
         match go {
             Go::Cut => self.cut_sheet(ctx),
             Go::Save => self.save_sheet(ctx),
@@ -918,7 +935,7 @@ impl FlatCraftApp {
                 // Something changed that the sheet was packed with.
                 let now = (self.clock)();
                 self.ui.jobs.together.ask(now);
-                self.toast(Toast::error(person_text(&e)));
+                self.toast(not_done(&e));
                 return;
             }
         };

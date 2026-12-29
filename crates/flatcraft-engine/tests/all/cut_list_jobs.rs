@@ -1054,6 +1054,23 @@ fn nothing_changes_between_the_last_question_and_the_queue() {
     assert!(free.load(Ordering::SeqCst), "told under the lock");
 }
 
+/// The file with the machines is read before the last question: the session
+/// is held from then on, and a disk may be slow.
+#[test]
+fn the_name_of_the_machine_is_known_before_the_last_question() {
+    let (b, sheet) = cameo(1);
+    let rename = |s: &Session| {
+        let mut all = s.machines.clone();
+        all.rename(&b.machine, "Garage").unwrap();
+        all.save(&s.config_dir).unwrap();
+        Ok(())
+    };
+    let designs = designs(&sheet);
+    let id = send::queue(&b.s, &sheet, designs, &b.machine, Origin::User, rename).unwrap();
+    let jobs = Arc::clone(&b.lock().jobs);
+    assert_eq!(jobs.get(id).unwrap().machine_name, "Kitchen");
+}
+
 /// A job under Recent is a row of the list like any other.
 #[test]
 fn a_recent_job_is_cut_with_the_list_and_put_on_it() {

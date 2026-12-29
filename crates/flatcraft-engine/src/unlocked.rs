@@ -986,6 +986,8 @@ pub fn import_side_by_side(
 ) -> Result<Value, CommandError> {
     let id = "object.import";
     let command = crate::commands::import::ImportSideBySide::new(files, seen)?;
+    // They are laid out around the earlier cuts.
+    crate::earlier::around::catch_up_in(session, doc, true);
     let what = stale_policy(id).unwrap_or_default();
     let mut reply = rebase(
         session,
@@ -1033,6 +1035,7 @@ fn check_landed(session: &Mutex<Session>, reply: &mut Value) {
         return;
     };
     let st = scratch.doc();
+    input.earlier = crate::earlier::around::found(&scratch, st);
     if input.plotter.id == st.document.job.plotter_id {
         // The canvas builds the same: one waits for the other.
         input = input.shared((

@@ -13,6 +13,7 @@ use flatcraft::ui::jobs::together::{
     CUT, CUT_MENU, EARLIER_CHANGED, EARLIER_CHANGED_FILE, LAYOUT, NO_ROOM_NEXT, PACKING, Packer,
 };
 use flatcraft::ui::save_file::ITEM;
+use flatcraft::ui::toasts::ToastKind;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::cut_list::{Entry, EntryId, take};
 use flatcraft_engine::earlier::{self, SheetKey};
@@ -278,6 +279,31 @@ fn the_note_is_true_for_another_distance() {
     assert_eq!(ghost_lines(&w.h), 1);
 }
 
+/// The note asks for another click, so it is gone once that click worked.
+#[test]
+fn the_note_goes_when_the_next_click_works() {
+    let kinds = |w: &Window, text: &str| -> Vec<ToastKind> {
+        let toasts = app(&w.h).ui.toasts.iter();
+        toasts.filter(|t| t.text == text).map(|t| t.kind).collect()
+    };
+    // The clock of this window stands still, so no note goes by itself.
+    for (what, note) in [(CUT, EARLIER_CHANGED), (ITEM, EARLIER_CHANGED_FILE)] {
+        let mut tries = (1..40).map(|at| click_while_it_changes(what, at));
+        let mut w = (tries.find(|w| !kinds(w, note).is_empty())).expect("no note");
+        assert_eq!(kinds(&w, note), [ToastKind::Warning], "{what}");
+        if what == ITEM {
+            let file = w.dir.path().join("sheet.gpgl");
+            app_mut(&mut w.h).files = Box::new(FakePicker::answering([file]));
+            w.press(CUT_MENU);
+        }
+        w.press(what);
+        crate::common::wait_until(&mut w.h, |a| a.file_save.busy());
+        assert_eq!(joined(&w).len(), usize::from(what == CUT));
+        assert_eq!(app(&w.h).file_save.saved, u64::from(what == ITEM));
+        assert_eq!(kinds(&w, note), [], "{what}");
+    }
+}
+
 /// The ticks change while the file is planned, or after the dialog: no file,
 /// and the note says why.
 #[test]
@@ -303,6 +329,8 @@ fn ticks_that_change_while_it_saves_are_seen() {
         let asked = picker.requests.lock().unwrap().len();
         assert_eq!(asked, at - 1, "the dialog");
         assert_eq!(crate::cut_list::notes(&w.h, EARLIER_CHANGED_FILE), 1);
+        let kind = app(&w.h).ui.toasts.last().unwrap().kind;
+        assert_eq!(kind, ToastKind::Warning);
         // It is packed again, and still ticked.
         assert_eq!(ghost_lines(&w.h), 0);
         assert!(w.says("1 design, 3 pieces"));

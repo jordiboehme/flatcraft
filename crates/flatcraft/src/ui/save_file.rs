@@ -22,6 +22,7 @@ use flatcraft_engine::unlocked;
 use flatcraft_mcp::SharedSession;
 
 use super::files::{FileRequest, filter};
+use super::jobs::together::not_done;
 use super::toasts::{Toast, ToastAction};
 use super::{FlatCraftApp, lock, person_text};
 
@@ -378,7 +379,7 @@ impl FlatCraftApp {
                 self.file_save.running = None;
                 match answer {
                     Ok(ready) => self.ask_and_write(ctx, ready),
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                    Err(e) => self.toast(not_done(&e)),
                 }
             }
             Some(Running::Writing(rx)) => {
@@ -395,7 +396,7 @@ impl FlatCraftApp {
                             self.close_window(ctx);
                         }
                     }
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                    Err(e) => self.toast(not_done(&e)),
                 }
             }
         }

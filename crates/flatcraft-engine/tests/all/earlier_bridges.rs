@@ -452,7 +452,8 @@ fn cut_together_notices_the_switch_and_the_distance() {
             unlocked::execute(s, "cut_list.cut_together", cut, Origin::Agent)
         });
         let why = refused.expect_err(what).to_string();
-        assert!(why.contains("changed while"), "{what}: {why}");
+        let set = "What is set for earlier cuts changed while";
+        assert!(why.contains(set), "{what}: {why}");
     }
 }
 

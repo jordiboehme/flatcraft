@@ -629,6 +629,43 @@ fn what_is_not_read_is_never_taken_for_free() {
     shop.run("arrange.auto", json!({}));
 }
 
+/// Files and pages the window imports in one step are laid out around the
+/// earlier cuts, and one file alone that lands on one says so.
+#[test]
+fn what_the_window_imports_keeps_clear() {
+    let mut shop = beside(&[[6.0, 6.0, 60.0, 280.0]]);
+    let folder = shop.d.out.path().to_path_buf();
+    let files: Vec<Value> = (0..3)
+        .map(|n| {
+            let path = folder.join(format!("part-{n}.svg"));
+            let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M10 10H19V19H10Z"/></svg>"#;
+            std::fs::write(&path, svg).unwrap();
+            json!({ "path": path })
+        })
+        .collect();
+    let import = |shop: &mut Shop, files: &[Value]| {
+        let files = json!(files);
+        off_lock(shop, |s| {
+            unlocked::import_side_by_side(s, None, files, Vec::new())
+        })
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let on_a_cut = |reply: &Value| reply["report"].to_string().contains("on_earlier_cut");
+    let reply = import(&mut shop, &files);
+    let ids: Vec<u64> = serde_json::from_value(reply["imported"].clone()).unwrap();
+    assert_eq!(ids.len(), 3, "{reply}");
+    for id in ids {
+        assert!(nearest(&taken(&shop.s), at(&shop.s, id)) >= 5.0 - SLACK);
+    }
+    assert!(!on_a_cut(&reply), "{reply}");
+    // One file stays where it says it is.
+    fresh(&mut shop);
+    let reply = import(&mut shop, &files[..1]);
+    let id = reply["imported"][0].as_u64().unwrap();
+    assert!(nearest(&taken(&shop.s), at(&shop.s, id)) < 5.0);
+    assert!(on_a_cut(&reply), "{reply}");
+}
+
 /// An undo step holds the design, so what is ticked later changes nothing.
 #[test]
 fn undo_and_redo_give_the_same_again() {
@@ -831,11 +868,12 @@ fn cut_together_goes_around_them() {
         }
     })));
     let ticked = now(&shop.s).jobs;
+    let changed = "What is set for earlier cuts changed while the designs were packed";
     let refused = off_lock(&mut shop, |s| {
         unlocked::execute(s, "cut_list.cut_together", cut.clone(), Origin::Agent)
     });
     match refused {
-        Err(CommandError::Refused(why)) => assert!(why.contains("changed while"), "{why}"),
+        Err(CommandError::Refused(why)) => assert!(why.contains(changed), "{why}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(shop.s.jobs.jobs().len(), before);

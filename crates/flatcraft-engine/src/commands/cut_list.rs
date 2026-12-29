@@ -620,7 +620,7 @@ fn cut_together(
     })
 }
 
-const TICKED_MEANWHILE: &str = "The earlier cuts on the sheet changed while the designs were packed, so nothing was sent. Cut them together again.";
+const TICKED_MEANWHILE: &str = "What is set for earlier cuts changed while the designs were packed, so nothing was sent. Cut them together again.";
 
 const NO_ROOM_BESIDE: &str = "I found no room next to the earlier cuts on the sheet. Ask the person to put in a new sheet and say so in FlatCraft.";
 

@@ -14,8 +14,9 @@
 //!
 //! Runner calls never happen under the session lock in the window or the
 //! MCP server (`crate::unlocked`): a runner listener may take that lock.
-//! `Ready::send_after` alone queues under it, and tells the listeners once
-//! it is free.
+//! Two ways queue under it, so what they checked last is still true, and tell
+//! the listeners once it is free: `Ready::send_after` a planned job, and
+//! `Click::queue_preparing_after` one that is still to be planned.
 //! [`Session::execute`] runs all four steps under it, for tests and
 //! callers without listeners that lock the session.
 
@@ -505,8 +506,10 @@ impl Click {
         });
         let machine = self.machine.id.clone();
         let (origin, joined) = (self.origin, self.joined.clone());
+        // Read from the file before the lock that `check` takes.
+        let machine_name = runner.name_of(&machine, &machine.0);
         let checked = check()?;
-        let id = runner.queue_preparing(name, machine, origin, joined);
+        let id = runner.queue_preparing(name, machine, machine_name, origin, joined);
         drop(checked);
         runner.plan(
             id,
@@ -601,8 +604,10 @@ impl Ready {
         let numbers = numbers(&job);
         let tests = job.tests_alone.clone();
         let plotter_id = job.profile.id.clone();
+        // Read from the file before the lock that `check` takes.
+        let machine_name = runner.name_for(&job);
         let checked = check()?;
-        let id = runner.queue(job);
+        let id = runner.queue(job, machine_name);
         drop(checked);
         runner.changed();
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));

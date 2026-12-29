@@ -775,17 +775,28 @@ impl JobRunner {
 
     /// Queues a frozen job on its machine.
     pub fn submit(&self, job: FrozenJob) -> JobId {
-        let id = self.queue(job);
+        let machine_name = self.name_for(&job);
+        let id = self.queue(job, machine_name);
         self.changed();
         id
     }
 
+    /// What the machine of `job` is called. Reads the file with the machines:
+    /// never under the session lock.
+    pub(super) fn name_for(&self, job: &FrozenJob) -> String {
+        self.name_of(&job.machine, &job.profile.name)
+    }
+
+    /// What the machine `id` is called, `or` when it is gone. As slow as
+    /// [`Self::name_for`].
+    pub(super) fn name_of(&self, id: &MachineId, or: &str) -> String {
+        self.machine(id).map_or_else(|| or.to_string(), |m| m.name)
+    }
+
     /// [`Self::submit`] without telling anyone: the caller holds a lock that
     /// a listener may need, and calls [`Self::changed`] once it is free.
-    pub(super) fn queue(&self, job: FrozenJob) -> JobId {
-        let machine_name = self
-            .machine(&job.machine)
-            .map_or_else(|| job.profile.name.clone(), |m| m.name);
+    /// `machine_name` is that of [`Self::name_for`], asked before the lock.
+    pub(super) fn queue(&self, job: FrozenJob, machine_name: String) -> JobId {
         let (name, machine) = (job.name.clone(), job.machine.clone());
         let entry = Self::entry_of(Some(Arc::new(job)), name, machine, machine_name);
         self.push(&mut self.lock(), entry)
@@ -805,24 +816,24 @@ impl JobRunner {
         joined: Joined,
         prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
     ) -> JobId {
-        let id = self.queue_preparing(name, machine, origin, joined);
+        let machine_name = self.name_of(&machine, &machine.0);
+        let id = self.queue_preparing(name, machine, machine_name, origin, joined);
         self.plan(id, prepare);
         id
     }
 
     /// The place in the queue of [`Self::submit_preparing`], without telling
     /// anyone: the caller holds a lock that a listener may need, and calls
-    /// [`Self::plan`] once it is free.
+    /// [`Self::plan`] once it is free. `machine_name` is that of
+    /// [`Self::name_of`], asked before the lock.
     pub(super) fn queue_preparing(
         &self,
         name: String,
         machine: MachineId,
+        machine_name: String,
         origin: Origin,
         joined: Joined,
     ) -> JobId {
-        let machine_name = self
-            .machine(&machine)
-            .map_or_else(|| machine.0.clone(), |m| m.name);
         let mut entry = Self::entry_of(None, name, machine, machine_name);
         entry.origin = origin;
         entry.joined = joined;
