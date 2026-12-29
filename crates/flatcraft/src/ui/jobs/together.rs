@@ -577,6 +577,10 @@ impl FlatCraftApp {
         // "Quit anyway" stops the jobs, and the window goes right after that.
         let quits = self.ui.closing || self.ui.quit_after_stop.is_some();
         self.end_joined_jobs(if quits { Until::Quits } else { Until::Later });
+        // The quit was called off: the note about those jobs was seen.
+        if !quits && self.ui.jobs.cut.ticks.told() {
+            self.ui.jobs.cut.numbers_changed();
+        }
         self.end_saved_sheet();
         self.follow_ticks(ctx);
         self.go_on_after_answer(ctx);

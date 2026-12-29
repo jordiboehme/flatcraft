@@ -122,6 +122,11 @@ fn not_read_note(files: &[String]) -> String {
 /// The row of a design the person removed while no thread can do that.
 pub const LEAVING: &str = "You removed this design. It goes as soon as FlatCraft can write the cut list again, and it is not cut any more.";
 
+/// Why a design cannot be ticked while FlatCraft finds out whether another
+/// FlatCraft that had it in a job is still there.
+pub const COUNTING: &str =
+    "FlatCraft looks how many pieces of this are still to cut. That is done in a moment.";
+
 /// The note about designs a FlatCraft had in a job when it was closed or
 /// crashed.
 fn closed_note(names: &[String]) -> Option<String> {
@@ -199,6 +204,9 @@ pub struct CutListUi {
     /// The entries as the engine has them, newest first.
     entries: Arc<Vec<Entry>>,
     revision: Option<u64>,
+    /// Those that another run of FlatCraft has pieces out of, or had when it
+    /// ended.
+    marked: HashSet<EntryId>,
     /// The rows of Recent by the ids of their log entries.
     recent: Vec<String>,
     /// What gives the checks their threads.
@@ -547,6 +555,13 @@ impl CutListUi {
         }
     }
 
+    /// Lets the pieces come back that a FlatCraft had out which is gone.
+    fn give_back(&mut self) {
+        if !self.writes.any(|w| matches!(w, Work::GiveBack)) {
+            self.writes.push(Work::GiveBack);
+        }
+    }
+
     /// Learns the entries `list` has now and the ids of the rows of Recent.
     fn learn(&mut self, fresh: Option<Fresh>, rows: &[JobRow]) {
         let recent = || {
@@ -568,9 +583,9 @@ impl CutListUi {
             self.entries = Arc::new(entries);
             self.put_answers();
             self.unlike = true;
-            let waits = self.writes.any(|w| matches!(w, Work::GiveBack));
-            if fresh.marks_of_others && !waits {
-                self.writes.push(Work::GiveBack);
+            self.marked = fresh.marked;
+            if !self.marked.is_empty() {
+                self.give_back();
             }
         }
         self.recent = recent().cloned().collect();
@@ -589,8 +604,8 @@ struct Fresh {
     entries: Vec<Entry>,
     /// Numbers an agent gave ([`flatcraft_engine::cut_list::set`]).
     counts_set: Vec<(EntryId, u32)>,
-    /// Another run of FlatCraft had pieces out, and may be gone.
-    marks_of_others: bool,
+    /// Another run of FlatCraft had pieces of these out, and may be gone.
+    marked: HashSet<EntryId>,
 }
 
 impl Fresh {
@@ -600,7 +615,7 @@ impl Fresh {
             revision: list.revision(),
             entries: list.entries().to_vec(),
             counts_set: list.take_counts_set(),
-            marks_of_others: list.has_marks_of_others(),
+            marked: list.marked_by_others().cloned().collect(),
         })
     }
 }
@@ -665,7 +680,11 @@ pub(super) struct Cell {
 
 impl Cell {
     fn of(cut: &CutListUi, row: Row, how: &'static str) -> Self {
-        let unfit = cut.why_not(&row);
+        let mut unfit = cut.why_not(&row);
+        // Its number may be another one in a moment.
+        if matches!(&row, Row::Entry(id) if cut.marked.contains(id)) && cut.writes.gives_back() {
+            unfit = Some(Unfit::Gone(COUNTING.into()));
+        }
         Self {
             on: cut.ticks.ticked().contains(&row),
             count: cut.ticks.count(&row),
@@ -1075,7 +1094,9 @@ impl FlatCraftApp {
         let done = st.cut.take_done();
         st.cut.pictures.take(ctx);
         st.cut.fitting.take();
-        st.cut.following.take();
+        if st.cut.following.take() {
+            st.cut.give_back();
+        }
         let (fresh, not_read) = {
             let list = &mut lock(&self.session).cut_list;
             let tell = !st.cut.told_not_read && !list.not_read().is_empty();
@@ -1087,7 +1108,8 @@ impl FlatCraftApp {
         if shown {
             let cut = &mut st.cut;
             let session = &self.session;
-            cut.following.update(&cut.checker, session, ctx);
+            let marked = !cut.marked.is_empty();
+            cut.following.update(marked, &cut.checker, session, ctx);
             cut.fitting
                 .update(&cut.entries, &st.kept, &cut.checker, session, ctx);
         }

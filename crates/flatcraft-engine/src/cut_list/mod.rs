@@ -256,12 +256,12 @@ impl CutList {
         self.seen.due(stamp, Instant::now(), Look::Frame)
     }
 
-    /// Whether an entry has a mark of another run of FlatCraft, which may be
+    /// The entries that have a mark of another run of FlatCraft, which may be
     /// gone ([`give_back`]).
-    pub fn has_marks_of_others(&self) -> bool {
+    pub fn marked_by_others(&self) -> impl Iterator<Item = &EntryId> {
         let own = self.run.id();
-        let mut marked = (self.entries.iter()).flat_map(|e| e.other_runs(own.as_deref()));
-        marked.next().is_some()
+        let marked = move |e: &&Entry| e.other_runs(own.as_deref()).next().is_some();
+        self.entries.iter().filter(marked).map(|e| &e.id)
     }
 
     /// `e` as [`give_back`] would leave it, when a run that is gone had
@@ -368,6 +368,20 @@ pub fn follow(session: &Mutex<Session>) -> bool {
     let now = Instant::now();
     let listed = store::list(&config_dir);
     lock(session).cut_list.took(listed, now)
+}
+
+/// Whether [`give_back`] has something to do: a process that had pieces of an
+/// entry out is gone. That changes no file, so [`follow`] does not see it.
+///
+/// Call it without the session lock: it looks at the disk.
+pub fn crashed_elsewhere(session: &Mutex<Session>) -> bool {
+    let (config_dir, own, entries) = {
+        let list = &lock(session).cut_list;
+        let marked = list.entries.iter().filter(|e| !e.out.is_empty());
+        let marked: Vec<Entry> = marked.cloned().collect();
+        (list.config_dir.clone(), list.run.id(), marked)
+    };
+    !out::gone(&config_dir, &entries, own.as_deref()).is_empty()
 }
 
 /// What [`give_back`] did.

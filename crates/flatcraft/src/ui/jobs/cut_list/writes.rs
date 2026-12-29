@@ -180,6 +180,12 @@ impl Writes {
         self.queue.iter().any(is)
     }
 
+    /// The pieces of a FlatCraft that is gone are on their way back.
+    pub fn gives_back(&self) -> bool {
+        let of = |w: &Work| matches!(w, Work::GiveBack);
+        self.running.as_ref().is_some_and(|(w, _)| of(w)) || self.any(of)
+    }
+
     /// Whether numbers of `id` are on their way to the disk.
     pub fn saves(&self, id: &EntryId) -> bool {
         let of = |w: &Work| matches!(w, Work::Save(rows) if rows.iter().any(|row| row.id == *id));

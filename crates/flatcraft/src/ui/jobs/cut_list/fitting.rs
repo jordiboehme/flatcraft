@@ -37,6 +37,9 @@ pub struct Checker {
     pub start: Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>,
     /// How long it waits when no thread could be started.
     pub again_after: Duration,
+    /// How often it looks whether another FlatCraft that has pieces of a
+    /// design in a job is still there.
+    pub look_every: Duration,
 }
 
 impl Default for Checker {
@@ -47,6 +50,7 @@ impl Default for Checker {
                 std::thread::Builder::new().name(name).spawn(job).map(drop)
             }),
             again_after: Duration::from_secs(2),
+            look_every: Duration::from_secs(10),
         }
     }
 }
@@ -76,11 +80,14 @@ impl Again {
 }
 
 /// Takes over what another FlatCraft process changed on the list
-/// ([`cut_list::follow`]), on a thread.
+/// ([`cut_list::follow`]), and notices when one that has pieces out is gone,
+/// on a thread.
 #[derive(Default)]
 pub(super) struct Following {
-    running: Option<Receiver<()>>,
+    running: Option<Receiver<bool>>,
     again: Again,
+    /// When it was looked at last whether the others are still there.
+    looked: Option<Instant>,
 }
 
 impl Following {
@@ -89,31 +96,60 @@ impl Following {
     }
 
     /// Notes that the thread is done. In every frame, also when the list is
-    /// not shown any more.
-    pub fn take(&mut self) {
-        let done = |rx: &Receiver<()>| !matches!(rx.try_recv(), Err(TryRecvError::Empty));
-        if self.running.as_ref().is_some_and(done) {
-            self.running = None;
-        }
+    /// not shown any more. True when a FlatCraft is gone that had pieces of a
+    /// design out.
+    pub fn take(&mut self) -> bool {
+        let Some(rx) = &self.running else {
+            return false;
+        };
+        let gone = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            done => done.unwrap_or(false),
+        };
+        self.running = None;
+        gone
     }
 
-    /// In every frame that shows the list.
-    pub fn update(&mut self, checker: &Checker, session: &SharedSession, ctx: &egui::Context) {
-        if self.running.is_some() {
+    /// In every frame that shows the list; `marked` when another FlatCraft
+    /// has pieces of a design out. One that crashes changes no file, so that
+    /// is looked at from time to time.
+    pub fn update(
+        &mut self,
+        marked: bool,
+        checker: &Checker,
+        session: &SharedSession,
+        ctx: &egui::Context,
+    ) {
+        if self.running.is_some() || self.again.waits(ctx) {
             return;
         }
-        if self.again.waits(ctx) || !lock(session).cut_list.may_have_changed() {
+        let mut look = false;
+        if marked {
+            let since = self.looked.get_or_insert_with(Instant::now).elapsed();
+            look = since >= checker.look_every;
+            if !look {
+                ctx.request_repaint_after(checker.look_every.saturating_sub(since));
+            }
+        } else {
+            self.looked = None;
+        }
+        if !lock(session).cut_list.may_have_changed() && !look {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let (mine, wake) = (Arc::clone(session), ctx.clone());
         let started = (checker.start)(Box::new(move || {
             cut_list::follow(&mine);
-            let _ = tx.send(());
+            let _ = tx.send(look && cut_list::crashed_elsewhere(&mine));
             wake.request_repaint();
         }));
         match started {
-            Ok(()) => self.running = Some(rx),
+            Ok(()) => {
+                self.running = Some(rx);
+                if look {
+                    self.looked = Some(Instant::now());
+                }
+            }
             Err(_) => self.again.failed(checker.again_after, ctx),
         }
     }

@@ -1679,6 +1679,81 @@ fn closing_while_a_job_is_cut_warns_at_the_next_start() {
     assert_eq!(notes(&next_start(next.dir.path()).h, CLOSED), 0);
 }
 
+/// The person called the quit off while a job was cut: the note was there to
+/// read, so the next start does not say that FlatCraft closed.
+#[test]
+fn a_quit_that_was_called_off_leaves_no_mark() {
+    let mut w = window(MAT, CARD, &LARGE);
+    let hold = common::held::Hold::default();
+    w.s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    let id = waits_at_its_check(&mut w);
+    let runner = common::held::runner(&w.s);
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(
+        &mut w.h,
+        "the job runs",
+        |_| matches!(runner.get(id).unwrap().state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    app_mut(&mut w.h).ui.closing = true;
+    runner.stop(id);
+    step_until(&mut w.h, "the job is over", |_| {
+        !runner.get(id).unwrap().state.is_active()
+    });
+    w.h.run_plan();
+    let state = runner.get(id).unwrap().state;
+    let row = w.on_disk("Rocket");
+    assert_eq!(row.out.len(), 1, "{state:?} {row:?}");
+    app_mut(&mut w.h).ui.closing = false;
+    w.h.run_plan();
+    assert!(w.on_disk("Rocket").out.is_empty());
+    let next = next_start(w.dir.path());
+    assert_eq!(notes(&next.h, CLOSED), 0);
+}
+
+/// Another window crashes while this one is open and no file of the list
+/// changes: this one finds out by itself. Until the pieces are back their
+/// design cannot be ticked, its number would be too small.
+#[test]
+fn a_crash_of_another_window_is_noticed() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    let (mut h, _) = harness_with_clock(&w.dir, another(w.dir.path()));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let name = || leak(list::tick_name("Rocket"));
+    let free = |h: &AppHarness| {
+        let tick = h.get_by_role_and_label(Role::CheckBox, name());
+        !tick.accesskit_node().is_disabled()
+    };
+    assert!(free(&h) && h.query_by_label_contains("2 of 8 left").is_some());
+
+    let held: Arc<Mutex<Vec<list::Job>>> = Arc::default();
+    let line = Arc::clone(&held);
+    let cut = &mut app_mut(&mut h).ui.jobs.cut;
+    cut.checker.look_every = std::time::Duration::ZERO;
+    cut.writer.start = Arc::new(move |job| {
+        line.lock().unwrap().push(job);
+        Ok(())
+    });
+    w.s.lock().unwrap().cut_list.end_run();
+    step_until(&mut h, "it is noticed", |_| {
+        !held.lock().unwrap().is_empty()
+    });
+    h.step();
+    assert!(!free(&h), "its number is not known");
+    for job in std::mem::take(&mut *held.lock().unwrap()) {
+        job();
+    }
+    step_until(&mut h, "the pieces are back", |h| {
+        h.query_by_label_contains("of 8 left").is_none() && free(h)
+    });
+    assert_eq!(told(&h, CLOSED), [format!("Rocket: {CLOSED}")]);
+}
+
 /// Killed, or no power any more: nothing was closed, and the pieces that were
 /// in the job are there again at the next start, with a warning.
 #[test]
