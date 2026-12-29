@@ -2352,7 +2352,10 @@ impl JobRunner {
         {
             outlines::keep(dir, job, entry, &end);
             // After the outline: another window may read it at once.
-            earlier::tick(dir, job, entry);
+            let states: Vec<StepState> = (self.lock().entry(id))
+                .map(|e| e.steps.iter().map(|(_, state)| *state).collect())
+                .unwrap_or_default();
+            earlier::tick(dir, job, entry, &states);
         }
         {
             let mut g = self.lock();

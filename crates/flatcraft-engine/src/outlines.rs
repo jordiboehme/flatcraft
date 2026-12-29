@@ -227,7 +227,7 @@ fn to_bytes(job: &FrozenJob, entry_id: &str, end: &JobEnd) -> Result<Vec<u8>, Wr
 }
 
 /// The steps of `job` as its outline has them.
-pub(crate) fn steps_of(job: &FrozenJob) -> Vec<OutlineStep> {
+fn steps_of(job: &FrozenJob) -> Vec<OutlineStep> {
     let steps = job.steps.iter().map(|s| OutlineStep {
         material_id: s.step.material_id.clone(),
         mat_stays_loaded: s.step.mat_stays_loaded,

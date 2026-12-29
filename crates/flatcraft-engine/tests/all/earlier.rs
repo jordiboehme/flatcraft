@@ -578,13 +578,135 @@ fn next_sheet(shop: &mut Shop, material: &str, x: f64) {
     shop.run("object.set_step", json!({ "ids": [r], "step": id }));
 }
 
+fn active(shop: &mut Shop, step: u32) {
+    shop.s.doc_mut().document.step_view.active = StepId(step);
+}
+
+fn colour(shop: &mut Shop, step: u32, colour: Option<&str>) {
+    let what = json!({ "id": step, "material_colour": colour });
+    shop.run("steps.set", what);
+}
+
+const RED: &str = "#D62828";
+const BLUE: &str = "#1D4ED8";
+
+#[test]
+fn each_colour_is_a_sheet_of_its_own() {
+    let (mut shop, _) = shop();
+    // Before any colour was set.
+    let plain = cut(&mut shop.s);
+    colour(&mut shop, 1, Some(RED));
+    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    on(&mut shop.s);
+    next_sheet(&mut shop, VINYL, 80.0);
+    colour(&mut shop, 2, Some(BLUE));
+    active(&mut shop, 2);
+    assert!(!now(&shop.s).on);
+    on(&mut shop.s);
+    let both = cut(&mut shop.s);
+    let (left, right) = ([30.0, 40.0, 50.0, 50.0], [80.0, 40.0, 90.0, 50.0]);
+    for (step, place) in [(1, left), (2, right)] {
+        active(&mut shop, step);
+        assert_eq!(offered(&shop.s), std::slice::from_ref(&both));
+        assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&both));
+        assert_eq!(boxes(&ghosts(&shop.s)), [place]);
+    }
+    let blue = (now(&shop.s), ghosts(&shop.s));
+    // No colour is a value of its own.
+    colour(&mut shop, 2, None);
+    assert!(!now(&shop.s).on);
+    assert_eq!(offered(&shop.s), [plain]);
+    colour(&mut shop, 2, Some("#FFD400"));
+    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    // One that nobody would tell from the blue one.
+    colour(&mut shop, 2, Some("#1D4FD8"));
+    assert_eq!((now(&shop.s), ghosts(&shop.s)), blue);
+    let key = key(&shop.s);
+    earlier::set_distance(&mut shop.s, &key, 9.0).unwrap();
+    colour(&mut shop, 2, Some(BLUE));
+    assert_eq!(now(&shop.s).distance_mm, 9.0);
+}
+
+/// The colour of a pen says nothing about the sheet it draws on.
+#[test]
+fn a_pen_draws_on_the_sheet_of_the_blade() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    let what = json!({ "tool": "pen", "after": 1 });
+    let pen = shop.run("steps.add", what)["id"].as_u64().unwrap() as u32;
+    let r = shop.rect("drawn", [80.0, 40.0, 10.0, 10.0]);
+    shop.run("object.set_step", json!({ "ids": [r], "step": pen }));
+    shop.run("steps.set", json!({ "id": pen, "material_id": VINYL }));
+    colour(&mut shop, pen, Some("#000000"));
+    active(&mut shop, 1);
+    on(&mut shop.s);
+    let id = cut(&mut shop.s);
+    for step in [1, pen] {
+        active(&mut shop, step);
+        assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&id), "{step}");
+        assert_eq!(ghosts(&shop.s).boxes.len(), 2);
+    }
+}
+
+#[test]
+fn a_sheet_that_was_never_begun_is_not_there() {
+    let (mut shop, ends) = shop();
+    on(&mut shop.s);
+    let before = cut(&mut shop.s);
+    next_sheet(&mut shop, PAPER, 80.0);
+    active(&mut shop, 2);
+    on(&mut shop.s);
+    next_sheet(&mut shop, VINYL, 120.0);
+    ends.next([Err(TransportError::Stopped)]);
+    let id = cut(&mut shop.s);
+    active(&mut shop, 1);
+    let one = format!("{id}#1");
+    assert_eq!(offered(&shop.s), [one.clone(), before.clone()]);
+    assert_eq!(now(&shop.s).jobs, [before, one]);
+    let of_job = |s: &Session| Look::of(s).unwrap().ghosts_of(std::slice::from_ref(&id));
+    assert_eq!(boxes(&of_job(&shop.s)), [[30.0, 40.0, 50.0, 50.0]]);
+    active(&mut shop, 2);
+    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    assert!(now(&shop.s).on && now(&shop.s).jobs.is_empty());
+    assert_eq!(of_job(&shop.s).missing.len(), 1);
+    // Without its outline too.
+    std::fs::remove_file(outlines::path(shop.d.config.path(), &id).unwrap()).unwrap();
+    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    active(&mut shop, 1);
+    assert_eq!(offers(&shop.s)[0].id, id);
+    assert!(offers(&shop.s)[0].usable.is_err());
+}
+
+#[test]
+fn only_the_newest_jobs_without_an_outline_are_listed() {
+    let (mut shop, _) = shop();
+    let id = cut(&mut shop.s);
+    let log = shop.d.config.path().join(cutlog::FILE);
+    let line = std::fs::read_to_string(&log).unwrap();
+    let mut text = line.clone();
+    let mut names: Vec<String> = vec!["ticked".into(), "old".into()];
+    names.extend((0..100).map(|i| format!("new-{i}")));
+    for name in &names {
+        text += &line.replace(&id, name);
+    }
+    std::fs::write(&log, text).unwrap();
+    tick(&mut shop.s, &[&names[0]]);
+    let mut want: Vec<String> = names.iter().rev().cloned().collect();
+    want.retain(|n| n != "old");
+    want.push(id);
+    assert_eq!(offered(&shop.s), want);
+}
+
 #[test]
 fn each_sheet_of_a_job_is_offered_on_its_own() {
     let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let before = cut(&mut shop.s);
+    assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&before));
+    shop.s.remove_cut_entries(&[before]).unwrap();
     next_sheet(&mut shop, PAPER, 80.0);
     next_sheet(&mut shop, VINYL, 120.0);
-    shop.s.doc_mut().document.step_view.active = StepId(1);
-    on(&mut shop.s);
+    active(&mut shop, 1);
     let id = cut(&mut shop.s);
     let name = shop.s.cut_log().get(&id).unwrap().document.clone();
     let list = |s: &Session| -> Vec<(String, String)> {
@@ -601,11 +723,10 @@ fn each_sheet_of_a_job_is_offered_on_its_own() {
             (three.clone(), format!("{name}, sheet 3 of 3")),
         ]
     );
-    // Nobody knows which one lies there: both were ticked.
-    assert_eq!(now(&shop.s).jobs, [one.clone(), three.clone()]);
+    // The last one lies there now: the first one is off the mat, and so is
+    // what was cut before.
+    assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&three));
     let (left, right) = ([30.0, 40.0, 50.0, 50.0], [120.0, 40.0, 130.0, 50.0]);
-    assert_eq!(boxes(&ghosts(&shop.s)), [left, right]);
-    tick(&mut shop.s, &[&three]);
     assert_eq!(boxes(&ghosts(&shop.s)), [right]);
     tick(&mut shop.s, &[&one]);
     assert_eq!(boxes(&ghosts(&shop.s)), [left]);
@@ -678,6 +799,7 @@ fn a_ticked_job_keeps_its_outline() {
 #[test]
 fn what_the_file_says() {
     let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
     on(&mut shop.s);
     let id = cut(&mut shop.s);
     let text = machines_text(&shop.d);
@@ -693,7 +815,7 @@ fn what_the_file_says() {
     assert_eq!(
         sheet,
         json!({
-            "mat_id": MAT, "material_id": VINYL, "on": true,
+            "mat_id": MAT, "material_id": VINYL, "colour": RED, "on": true,
             "jobs": [id], "distance_mm": 5.0,
         })
     );
