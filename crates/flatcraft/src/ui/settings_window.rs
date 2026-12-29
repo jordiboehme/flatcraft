@@ -1087,7 +1087,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     theme::apply(ctx, &app.tokens, app.follows_system);
     if let Err(e) = result {
         app.toast(Toast::error(format!(
-            "Cannot store the preferences: {e}. The change holds until FlatCraft closes."
+            "Cannot store the preferences: {e}. The change works for now, but it is not stored. Make it again later."
         )));
     }
 }

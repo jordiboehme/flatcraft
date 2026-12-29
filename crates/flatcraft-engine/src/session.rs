@@ -970,6 +970,9 @@ pub struct Session {
     coalesce: Option<(String, Vec<ObjectId>)>,
     /// Set by [`Session::watch_prefs_file`] (headless MCP).
     prefs_watch: Option<PrefsWatch>,
+    /// The last [`Session::update_prefs`] could not write: `prefs` may name
+    /// hands that no stored list has.
+    prefs_not_stored: bool,
     /// The last warning about a broken or unreadable preferences file that
     /// nobody showed yet (see [`Session::take_prefs_warning`]).
     prefs_warning: Option<String>,
@@ -1177,6 +1180,7 @@ impl Session {
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
+            prefs_not_stored: false,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
@@ -1251,6 +1255,7 @@ impl Session {
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
+            prefs_not_stored: false,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
@@ -1758,6 +1763,7 @@ impl Session {
                 w.stamp = stamp;
                 w.warned = None;
                 self.prefs = prefs;
+                self.prefs_not_stored = false;
                 self.follow_hand();
                 true
             }
@@ -1787,7 +1793,10 @@ impl Session {
     /// lost model that was picked again counts, too.
     pub fn follow_hand(&self) {
         let list = &self.prefs.handwriting;
-        self.handwriter.follow(&self.config_dir, list);
+        match self.prefs_not_stored {
+            true => (self.handwriter).follow_not_stored(&self.config_dir, list),
+            false => self.handwriter.follow(&self.config_dir, list),
+        }
     }
 
     /// Changes the preferences and stores them: re-reads the file, applies
@@ -1798,6 +1807,7 @@ impl Session {
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
         let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
         self.prefs = fresh;
+        self.prefs_not_stored = written.is_err();
         self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.

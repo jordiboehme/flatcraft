@@ -3,9 +3,10 @@
 //! agent, and one model is in memory at a time.
 //!
 //! The locks in here are held for a moment only, never while a model loads
-//! or writes, and nothing else is locked under them. So they may be taken
-//! with or without the session lock. Only `room` is held while a model
-//! loads, and only [`Turn::load`] takes it.
+//! or writes, so they may be taken with or without the session lock. Only
+//! `room` is held while a model loads, and only [`Turn::load`] takes it,
+//! before all others. Who needs two of the others takes `loaded` first and
+//! `known` under it, never the other way round.
 
 use std::fmt;
 use std::fs::File;
@@ -291,18 +292,28 @@ impl Handwriter {
     /// goes on with its hand. A model that could not be used is looked at
     /// again.
     pub fn follow(&self, config_dir: &Path, list: &HandwritingPrefs) {
+        self.follow_with(config_dir, list, Vec::new());
+    }
+
+    /// [`follow`](Self::follow) for a `list` this session could not store: it
+    /// keeps the models of the hands the stored list does not have.
+    pub(crate) fn follow_not_stored(&self, config_dir: &Path, list: &HandwritingPrefs) {
         let ids: Vec<&HandId> = list.hands.iter().map(|h| &h.id).collect();
-        let mut held: Vec<Held> = own::hold_not_stored(config_dir, &ids)
+        let held = own::hold_not_stored(config_dir, &ids)
             .into_iter()
             .map(|(id, hold)| Held {
                 hold: Some(hold),
                 config_dir: config_dir.to_path_buf(),
                 id,
-            })
-            .collect();
-        let hands = ids.into_iter().map(|id| {
-            let at = held.iter().position(|h| h.id == *id);
-            Listed::new(config_dir, id.clone(), at.map(|i| held.swap_remove(i)))
+            });
+        self.follow_with(config_dir, list, held.collect());
+    }
+
+    fn follow_with(&self, config_dir: &Path, list: &HandwritingPrefs, mut held: Vec<Held>) {
+        let hands = list.hands.iter().map(|hand| {
+            let at = held.iter().position(|h| h.id == hand.id);
+            let held = at.map(|i| held.swap_remove(i));
+            Listed::new(config_dir, hand.id.clone(), held)
         });
         let next = Known {
             built_in: self.built_in.ready(),

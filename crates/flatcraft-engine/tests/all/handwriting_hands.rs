@@ -527,6 +527,21 @@ fn a_removed_model_goes_while_another_program_is_idle() {
     assert!(a.file(JON));
 }
 
+/// It looks at its hands again, still with the list from before: only a
+/// store of its own that failed makes it keep a model.
+#[test]
+fn an_old_list_holds_no_removed_model() {
+    let a = desk();
+    let (b, _) = a.another(None);
+    a.s()
+        .update_prefs(|p| p.handwriting.remove(&id_of(MARTA)))
+        .unwrap();
+    b.s().follow_hand();
+    own::sweep(a.d.config.path());
+    assert!(!a.file(MARTA));
+    assert!(a.file(JON));
+}
+
 #[test]
 fn a_model_removed_while_another_program_writes_goes_after_that() {
     let a = desk();
@@ -626,9 +641,9 @@ fn a_hand_that_is_not_stored_yet_stays() {
     k.make(&["one"], "Ann");
     own::sweep(config);
     assert!(k.file(new));
-    // Stored now, so nobody needs to hold it any more.
+    // The next store that works starts from the file, which does not have
+    // this hand: it is dropped, and its copy goes.
     k.s().update_prefs(|_| ()).unwrap();
-    k.remove(new);
     k.until_gone(new);
 }
 
