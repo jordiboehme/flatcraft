@@ -35,9 +35,10 @@ fn raster(name: &str, bytes: &[u8]) -> Source {
 
 fn bytes_of(s: &Source) -> &Arc<[u8]> {
     match s {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
-            bytes
-        }
+        Source::Svg { bytes, .. }
+        | Source::Raster { bytes, .. }
+        | Source::Pdf { bytes, .. }
+        | Source::Dxf { bytes, .. } => bytes,
     }
 }
 
@@ -110,6 +111,8 @@ fn a_pdf_source_round_trips_as_a_pdf_entry() {
         Source::Pdf {
             name: "art.pdf".into(),
             bytes: pdf.to_vec().into(),
+            page: 0,
+            real_size: false,
         },
         vec![],
     );
@@ -252,16 +255,16 @@ fn something_else_is_not_a_project() {
 }
 
 #[test]
-fn a_version_2_file_is_refused() {
+fn a_version_3_file_is_refused() {
     let mut archive = archive_of(&one_object());
-    archive.project["format_version"] = 2.into();
+    archive.project["format_version"] = 3.into();
     let e = refused(&archive.to_bytes().unwrap());
     assert!(
         matches!(
             e,
             ProjectError::NewerFormat {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             }
         ),
         "{e:?}"
@@ -454,7 +457,7 @@ fn duplicate_entry_names_are_refused() {
 }
 
 #[test]
-fn only_format_version_1_is_read() {
+fn only_format_versions_from_1_are_read() {
     for (version, found) in [
         (serde_json::json!(0), "0"),
         (serde_json::json!("1"), "\"1\""),
@@ -467,7 +470,8 @@ fn only_format_version_1_is_read() {
         assert!(matches!(e, ProjectError::UnknownFormat { .. }), "{e:?}");
         let text = e.to_string();
         assert!(
-            text.contains(&format!("format version is {found}")) && text.contains("version 1"),
+            text.contains(&format!("format version is {found}"))
+                && text.contains("versions 1 to 2"),
             "{text}"
         );
     }

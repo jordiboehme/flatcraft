@@ -490,3 +490,22 @@ fn the_dashing_of_a_style() {
     assert_eq!(dashes::min_dash_mm(0.01), 0.2);
     assert_eq!(CORNER_WINDOW_MM, 0.5);
 }
+
+/// A line of a damaged file, hundreds of kilometres long: it stays one line,
+/// which no mat holds, and its dashes do not take the memory. Lines that a
+/// machine can cut are far below that.
+#[test]
+fn a_line_far_too_long_for_a_machine_gets_no_dashes() {
+    let long = 1_000_000.0;
+    for d in [fold(2.0, 1.0), tear(2.0, 1.0), dashed(&[2.0, 1.0], 0.0)] {
+        let got = layout(&straight(long), false, &d, MIN);
+        assert_eq!(got.len(), 1, "{d:?}");
+        assert_eq!(got[0], straight(long), "{d:?}");
+        // Closed, there and back.
+        let round = layout(&straight(long), true, &d, MIN);
+        let ends = [round[0].first(), round[0].last()];
+        assert!(round.len() == 1 && ends[0] == ends[1], "{d:?}");
+        let most = layout(&straight(100_000.0), false, &d, MIN).len();
+        assert!(most > 33_000, "{d:?}: {most}");
+    }
+}

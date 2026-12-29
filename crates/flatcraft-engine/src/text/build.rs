@@ -233,7 +233,7 @@ fn page_around(ink: Option<Rect>) -> (Vec2, Rect) {
 
 /// The page frame and paths of the `text.svg` bytes, read as an open
 /// reads them.
-fn read_back(bytes: &[u8]) -> Result<(Rect, Arc<Vec<CutPath>>), String> {
+fn read_back(bytes: &Arc<[u8]>) -> Result<(Rect, Arc<Vec<CutPath>>), String> {
     let source = Source::Svg {
         name: SOURCE_NAME.into(),
         bytes: Arc::from(Vec::new()),
@@ -387,7 +387,7 @@ impl LineShape {
             if part.is_empty() {
                 return Ok(Vec::new());
             }
-            let (page, paths) = read_back(format!("{header}{part}{SVG_END}").as_bytes())?;
+            let (page, paths) = read_back(&format!("{header}{part}{SVG_END}").into_bytes().into())?;
             frame = Some(page);
             Ok(paths.as_ref().clone())
         };

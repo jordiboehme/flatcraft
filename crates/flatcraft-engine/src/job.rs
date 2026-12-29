@@ -1972,7 +1972,7 @@ impl JobResult {
 
 /// Why a job could not be built, for a caller that needs to tell "nothing
 /// to cut" from a real refusal without reading the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BuildFailure {
     pub error: CommandError,
     /// No visible object has cut paths.
@@ -2381,6 +2381,11 @@ pub(crate) fn build_planned_with(
                 one_line(&o.name)
             ));
             continue;
+        }
+        if let Some(whole) = cut.whole.get(&o.id) {
+            // The issue says the same.
+            covered_warnings.push(warnings.len());
+            warnings.push(cutgeom::whole_warning(&o.name, whole.lines));
         }
         if cut.merged_into.contains_key(&o.id) {
             // Welded into the merged outline of the group's backmost

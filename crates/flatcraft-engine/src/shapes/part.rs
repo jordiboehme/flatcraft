@@ -227,7 +227,7 @@ pub(crate) fn build(
 ) -> Result<Built, CommandError> {
     let page = page_of(geometry::bounds(&paths).unwrap_or(Rect::ZERO));
     let colourless = match o.source {
-        Source::Svg { .. } | Source::Pdf { .. } => Colourless::Mixed,
+        Source::Svg { .. } | Source::Pdf { .. } | Source::Dxf { .. } => Colourless::Mixed,
         Source::Raster { .. } => Colourless::Black,
     };
     let bytes: Arc<[u8]> = Arc::from(part_svg(&paths, page, colourless).into_bytes());

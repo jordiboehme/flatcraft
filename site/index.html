@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FlatCraft - free, open-source software for cutting plotters</title>
-  <meta name="description" content="FlatCraft is a free, open-source desktop app for cutting plotters like the Silhouette Cameo. Import SVG or PDF or trace a picture, place it on the mat, check the cut with a knife simulator and send it. Writes files for Cricut Design Space, Silhouette Studio and ScanNCut. macOS, Windows and Linux. No account, no cloud.">
+  <meta name="description" content="FlatCraft is a free, open-source desktop app for cutting plotters like the Silhouette Cameo. Import SVG, PDF, Illustrator or DXF files or trace a picture, place it on the mat, check the cut with a knife simulator and send it. Writes files for Cricut Design Space, Silhouette Studio and ScanNCut. macOS, Windows and Linux. No account, no cloud.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="author" content="Jordi Böhme">
   <link rel="canonical" href="https://flatcraft.diy/">
@@ -156,7 +156,7 @@
           <li class="step">
             <span class="step-num">01 / Import</span>
             <h2 class="step-title">Load it.</h2>
-            <p>SVG and PDF at their true size. Pictures get traced into cut lines. Or just paste them from another app.</p>
+            <p>SVG, PDF, Illustrator and DXF at their true size. Pictures get traced into cut lines. Or just paste them from another app.</p>
           </li>
           <li class="step">
             <span class="step-num">02 / Arrange</span>
@@ -329,6 +329,8 @@
             <p>Put a pen in your plotter, type a few lines, and FlatCraft writes them like a person would. For cards, labels and letters.</p>
             <p><strong>Every time is unique.</strong> It is no font with the same "e" over and over. A small neural network writes each line new, so ten cards with the same words are ten different cards.</p>
             <p>Set the size and how neat it should be. Fix a typo and only that line is written again.</p>
+            <p><strong>It can be your hand, too.</strong> Add models of your own handwriting in Settings, up to 20, and pick one below the words like a font. A project keeps only the name of the hand, never the model: handwriting is private.</p>
+            <p>FlatCraft does not make a model from a photo or a scan. <a href="https://github.com/jordiboehme/gargot#teach-it-your-hand">Gargot</a> trains one from lines you wrote with a digital pen, on the command line. If you have a Supernote and a Mac, <a href="https://github.com/jordiboehme/notedown">Notedown</a> does it for you.</p>
             <p>It all runs on your computer. No account, no cloud.</p>
           </div>
           <ul class="hand-list" id="hand-list">
@@ -365,7 +367,7 @@
             </picture>
             <div class="card-body">
               <h3>Import and trace.</h3>
-              <p>SVG in px, mm or inches and PDF at the right size. PNG, JPEG, WebP and GIF become cut lines, without the dust specks. Drop several files at once and they lie side by side. One file per colour? One click puts them back on top of each other.</p>
+              <p>SVG in px, mm or inches, PDF, Illustrator files and DXF at the right size. PNG, JPEG, WebP and GIF become cut lines, without the dust specks. Drop several files at once and they lie side by side. One file per colour? One click puts them back on top of each other.</p>
             </div>
           </article>
           <article class="card">
@@ -376,6 +378,18 @@
             <div class="card-body">
               <h3>Text in your own fonts.</h3>
               <p>Any installed font, editable while it is text. Cut it as an outline or draw it as a centre line with a pen. Single-line pen fonts are spotted and drawn once per stroke. The outlines are saved, so the project opens on any computer. And if it should look written by hand, <a href="#handwriting">FlatCraft writes it</a>.</p>
+            </div>
+          </article>
+          <article class="card card-wide">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/drawing-size-dark.png">
+              <img src="assets/shots/drawing-size-light.png" width="800" height="500" loading="lazy" alt="The window How big is this drawing? with a small picture of a rocket from a DXF file. Millimetres is picked, 120 x 180 mm. Inches would be 120 x 180 in, with the note Larger than your mat">
+            </picture>
+            <div class="card-body">
+              <h3>How big is this drawing?</h3>
+              <p>A DXF does not always say if it was drawn in millimetres or inches. Then FlatCraft asks and shows you both sizes. A mix-up of units once cost NASA a Mars orbiter. Your drawing gets a question instead.</p>
+              <p>A PDF with several pages? Tick the ones you want, and each page becomes its own object. The artboards of an Illustrator file work the same way, when it is saved with "Create PDF Compatible File" switched on.</p>
+              <p>What stays out: pictures inside a PDF are not cut, so import the picture file itself and FlatCraft traces it. Parts hidden behind a mask come in whole. Texts and points in a DXF are left out, and FlatCraft says how many.</p>
             </div>
           </article>
           <article class="card">

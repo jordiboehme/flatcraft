@@ -17,7 +17,7 @@ use super::{Entry, EntryId, lock};
 use crate::cutgeom::{CutGeometry, Knife};
 use crate::cutlog::CutEntry;
 use crate::jobs::{FrozenJob, stored};
-use crate::session::{CommandError, Session};
+use crate::session::{CommandError, DocState, Session};
 
 /// The most entries [`put`] fills the list to. A folder that holds more is
 /// shown whole.
@@ -230,7 +230,7 @@ pub fn snapshot(
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().into_owned()),
         tab: crate::recovery::UNTITLED.into(),
-        document: as_saved(s, doc),
+        document: as_saved(s, st),
         only,
     }))))
 }
@@ -241,10 +241,12 @@ pub(crate) fn plotter_name(s: &Session, doc: &Document) -> String {
     preset.map_or_else(|_| String::new(), |p| p.name)
 }
 
-/// `doc` as an entry or a job's design keeps it: the name of each material
-/// says later which one is gone.
-pub(crate) fn as_saved(s: &Session, doc: &Document) -> Document {
-    let mut document = doc.clone();
+/// The document of `st` as an entry or a job's design keeps it: the name of
+/// each material says later which one is gone, and the hands have their names
+/// of now.
+pub(crate) fn as_saved(s: &Session, st: &DocState) -> Document {
+    let mut document = st.document.clone();
+    s.names(st.id()).put_into(&mut document);
     for step in &mut document.job.steps {
         if step.material_name.is_empty()
             && let Ok(label) = crate::commands::profiles::material_label(s, &step.material_id)

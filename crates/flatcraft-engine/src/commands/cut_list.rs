@@ -85,7 +85,8 @@ fn told<P>(
             CommandError::Refused(why) => CommandError::Refused(less(why)),
             CommandError::InvalidParams(why) => CommandError::InvalidParams(less(why)),
             CommandError::NotFound(why) => CommandError::NotFound(less(why)),
-            CommandError::UnknownCommand(id) => CommandError::UnknownCommand(id),
+            // Only an import says these.
+            other @ (CommandError::UnknownCommand(_) | CommandError::UnitMissing { .. }) => other,
         }
     })
 }

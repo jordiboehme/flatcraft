@@ -12,12 +12,14 @@ pub mod worker;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
+use flatcraft_core::handwriting::HandRef;
+use flatcraft_engine::handwriting::hands::Hands;
 use flatcraft_engine::handwriting::{Ask, BROKEN, MISSING, OWN_BROKEN, Pace, Ready, Target, plan};
 use flatcraft_engine::session::Origin;
 use flatcraft_engine::{CommandError, Session};
 use flatcraft_mcp::SharedSession;
 
-pub use draft::{Draft, Of, picked};
+pub use draft::{Draft, Of, picked, several};
 pub use drafts::Drafts;
 pub use preview::Preview;
 pub use worker::{Ended, Running, Worker};
@@ -48,10 +50,11 @@ pub struct HandwritingState {
     /// What was added to the words of this one did not fit in whole.
     pub too_long: Option<(u64, Of)>,
     /// Whose fields the section shows in this frame, and in the last one.
-    shows: Option<(u64, Of)>,
-    showed: Option<(u64, Of)>,
-    /// The draft the worker writes: the fields show it until the end.
-    sent: Option<Draft>,
+    shows: Vec<(u64, Of)>,
+    showed: Vec<(u64, Of)>,
+    /// The drafts the worker writes, more than one when several get another
+    /// hand: the fields show them until the end.
+    sent: Vec<Draft>,
     /// The projects the person closed.
     closed: Vec<u64>,
     /// Where the canvas drew the marker of a new handwriting in the last
@@ -69,8 +72,9 @@ struct Checked {
     doc_id: u64,
     doc_rev: u64,
     ask: Ask,
-    /// Whether it has lines for the network, or why it is refused.
-    result: Result<bool, String>,
+    hands: Hands,
+    /// The hand that writes its new lines, or why it is refused.
+    result: Result<Option<HandRef>, String>,
 }
 
 /// A copy has neither the worker nor what it writes.
@@ -134,8 +138,8 @@ impl HandwritingState {
     /// written, that is what the worker got.
     pub fn draft_of(&self, snap: &Snapshot, of: Of) -> Draft {
         let is = |d: &&Draft| d.doc_id == snap.doc_id && same(snap, d.of, of);
-        let sent = self.sent.as_ref();
-        let sent = sent.filter(|d| self.writes(snap, of) && is(d));
+        let sent = self.sent.iter().find(is);
+        let sent = sent.filter(|_| self.writes(snap, of));
         match sent.or_else(|| self.drafts.get(snap.doc_id, of)) {
             Some(d) => Draft { of, ..d.clone() },
             None => Draft::new(snap.doc_id, of),
@@ -147,7 +151,10 @@ impl HandwritingState {
     pub fn writes(&self, snap: &Snapshot, of: Of) -> bool {
         self.worker.running().is_some_and(|run| {
             let for_it = match (run.object, run.at) {
-                (Some(id), _) => same(snap, Of::Object(id), of),
+                (Some(id), _) => {
+                    let mut all = std::iter::once(&id).chain(run.others);
+                    all.any(|id| same(snap, Of::Object(*id), of))
+                }
                 (None, at) => matches!(of, Of::New { at: there } if Some(there) == at),
             };
             run.doc_id == snap.doc_id && run.new_lines && for_it
@@ -157,22 +164,27 @@ impl HandwritingState {
     /// The writing of `of` was stopped and still has to give up its line.
     pub fn stops(&self, snap: &Snapshot, of: Of) -> bool {
         self.worker.stopping()
-            && (self.sent.as_ref()).is_some_and(|d| d.doc_id == snap.doc_id && same(snap, d.of, of))
+            && (self.sent.iter()).any(|d| d.doc_id == snap.doc_id && same(snap, d.of, of))
     }
 
-    /// The object of this document that is written now, on the person's
+    /// The objects of this document that are written now, on the person's
     /// order.
-    pub fn written_now(&self, doc_id: u64) -> Option<u64> {
-        let run = self.worker.running()?;
-        (run.doc_id == doc_id && run.new_lines).then_some(run.object)?
+    pub fn written_now(&self, doc_id: u64) -> Vec<u64> {
+        match self.worker.running() {
+            Some(run) if run.doc_id == doc_id && run.new_lines => {
+                run.object.iter().chain(run.others).copied().collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The section shows its fields for `of` in this frame: it is where a
     /// failure of its writing is told.
     pub fn shows_fields(&mut self, snap: &Snapshot, of: Of) {
-        let sent = self.sent.as_ref();
-        let sent = sent.filter(|d| d.doc_id == snap.doc_id && same(snap, d.of, of));
-        self.shows = Some((snap.doc_id, sent.map_or(of, |d| d.of)));
+        let mut sent = self.sent.iter();
+        let sent = sent.find(|d| d.doc_id == snap.doc_id && same(snap, d.of, of));
+        let of = sent.map_or(of, |d| d.of);
+        self.shows.push((snap.doc_id, of));
     }
 
     /// The person closed this project: the end of its writing and of its
@@ -183,8 +195,8 @@ impl HandwritingState {
 
     /// The section showed what is written now in the last frame.
     fn section_has_it(&self) -> bool {
-        let sent = self.sent.as_ref().map(|d| (d.doc_id, d.of));
-        sent.is_some() && sent == self.showed
+        let mut sent = self.sent.iter().map(|d| (d.doc_id, d.of));
+        sent.any(|sent| self.showed.contains(&sent))
     }
 
     /// What the person has written now, when the section does not show it.
@@ -199,15 +211,17 @@ impl HandwritingState {
         ctx.input(|i| i.time) - self.began
     }
 
-    /// Whether `ask` has lines the network writes, for `o` or a new one;
-    /// else why it cannot be written.
+    /// Which hand writes the new lines of `ask`, for `o` or a new one: `None`
+    /// when it has none. Else why it cannot be written.
     pub fn check(
         &mut self,
         snap: &Snapshot,
         o: Option<&ObjView>,
         ask: &Ask,
-    ) -> Result<bool, String> {
-        let now = |c: &Checked| c.doc_id == snap.doc_id && c.doc_rev == snap.doc_rev;
+    ) -> Result<Option<HandRef>, String> {
+        let now = |c: &Checked| {
+            c.doc_id == snap.doc_id && c.doc_rev == snap.doc_rev && c.hands == snap.hands
+        };
         self.checked.retain(now);
         if let Some(c) = self.checked.iter().find(|c| c.ask == *ask) {
             return c.result.clone();
@@ -218,18 +232,20 @@ impl HandwritingState {
             snap.doc_id,
             old.as_ref(),
             snap.handwriting_defaults,
+            &snap.hands,
             ask.clone(),
         );
         let result = match job {
-            Ok(job) => Ok(!job.new_lines().is_empty()),
+            Ok(job) => Ok(job.hand().cloned()),
             Err(e) => Err(reason(&e)),
         };
-        // One for each button.
-        self.checked.retain(|c| c.ask.again != ask.again);
+        // One for each button and object.
+        (self.checked).retain(|c| c.ask.again != ask.again || c.ask.target != ask.target);
         self.checked.push(Checked {
             doc_id: snap.doc_id,
             doc_rev: snap.doc_rev,
             ask: ask.clone(),
+            hands: snap.hands.clone(),
             result: result.clone(),
         });
         result
@@ -244,7 +260,12 @@ impl HandwritingState {
         let picked = picked(snap);
         let now = picked.map(|o| Of::Object(o.id));
         if let (Some(o), Some(of)) = (picked, now) {
-            self.drafts.change(snap.doc_id, of, |d| d.settle(o));
+            self.drafts
+                .change(snap.doc_id, of, |d| d.settle(o, &snap.hands));
+        }
+        for o in several(snap) {
+            let of = Of::Object(o.id);
+            (self.drafts).change(snap.doc_id, of, |d| d.settle(o, &snap.hands));
         }
         if self.to_words.is_some_and(|of| match of {
             Of::New { .. } => !snap.selection.is_empty(),
@@ -254,39 +275,63 @@ impl HandwritingState {
         }
     }
 
-    /// Starts to write `ask`, which the section asked for.
+    /// Starts to write `asks`, which the section asked for. Several change
+    /// only the hand: what else was typed for them waits.
     pub(super) fn write(
         &mut self,
         ctx: &egui::Context,
         session: &SharedSession,
         doc_id: u64,
-        ask: Ask,
+        asks: Vec<Ask>,
     ) {
-        let of = match ask.target {
-            Target::New { at } => Of::New { at },
-            Target::Change(id) => Of::Object(id.0),
+        // Only what is asked for: several get another hand, and what else
+        // was typed for one of them waits.
+        let sent = |ask: &Ask| {
+            let of = match ask.target {
+                Target::New { at } => Of::New { at },
+                Target::Change(id) => Of::Object(id.0),
+            };
+            let d = self.drafts.get(doc_id, of).cloned();
+            let d = d.unwrap_or_else(|| Draft::new(doc_id, of));
+            Draft {
+                doc_id,
+                of,
+                words: d.words.filter(|_| ask.lines.is_some()),
+                size_mm: d.size_mm.filter(|_| ask.size_mm.is_some()),
+                line_spacing: ask.line_spacing,
+                align: ask.align,
+                neatness: ask.neatness,
+                hand: ask.hand.clone(),
+                failed: None,
+            }
         };
-        let mut draft = Draft::new(doc_id, of);
-        if let Some(d) = self.drafts.get(doc_id, of) {
-            draft = Draft { of, ..d.clone() };
+        let sent: Vec<Draft> = asks.iter().map(sent).collect();
+        // A new one stays with this hand from here on, also after a stop or
+        // when somebody just removed it: the reason is about this one.
+        for d in sent.iter().filter(|d| matches!(d.of, Of::New { .. })) {
+            let hand = d.hand.clone();
+            self.drafts.change(doc_id, d.of, |d| d.hand = hand);
         }
-        draft.failed = None;
-        match self.worker.start(ctx, Arc::clone(session), doc_id, ask) {
+        match (self.worker).start_all(ctx, Arc::clone(session), doc_id, asks) {
             Ok(()) => {
-                self.drafts.change(doc_id, of, |d| d.failed = None);
-                self.sent = Some(draft);
+                for d in &sent {
+                    self.drafts.change(doc_id, d.of, |d| d.failed = None);
+                }
+                self.sent = sent;
                 self.began = ctx.input(|i| i.time);
             }
             Err(e) => {
-                draft.failed = Some(reason(&e));
-                self.drafts.keep(draft, None);
+                let why = reason(&e);
+                for d in sent {
+                    self.drafts.fail(doc_id, d.of, why.clone());
+                }
             }
         }
     }
 
     /// A new frame: the last writing's end, when there is one.
     pub(super) fn poll(&mut self) -> Option<String> {
-        self.showed = self.shows.take();
+        self.showed = std::mem::take(&mut self.shows);
         let ended = self.worker.poll();
         let why = ended.as_ref().and_then(|e| self.finished(e));
         if ended.is_some() {
@@ -300,20 +345,17 @@ impl HandwritingState {
     fn finished(&mut self, ended: &Ended) -> Option<String> {
         use flatcraft_engine::handwriting::{CLOSED, was_stopped};
         let shown = self.section_has_it();
-        let sent = self.sent.take();
+        let sent = std::mem::take(&mut self.sent);
         match &ended.result {
             Ok(_) => {
-                let sent = sent?;
-                // What was typed while it was stored stays.
-                let (doc_id, of) = (sent.doc_id, sent.of);
-                self.drafts.change(doc_id, of, |d| d.written(&sent));
-                if matches!(of, Of::New { .. })
-                    && self
-                        .drafts
-                        .get(doc_id, of)
-                        .is_some_and(|d| !d.has_changes())
-                {
-                    self.drafts.discard(doc_id, of);
+                for sent in sent {
+                    // What was typed while it was stored stays.
+                    let (doc_id, of) = (sent.doc_id, sent.of);
+                    self.drafts.change(doc_id, of, |d| d.written(&sent));
+                    let left = self.drafts.get(doc_id, of);
+                    if matches!(of, Of::New { .. }) && left.is_some_and(|d| !d.has_changes()) {
+                        self.drafts.discard(doc_id, of);
+                    }
                 }
                 None
             }
@@ -323,7 +365,7 @@ impl HandwritingState {
                 let closed = why == CLOSED && self.closed.contains(&ended.doc_id);
                 let known = was_stopped(&why) || closed;
                 let mut seen = false;
-                if let Some(draft) = sent {
+                for draft in sent {
                     seen = shown;
                     self.drafts.fail(draft.doc_id, draft.of, why.clone());
                 }
@@ -331,6 +373,11 @@ impl HandwritingState {
             }
         }
     }
+}
+
+/// Why `hand` cannot write a line: its model cannot be used.
+pub fn cannot_write(snap: &Snapshot, hand: &HandRef) -> Option<&'static str> {
+    no_model(&snap.hands.find(&hand.id)?.ready)
 }
 
 /// Why no line can be written: there is no model.

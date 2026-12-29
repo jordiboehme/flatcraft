@@ -192,7 +192,7 @@ pub(crate) fn find_in(
             (chosen(*id, KeepMode::Stencil)
                 && w.box_.contains(Point::new(b.x0, b.y0))
                 && w.box_.contains(Point::new(b.x1, b.y1))
-                && span::overlaps(&grown, &flat(&w.odd)))
+                && w.overlaps(&grown))
             .then_some(*id)
         });
         if let Some(id) = holder {

@@ -378,6 +378,16 @@ section { padding: 88px 0; }
 .cards { grid-template-columns: repeat(4, 1fr); }
 .cards.cards-3 { grid-template-columns: repeat(3, 1fr); }
 .cards.cards-2 { grid-template-columns: repeat(2, 1fr); }
+/* A card over the whole row, on wide windows its picture beside the words. */
+.card-wide { grid-column: 1 / -1; }
+.card-wide p + p { margin-top: 10px; }
+@media (min-width: 1001px) {
+  .card-wide { display: grid; grid-template-columns: 1fr 1fr; }
+  /* The words set the height, the picture fills it. */
+  .card-wide picture { position: relative; aspect-ratio: auto; min-height: 320px; border-bottom: 0; }
+  .card-wide img { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; border-bottom: 0; }
+  .card-wide .card-body { align-self: center; }
+}
 .card-tag { font-family: var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
 .card-body .card-tag { font-size: 0.75rem; color: var(--text-dim); margin: 0 0 8px; }
 .also { list-style: none; padding: 0; margin: 32px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 28px; }

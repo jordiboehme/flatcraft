@@ -405,6 +405,13 @@ fn the_import_filter_takes_pdf() {
     let filters = flatcraft::ui::import_dialog::import_request().filters;
     let pdf = filters.iter().find(|f| f.0 == "PDF").expect("a PDF filter");
     assert_eq!(pdf.1, vec!["pdf".to_string()]);
+    let ai = filters.iter().find(|f| f.0 == "Illustrator").unwrap();
+    assert_eq!(ai.1, ["ai"]);
+    assert!(filters[0].1.contains(&"ai".to_string()), "{filters:?}");
+    let dxf = filters.iter().find(|f| f.0 == "DXF").unwrap();
+    assert_eq!(dxf.1, ["dxf"]);
+    assert_eq!(filters[0].0, "SVG, PDF, DXF or image");
+    assert!(filters[0].1.contains(&"dxf".to_string()), "{filters:?}");
     assert!(filters[0].1.contains(&"pdf".to_string()), "{filters:?}");
     assert!(flatcraft_engine::commands::sources::is_importable(
         Path::new("a.PDF")
@@ -416,7 +423,7 @@ fn the_import_filter_takes_pdf() {
 }
 
 #[derive(Debug)]
-struct Dropped(PathBuf);
+pub(crate) struct Dropped(pub(crate) PathBuf);
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &Path {
@@ -913,7 +920,7 @@ fn apply_with_a_text_it_cannot_read_keeps_the_old_value_and_says_why() {
 }
 
 /// A PDF object is named "PDF" in Objects (with the SVG file icon), and
-/// Reconnect on it asks for a PDF, not an SVG.
+/// Reconnect on it asks for a PDF or an Illustrator file, not an SVG.
 #[test]
 fn a_pdf_object_is_named_pdf_and_reconnects_to_a_pdf() {
     let dir = tempfile::tempdir().unwrap();
@@ -954,8 +961,8 @@ fn a_pdf_object_is_named_pdf_and_reconnects_to_a_pdf() {
     let reqs = picker.requests.lock().unwrap();
     assert_eq!(reqs.len(), 1);
     let names: Vec<&str> = reqs[0].filters.iter().map(|f| f.0.as_str()).collect();
-    assert_eq!(names, ["PDF"], "{:?}", reqs[0].filters);
-    assert_eq!(reqs[0].filters[0].1, vec!["pdf".to_string()]);
+    assert_eq!(names, ["PDF or Illustrator", "PDF", "Illustrator"]);
+    assert_eq!(reqs[0].filters[0].1, ["pdf", "ai"]);
 }
 
 /// The Trace dialog is a window beside the document, not a dialog over

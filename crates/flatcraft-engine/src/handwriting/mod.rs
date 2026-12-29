@@ -7,6 +7,7 @@
 //! [`store`]), so nobody waits for the network with the session lock.
 
 mod build;
+pub mod hands;
 mod layout;
 pub mod own;
 pub(crate) mod write;
@@ -17,9 +18,10 @@ use std::sync::Arc;
 pub use build::{letter_mm, set, size_now, size_of, strokes_of};
 pub use layout::{Placed, Seat, on_mat, place};
 pub use write::{
-    Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, sample, store, write,
+    Ask, HandwritingDefaults, Job, Pace, Target, Written, begin, plan, sample, store, store_all,
+    write, write_all,
 };
-pub use writer::{Handwriter, LineWriter, Ready, Turn};
+pub use writer::{Handwriter, LineWriter, ReadModel, Ready, Turn};
 
 /// The distance of two baselines in letter heights at line spacing 1.0.
 /// Saved objects rely on it: never change it.
@@ -35,15 +37,20 @@ pub const TOO_LONG: &str = "Line {n} is too long. A line holds at most 200 chara
 pub const TOO_MANY_LINES: &str = "Handwriting holds at most 40 lines.";
 pub const SIZE_RANGE: &str = "The size of handwriting must stay between 1 and 500 mm.";
 pub const NOT_HANDWRITING: &str = "{id} is not handwriting";
-pub const MISSING: &str = "The handwriting model is not here, so FlatCraft cannot write by hand. Install FlatCraft again, or pick the two files from Ductus in Settings > Handwriting.";
-pub const BROKEN: &str = "The handwriting model is damaged, so FlatCraft cannot write by hand. Install FlatCraft again, or pick the two files from Ductus in Settings > Handwriting.";
-pub const OWN_BROKEN: &str = "Your own handwriting model cannot be read. Pick it again in Settings > Handwriting, or switch to Built-in there.";
+pub const MISSING: &str = "The handwriting model is not here, so FlatCraft cannot write by hand. Install FlatCraft again, or pick a handwriting of your own: you add one in Settings > Handwriting.";
+pub const BROKEN: &str = "The handwriting model is damaged, so FlatCraft cannot write by hand. Install FlatCraft again, or pick a handwriting of your own: you add one in Settings > Handwriting.";
+pub const OWN_BROKEN: &str = "Your own handwriting model cannot be read. Add its file again in Settings > Handwriting, or pick another hand.";
+/// Lines would be written, and their hand is not on this computer or not
+/// known.
+pub const NO_HAND: &str = "Add it in Settings, or pick another hand.";
 /// Somebody else writes: the window, or an agent.
 pub const BUSY_WINDOW: &str =
     "FlatCraft is writing something else by hand. Try again when it is done.";
 pub const BUSY_AGENT: &str = "An agent is writing by hand right now. Try again when it is done.";
 /// What happened while it was written.
 pub const GONE: &str = "The handwriting was deleted while FlatCraft wrote, so nothing was changed.";
+pub const HAND_GONE: &str =
+    "The hand was removed while FlatCraft wrote, so nothing was changed. Pick another hand.";
 pub const CHANGED: &str =
     "The words were changed while FlatCraft wrote, so the new writing was not used. Try again.";
 pub const CLOSED: &str = "The project was closed while FlatCraft wrote, so nothing was changed.";

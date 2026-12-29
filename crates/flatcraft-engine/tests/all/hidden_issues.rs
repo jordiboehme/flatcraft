@@ -494,6 +494,7 @@ fn good_to_know_is_the_list_of_the_design() {
             "clip_ignored",
             "images_skipped",
             "dashes_unusable",
+            "parts_left_out",
             "no_paths",
             "nothing_traced",
             "trace_downscaled",
@@ -509,6 +510,7 @@ fn good_to_know_is_the_list_of_the_design() {
             "shapes_hidden",
             "auto_arrange_overflow",
             "auto_copy_overflow",
+            "too_many_dashes",
             "lines_cut_nowhere",
             "on_earlier_cut"
         ]

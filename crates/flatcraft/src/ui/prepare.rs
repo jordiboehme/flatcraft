@@ -1505,6 +1505,8 @@ pub struct ObjView {
     pub parent: Option<u64>,
     /// The source bytes, shared with the document. See [`ObjView::same_source`].
     pub source: Arc<[u8]>,
+    /// The page of a PDF source, from 0; 0 for every other source.
+    pub source_page: u32,
     pub shape: Arc<Shape>,
     /// The object's geometry, shared with the document: the canvas tells
     /// by it whether its cut geometry still fits (`cutview`).
@@ -1623,10 +1625,12 @@ impl ObjView {
             .collect()
     }
 
-    /// Same source, as `object.link` compares: the same allocation, else
-    /// the same length and bytes (copies, and two imports of one file).
+    /// Same source, as `object.link` compares: the same page of the same
+    /// allocation, else of the same length and bytes (copies, and two
+    /// imports of one file).
     pub fn same_source(&self, other: &ObjView) -> bool {
-        Arc::ptr_eq(&self.source, &other.source) || *self.source == *other.source
+        self.source_page == other.source_page
+            && (Arc::ptr_eq(&self.source, &other.source) || *self.source == *other.source)
     }
 
     /// The engine's bounds in mat mm, as `document.state` reports them.
@@ -1939,12 +1943,15 @@ pub struct Snapshot {
     /// The settings a new handwriting starts with
     /// (`Session::handwriting_defaults`).
     pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
-    /// Whether FlatCraft can write by hand now.
+    /// The hands there are, each with whether it can write
+    /// (`Session::hands`).
+    pub hands: flatcraft_engine::handwriting::hands::Hands,
+    /// Whether FlatCraft can write with the hand used last.
     pub handwriter: flatcraft_engine::handwriting::Ready,
     /// The objects with changed words or settings that are not written.
     pub unwritten: Vec<u64>,
-    /// The object the person has written by hand right now.
-    pub written_now: Option<u64>,
+    /// The objects the person has written by hand right now.
+    pub written_now: Vec<u64>,
     /// Who writes by hand right now, in any document: the window or an
     /// agent. A stopped writing counts until its last line gave up.
     pub busy_by: Option<flatcraft_engine::session::Origin>,
@@ -3010,7 +3017,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 source: match &o.source {
                     Source::Svg { bytes, .. }
                     | Source::Raster { bytes, .. }
-                    | Source::Pdf { bytes, .. } => bytes.clone(),
+                    | Source::Pdf { bytes, .. }
+                    | Source::Dxf { bytes, .. } => bytes.clone(),
+                },
+                source_page: match o.source {
+                    Source::Pdf { page, .. } => page,
+                    Source::Svg { .. } | Source::Raster { .. } | Source::Dxf { .. } => 0,
                 },
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
@@ -3544,6 +3556,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
             handwriting_defaults: s.handwriting_defaults(),
+            hands: s.hands(),
             handwriter: s.handwriter.ready(),
             unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
             written_now: app.ui.prepare.handwriting.written_now(st.id()),

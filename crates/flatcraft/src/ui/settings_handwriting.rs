@@ -1,154 +1,186 @@
-//! The Handwriting page of Settings: which hand FlatCraft writes with. A
-//! file the person picks is checked on a thread of its own
-//! ([`own::import`]), and its model waits in the draft like every other
-//! setting: Apply or OK stores it, every other way out of the window
-//! forgets it. One line written with the shown choice says what it looks
-//! like.
+//! The Handwriting page of Settings: the hands FlatCraft can write with.
+//! The person adds, renames and removes them here. The hand of a
+//! handwriting is picked in Layout.
+//!
+//! - Everything waits in the draft like every other setting: Apply or OK
+//!   stores it, every other way out of the window forgets it.
+//! - A picked file is checked on a thread of its own ([`check`]).
+//! - The rows are in [`list`], their samples in [`samples`].
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
 
-use egui::{Rect, RichText, Sense, Ui, pos2, vec2};
-use flatcraft_engine::handwriting::own::{
-    self, Control, Hold, Imported, Measure, Model, NotImported, Pick,
-};
-use flatcraft_engine::handwriting::{Handwriter, MISSING, Pace, Strokes, sample};
-use flatcraft_engine::prefs::{HandwritingPrefs, OwnModel, Preferences};
+use egui::{RichText, Ui};
+use flatcraft_engine::handwriting::Handwriter;
+use flatcraft_engine::handwriting::hands::{BUILT_IN_NAME, Hand, HandId, MAX_HANDS};
+use flatcraft_engine::handwriting::own::{Imported, Measure, NotImported, Pick};
+use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 
+use super::dialog::{Answer, Dialog, Kind};
 use super::settings::set_name;
-use super::settings_window::{Cx, row, row_ui, section, segmented_with};
+use super::settings_window::{Cx, light};
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, files, groups, help, lock, metrics};
+use super::{Action, FlatCraftApp, files, groups, help, metrics};
+use check::{Check, End, file_name};
+use list::Rename;
 
-pub const PURPOSE: &str = "Which hand FlatCraft writes with.";
-pub const MODEL: &str = "Model";
-pub const MODEL_CARD: &str = "The hand that writes for the Handwriting tool, in every project. Handwriting you already have keeps its look. Lines you change get the new hand, and Write it again gives it to all lines.";
-pub const BUILT_IN: &str = "Built-in";
-pub const OWN: &str = "My own model";
-/// Why the own model is dimmed.
-pub const PICK_FIRST: &str = "Pick a file below first.";
-pub const FILE: &str = "Your file";
-pub const FILE_CARD: &str = "A model you trained on your own writing with Ductus (a .pth file). FlatCraft keeps a copy, so you can move or delete the original. It only reads numbers from the file and never runs anything in it. This is new: if your file is refused, please report it with the message you see.";
-pub const PICK: &str = "Pick file...";
-/// Why Pick file is dimmed.
+mod check;
+mod list;
+pub(super) mod samples;
+
+pub(crate) use check::sweep;
+pub use flatcraft_engine::handwriting::hands::SAMPLE_WORDS;
+pub use samples::Samples;
+
+pub const PURPOSE: &str =
+    "The hands FlatCraft can write with. You pick one for each handwriting in Layout, like a font.";
+/// The section of the rows, for the search.
+pub const SECTION: &str = "Hands";
+pub const HANDS: &str = "Your handwritings";
+pub const HANDS_CARD: &str = "The list of all hands: the built-in one and those you added, each with its name, the result of its check and a sample. New handwriting starts with the hand you used last. Handwriting you already have keeps its hand and its look.";
+
+pub const BUILT_IN: &str = BUILT_IN_NAME;
+pub const BUILT_IN_LINE: &str = "The hand that comes with FlatCraft";
+pub const BUILT_IN_CARD: &str = "This hand is a part of FlatCraft and is always here. That is why it has no Rename and no Remove.";
+pub const BUILT_IN_BROKEN: &str = "Missing or damaged";
+pub const BUILT_IN_BROKEN_CARD: &str = "The model of the built-in hand is not here or cannot be read, so nothing can be written with it. Install FlatCraft again to get it back. Hands you add yourself work without it.";
+
+/// The title of the card of a name.
+pub const NAME_CARD_TITLE: &str = "Name of the hand";
+pub const NAME_CARD: &str = "{name}: you find this hand by its name when you pick one for a handwriting. The name came from the file, and Rename changes it.";
+pub const RESULT_TITLE: &str = "Result of the check";
+pub const RESULT_CARD: &str = "FlatCraft wrote test words with this hand and tried to read them again. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal and say nothing against your hand.";
+pub const NO_RESULT: &str = "The result of the check is not known";
+pub const OWN_LOST: &str = "Its model cannot be read";
+pub const OWN_LOST_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. Add the same file again, or remove this hand. Handwriting you already have keeps its look.";
+
+/// The same when there is no room to add it.
+pub const OWN_LOST_FULL_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. The list is full, so remove a hand first: this one or another one. Then add the same file again. Handwriting you already have keeps its look.";
+
+pub const RENAME: &str = "Rename";
+pub const RENAME_CARD: &str = "Changes what this hand is called, for example \"Grandma\". A project holds the name of each hand it uses, so everybody you give the project to can read that name. The model itself never goes into a project. Apply or OK stores the new name. Projects you saved before keep the old name until you save them again.";
+pub const RENAME_FIELD: &str = "New name";
+pub const RENAME_DONE: &str = "Done";
+pub const RENAME_DONE_CARD: &str =
+    "Takes the new name. Enter does the same, and Escape brings the old name back.";
+/// A name with nothing to see in it.
+pub const RENAME_EMPTY: &str = "A hand needs a name";
+
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_CARD: &str = "Takes this hand out of the list, after a question. Handwriting you already have keeps its look, and your original file stays where it is.";
+pub const REMOVE_BODY: [&str; 2] = [
+    "FlatCraft deletes its copy of the model when you press Apply or OK. Your original file is not touched.",
+    "Handwriting you already have keeps its look. To write new words with this hand, add the file again.",
+];
+/// The same for a hand that was added and is not stored yet.
+pub const REMOVE_NEW_BODY: [&str; 2] = [
+    "This hand is not stored yet, so FlatCraft deletes its copy of the model at once. Cancel does not bring it back.",
+    "Your original file is not touched. To write with this hand, add the file again.",
+];
+pub const REMOVE_LAST: &str =
+    "You used this hand last. New handwriting starts with the built-in one then.";
+pub const REMOVE_HINT: &str =
+    "Take the hand out of the list. Nothing is deleted before you press Apply or OK.";
+pub const REMOVE_NEW_HINT: &str = "Take the hand out of the list. Its copy is deleted at once.";
+pub const KEEP: &str = "Keep it";
+pub const KEEP_HINT: &str = "Close this question. The hand stays in the list.";
+
+/// The question before the window closes with hands that could not be saved.
+pub const LEAVE_TITLE: &str = "Cancel without saving?";
+pub const LEAVE: &str = "Cancel anyway";
+pub const LEAVE_HINT: &str =
+    "Close Settings and drop your changes. The copies of the hands you added are deleted.";
+pub const STAY: &str = "Keep open";
+pub const STAY_HINT: &str = "Go back to Settings, so you can press Apply once more.";
+
+pub const ADD: &str = "Add handwriting...";
+pub const ADD_CARD: &str = "Takes a model of a handwriting: a .fchw file from Notedown or Gargot, or a .pth file you trained on your own writing with Ductus. You can pick several files at once. FlatCraft checks each one and keeps a copy, so you can move or delete the original. It only reads numbers from the file and never runs anything in it. This is new: if your file is refused, please report it with the message you see.";
+pub const ADD_NOTE: &str = "A file from Notedown or Gargot (.fchw), or from Ductus (.pth). FlatCraft keeps a copy on this computer.";
+/// Why Add is dimmed.
 pub const CHECK_RUNS: &str =
     "FlatCraft is checking a file already. Wait until it is done, or press Stop.";
+pub const FULL: &str = "The list is full: FlatCraft keeps at most 20 handwritings. Remove one you do not need any more, then add the new one.";
+/// Files were picked that found no place any more.
+pub const NO_ROOM: &str = "The list is full now, so the other files were not added. Remove a hand you do not need any more, then add them again.";
 /// Why OK is dimmed: it would throw the check away.
 pub const OK_WAITS: &str = "FlatCraft is still checking your file for handwriting. Wait until it is done, or press Stop on the Handwriting page.";
 pub const HOW_TO: &str = "How to make your own";
-pub const HOW_TO_CARD: &str = "Opens the page of Ductus in your browser. Ductus is a free program by Daniel Yordanov: it records your writing and trains a model on it.";
-pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";
+pub const HOW_TO_CARD: &str = "Opens the page of Gargot in your browser. Gargot is a free program for the command line: it learns your handwriting from lines you wrote with a digital pen and makes a .fchw file. If you have a Supernote and a Mac, Notedown does it for you. A .pth file you trained with Ductus works, too. FlatCraft itself does not make a model from a photo or a scan.";
+pub const HOW_TO_URL: &str = "https://github.com/jordiboehme/gargot#teach-it-your-hand";
 pub const REPORT: &str = "Report this file";
-pub const REPORT_CARD: &str = "Opens the form for a bug report in your browser, with the message filled in. The file itself is not sent, and nothing is sent before you press the button there.";
-pub const CHECKING: &str = "Checking the file. This takes about a minute.";
+pub const REPORT_CARD: &str = "Opens the form for a bug report in your browser, with the message filled in. The file itself and its name are not sent, and nothing is sent before you press the button there.";
 pub const PROGRESS: &str = "Progress of the check";
 pub const STOP: &str = "Stop";
-pub const STOP_CARD: &str = "Stops the check. The model in use stays.";
-pub const STOPPED: &str = "Stopped. The model in use stays.";
-pub const NO_BUILT_IN: &str = "The built-in model is not here. Pick the two files from Ductus: first the one that writes (pretrained_model.pth), then the one that reads (recognizer.pth).";
+pub const STOP_CARD: &str =
+    "Stops the check, also of the files that wait. Hands that are in the list already stay there.";
+pub const STOPPED: &str = "Stopped. The list stays as it is.";
+pub const NO_BUILT_IN: &str = "The built-in hand is not here. A .fchw file from Notedown or Gargot works without it. From Ductus, FlatCraft needs two files then: first the one that writes (pretrained_model.pth), then the one that reads (recognizer.pth).";
 pub const SAMPLE: &str = "Sample";
-pub const SAMPLE_CARD: &str = "One line written with the model picked above, so you see the hand before you press Apply. It is only a picture and goes into no project.";
-/// The line the sample shows.
-pub const SAMPLE_WORDS: &str = "Made by hand, sort of.";
+pub const SAMPLE_CARD: &str = "One line written with this hand, so you see what it looks like. It is only a picture and goes into no project.";
 pub const SAMPLE_WRITES: &str = "Writing the sample...";
-pub const SAMPLE_WAITS: &str = "The sample comes when FlatCraft has finished writing.";
-/// There is no model at all.
-pub const NO_SAMPLE: &str = "The sample comes when there is a model.";
+pub const SAMPLE_WAITS: &str = "The sample comes in a moment.";
 /// Words search finds each row of the page by.
-pub const SEARCH: &str = "handwriting hand model ductus own pth letters pen train sample";
+pub const SEARCH: &str = "handwriting hand model notedown gargot ductus own fchw pth letters pen font train sample rename remove add";
 
-/// The thread that checks a file.
-const CHECKER: &str = "flatcraft-handwriting-check";
-/// The thread that writes the sample.
-const SAMPLER: &str = "flatcraft-handwriting-sample";
-/// How often the page looks how far they are.
-const LOOK: Duration = Duration::from_millis(100);
+/// What the check said, under the name.
+pub fn result(m: &Hand) -> String {
+    // Preferences somebody changed by hand may not know it.
+    match m.tries {
+        0 => NO_RESULT.into(),
+        tries => format!("{} of {tries} test words could be read", m.passed),
+    }
+}
 
-/// What the check said.
-pub fn result(m: &OwnModel) -> String {
-    format!(
-        "{} of {} test words could be read. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal.",
-        m.passed, m.tries
-    )
+/// The title of the question of Remove.
+pub fn remove_title(name: &str) -> String {
+    format!("Remove \"{name}\"?")
+}
+
+/// What closing the window costs, for the hands `names` that could not be
+/// saved.
+pub fn not_saved(names: &[&str]) -> String {
+    match names {
+        [one] => format!("{one} was not saved. Cancel removes FlatCraft's copy."),
+        [all @ .., last] => format!(
+            "{} and {last} were not saved. Cancel removes FlatCraft's copies.",
+            all.join(", ")
+        ),
+        [] => String::new(),
+    }
+}
+
+/// The line over the progress, for the file `file`, the `n`th of `of`.
+pub fn checking(file: &str, n: usize, of: usize) -> String {
+    match of {
+        1 => format!("Checking {file}. This can take a minute."),
+        _ => format!("Checking {file}, file {n} of {of}. Each one can take a minute."),
+    }
+}
+
+/// The picked file `file` is the hand `name` of the list.
+pub fn listed(file: &str, name: &str) -> String {
+    format!("{file} is in the list already: it is \"{name}\".")
 }
 
 /// The first file of a pair is there, the second one is missing.
 pub fn now_the_reader(writer: &Path) -> String {
-    let name = writer.file_name().unwrap_or_default().to_string_lossy();
+    let name = file_name(writer);
     format!("First file: {name}. Now pick the one that reads (recognizer.pth).")
 }
 
-/// A file being checked. Dropping it stops the check, which leaves nothing
-/// then, also when it had just ended.
-struct Check {
-    control: Arc<Control>,
-    config_dir: PathBuf,
-    /// `None` once the end is taken.
-    rx: Option<Receiver<Result<Imported, NotImported>>>,
-    pick: Pick,
-}
-
-impl Drop for Check {
-    fn drop(&mut self) {
-        self.control.cancel();
-        let Some(rx) = self.rx.take() else {
-            return;
-        };
-        let config_dir = std::mem::take(&mut self.config_dir);
-        beside(move || {
-            if let Ok(Ok(end)) = rx.recv() {
-                let given_up = Picked::new(end).give_up();
-                own::sweep(&config_dir, &given_up);
-            }
-        });
-    }
-}
-
-/// The model in the draft that is not stored yet.
-struct Picked {
-    file: String,
-    /// The file was not there before.
-    new: bool,
-    _hold: Option<Hold>,
-}
-
-impl Picked {
-    fn new(end: Imported) -> Self {
-        Self {
-            file: end.model.file,
-            new: end.new,
-            _hold: end.hold,
-        }
-    }
-
-    /// Lets go of it: what [`own::sweep`] may delete now.
-    fn give_up(self) -> Vec<String> {
-        self.new.then_some(self.file).into_iter().collect()
-    }
-}
-
-/// The line that shows a hand.
-struct Sample {
-    /// The file of the own model, `None` for the built-in one.
-    of: Option<String>,
-    state: Line,
-}
-
-enum Line {
-    /// Somebody else writes.
-    Waits,
-    Writes(Arc<Pace>, Receiver<Result<Strokes, String>>),
-    Done(Result<Strokes, String>),
-}
-
-impl Drop for Sample {
-    fn drop(&mut self) {
-        if let Line::Writes(pace, _) = &self.state {
-            pace.stop();
-        }
-    }
+/// What the page says about files that were picked.
+#[derive(PartialEq)]
+enum Message {
+    /// The file with this name gave no hand, for this reason.
+    Refused {
+        file: String,
+        why: String,
+    },
+    /// It is a hand of the list.
+    Listed(String),
+    Stopped,
+    NoRoom,
 }
 
 /// What the page knows between frames, while the window is open.
@@ -156,27 +188,38 @@ impl Drop for Sample {
 pub struct HandwritingPage {
     /// Tests measure in their own way.
     measure: Option<Arc<Measure>>,
-    /// The built-in model turned out to be damaged.
-    pair: bool,
     /// The first file of a pair.
     writer: Option<PathBuf>,
     check: Option<Check>,
-    /// Why the last check gave no model.
-    refused: Option<NotImported>,
-    /// Keeps the model of the stored preferences and the one in the draft,
-    /// whatever another window does.
-    stored: Option<Hold>,
-    picked: Option<Picked>,
-    sample: Option<Sample>,
-    /// The page showed its sample in this frame.
-    seen: bool,
+    /// The picked files that are not checked yet.
+    waiting: VecDeque<PathBuf>,
+    /// How many were picked with them.
+    files: usize,
+    /// About the files picked last.
+    messages: Vec<Message>,
+    /// The ones in the draft that are not stored yet. They keep their
+    /// models, whatever another window does. The stored ones need no hold.
+    picked: Vec<Imported>,
+    /// The row a picked file was found in.
+    marked: Option<HandId>,
+    /// The row to bring into view.
+    scroll_to: Option<HandId>,
+    /// The row whose Rename takes the keyboard.
+    focus: Option<HandId>,
+    rename: Option<Rename>,
+    /// The hand the question of Remove is about.
+    remove: Option<HandId>,
+    /// The window asks before it closes.
+    leaves: bool,
+    /// How high all that stands under the list was in the last frame.
+    below: f32,
 }
 
+/// Without names of files and hands: they are nobody's business in a log.
 impl std::fmt::Debug for HandwritingPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandwritingPage")
             .field("checking", &self.checking())
-            .field("refused", &self.refused)
             .finish_non_exhaustive()
     }
 }
@@ -191,445 +234,395 @@ impl HandwritingPage {
 
     /// A file is being checked.
     pub fn checking(&self) -> bool {
-        self.check.is_some()
+        self.check.is_some() || !self.waiting.is_empty()
     }
 
-    /// A thread of the page runs.
-    pub fn busy(&self) -> bool {
-        let writes = |s: &Sample| matches!(s.state, Line::Writes(..));
-        self.checking() || self.sample.as_ref().is_some_and(writes)
+    /// A name is being typed: Escape is for its field.
+    pub(super) fn typing(&self) -> bool {
+        self.rename.as_ref().is_some_and(|r| r.typing)
     }
 
-    /// The strokes of the sample, once they are there.
-    pub fn sample(&self) -> Option<&Strokes> {
-        match &self.sample.as_ref()?.state {
-            Line::Done(Ok(strokes)) => Some(strokes),
-            _ => None,
-        }
+    /// The draft is what is stored now.
+    pub(super) fn applied(&mut self) {
+        self.rename = None;
+        self.remove = None;
+        self.picked.clear();
     }
 
-    /// The preferences `p` are the stored ones now.
-    pub(super) fn follow(&mut self, config_dir: &Path, p: &Preferences) {
-        let model = p.handwriting.model.as_ref();
-        self.stored = model.and_then(|m| own::hold(config_dir, &m.file));
-        self.picked = None;
+    /// The window is to close after a store that failed. `true` when it
+    /// asks first, for a hand of `draft` would be lost.
+    pub(super) fn asks_to_leave(&mut self, draft: &HandwritingPrefs) -> bool {
+        self.leaves = !self.not_stored(draft).is_empty();
+        self.leaves
+    }
+
+    /// The names of the hands that were picked and are not stored yet.
+    fn not_stored<'a>(&self, draft: &'a HandwritingPrefs) -> Vec<&'a str> {
+        let new = self.picked.iter().filter_map(|p| draft.find(&p.hand.id));
+        new.map(|h| &*h.name).collect()
     }
 
     /// The window closes: whatever was not stored is forgotten.
     pub(super) fn close(&mut self, config_dir: &Path) {
         let measure = self.measure.take();
-        let picked = self.picked.take();
+        let picked = std::mem::take(&mut self.picked);
         *self = Self {
             measure,
             ..Self::default()
         };
-        if let Some(picked) = picked {
-            sweep(config_dir.to_path_buf(), picked.give_up());
+        if !picked.is_empty() {
+            drop(picked);
+            sweep(config_dir.to_path_buf());
         }
     }
 
-    fn start(
+    /// The end of the check, once.
+    pub(super) fn end(&mut self, ctx: &egui::Context) -> Option<(Pick, End)> {
+        let check = self.check.as_mut()?;
+        let end = check.end(ctx)?;
+        let pick = check.pick.clone();
+        self.check = None;
+        Some((pick, end))
+    }
+
+    /// Another window stored the list `now`: `draft` and `base` follow, and
+    /// keep what the person changed here.
+    pub(super) fn follow(
         &mut self,
-        ctx: &egui::Context,
-        config_dir: PathBuf,
-        built_in: Option<PathBuf>,
-        pick: Pick,
+        now: &HandwritingPrefs,
+        draft: &mut HandwritingPrefs,
+        base: &mut HandwritingPrefs,
     ) {
-        self.refused = None;
-        self.writer = None;
-        let control = Arc::new(Control::new());
-        let (tx, rx) = mpsc::channel();
-        let measure: Arc<Measure> =
-            (self.measure.clone()).unwrap_or_else(|| Arc::new(Model::measured));
-        let (ctx, stop, work) = (ctx.clone(), Arc::clone(&control), pick.clone());
-        let folder = config_dir.clone();
-        let spawned = std::thread::Builder::new()
-            .name(CHECKER.into())
-            .spawn(move || {
-                let r = own::import_measured(&folder, built_in.as_deref(), &work, &stop, &*measure);
-                let _ = tx.send(r);
-                ctx.request_repaint();
-            });
-        match spawned {
-            Ok(_) => {
-                self.check = Some(Check {
-                    control,
-                    config_dir,
-                    rx: Some(rx),
-                    pick,
+        let mut next = now.clone();
+        next.merge(draft, base);
+        self.keep_picked(draft, &mut next);
+        *draft = next;
+        base.clone_from(now);
+    }
+
+    /// Puts those of the picked hands of `draft` into `list` that it does not
+    /// have. Another window may have had one of them and removed it: here
+    /// the person added it.
+    pub(super) fn keep_picked(&self, draft: &HandwritingPrefs, list: &mut HandwritingPrefs) {
+        for new in &self.picked {
+            if list.find(&new.hand.id).is_none()
+                && let Some(hand) = draft.find(&new.hand.id)
+            {
+                let name = list.unique_name(&hand.name);
+                list.add(Hand {
+                    name,
+                    ..hand.clone()
                 });
             }
-            Err(e) => {
-                self.refused = Some(NotImported::Refused(format!(
-                    "FlatCraft could not start to check the file: {e}. The model in use stays."
-                )));
+        }
+    }
+
+    /// Takes the end of a check into the `draft`. `true` when a model is
+    /// there: it may be a lost one the session waits for.
+    pub(super) fn take(
+        &mut self,
+        (pick, end): (Pick, End),
+        draft: &mut HandwritingPrefs,
+        samples: &mut Samples,
+    ) -> bool {
+        let (Pick::Writer(file) | Pick::Pair { writer: file, .. }) = &pick;
+        match end {
+            Ok(mut new) => {
+                let id = new.hand.id.clone();
+                match new.hand.sample.take() {
+                    Some(strokes) => samples.put(&id, strokes),
+                    None => samples.again(&id),
+                }
+                match draft.find(&id) {
+                    Some(hand) => {
+                        let line = listed(&file_name(file), &hand.name);
+                        self.messages.push(Message::Listed(line));
+                        self.marked = Some(id.clone());
+                    }
+                    None => {
+                        new.hand.name = draft.unique_name(&new.name);
+                        draft.add(new.hand.clone());
+                        self.picked.push(new);
+                    }
+                }
+                self.scroll_to = Some(id);
+                true
+            }
+            Err(NotImported::BuiltIn) => {
+                // The file they have is the first one of the two.
+                self.writer = Some(file.clone());
+                false
+            }
+            Err(NotImported::Stopped) => {
+                self.messages.push(Message::Stopped);
+                false
+            }
+            Err(NotImported::Refused(why)) => {
+                self.messages.push(Message::Refused {
+                    file: file_name(file),
+                    why,
+                });
+                false
+            }
+        }
+    }
+
+    /// Starts to check the next file that waits, for the list `known`.
+    pub(super) fn next(&mut self, ctx: &egui::Context, env: &Env<'_>, known: &HandwritingPrefs) {
+        while self.check.is_none() && !self.waiting.is_empty() {
+            if known.hands.len() >= MAX_HANDS {
+                self.waiting.clear();
+                self.messages.push(Message::NoRoom);
+                return;
+            }
+            let Some(file) = self.waiting.pop_front() else {
+                return;
+            };
+            let name = file_name(&file);
+            // One of Notedown is whole and needs no other file.
+            let whole = file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("fchw"));
+            let pick = match self.writer.take().filter(|_| !whole) {
+                Some(writer) => Pick::Pair {
+                    writer,
+                    reader: file,
+                },
+                None => Pick::Writer(file),
+            };
+            let built_in = env.handwriter.built_in();
+            let built_in = built_in.map(Path::to_path_buf);
+            let measure = self.measure.clone();
+            let known = known.clone();
+            match Check::start(ctx, env.config_dir, built_in, pick, known, measure) {
+                Ok(check) => self.check = Some(check),
+                Err(why) => self.messages.push(Message::Refused { file: name, why }),
             }
         }
     }
 
     fn stop(&mut self) {
         self.check = None;
-        self.refused = Some(NotImported::Stopped);
+        self.waiting.clear();
+        self.messages.push(Message::Stopped);
     }
 
-    /// The frame is drawn. A sample nobody looks at any more stops: another
-    /// page shows, or the search. One that is done stays.
-    pub(super) fn drawn(&mut self) {
-        let done = |s: &Sample| matches!(s.state, Line::Done(_));
-        if !std::mem::take(&mut self.seen) && !self.sample.as_ref().is_some_and(done) {
-            self.sample = None;
-        }
-    }
-
-    /// Takes the end of the check into the `draft`. Every frame of the
-    /// window calls it, whatever page shows. `true` when there is a model:
-    /// it may be the lost one the session waits for.
-    pub(super) fn poll(
+    /// The question of Remove, while it is asked.
+    pub(super) fn question(
         &mut self,
         ctx: &egui::Context,
         config_dir: &Path,
         draft: &mut Preferences,
-    ) -> bool {
-        let Some(rx) = self.check.as_ref().and_then(|c| c.rx.as_ref()) else {
-            return false;
-        };
-        let end = match rx.try_recv() {
-            Ok(end) => end,
-            Err(TryRecvError::Empty) => {
-                ctx.request_repaint_after(LOOK);
-                return false;
-            }
-            Err(TryRecvError::Disconnected) => Err(NotImported::Refused(
-                "FlatCraft hit an internal error. The model in use stays.".into(),
-            )),
-        };
-        let mut check = self.check.take();
-        if let Some(check) = &mut check {
-            check.rx = None;
-        }
-        match end {
-            Ok(new) => {
-                draft.handwriting = HandwritingPrefs {
-                    own: true,
-                    model: Some(new.model.clone()),
-                };
-                let mut new = Picked::new(new);
-                if let Some(old) = self.picked.take() {
-                    if old.file == new.file {
-                        new.new |= old.new;
-                    } else {
-                        // It was never stored.
-                        sweep(config_dir.to_path_buf(), old.give_up());
-                    }
-                }
-                self.picked = Some(new);
-                // Also when the same one was picked again.
-                self.sample = None;
-                true
-            }
-            Err(why) => {
-                if why == NotImported::BuiltIn {
-                    self.pair = true;
-                    // The file they have is the first one of the two.
-                    if let Some(Pick::Writer(file)) = check.as_ref().map(|c| &c.pick) {
-                        self.writer = Some(file.clone());
-                    }
-                }
-                self.refused = Some(why);
-                false
-            }
-        }
-    }
-
-    /// Writes the sample for `choice` when the page shows another one.
-    fn look(
-        &mut self,
-        ctx: &egui::Context,
-        config_dir: &Path,
-        handwriter: &Arc<Handwriter>,
-        choice: Option<&OwnModel>,
+        base: &Preferences,
+        t: &Tokens,
     ) {
-        self.seen = true;
-        let of = choice.map(|m| m.file.clone());
-        if self.sample.as_ref().is_none_or(|s| s.of != of) {
-            // The old one stops here, and its turn is free in a moment.
-            self.sample = Some(Sample {
-                of,
-                state: Line::Waits,
-            });
-        }
-        let Some(s) = &mut self.sample else {
+        let Some(gone) = list::question(ctx, self, draft, &base.handwriting, t) else {
             return;
         };
-        match &s.state {
-            Line::Waits => {
-                if let Ok(turn) = handwriter.take_for_sample() {
-                    let pace = turn.pace();
-                    let (tx, rx) = mpsc::channel();
-                    let own = choice.map(|m| own::path(config_dir, m));
-                    let frame = ctx.clone();
-                    let spawned =
-                        std::thread::Builder::new()
-                            .name(SAMPLER.into())
-                            .spawn(move || {
-                                let line = sample(&turn, own.as_deref(), SAMPLE_WORDS);
-                                // The turn is free before the window hears of it.
-                                drop(turn);
-                                let _ = tx.send(line.map_err(|e| super::handwriting::reason(&e)));
-                                frame.request_repaint();
-                            });
-                    s.state = match spawned {
-                        Ok(_) => Line::Writes(pace, rx),
-                        Err(e) => Line::Done(Err(format!("FlatCraft could not start: {e}"))),
-                    };
-                }
-            }
-            Line::Writes(pace, rx) => match rx.try_recv() {
-                // Somebody else took the turn: it comes later.
-                Ok(_) if pace.is_stopped() => s.state = Line::Waits,
-                Ok(line) => s.state = Line::Done(line),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    s.state = Line::Done(Err("FlatCraft hit an internal error.".into()));
-                }
-            },
-            Line::Done(_) => return,
+        self.rename.take_if(|r| r.id == gone);
+        // What they said may not be true any more.
+        self.messages.clear();
+        self.marked = None;
+        // One that is in no stored list goes at once.
+        let before = self.picked.len();
+        self.picked.retain(|p| p.hand.id != gone);
+        if self.picked.len() < before {
+            sweep(config_dir.to_path_buf());
         }
-        ctx.request_repaint_after(LOOK);
     }
 }
 
-/// Deletes the models nobody needs any more, on a thread of its own.
-/// See [`own::sweep`] for `given_up`.
-pub(crate) fn sweep(config_dir: PathBuf, given_up: Vec<String>) {
-    beside(move || own::sweep(&config_dir, &given_up));
-}
-
-fn beside(work: impl FnOnce() + Send + 'static) {
-    let spawned = std::thread::Builder::new()
-        .name("handwriting models".into())
-        .spawn(work);
-    if let Err(e) = spawned {
-        eprintln!("warning: cannot clean up the handwriting models: {e}");
+impl HandwritingPage {
+    /// The question before the window closes, while it is asked. `true` when
+    /// the window goes.
+    pub(super) fn leaving(
+        &mut self,
+        ctx: &egui::Context,
+        draft: &HandwritingPrefs,
+        t: &Tokens,
+    ) -> bool {
+        let names = self.not_stored(draft);
+        if !self.leaves || names.is_empty() {
+            self.leaves = false;
+            return false;
+        }
+        let answer = Dialog::new("flatcraft-hands-not-saved", Kind::Warning, LEAVE_TITLE)
+            .body(not_saved(&names))
+            .safe_default()
+            .primary(LEAVE)
+            .primary_hint(LEAVE_HINT)
+            .cancel(STAY)
+            .cancel_hint(STAY_HINT)
+            .show(ctx, t, |_| {});
+        if answer.is_some() {
+            self.leaves = false;
+            ctx.request_repaint();
+        }
+        answer == Some(Answer::Primary)
     }
 }
 
-/// Asks for a file and checks it: the one that writes, or without a
-/// built-in model the two of a pair, one after the other.
+/// Asks for files. They are checked one after the other.
 pub(crate) fn pick(app: &mut FlatCraftApp, ctx: &egui::Context) {
-    if !app.ui.show_settings || app.ui.settings.handwriting.checking() {
+    let st = &app.ui.settings;
+    let full = (st.draft.as_ref()).is_some_and(|d| d.handwriting.hands.len() >= MAX_HANDS);
+    if !app.ui.show_settings || st.handwriting.checking() || full {
         return;
     }
-    let built_in = {
-        let s = lock(&app.session);
-        s.handwriter.built_in().map(Path::to_path_buf)
-    };
-    let built_in = built_in.filter(|_| !app.ui.settings.handwriting.pair);
-    let first = app.ui.settings.handwriting.writer.clone();
-    let title = match (&built_in, &first) {
-        (Some(_), _) => "Pick your model file",
-        (None, None) => "Pick the file that writes (pretrained_model.pth)",
-        (None, Some(_)) => "Pick the file that reads (recognizer.pth)",
+    let title = match st.handwriting.writer {
+        None => "Add handwriting",
+        Some(_) => "Pick the file that reads (recognizer.pth)",
     };
     let request = files::FileRequest {
         title: title.into(),
-        filters: vec![files::filter("Ductus model", &["pth"])],
+        filters: vec![files::filter("Handwriting", &["fchw", "pth"])],
         ..Default::default()
     };
-    let Some(file) = app.files.pick_file(&request) else {
+    let files = app.files.pick_files(&request);
+    if files.is_empty() {
         return;
-    };
-    let config_dir = app.config_dir.clone();
+    }
     let page = &mut app.ui.settings.handwriting;
-    let pick = match (&built_in, first) {
-        (Some(_), _) => Pick::Writer(file),
-        (None, None) => {
-            page.refused = None;
-            page.writer = Some(file);
-            return;
-        }
-        (None, Some(writer)) => Pick::Pair {
-            writer,
-            reader: file,
-        },
-    };
-    page.start(ctx, config_dir, built_in, pick);
+    page.messages.clear();
+    page.marked = None;
+    page.files = files.len();
+    // The next frame of the window starts the first one.
+    page.waiting = files.into();
+    ctx.request_repaint();
 }
 
 /// What the page needs of the app.
 pub(super) struct Env<'a> {
     pub config_dir: &'a Path,
     pub handwriter: Arc<Handwriter>,
+    pub samples: &'a mut Samples,
 }
 
+/// The page, in a window that has room for `room` under the title.
 pub(super) fn page(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     page: &mut HandwritingPage,
     d: &mut Preferences,
-    env: &Env<'_>,
+    env: &mut Env<'_>,
+    room: f32,
     actions: &mut Vec<Action>,
 ) {
-    section(ui, cx, MODEL, |ui, cx| {
-        let t = *cx.t;
-        row_ui(ui, cx, "handwriting", |ui| {
-            let none = d.handwriting.model.is_none();
-            segmented_with(
-                ui,
-                &t,
-                row("handwriting"),
-                &mut d.handwriting.own,
-                &[(false, BUILT_IN, ""), (true, OWN, "")],
-                false,
-                none.then_some((true, PICK_FIRST)),
-            );
-            None
-        });
-        row_ui(ui, cx, "handwriting_file", |ui| {
-            file_row(ui, page, d.handwriting.model.as_ref(), env, &t, actions);
-            None
-        });
-        row_ui(ui, cx, "handwriting_sample", |ui| {
-            let choice = d.handwriting.chosen();
-            page.look(ui.ctx(), env.config_dir, &env.handwriter, choice);
-            Some(sample_box(ui, page, &t))
-        });
+    let t = *cx.t;
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let rows = list::show(ui, page, d, env, &t, room - page.below);
+    light(ui, cx, "handwriting", rows.rect, bg);
+    let below = ui.scope(|ui| {
+        ui.add_space(metrics::SPACE_12);
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let add = add_row(ui, page, d, &t, actions);
+        light(ui, cx, "handwriting_add", add, bg);
+        ui.add_space(metrics::SPACE_8);
+        about_files(ui, page, d, env, &t, actions);
+        let r = link(ui, "flatcraft-hands-how-to", HOW_TO);
+        groups::card(&r, HOW_TO, HOW_TO_CARD, None, false);
+        if r.clicked() {
+            actions.push(Action::OpenUrl(HOW_TO_URL.into()));
+        }
     });
+    // Room for the frame of the list, and a bit under the link.
+    let below = below.response.rect.height() + metrics::SPACE_8;
+    if (page.below - below).abs() > 0.5 {
+        page.below = below;
+        ui.ctx().request_discard("the list of hands fits itself");
+    }
 }
 
 fn note(ui: &mut Ui, text: &str, ink: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
 }
 
-fn file_row(
+/// A link of its own id: it keeps the keyboard when lines above it come and
+/// go.
+fn link(ui: &mut Ui, id: impl egui::AsIdSalt, text: &str) -> egui::Response {
+    let place = egui::UiBuilder::new().scope_id(egui::Id::unique(id));
+    ui.scope_builder(place, |ui| ui.link(text)).inner
+}
+
+fn add_row(
+    ui: &mut Ui,
+    page: &HandwritingPage,
+    d: &Preferences,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> egui::Rect {
+    let why = match () {
+        () if page.checking() => Some(CHECK_RUNS),
+        () if d.handwriting.hands.len() >= MAX_HANDS => Some(FULL),
+        () => None,
+    };
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = metrics::SPACE_12;
+        let r = ui.add_enabled(why.is_none(), egui::Button::new(ADD));
+        groups::card(&r, ADD, ADD_CARD, why, false);
+        if r.clicked() {
+            actions.push(Action::PickHandwritingModel);
+        }
+        let text = RichText::new(ADD_NOTE)
+            .font(metrics::secondary())
+            .color(t.text_dim);
+        ui.add(egui::Label::new(text).wrap());
+    });
+    row.response.rect
+}
+
+/// The check that runs, and what came out for the files picked last.
+fn about_files(
     ui: &mut Ui,
     page: &mut HandwritingPage,
-    model: Option<&OwnModel>,
+    d: &Preferences,
     env: &Env<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    let checking = page.checking();
-    ui.horizontal(|ui| {
-        let r = ui.add_enabled(!checking, egui::Button::new(PICK));
-        let why = checking.then_some(CHECK_RUNS);
-        groups::card(&r, FILE, FILE_CARD, why, false);
-        if r.clicked() {
-            actions.push(Action::PickHandwritingModel);
-        }
-        if let Some(m) = model {
-            ui.add(egui::Label::new(&m.name).truncate());
-        }
-    });
-    // Who has a model that works needs no other files.
-    let settled = model.is_some() && page.writer.is_none() && page.refused.is_none();
-    if !checking && !settled && (page.pair || env.handwriter.built_in().is_none()) {
-        match &page.writer {
-            Some(writer) => note(ui, &now_the_reader(writer), t.text),
-            None => note(ui, NO_BUILT_IN, t.text_dim),
-        }
-    }
+    let mut said = true;
     if let Some(check) = &page.check {
-        note(ui, CHECKING, t.text_dim);
+        let n = page.files.saturating_sub(page.waiting.len());
+        note(ui, &checking(&check.file(), n, page.files), t.text_dim);
         ui.add_space(metrics::SPACE_4);
-        let bar = egui::ProgressBar::new(check.control.progress() as f32)
+        let bar = egui::ProgressBar::new(check.progress())
             .desired_height(metrics::SPACE_4)
             .fill(t.accent_layout);
         let r = ui.add(bar);
         set_name(ui, &r, PROGRESS);
-        ui.add_space(metrics::SPACE_4);
+        ui.add_space(metrics::SPACE_8);
         let r = ui.button(STOP);
         groups::card(&r, STOP, STOP_CARD, None, false);
         if r.clicked() {
             page.stop();
         }
+    } else if let Some(writer) = &page.writer {
+        note(ui, &now_the_reader(writer), t.text);
+    } else if d.handwriting.hands.is_empty() && env.handwriter.built_in().is_none() {
+        // Who has a hand that works needs no other files.
+        note(ui, NO_BUILT_IN, t.text_dim);
     } else {
-        match (&page.refused, model) {
-            (Some(NotImported::Refused(why)), _) => {
-                note(ui, why, t.warn_text);
-                let r = ui.link(REPORT);
+        said = false;
+    }
+    for (i, message) in page.messages.iter().enumerate() {
+        if std::mem::replace(&mut said, true) {
+            ui.add_space(metrics::SPACE_8);
+        }
+        match message {
+            Message::Refused { file, why } => {
+                note(ui, &format!("{file}: {why}"), t.warn_text);
+                let r = link(ui, ("flatcraft-hands-report", i), REPORT);
                 groups::card(&r, REPORT, REPORT_CARD, None, false);
                 if r.clicked() {
                     actions.push(Action::OpenUrl(help::model_url(why)));
                 }
             }
-            (Some(NotImported::Stopped), _) => note(ui, STOPPED, t.text_dim),
-            // Preferences somebody changed by hand may not know it.
-            (_, Some(m)) if m.passed > 0 && m.tries > 0 => note(ui, &result(m), t.text_dim),
-            _ => {}
+            Message::Listed(line) => note(ui, line, t.text),
+            Message::Stopped => note(ui, STOPPED, t.text_dim),
+            Message::NoRoom => note(ui, NO_ROOM, t.warn_text),
         }
     }
-    let r = ui.link(HOW_TO);
-    groups::card(&r, HOW_TO, HOW_TO_CARD, None, false);
-    if r.clicked() {
-        actions.push(Action::OpenUrl(DUCTUS_URL.into()));
-    }
-}
-
-/// The height of the sample's box: it stays the same whatever it shows.
-const SAMPLE_H: f32 = metrics::WINDOW_BAR + metrics::SPACE_24;
-
-fn sample_box(ui: &mut Ui, page: &HandwritingPage, t: &Tokens) -> egui::Response {
-    let size = vec2(ui.available_width(), SAMPLE_H);
-    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, t.ribbon_radius, t.surface);
-    let inner = rect.shrink(metrics::SPACE_8);
-    let state = page.sample.as_ref().map(|s| &s.state);
-    let (text, ink) = match state {
-        Some(Line::Done(Ok(strokes))) => {
-            paint_strokes(ui, inner, strokes, t);
-            let name = format!("{SAMPLE}: {SAMPLE_WORDS}");
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
-            return r;
-        }
-        // The row above says what to do about it.
-        Some(Line::Done(Err(why))) if why == MISSING => (NO_SAMPLE, t.text_dim),
-        Some(Line::Done(Err(why))) => (why.as_str(), t.warn_text),
-        Some(Line::Writes(..)) => (SAMPLE_WRITES, t.text_dim),
-        Some(Line::Waits) | None => (SAMPLE_WAITS, t.text_dim),
-    };
-    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        note(ui, text, ink);
-    });
-    r
-}
-
-/// The strokes as large as fits into `rect`, at its left and in the middle
-/// of its height. A capital letter gets no higher than `SPACE_24`.
-fn paint_strokes(ui: &Ui, rect: Rect, strokes: &Strokes, t: &Tokens) {
-    let points = || strokes.paths.iter().flatten();
-    let finite = |p: &&[f64; 2]| p[0].is_finite() && p[1].is_finite();
-    let mut ink = Rect::NOTHING;
-    for p in points().filter(finite) {
-        ink.extend_with(pos2(p[0] as f32, p[1] as f32));
-    }
-    if !ink.is_finite() {
-        return;
-    }
-    let fit = |room: f32, needs: f32| room / needs.max(f32::EPSILON);
-    let scale = fit(rect.width(), ink.width())
-        .min(fit(rect.height(), ink.height()))
-        .min(metrics::SPACE_24);
-    let top = rect.center().y - ink.height() * scale / 2.0;
-    let pen = egui::Stroke::new(1.5, t.text);
-    for stroke in strokes.paths.iter() {
-        let mut line: Vec<egui::Pos2> = (stroke.iter().filter(finite))
-            .map(|p| {
-                pos2(
-                    rect.left() + (p[0] as f32 - ink.left()) * scale,
-                    top + (p[1] as f32 - ink.top()) * scale,
-                )
-            })
-            .collect();
-        line.dedup();
-        match line[..] {
-            [] => {}
-            [dot] => {
-                ui.painter().circle_filled(dot, pen.width / 2.0, pen.color);
-            }
-            _ => {
-                ui.painter().add(super::lines::line(line, false, pen));
-            }
-        }
+    if said {
+        ui.add_space(metrics::SPACE_8);
     }
 }

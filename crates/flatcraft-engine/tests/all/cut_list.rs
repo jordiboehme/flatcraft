@@ -1470,12 +1470,16 @@ fn only_a_run_that_is_gone_gives_back() {
     cut_list::follow(&two);
     let done = cut_list::give_back(&two);
     assert!(done.names.is_empty() && done.failed.is_none());
+    assert!(cut_list::crashed_elsewhere(&two).is_empty());
     assert_eq!(held(&two, "a-0").unwrap().left, Some(2));
 
     // Its own marks are no crash either.
     assert!(cut_list::give_back(&one).names.is_empty());
 
     drop(one);
+    let mut crashed: Vec<EntryId> = cut_list::crashed_elsewhere(&two).into_iter().collect();
+    crashed.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(crashed, [EntryId("a-0".into()), EntryId("b-0".into())]);
     let mut names = cut_list::give_back(&two).names;
     names.sort();
     assert_eq!(names, ["Design a-0", "Design b-0"]);
@@ -1518,4 +1522,35 @@ fn a_mark_with_a_strange_name_is_a_run_that_is_gone() {
     let s = Mutex::new(session(&d));
     assert_eq!(cut_list::give_back(&s).names.len(), 1);
     assert_eq!(held(&s, "a-0").unwrap().left, None);
+}
+
+/// A design that needs format version 2: a later page of a PDF, and a DXF
+/// drawing.
+#[test]
+fn a_design_of_format_version_2_loads() {
+    use flatcraft_core::document::Source;
+    let d = dirs();
+    let mut doc = session(&d).doc().document.clone();
+    let pdf: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
+    for page in [1, 2] {
+        let source = Source::Pdf {
+            name: "s.pdf".into(),
+            bytes: pdf.clone(),
+            page,
+            real_size: true,
+        };
+        doc.add(format!("page {page}"), source, vec![]);
+    }
+    let dxf = Source::Dxf {
+        name: "d.dxf".into(),
+        bytes: Arc::from(&b"0\nEOF\n"[..]),
+        unit: Some(flatcraft_core::units::LengthUnit::In),
+    };
+    doc.add("drawing".into(), dxf, vec![]);
+    let e = entry("a-0", "2026-12-28T10:00:00.000000000Z");
+    store::write(d.config.path(), &e, &doc, PICTURE).unwrap();
+    assert_eq!(ids(d.config.path()), ["a-0"]);
+    let read = store::design(d.config.path(), &e.id).unwrap();
+    assert_eq!(read.format_version, 2);
+    assert_eq!(saved(&read), saved(&doc));
 }

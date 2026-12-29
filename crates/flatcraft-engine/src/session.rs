@@ -158,7 +158,7 @@ fn cut_log_write_error(e: std::io::Error) -> String {
 }
 
 /// Errors of a registry command. The texts are read by people and agents.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum CommandError {
     #[error("Unknown command '{0}'. Ask for the command list to see the available commands.")]
     UnknownCommand(String),
@@ -170,6 +170,11 @@ pub enum CommandError {
     Refused(String),
     #[error("Failed: {0}")]
     Failed(String),
+    /// `object.import` of a DXF drawing that does not name its unit, without
+    /// a `unit`. `size` is its width and height in that unit, for the
+    /// question which one it is.
+    #[error("Refused: {text}")]
+    UnitMissing { text: String, size: [f64; 2] },
 }
 
 pub use crate::job::JobResult;
@@ -970,6 +975,19 @@ pub struct Session {
     coalesce: Option<(String, Vec<ObjectId>)>,
     /// Set by [`Session::watch_prefs_file`] (headless MCP).
     prefs_watch: Option<PrefsWatch>,
+    /// The last [`Session::update_prefs`] could not write: `prefs` may name
+    /// hands that no stored list has.
+    prefs_not_stored: bool,
+    /// A person switched "Allow agents to start jobs" off, and the file
+    /// still has it on ([`Session::store_prefs`]): it stays off until a
+    /// store works.
+    agents_off: bool,
+    /// The hand a person wrote with last (`None` in it is the built-in one),
+    /// while the file does not have it: the next store takes it along.
+    pub(crate) hand_not_stored: Option<Option<crate::handwriting::hands::HandId>>,
+    /// The hands that were removed since this session began: the documents
+    /// open then may still hold an older name of one.
+    hands_gone: Vec<crate::handwriting::hands::Gone>,
     /// The last warning about a broken or unreadable preferences file that
     /// nobody showed yet (see [`Session::take_prefs_warning`]).
     prefs_warning: Option<String>,
@@ -1119,6 +1137,23 @@ struct PrefsWatch {
     warned: Option<PrefsStamp>,
 }
 
+/// Puts into `p`, as the file has it, what could not be stored in it: that
+/// agents may start no jobs (`agents_off`), and the hand used last.
+fn keep_unstored(
+    p: &mut Preferences,
+    agents_off: bool,
+    hand: &Option<Option<crate::handwriting::hands::HandId>>,
+) {
+    p.allow_agent_cuts &= !agents_off;
+    if let Some(last) = hand {
+        let list = &mut p.handwriting;
+        // Another window may have removed it.
+        if last.as_ref().is_none_or(|id| list.find(id).is_some()) {
+            list.last.clone_from(last);
+        }
+    }
+}
+
 impl Session {
     /// Starts with one empty document that uses the preference defaults and
     /// the default mat ([`Session::default_media`]).
@@ -1180,6 +1215,10 @@ impl Session {
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
+            prefs_not_stored: false,
+            agents_off: false,
+            hand_not_stored: None,
+            hands_gone: Vec::new(),
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
@@ -1255,6 +1294,10 @@ impl Session {
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
+            prefs_not_stored: false,
+            agents_off: false,
+            hand_not_stored: None,
+            hands_gone: self.hands_gone.clone(),
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
@@ -1723,6 +1766,16 @@ impl Session {
         self.prefs_warning.take()
     }
 
+    /// [`refresh_prefs`](Self::refresh_prefs) without waiting for the next
+    /// look: before and while something is written by hand, another window
+    /// may have removed the hand.
+    pub fn refresh_prefs_now(&mut self) -> bool {
+        if let Some(w) = &mut self.prefs_watch {
+            w.last_check = None;
+        }
+        self.refresh_prefs(Instant::now())
+    }
+
     /// Reloads the preferences when the file changed since the last look,
     /// at most once per [`PREFS_CHECK_INTERVAL`] at `now`. A file that cannot
     /// be read or parsed keeps the preferences as they are, except that
@@ -1760,7 +1813,12 @@ impl Session {
             Ok(prefs) => {
                 w.stamp = stamp;
                 w.warned = None;
-                self.prefs = prefs;
+                let old = std::mem::replace(&mut self.prefs, prefs);
+                // Switched off there too: nothing is left to store.
+                self.agents_off &= self.prefs.allow_agent_cuts;
+                keep_unstored(&mut self.prefs, self.agents_off, &self.hand_not_stored);
+                self.prefs_not_stored = false;
+                self.note_gone_hands(&old);
                 self.follow_hand();
                 true
             }
@@ -1779,18 +1837,40 @@ impl Session {
         }
     }
 
-    /// Gives the session its hand. When the person chose their own model,
-    /// that one writes.
+    /// Gives the session who writes by hand, with the hands of the
+    /// preferences.
     pub fn set_handwriter(&mut self, handwriter: crate::handwriting::Handwriter) {
         self.handwriter = Arc::new(handwriter);
         self.follow_hand();
     }
 
-    /// The next line is written with the model the preferences name. A lost
-    /// one that was picked again counts from here on.
+    /// Lines are written with the hands of the preferences from here on. A
+    /// lost model that was picked again counts, too.
     pub fn follow_hand(&self) {
-        let own = self.prefs.handwriting.chosen();
-        self.handwriter.use_own(&self.config_dir, own);
+        let list = &self.prefs.handwriting;
+        match self.prefs_not_stored {
+            true => (self.handwriter).follow_not_stored(&self.config_dir, list),
+            false => self.handwriter.follow(&self.config_dir, list),
+        }
+    }
+
+    /// After a change of the preferences, which were `old` before.
+    fn note_gone_hands(&mut self, old: &Preferences) {
+        let copied = self.clipboard.as_ref().map(|c| c.from_doc_id);
+        let docs = self.docs.iter().map(DocState::id).chain(copied);
+        let (old, now) = (&old.handwriting, &self.prefs.handwriting);
+        crate::handwriting::hands::note_gone(&mut self.hands_gone, old, now, docs);
+    }
+
+    /// The names the hands in the document `doc` have now. Whatever writes
+    /// or tells what is in a document puts them in first.
+    pub(crate) fn names(&self, doc: u64) -> crate::handwriting::hands::Names {
+        crate::handwriting::hands::Names::new(
+            self.handwriter.built_in_name(),
+            &self.prefs.handwriting,
+            &self.hands_gone,
+            doc,
+        )
     }
 
     /// Changes the preferences and stores them: re-reads the file, applies
@@ -1799,8 +1879,52 @@ impl Session {
     /// stored meanwhile is kept. The session keeps the new preferences even
     /// when writing failed. For the GUI; no registry command calls this.
     pub fn update_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
-        let (fresh, written) = Preferences::update(&self.config_dir, &self.prefs, change);
-        self.prefs = fresh;
+        let (fresh, written) = self.write_prefs(change);
+        self.follow_prefs(fresh, written)
+    }
+
+    /// Stores the preferences with `change`, and with what could not be
+    /// stored before: that agents lost their permission, and the hand used
+    /// last.
+    fn write_prefs(
+        &self,
+        change: impl FnOnce(&mut Preferences),
+    ) -> (Preferences, std::io::Result<Option<String>>) {
+        Preferences::update(&self.config_dir, &self.prefs, |p| {
+            keep_unstored(p, self.agents_off, &self.hand_not_stored);
+            change(p);
+        })
+    }
+
+    /// Whether agents may start no jobs here although the file with the
+    /// preferences says they may: that could not be stored.
+    pub fn agents_off_not_stored(&self) -> bool {
+        self.agents_off
+    }
+
+    /// [`Session::update_prefs`] for a window that keeps the change and can
+    /// try again: when writing fails, the session keeps what it had. Only a
+    /// permission the person took from the agents is gone at once.
+    pub fn store_prefs(&mut self, change: impl FnOnce(&mut Preferences)) -> std::io::Result<()> {
+        let (fresh, written) = self.write_prefs(change);
+        if written.is_err() {
+            self.agents_off |= self.prefs.allow_agent_cuts && !fresh.allow_agent_cuts;
+            self.prefs.allow_agent_cuts &= fresh.allow_agent_cuts;
+        }
+        let warning = written?;
+        self.follow_prefs(fresh, Ok(warning))
+    }
+
+    fn follow_prefs(
+        &mut self,
+        fresh: Preferences,
+        written: std::io::Result<Option<String>>,
+    ) -> std::io::Result<()> {
+        let old = std::mem::replace(&mut self.prefs, fresh);
+        self.note_gone_hands(&old);
+        self.prefs_not_stored = written.is_err();
+        self.agents_off &= written.is_err();
+        self.hand_not_stored.take_if(|_| written.is_ok());
         self.follow_hand();
         if let Some(w) = &mut self.prefs_watch {
             // Our own write is no news.
@@ -3388,6 +3512,7 @@ mod tests {
             align: flatcraft_core::text::Align::Left,
             neatness: 0.5,
             baseline: [0.0, 8.0],
+            hand: None,
         });
         let mut b = a.clone();
         b.objects[0].handwriting.as_mut().unwrap().neatness = 0.6;

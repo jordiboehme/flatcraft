@@ -15,16 +15,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use flatcraft_core::document::{Document, Object, ObjectId};
-use flatcraft_core::handwriting::{Handwriting, Line, MAX_LINES, SIZE_MM};
+use flatcraft_core::handwriting::{HandRef, Handwriting, Line, MAX_LINES, SIZE_MM};
 use flatcraft_core::text::Align;
 use gargot::{Control, MAX_LINE_CHARS, WriteError, line_length, unsupported};
 use kurbo::Point;
 use serde_json::{Value, json};
 
 use super::build::{name_of, set};
+use super::hands::{self, BUILT_IN_ID, HandId, Hands, Whose};
+use super::writer::Needs;
 use super::{
-    CHANGED, CLOSED, EMPTY, GONE, NOT_HANDWRITING, SIZE_RANGE, STOPPED, STOPPED_FIRST, Strokes,
-    TOO_LONG, TOO_MANY_LINES, Turn, UNSUPPORTED, letter_mm, place, size_now, strokes_of,
+    CHANGED, CLOSED, EMPTY, GONE, HAND_GONE, NO_HAND, NOT_HANDWRITING, SIZE_RANGE, STOPPED,
+    STOPPED_FIRST, Strokes, TOO_LONG, TOO_MANY_LINES, Turn, UNSUPPORTED, letter_mm, place,
+    size_now, strokes_of,
 };
 use crate::commands::check_exists;
 use crate::commands::text::empty_object;
@@ -69,6 +72,24 @@ impl Session {
     pub fn handwriting_defaults(&self) -> HandwritingDefaults {
         self.last_handwriting.unwrap_or_default()
     }
+
+    /// The person wrote with the hand they picked: the next new handwriting
+    /// starts with it. When that cannot be stored, it counts here anyway, and
+    /// the next store takes it along ([`Session::write_prefs`]). No registry
+    /// command calls this.
+    pub fn hand_used(&mut self, hand: &HandRef) {
+        let last = HandId::parse(&hand.id);
+        if self.prefs.handwriting.last == last && self.hand_not_stored.is_none() {
+            return;
+        }
+        self.hand_not_stored = Some(last);
+        let _ = self.update_prefs(|_| {});
+    }
+
+    /// The hands there are to write with, and which was used last.
+    pub fn hands(&self) -> Hands {
+        self.handwriter.hands(&self.prefs.handwriting)
+    }
 }
 
 /// What to write by hand. A setting that is `None` stays as it is; a new
@@ -81,6 +102,10 @@ pub struct Ask {
     pub line_spacing: Option<f64>,
     pub align: Option<Align>,
     pub neatness: Option<f64>,
+    /// The hand that writes, by its id. Another one than the handwriting has
+    /// writes all lines anew. A new one is written with the hand used last
+    /// when it is `None`.
+    pub hand: Option<HandRef>,
     /// Write all lines anew, also with the same words.
     pub again: bool,
 }
@@ -95,6 +120,7 @@ impl Ask {
             line_spacing: None,
             align: None,
             neatness: None,
+            hand: None,
             again: false,
         }
     }
@@ -133,6 +159,7 @@ struct Seen {
     words: Vec<String>,
     hard_to_read: Vec<bool>,
     neatness: f64,
+    hand: Option<HandRef>,
     strokes: Option<Vec<Strokes>>,
 }
 
@@ -142,6 +169,7 @@ impl Seen {
             words: h.lines.iter().map(|l| l.words.clone()).collect(),
             hard_to_read: h.lines.iter().map(|l| l.hard_to_read).collect(),
             neatness: h.neatness,
+            hand: h.hand.clone(),
             strokes,
         }
     }
@@ -161,6 +189,7 @@ impl Seen {
 
     fn says(&self, h: &Handwriting) -> bool {
         self.neatness == h.neatness
+            && self.hand == h.hand
             && self.words.len() == h.lines.len()
             && self
                 .words
@@ -191,6 +220,10 @@ pub struct Job {
     words: Vec<String>,
     plan: Vec<Plan>,
     neatness: f64,
+    /// Who writes the new lines, `None` without any.
+    hand: Option<HandRef>,
+    /// Its model, when it is not the built-in one.
+    needs: Option<Needs>,
     /// The strokes of the lines that are kept, by line.
     kept: Vec<(usize, Strokes)>,
     /// `None` for a new object.
@@ -218,6 +251,18 @@ impl Job {
         }
     }
 
+    /// The hand that writes the new lines. `None` without any: then no hand
+    /// is needed.
+    pub fn hand(&self) -> Option<&HandRef> {
+        self.hand.as_ref()
+    }
+
+    /// The hand somebody picked for the new lines. `None` when it was not
+    /// asked for one, or needs none.
+    pub fn picked(&self) -> Option<&HandRef> {
+        self.hand.as_ref().filter(|_| self.ask.hand.is_some())
+    }
+
     /// The words of all lines.
     pub fn lines(&self) -> &[String] {
         &self.words
@@ -230,8 +275,9 @@ impl Job {
         self.ask.size_mm
     }
 
-    /// Whether the result can still be stored: the document is open and
-    /// the object has the words and the strokes [`begin`] saw.
+    /// Whether the result can still be stored: the document is open, the
+    /// object has the words and the strokes [`begin`] saw, and the hand is
+    /// in the list.
     ///
     /// # Errors
     ///
@@ -240,7 +286,22 @@ impl Job {
         let index = s
             .doc_index(self.doc_id)
             .map_err(|_| CommandError::Refused(CLOSED.into()))?;
-        self.fits_in(&s.docs[index].document)
+        self.fits_in(&s.docs[index].document)?;
+        self.has_its_hand(s)
+    }
+
+    /// The person may have removed the hand meanwhile, also in another
+    /// window.
+    fn has_its_hand(&self, s: &Session) -> Result<(), CommandError> {
+        let hand = self.hand.as_ref().filter(|h| h.id != BUILT_IN_ID);
+        let there = |h: &HandRef| {
+            let id = HandId::parse(&h.id);
+            id.is_some_and(|id| s.prefs.handwriting.find(&id).is_some())
+        };
+        match hand.is_none_or(there) {
+            true => Ok(()),
+            false => Err(CommandError::Refused(HAND_GONE.into())),
+        }
     }
 
     fn fits_in(&self, doc: &Document) -> Result<(), CommandError> {
@@ -328,8 +389,8 @@ fn matched<'a>(old: &[Option<&'a str>], new: &[Option<&'a str>]) -> Vec<Option<u
 
 /// Checks `ask` for the document `doc_id` and plans which lines are
 /// written: those without the same words in the object as it is; all with
-/// `again`, with another neatness, or when its strokes cannot be told apart.
-/// For a projection its original is changed. The size an object has already
+/// `again`, with another neatness or hand, or when its strokes cannot be
+/// told apart. For a projection its original is changed. The size an object has already
 /// ([`size_now`]) is no new size: its letters stay. Changes nothing.
 ///
 /// # Errors
@@ -345,12 +406,16 @@ pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
         *id = redirect_one(doc, *id);
         old = doc.get(*id);
     }
-    plan(doc_id, old, s.handwriting_defaults(), ask)
+    let mut job = plan(doc_id, old, s.handwriting_defaults(), &s.hands(), ask)?;
+    let id = job.hand.as_ref().and_then(|h| HandId::parse(&h.id));
+    job.needs = id.map(|id| Needs::new(&s.config_dir, &id));
+    Ok(job)
 }
 
 /// What [`begin`] checks and plans, without a session: for `old`, the
-/// object of [`Target::Change`] as it is, and the settings a new one starts
-/// with. The window asks it whether something can be written.
+/// object of [`Target::Change`] as it is, the settings a new one starts
+/// with, and the `hands` there are. The window asks it whether something
+/// can be written.
 ///
 /// # Errors
 ///
@@ -359,6 +424,7 @@ pub fn plan(
     doc_id: u64,
     old: Option<&Object>,
     defaults: HandwritingDefaults,
+    hands: &Hands,
     ask: Ask,
 ) -> Result<Job, CommandError> {
     let mut ask = ask;
@@ -412,16 +478,38 @@ pub fn plan(
         align: wanted.align,
         neatness: wanted.neatness,
         baseline: [0.0, 0.0],
+        hand: None,
     };
     planned
         .check()
         .map_err(|why| invalid(format!("The handwriting {why}")))?;
 
+    // The hand it has, and the one that writes.
+    let has = match old {
+        Some((_, h)) => match hands::of(h, hands) {
+            Whose::Here(hand) => Some(hand),
+            Whose::NotHere(_) | Whose::NotKnown => None,
+        },
+        None => Some(hands.last().hand.clone()),
+    };
+    let its_own = |id: &str| {
+        let kept = old.and_then(|(_, h)| h.hand.as_ref());
+        [has.as_ref(), kept]
+            .into_iter()
+            .flatten()
+            .any(|h| h.id == id)
+    };
+    let another = ask.hand.as_ref().is_some_and(|h| !its_own(&h.id));
+    let hand = match &ask.hand {
+        Some(h) => hands.find(&h.id).map(|h| h.hand.clone()),
+        None => has.clone(),
+    };
+
     let idle = old.is_some_and(|(_, h)| {
-        !ask.again && wanted == now && h.lines.iter().map(|l| &l.words).eq(&words)
+        !ask.again && !another && wanted == now && h.lines.iter().map(|l| &l.words).eq(&words)
     });
     let strokes = old.and_then(|(o, _)| strokes_of(o));
-    let keeps = !ask.again && wanted.neatness == now.neatness;
+    let keeps = !ask.again && !another && wanted.neatness == now.neatness;
     let plan: Vec<Plan> = {
         let old_lines: Vec<Option<&str>> = match (old, &strokes) {
             (Some((_, h)), Some(strokes)) if keeps => {
@@ -466,6 +554,10 @@ pub fn plan(
     if !signs.is_empty() {
         return Err(cannot_write(&signs));
     }
+    let writes = plan.contains(&Plan::New);
+    if writes && hand.is_none() {
+        return Err(CommandError::Refused(NO_HAND.into()));
+    }
 
     let kept = plan
         .iter()
@@ -478,6 +570,8 @@ pub fn plan(
     Ok(Job {
         doc_id,
         neatness: wanted.neatness,
+        hand: hand.filter(|_| writes),
+        needs: None,
         seen: old.map(|(_, h)| Seen::of(h, strokes)),
         ask,
         words,
@@ -595,7 +689,7 @@ impl Pace {
 pub struct Written {
     /// A stop counts until it is stored. `None` without new lines.
     pace: Option<Arc<Pace>>,
-    /// The name of the model.
+    /// What the new lines say wrote them ([`Line::model`]).
     model: String,
     /// The new lines, by index.
     lines: HashMap<usize, Strokes>,
@@ -621,13 +715,69 @@ pub fn write(
     on: &dyn Fn(usize, &Strokes),
     still: &dyn Fn() -> Result<(), CommandError>,
 ) -> Result<Written, CommandError> {
+    let of = job.new_lines().len();
+    write_part(
+        job,
+        turn,
+        on,
+        still,
+        Part {
+            of,
+            ..Part::default()
+        },
+    )
+}
+
+/// [`write`] for several jobs, one after the other in the same `turn`. The
+/// lines of all of them count as one list, for `on` and for the [`Pace`].
+///
+/// # Errors
+///
+/// As [`write`]. Nothing of any job can be stored then.
+pub fn write_all(
+    jobs: &[Job],
+    turn: Option<&Turn>,
+    on: &dyn Fn(usize, &Strokes),
+    still: &dyn Fn() -> Result<(), CommandError>,
+) -> Result<Vec<Written>, CommandError> {
+    let mut part = Part {
+        of: jobs.iter().map(|j| j.new_lines().len()).sum(),
+        ..Part::default()
+    };
+    let mut all = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        all.push(write_part(job, turn, on, still, part)?);
+        part.first += job.words.len();
+        part.done += job.new_lines().len();
+    }
+    Ok(all)
+}
+
+/// Where a job stands among several.
+#[derive(Debug, Clone, Copy, Default)]
+struct Part {
+    /// The lines of the jobs before it.
+    first: usize,
+    /// The new ones of them.
+    done: usize,
+    /// The new lines of all jobs.
+    of: usize,
+}
+
+fn write_part(
+    job: &Job,
+    turn: Option<&Turn>,
+    on: &dyn Fn(usize, &Strokes),
+    still: &dyn Fn() -> Result<(), CommandError>,
+    part: Part,
+) -> Result<Written, CommandError> {
     let mut written = Written {
         pace: None,
         model: String::new(),
         lines: HashMap::new(),
     };
     for (i, strokes) in &job.kept {
-        on(*i, strokes);
+        on(part.first + *i, strokes);
     }
     let new = job.new_lines();
     if new.is_empty() {
@@ -637,12 +787,27 @@ pub fn write(
     let turn = turn.ok_or_else(|| internal_error(job.command()))?;
     let pace = turn.pace();
     job.goes_on(&pace)?;
-    let (model, writer) = catch_unwind(AssertUnwindSafe(|| turn.load())).map_err(broken)??;
-    written.model = model;
+    let own = job.needs.as_ref().map(Needs::file);
+    if own.is_none() && job.hand.as_ref().is_none_or(|h| h.id != BUILT_IN_ID) {
+        return Err(internal_error(job.command()));
+    }
+    let loaded = catch_unwind(AssertUnwindSafe(|| turn.load(own))).map_err(broken)?;
+    // Stopped while it loaded, whatever came out.
+    job.goes_on(&pace)?;
+    let (model, writer) = match loaded {
+        Ok(loaded) => loaded,
+        // Its file may be gone because the person removed the hand.
+        Err(e) => return Err(still().err().unwrap_or(e)),
+    };
+    // The name in an own model is that of a file, and may be a person's.
+    written.model = match (own, &job.hand) {
+        (Some(_), Some(hand)) => hand.id.clone(),
+        _ => model,
+    };
     for (done, i) in new.iter().enumerate() {
         job.goes_on(&pace)?;
         still()?;
-        let control = pace.next(*i, done, new.len());
+        let control = pace.next(part.first + *i, part.done + done, part.of);
         // Fresh keys for every line, so no two tries are the same.
         let seed = std::hash::RandomState::new().hash_one(i);
         let line = catch_unwind(AssertUnwindSafe(|| {
@@ -656,7 +821,7 @@ pub fn write(
             other => CommandError::Failed(other.to_string()),
         })?;
         job.goes_on(&pace)?;
-        on(*i, &strokes);
+        on(part.first + *i, &strokes);
         written.lines.insert(*i, strokes);
     }
     written.pace = Some(pace);
@@ -741,6 +906,7 @@ impl Job {
             align: wanted.align,
             neatness: wanted.neatness,
             baseline: placed.baseline,
+            hand: (self.hand.clone()).or_else(|| was.and_then(|h| h.hand.clone())),
         };
 
         let st = s.doc_mut();
@@ -790,22 +956,47 @@ pub(crate) fn hard_lines(h: &Handwriting) -> Vec<usize> {
 ///
 /// # Errors
 ///
-/// It was stopped, the document was closed, the object is gone, or its
-/// words or strokes changed since [`begin`]. Nothing is changed then.
+/// It was stopped, the document was closed, the object or the hand is gone,
+/// or its words or strokes changed since [`begin`]. Nothing is changed then.
 pub fn store(
     s: &mut Session,
     job: Job,
     written: Written,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    if let Some(pace) = &written.pace {
-        job.goes_on(pace)?;
+    store_all(s, vec![(job, written)], origin)
+}
+
+/// [`store`] for several jobs of one document, as one undo step. The reply is
+/// that of the first one.
+///
+/// # Errors
+///
+/// As [`store`]. One that does not fit any more keeps all of them out.
+pub fn store_all(
+    s: &mut Session,
+    jobs: Vec<(Job, Written)>,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    for (job, written) in &jobs {
+        if let Some(pace) = &written.pace {
+            job.goes_on(pace)?;
+        }
+    }
+    let (first, _) = jobs.first().ok_or_else(|| internal_error(CHANGE))?;
+    let doc_id = first.doc_id;
+    if jobs.iter().any(|(job, _)| job.doc_id != doc_id) {
+        return Err(internal_error(CHANGE));
     }
     let index = s
-        .doc_index(job.doc_id)
+        .doc_index(doc_id)
         .map_err(|_| CommandError::Refused(CLOSED.into()))?;
+    for (job, _) in &jobs {
+        job.has_its_hand(s)?;
+    }
+    let command = first.command();
     let active = std::mem::replace(&mut s.active, index);
-    let result = s.run_prepared(&Store { job, written }, origin);
+    let result = s.run_prepared(&Store { command, jobs }, origin);
     s.active = active;
     s.drop_stale_sims();
     result
@@ -813,13 +1004,13 @@ pub fn store(
 
 /// The command that stores what was written.
 struct Store {
-    job: Job,
-    written: Written,
+    command: &'static str,
+    jobs: Vec<(Job, Written)>,
 }
 
 impl Command for Store {
     fn id(&self) -> &'static str {
-        self.job.command()
+        self.command
     }
     fn title(&self) -> &'static str {
         ""
@@ -834,19 +1025,24 @@ impl Command for Store {
         true
     }
     fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
-        self.job.land(s, &self.written)
+        let mut reply = None;
+        for (job, written) in &self.jobs {
+            let landed = job.land(s, written)?;
+            reply.get_or_insert(landed);
+        }
+        reply.ok_or_else(|| internal_error(self.command))
     }
 }
 
 /// How a sample is written: always the same, so two hands can be compared.
-const SAMPLE_NEATNESS: f64 = 0.5;
+pub(super) const SAMPLE_NEATNESS: f64 = 0.5;
 /// Of the seeds 1 to 40 the one that is read best, with the built-in model
 /// and with the same network as an own one: every letter is whole, the t of
 /// "sort" has its bar and the full stop stands clear.
-const SAMPLE_SEED: u64 = 31;
+pub(super) const SAMPLE_SEED: u64 = 31;
 
 /// Writes the line `words` for nobody but the eye, with the model file
-/// `own`, `None` for the built-in one, whichever is in use. It takes
+/// `own`, `None` for the built-in one, whichever is in memory. It takes
 /// seconds: never call it with the session lock. The [`Pace`] of `turn`
 /// stops it.
 ///
@@ -861,7 +1057,11 @@ pub fn sample(turn: &Turn, own: Option<&Path>, words: &str) -> Result<Strokes, C
     if pace.is_stopped() {
         return Err(stopped());
     }
-    let writer = catch_unwind(AssertUnwindSafe(|| turn.load_this(own))).map_err(broken)??;
+    let loaded = catch_unwind(AssertUnwindSafe(|| turn.load(own))).map_err(broken)?;
+    if pace.is_stopped() {
+        return Err(stopped());
+    }
+    let (_, writer) = loaded?;
     let control = pace.next(0, 0, 1);
     let line = catch_unwind(AssertUnwindSafe(|| {
         writer(words, SAMPLE_NEATNESS, SAMPLE_SEED, &control)

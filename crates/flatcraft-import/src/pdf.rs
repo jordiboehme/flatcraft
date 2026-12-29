@@ -1,15 +1,19 @@
-//! PDF import: page 1 as SVG, sized in points.
+//! PDF import: any page as SVG, sized in points, and the size of every page.
+
+use std::sync::Arc;
 
 use hayro_svg::hayro_interpret::InterpreterSettings;
-use hayro_svg::hayro_syntax::object::dict::keys::{H, HEIGHT, IMAGE, SUBTYPE, W, WIDTH};
-use hayro_svg::hayro_syntax::object::{Dict, Name, Object};
-use hayro_svg::hayro_syntax::{LoadPdfError, Pdf};
+use hayro_svg::hayro_syntax::object::dict::keys::{H, HEIGHT, USER_UNIT, W, WIDTH};
+use hayro_svg::hayro_syntax::object::{Dict, Number, Object};
+use hayro_svg::hayro_syntax::page::Page;
+use hayro_svg::hayro_syntax::{LoadPdfError, Pdf, PdfData};
 use hayro_svg::{RenderCache, SvgRenderSettings, convert};
 
 use crate::ImportError;
 use crate::svg::MAX_INPUT_BYTES;
 
 mod drawn;
+mod gradients;
 mod unpack;
 
 /// Error details. `ImportError::Parse` puts "The file could not be
@@ -24,7 +28,7 @@ pub const NO_PAGE_SIZE: &str = "the size of its page cannot be read";
 /// can drop it, and an allocation that fails ends the app.
 pub const MAX_IMAGE_BYTES: u64 = crate::raster::MAX_ALLOC_BYTES;
 
-/// The most the content of page 1 may unpack to (its lines and curves, and
+/// The most the content of a page may unpack to (its lines and curves, and
 /// those of the parts it draws, each counted once), and the most of it
 /// that may be followed, each part as often as it is drawn. The SVG of a
 /// page is usually as large as its content or larger, and an SVG over
@@ -32,19 +36,34 @@ pub const MAX_IMAGE_BYTES: u64 = crate::raster::MAX_ALLOC_BYTES;
 /// likely not import without it either.
 pub const MAX_CONTENT_BYTES: usize = MAX_INPUT_BYTES;
 
-/// The most parts (forms, patterns, masks, letters that are drawings, and
-/// pictures) page 1 may draw.
+/// The most parts (forms, patterns, masks, pictures and letters, also those
+/// that draw nothing) a page may draw.
 pub const MAX_DRAWS: u64 = 1_000_000;
 
-/// The most all pictures drawn on page 1 may unpack to, one after the
-/// other: 16 of the largest one allowed.
+/// The most all pictures drawn on a page may unpack to, one after the
+/// other: 16 of the largest one allowed. A gradient that SVG does not know
+/// becomes a picture too.
 pub const MAX_PICTURE_BYTES: u64 = 16 * MAX_IMAGE_BYTES;
 
 /// The most saves of the graphics state (`q`) that may be open at once,
 /// in the page and the parts it draws. hayro keeps no more either.
 pub const MAX_OPEN_SAVES: usize = 65_536;
 
-/// What page 1 may take, see the constants.
+/// The longest side a page can have: 100 m.
+pub const MAX_PAGE_MM: f64 = 100_000.0;
+
+/// The shortest side a page can have. FlatCraft is exact to this, so there
+/// is nothing to cut on a smaller one.
+pub const MIN_PAGE_MM: f64 = 0.01;
+
+/// The largest `UserUnit`: "Acrobat 7.0 supports a maximum UserUnit value
+/// of 75,000" (PDF Reference 1.6 and 1.7, appendix C).
+const MAX_USER_UNIT: f64 = 75_000.0;
+
+/// The most pages [`sheets`] lists.
+pub const MAX_LISTED_PAGES: usize = 2000;
+
+/// What a page may take, see the constants.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     image: u64,
@@ -68,7 +87,7 @@ impl Default for Limits {
     }
 }
 
-/// Page 1 of a PDF as SVG.
+/// A page of a PDF as SVG.
 #[derive(Debug, Clone)]
 pub struct PdfPage {
     /// The page as an SVG document. Its width and height are in points
@@ -78,37 +97,208 @@ pub struct PdfPage {
     pub svg: String,
     /// How many pages the PDF has.
     pub pages: usize,
+    /// How many points a unit of the page is (its `/UserUnit`), as far as
+    /// the size of `svg` counts it: 1 when the page names none that makes
+    /// sense, and from [`page_svg_without_unit`].
+    pub user_unit: f64,
+    /// The page is the one Illustrator writes in place of a drawing it
+    /// saves without "Create PDF Compatible File": a text that says so.
+    pub without_drawing: bool,
 }
 
-/// Converts page 1 of a PDF to SVG. Files over 50 MB give
-/// `ImportError::TooLarge`; a locked, broken or empty PDF gives
-/// `ImportError::Parse` with `LOCKED`, `NOT_A_PDF` or `NO_PAGES`; a
-/// picture that unpacks to more than [`MAX_IMAGE_BYTES`] gives
-/// `ImportError::PdfImageTooLarge`, before any picture is unpacked; a
-/// page past [`MAX_CONTENT_BYTES`] gives `ImportError::PdfUnpacksTooLarge`,
-/// and one that draws its parts too often `ImportError::PdfDrawsTooMuch`,
-/// both before the conversion.
+/// The size of a page as it is shown: its crop box where that lies on the
+/// media box, turned by its `/Rotate`, times its `/UserUnit`. The SVG of
+/// [`page_svg`] has the same size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sheet {
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+const MM_PER_POINT: f64 = 25.4 / 72.0;
+
+/// The size of every page, in order; `None` for a page without a size that
+/// makes sense (see [`MIN_PAGE_MM`] and [`MAX_PAGE_MM`]), which [`page_svg`] refuses. No page is
+/// converted, so a page it refuses for another reason is in the list. The
+/// errors for the whole file are those of [`page_svg`], and more than
+/// [`MAX_LISTED_PAGES`] give `ImportError::TooManyPages`.
+pub fn sheets(bytes: &[u8]) -> Result<Vec<Option<Sheet>>, ImportError> {
+    crate::on_a_large_stack("pdf-sheets", || {
+        let pdf = open(bytes)?;
+        let pages = pages(&pdf)?;
+        if pages.len() > MAX_LISTED_PAGES {
+            return Err(ImportError::TooManyPages { pages: pages.len() });
+        }
+        Ok(pages.iter().map(|p| sheet(p, user_unit(p))).collect())
+    })
+}
+
+/// The size of `page` when its unit is `unit` points.
+fn sheet(page: &Page<'_>, unit: f64) -> Option<Sheet> {
+    let (w, h) = page.render_dimensions();
+    let [width_mm, height_mm] = [w, h].map(|v| f64::from(v) * unit * MM_PER_POINT);
+    let makes_sense = |mm: f64| (MIN_PAGE_MM..=MAX_PAGE_MM).contains(&mm);
+    (makes_sense(width_mm) && makes_sense(height_mm)).then_some(Sheet {
+        width_mm,
+        height_mm,
+    })
+}
+
+/// How many points a unit of `page` is. It stands on the page itself, a
+/// page does not take it from the page tree. A value that makes no sense
+/// counts as 1.
+fn user_unit(page: &Page<'_>) -> f64 {
+    let unit = page.raw().get::<Number>(USER_UNIT);
+    unit.map(|n| n.as_f64())
+        .filter(|u| *u > 0.0 && *u <= MAX_USER_UNIT)
+        .unwrap_or(1.0)
+}
+
+/// Page 1 of a PDF as SVG in the size saved projects have it, see
+/// [`page_svg_without_unit`].
 pub fn first_page_svg(bytes: &[u8]) -> Result<PdfPage, ImportError> {
-    first_page_svg_within(bytes, &Limits::default())
+    page_svg_without_unit(bytes, 0)
 }
 
-/// [`first_page_svg`] with other limits.
-fn first_page_svg_within(bytes: &[u8], limits: &Limits) -> Result<PdfPage, ImportError> {
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(ImportError::TooLarge);
+/// [`page_svg`] in the size it had before FlatCraft knew `/UserUnit`, and
+/// without a check of that size: for objects saved before that, which must
+/// not change when their drawing is made again.
+pub fn page_svg_without_unit(bytes: &[u8], page: usize) -> Result<PdfPage, ImportError> {
+    page_svg_within(bytes, page, &Limits::default(), Size::WithoutUnit)
+}
+
+/// Which size a page gets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Size {
+    /// The real one, as in [`sheets`].
+    Real,
+    /// See [`page_svg_without_unit`].
+    WithoutUnit,
+}
+
+/// Converts a page of a PDF to SVG; `page` 0 is the first one. Files over
+/// 50 MB give `ImportError::TooLarge`; a locked, broken or empty PDF gives
+/// `ImportError::Parse` with `LOCKED`, `NOT_A_PDF` or `NO_PAGES`; a page
+/// past the last one gives `ImportError::NoSuchPage`, and one without a size
+/// that makes sense `ImportError::Parse` with `NO_PAGE_SIZE`.
+///
+/// The limits count for this page only, and before it is converted: a
+/// picture that unpacks to more than [`MAX_IMAGE_BYTES`] gives
+/// `ImportError::PdfImageTooLarge`; content past [`MAX_CONTENT_BYTES`]
+/// gives `ImportError::PdfUnpacksTooLarge`; and a page that draws its parts
+/// too often `ImportError::PdfDrawsTooMuch`.
+pub fn page_svg(bytes: &[u8], page: usize) -> Result<PdfPage, ImportError> {
+    page_svg_within(bytes, page, &Limits::default(), Size::Real)
+}
+
+/// [`page_svg`] with other limits, or in another size.
+///
+/// hayro follows a pattern, a mask or a letter at most 50 deep from where
+/// it was set. So a pattern painted in the deepest form can show another
+/// one in its deepest form, and so on: 50 + 49 + 48 ... parts inside each
+/// other. That needs the large stack.
+fn page_svg_within(
+    bytes: &[u8],
+    page: usize,
+    limits: &Limits,
+    size: Size,
+) -> Result<PdfPage, ImportError> {
+    crate::on_a_large_stack("pdf-import", || {
+        read_page(&open(bytes)?, page, limits, size)
+    })
+}
+
+/// A PDF that stays open, so its pages are read one after the other without
+/// opening the file for each. Every page has the limits and the stack of
+/// [`page_svg`].
+pub struct OpenPdf {
+    bytes: Arc<[u8]>,
+    /// `None` after a page broke off with a panic: that can leave hayro's
+    /// locks and caches in any state, so the next page opens the file again.
+    pdf: Option<Pdf>,
+    units: Vec<f64>,
+}
+
+impl OpenPdf {
+    /// Opens the file; its errors are those of [`page_svg`] for the whole
+    /// file.
+    pub fn new(bytes: Arc<[u8]>) -> Result<Self, ImportError> {
+        let (pdf, units) = crate::on_a_large_stack("pdf-open", || {
+            let pdf = open_shared(&bytes)?;
+            let units = pages(&pdf)?.iter().map(user_unit).collect();
+            Ok((pdf, units))
+        })?;
+        Ok(Self {
+            bytes,
+            pdf: Some(pdf),
+            units,
+        })
     }
-    let pdf = Pdf::new(bytes.to_vec()).map_err(|e| ImportError::Parse(load_error(&e).into()))?;
-    let pages = pdf.pages();
-    let page = pages
-        .first()
-        .ok_or_else(|| ImportError::Parse(NO_PAGES.into()))?;
-    // hayro has no setting to leave pictures out (0.9: InterpreterSettings
-    // and SvgRenderSettings), so their size is checked first.
-    if largest_image(&pdf) > limits.image {
-        return Err(ImportError::PdfImageTooLarge);
+
+    pub fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
     }
-    // It has no limit for the content either.
-    drawn::check(page, limits)?;
+
+    /// How many points a unit of each page is, see [`PdfPage::user_unit`]:
+    /// one for every page of the file, at least one.
+    pub fn units(&self) -> &[f64] {
+        &self.units
+    }
+
+    /// [`page_svg`] of this file.
+    pub fn page_svg(&mut self, page: usize) -> Result<PdfPage, ImportError> {
+        self.read(|pdf| read_page(pdf, page, &Limits::default(), Size::Real))
+    }
+
+    /// [`page_svg_without_unit`] of this file.
+    pub fn page_svg_without_unit(&mut self, page: usize) -> Result<PdfPage, ImportError> {
+        self.read(|pdf| read_page(pdf, page, &Limits::default(), Size::WithoutUnit))
+    }
+
+    fn read<T: Send>(
+        &mut self,
+        read: impl FnOnce(&Pdf) -> Result<T, ImportError> + Send,
+    ) -> Result<T, ImportError> {
+        let (bytes, kept) = (&self.bytes, self.pdf.take());
+        // The thread owns the open file, so a panic takes it along.
+        let (pdf, result) = crate::on_a_large_stack("pdf-import", move || {
+            let pdf = match kept {
+                Some(pdf) => pdf,
+                None => open_shared(bytes)?,
+            };
+            let result = read(&pdf);
+            Ok((pdf, result))
+        })?;
+        self.pdf = Some(pdf);
+        result
+    }
+}
+
+fn read_page(
+    pdf: &Pdf,
+    number: usize,
+    limits: &Limits,
+    size: Size,
+) -> Result<PdfPage, ImportError> {
+    let all = pages(pdf)?;
+    let pages = all.len();
+    let page = all.get(number).ok_or(ImportError::NoSuchPage {
+        page: number,
+        pages,
+    })?;
+    let user_unit = match size {
+        Size::Real => user_unit(page),
+        Size::WithoutUnit => 1.0,
+    };
+    if size == Size::Real && sheet(page, user_unit).is_none() {
+        return Err(ImportError::Parse(NO_PAGE_SIZE.into()));
+    }
+    // hayro has no setting to leave pictures out and no limit for the
+    // content (0.10: InterpreterSettings and SvgRenderSettings), so both
+    // are checked first.
+    if drawn::check(page, number, limits)? {
+        gradients::check(page, number, limits)?;
+    }
     let (w, h) = page.render_dimensions();
     let cache = RenderCache::new();
     let svg = convert(
@@ -118,9 +308,92 @@ fn first_page_svg_within(bytes: &[u8], limits: &Limits) -> Result<PdfPage, Impor
         &SvgRenderSettings::default(),
     );
     Ok(PdfPage {
-        svg: without_pictures(&in_points(svg, w, h)?),
-        pages: pages.len(),
+        svg: without_pictures(&in_points(svg, [w, h], user_unit)?),
+        pages,
+        user_unit,
+        without_drawing: pages == 1 && says_no_drawing(page),
     })
+}
+
+/// How the text starts that Illustrator writes on the page of a file it
+/// saves without a PDF: "This is an Adobe Illustrator File that was saved
+/// without PDF Content." Only its letters: spaces can be steps between them.
+const NO_DRAWING: &[u8] = b"ThisisanAdobeIllustratorFilethatwassavedwithoutPDFContent";
+
+/// Whether `page` is only a text that starts with [`NO_DRAWING`]. A page
+/// that quotes it further on, or that draws a path or a part (a form, a
+/// picture) as well, has something of its own. Its content must have passed
+/// [`drawn::check`]. Only text in a font whose codes are letters is
+/// understood.
+fn says_no_drawing(page: &Page<'_>) -> bool {
+    use hayro_svg::hayro_syntax::content::ops::TypedInstruction as Op;
+    let mut letters: Vec<u8> = Vec::new();
+    let mut take = |text: &[u8]| {
+        let more = NO_DRAWING.len() - letters.len();
+        letters.extend(text.iter().filter(|c| c.is_ascii_alphabetic()).take(more));
+        NO_DRAWING.starts_with(&letters)
+    };
+    let mut ops = page.typed_operations();
+    while let Some(op) = ops.next() {
+        let goes_on = match op {
+            Op::StrokePath(_)
+            | Op::CloseAndStrokePath(_)
+            | Op::FillPathNonZero(_)
+            | Op::FillPathNonZeroCompatibility(_)
+            | Op::FillPathEvenOdd(_)
+            | Op::FillAndStrokeNonZero(_)
+            | Op::FillAndStrokeEvenOdd(_)
+            | Op::CloseFillAndStrokeNonZero(_)
+            | Op::CloseFillAndStrokeEvenOdd(_)
+            | Op::Shading(_)
+            | Op::XObject(_)
+            | Op::InlineImage(_) => false,
+            Op::ShowText(t) => take(t.0.as_bytes()),
+            Op::NextLineAndShowText(t) => take(t.0.as_bytes()),
+            Op::ShowTextWithParameters(t) => take(t.2.as_bytes()),
+            Op::ShowTexts(t) => t.0.iter::<Object<'_>>().all(|o| match o {
+                Object::String(s) => take(s.as_bytes()),
+                _ => true,
+            }),
+            _ => true,
+        };
+        if !goes_on {
+            return false;
+        }
+    }
+    letters == NO_DRAWING
+}
+
+fn open(bytes: &[u8]) -> Result<Pdf, ImportError> {
+    // hayro keeps the bytes, so it needs a copy of its own.
+    within_size(bytes)?;
+    open_data(bytes.to_vec())
+}
+
+/// [`open`] without a copy of the bytes.
+fn open_shared(bytes: &Arc<[u8]>) -> Result<Pdf, ImportError> {
+    within_size(bytes)?;
+    open_data(Arc::new(Arc::clone(bytes)))
+}
+
+fn within_size(bytes: &[u8]) -> Result<(), ImportError> {
+    match bytes.len() > MAX_INPUT_BYTES {
+        true => Err(ImportError::TooLarge),
+        false => Ok(()),
+    }
+}
+
+fn open_data(data: impl Into<PdfData>) -> Result<Pdf, ImportError> {
+    Pdf::new(data).map_err(|e| ImportError::Parse(load_error(&e).into()))
+}
+
+/// The pages of `pdf`, at least one.
+fn pages(pdf: &Pdf) -> Result<&[Page<'_>], ImportError> {
+    let pages: &[Page<'_>] = pdf.pages();
+    if pages.is_empty() {
+        return Err(ImportError::Parse(NO_PAGES.into()));
+    }
+    Ok(pages)
 }
 
 fn load_error(e: &LoadPdfError) -> &'static str {
@@ -130,47 +403,38 @@ fn load_error(e: &LoadPdfError) -> &'static str {
     }
 }
 
-/// What a picture of `dict` unpacks to in hayro, in bytes (RGBA). Its
+/// What a picture of `dict` with `colours` for each pixel unpacks to in
+/// hayro, in bytes (as RGBA, or more when it has more colours). Its
 /// size is `Width` and `Height`, or `W` and `H` for one in a content
 /// stream; hayro sizes the pixels by these.
-fn image_bytes(dict: &Dict<'_>) -> u64 {
+fn image_bytes(dict: &Dict<'_>, colours: u64) -> u64 {
     let side = |short: &[u8], long: &[u8]| {
         dict.get::<u32>(short)
             .or_else(|| dict.get::<u32>(long))
             .unwrap_or(0)
     };
-    u64::from(side(W, WIDTH)) * u64::from(side(H, HEIGHT)) * 4
-}
-
-/// The largest picture object in the whole PDF, in bytes, also those in
-/// forms, patterns, masks and on other pages. Nothing is unpacked for it.
-/// Pictures written inside the content are checked in [`drawn`].
-fn largest_image(pdf: &Pdf) -> u64 {
-    let mut largest = 0;
-    for o in pdf.objects() {
-        let Object::Stream(s) = o else { continue };
-        if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(IMAGE) {
-            largest = largest.max(image_bytes(s.dict()));
-        }
-    }
-    largest
+    let pixels = u64::from(side(W, WIDTH)) * u64::from(side(H, HEIGHT));
+    pixels.saturating_mul(colours.max(4))
 }
 
 /// hayro writes the root's size as plain numbers (user units, which usvg
 /// reads as px). The page is in points, so the first `width` and `height`
-/// get the `pt` unit; the `viewBox` stays and maps points to points. A
-/// root without them is refused: imported as it is, the page would come
-/// in at 75 % of its size.
-fn in_points(svg: String, w: f32, h: f32) -> Result<String, ImportError> {
-    let (width, height) = (format!("width=\"{w}\""), format!("height=\"{h}\""));
+/// get the `pt` unit, times `unit`; the `viewBox` stays and maps the units
+/// of the page to them. A root without them is refused: imported as it is,
+/// the page would come in at 75 % of its size.
+fn in_points(svg: String, size: [f32; 2], unit: f64) -> Result<String, ImportError> {
+    let [(width, wide), (height, high)] =
+        [("width", size[0]), ("height", size[1])].map(|(n, v)| {
+            // As f32 again: a unit of 1 gives the number as hayro wrote it.
+            let points = (f64::from(v) * unit) as f32;
+            (format!("{n}=\"{v}\""), format!("{n}=\"{points}pt\""))
+        });
     let root_end = svg.find('>').unwrap_or(svg.len());
     let root = &svg[..root_end];
     if !(root.contains(&width) && root.contains(&height)) {
         return Err(ImportError::Parse(NO_PAGE_SIZE.into()));
     }
-    Ok(svg
-        .replacen(&width, &format!("width=\"{w}pt\""), 1)
-        .replacen(&height, &format!("height=\"{h}pt\""), 1))
+    Ok(svg.replacen(&width, &wide, 1).replacen(&height, &high, 1))
 }
 
 /// The SVG hayro writes for a picture starts its pixels with this.
@@ -217,6 +481,37 @@ pub mod testing {
         for (dict, data) in objects {
             bodies.push(stream(dict, data));
         }
+        file(&bodies)
+    }
+
+    /// A PDF of several pages. Each page is `(entries, content)`: the
+    /// entries of its dictionary, `/MediaBox` too, go in as they are.
+    /// `objects` follow the pages, the first one has the number
+    /// `3 + 2 * pages.len()`.
+    pub fn pages_pdf(pages: &[(&str, &[u8])], objects: &[(&str, &[u8])]) -> Vec<u8> {
+        let kids: String = (0..pages.len())
+            .map(|i| format!("{} 0 R ", 3 + 2 * i))
+            .collect();
+        let mut bodies: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
+        ];
+        for (i, (entries, content)) in pages.iter().enumerate() {
+            bodies.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R {entries} /Contents {} 0 R >>",
+                    4 + 2 * i
+                )
+                .into_bytes(),
+            );
+            bodies.push(stream("<<", content));
+        }
+        bodies.extend(objects.iter().map(|(dict, data)| stream(dict, data)));
+        file(&bodies)
+    }
+
+    /// The file with `bodies` as its objects 1, 2, ...
+    fn file(bodies: &[Vec<u8>]) -> Vec<u8> {
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (i, body) in bodies.iter().enumerate() {
@@ -273,6 +568,10 @@ mod tests {
     const TWO: &[u8] = include_bytes!("../tests/fixtures/two_pages.pdf");
     const NOT_PDF: &[u8] = include_bytes!("../tests/fixtures/not_a_pdf.pdf");
 
+    fn first_page_svg_within(bytes: &[u8], limits: &Limits) -> Result<PdfPage, ImportError> {
+        page_svg_within(bytes, 0, limits, Size::Real)
+    }
+
     /// The value of the root's `name="..."` attribute.
     fn attr<'a>(svg: &'a str, name: &str) -> &'a str {
         let start = svg.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
@@ -317,6 +616,138 @@ mod tests {
         }
     }
 
+    /// Three pages with a line of their own.
+    fn three_pages() -> Arc<[u8]> {
+        let page = "/MediaBox [0 0 100 100]";
+        let pages: [(&str, &[u8]); 3] = [
+            (page, b"0 0 m 10 9 l S"),
+            ("/MediaBox [0 0 100 100] /UserUnit 2", b"0 0 m 20 9 l S"),
+            (page, b"0 0 m 30 9 l S"),
+        ];
+        testing::pages_pdf(&pages, &[]).into()
+    }
+
+    /// An open file gives what [`page_svg`] gives, in any order.
+    #[test]
+    fn an_open_pdf_reads_every_page() {
+        let bytes = three_pages();
+        let mut pdf = OpenPdf::new(bytes.clone()).unwrap();
+        assert_eq!(pdf.units(), [1.0, 2.0, 1.0]);
+        for page in [2, 0, 1, 1] {
+            let (a, b) = (pdf.page_svg(page), page_svg(&bytes, page));
+            assert_eq!(a.unwrap().svg, b.unwrap().svg);
+            let (a, b) = (
+                pdf.page_svg_without_unit(page),
+                page_svg_without_unit(&bytes, page),
+            );
+            assert_eq!(a.unwrap().svg, b.unwrap().svg);
+        }
+        assert!(matches!(
+            pdf.page_svg(3),
+            Err(ImportError::NoSuchPage { page: 3, pages: 3 })
+        ));
+        // The limits of a page hold here too, and only for that page.
+        let sheet = "/MediaBox [0 0 90 90]";
+        let huge = format!("{sheet} /Resources << /XObject << /I 9 0 R >> >>");
+        let saves = b"q ".repeat(MAX_OPEN_SAVES + 1);
+        let bytes = testing::pages_pdf(
+            &[
+                (sheet, b"10 10 20 20 re S"),
+                (&huge, b"/I Do"),
+                (sheet, &saves),
+            ],
+            &[(
+                "<< /Type /XObject /Subtype /Image /Width 40000 /Height 40000 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                &[128; 3],
+            )],
+        );
+        let mut pdf = OpenPdf::new(bytes.into()).unwrap();
+        for _ in 0..2 {
+            for real in [true, false] {
+                let mut read = |page| match real {
+                    true => pdf.page_svg(page).map(|p| p.svg.len()),
+                    false => pdf.page_svg_without_unit(page).map(|p| p.svg.len()),
+                };
+                let r = read(1);
+                assert!(matches!(r, Err(ImportError::PdfImageTooLarge)), "{r:?}");
+                let r = read(2);
+                assert!(
+                    matches!(r, Err(ImportError::PdfDrawsTooMuch { page: 2 })),
+                    "{r:?}"
+                );
+                assert!(read(0).is_ok());
+            }
+        }
+        assert!(matches!(
+            OpenPdf::new(NOT_PDF.into()).map(|_| ()),
+            Err(ImportError::Parse(t)) if t == NOT_A_PDF
+        ));
+    }
+
+    /// The bytes of a PDF that cannot be read while `broken` is set.
+    struct Breaks {
+        bytes: Arc<[u8]>,
+        broken: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl AsRef<[u8]> for Breaks {
+        fn as_ref(&self) -> &[u8] {
+            assert!(
+                !self.broken.load(std::sync::atomic::Ordering::Relaxed),
+                "test: the reader breaks off"
+            );
+            &self.bytes
+        }
+    }
+
+    /// A panic inside hayro while a page is read is the error of that page.
+    /// The next one is read from a file opened again: this one stays broken,
+    /// so a page read from it would fail as well.
+    #[test]
+    fn a_page_that_panics_stops_only_itself() {
+        let mut pdf = OpenPdf::new(three_pages()).unwrap();
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let data = Breaks {
+            bytes: three_pages(),
+            broken: broken.clone(),
+        };
+        pdf.pdf = Some(open_data(Arc::new(data)).unwrap());
+        assert!(pdf.page_svg(0).is_ok());
+        broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = pdf.page_svg(1).map(|p| p.svg.len());
+        assert!(
+            matches!(&r, Err(ImportError::Parse(t)) if t == crate::BROKE_OFF),
+            "{r:?}"
+        );
+        for page in 0..3 {
+            assert!(pdf.page_svg(page).is_ok(), "{page}");
+        }
+    }
+
+    /// The page Illustrator writes when it saves no PDF is known by its
+    /// words; a drawing with other words is one.
+    #[test]
+    fn a_page_that_says_there_is_no_drawing_is_known() {
+        let page = "/MediaBox [0 0 200 200] /Resources << /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let says: &[u8] =
+            b"0 0 200 200 re W n BT /H 9 Tf 9 TL (This is an Adobe\\256 Illustrator\\256 ) Tj T* (File that was ) Tj [(sa) 20 (ved without )] TJ (PDF Content.) ' (To Place or open this file) ' ET";
+        let other: &[u8] = b"BT /H 9 Tf (This is an Adobe Illustrator File that was saved) Tj ET";
+        // A help sheet that quotes it, and a drawing with these words.
+        let quote: &[u8] = b"BT /H 9 Tf 9 TL (If you read) Tj (This is an Adobe Illustrator File that was saved without PDF Content) ' (save it again.) ' ET";
+        let drawn = [&b"20 20 50 30 re S "[..], says].concat();
+        let drawn_after = [says, b" 20 20 m 50 30 l 9 9 l b*"].concat();
+        let form = [says, b" /F Do"].concat();
+        let read = |pages: &[(&str, &[u8])]| {
+            let pdf = testing::pages_pdf(pages, &[]);
+            page_svg(&pdf, 0).unwrap().without_drawing
+        };
+        assert!(read(&[(page, says)]));
+        for not in [other, quote, &drawn, &drawn_after, &form] {
+            assert!(!read(&[(page, not)]), "{}", String::from_utf8_lossy(not));
+        }
+        assert!(!read(&[(page, says), (page, other)]));
+    }
+
     fn image_limit(image: u64) -> Limits {
         Limits {
             image,
@@ -344,7 +775,10 @@ mod tests {
 
     fn is_too_much(r: Result<PdfPage, ImportError>) {
         let r = r.map(|p| p.svg.len());
-        assert!(matches!(r, Err(ImportError::PdfDrawsTooMuch)), "{r:?}");
+        assert!(
+            matches!(r, Err(ImportError::PdfDrawsTooMuch { page: 0 })),
+            "{r:?}"
+        );
     }
 
     /// Forms that draw each other: every draw counts as often as it
@@ -520,11 +954,17 @@ mod tests {
         for (pdf, size) in [(one, 5 + 1400), (two, 11 + 2800)] {
             assert!(first_page_svg_within(&pdf, &unpacked(size)).is_ok());
             let r = first_page_svg_within(&pdf, &unpacked(size - 1)).map(|p| p.svg.len());
-            assert!(matches!(r, Err(ImportError::PdfUnpacksTooLarge)), "{r:?}");
+            assert!(
+                matches!(r, Err(ImportError::PdfUnpacksTooLarge { page: 0 })),
+                "{r:?}"
+            );
         }
         let page = testing::pdf("<< >>", &line, &[]);
         let r = first_page_svg_within(&page, &unpacked(1399)).map(|p| p.svg.len());
-        assert!(matches!(r, Err(ImportError::PdfUnpacksTooLarge)), "{r:?}");
+        assert!(
+            matches!(r, Err(ImportError::PdfUnpacksTooLarge { page: 0 })),
+            "{r:?}"
+        );
     }
 
     /// A normal drawing with very many curves stays far below the limits.
@@ -611,7 +1051,10 @@ mod tests {
         };
         assert!(first_page_svg_within(&twice, &pictures(200_000)).is_ok());
         let r = first_page_svg_within(&twice, &pictures(199_999)).map(|p| p.svg.len());
-        assert!(matches!(r, Err(ImportError::PdfPicturesTooLarge)), "{r:?}");
+        assert!(
+            matches!(r, Err(ImportError::PdfPicturesTooLarge { page: 0 })),
+            "{r:?}"
+        );
     }
 
     /// A Type 3 font (its letters are drawings) with `encoding`; its
@@ -645,8 +1088,9 @@ mod tests {
             drawn_font("<< /Differences [97 /a /b] >>")
         );
         let pdf = letters(&resources, b"BT /A 1 Tf (a) Tj /T 1 Tf (bb) Tj ET");
-        assert!(first_page_svg_within(&pdf, &few_draws(1 + 2 * 11)).is_ok());
-        is_too_much(first_page_svg_within(&pdf, &few_draws(2 * 11)));
+        // The page, a letter that is an outline, and two that are drawings.
+        assert!(first_page_svg_within(&pdf, &few_draws(2 + 2 * 11)).is_ok());
+        is_too_much(first_page_svg_within(&pdf, &few_draws(1 + 2 * 11)));
     }
 
     /// The graphics state can set the font too.
@@ -690,7 +1134,10 @@ mod tests {
         let page = first_page_svg_within(&pdf, &unpacked(5 + 1400)).unwrap();
         assert_eq!(page.svg.matches(LINE).count(), 100);
         let r = first_page_svg_within(&pdf, &unpacked(1400)).map(|p| p.svg.len());
-        assert!(matches!(r, Err(ImportError::PdfUnpacksTooLarge)), "{r:?}");
+        assert!(
+            matches!(r, Err(ImportError::PdfUnpacksTooLarge { page: 0 })),
+            "{r:?}"
+        );
     }
 
     /// A mask counts once for each place, also when it is set again there.
@@ -706,6 +1153,487 @@ mod tests {
         );
         assert!(first_page_svg_within(&pdf, &few_draws(2)).is_ok());
         is_too_much(first_page_svg_within(&pdf, &few_draws(1)));
+    }
+
+    /// A picture of 100 x 100 pixels, 40000 bytes. The tests set the limit
+    /// just below it: a picture that is not measured would be read.
+    const PICTURE: &str = "<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceRGB /BitsPerComponent 8";
+    const TILE: &str =
+        "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100";
+    const FORM: &str = "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+
+    /// The picture on the page is counted: it goes through at its size,
+    /// and not at one byte less.
+    #[track_caller]
+    fn picture_is_measured(pdf: &[u8]) {
+        first_page_svg_within(pdf, &image_limit(40_000)).unwrap();
+        let r = first_page_svg_within(pdf, &image_limit(39_999)).map(|p| p.svg.len());
+        assert!(matches!(r, Err(ImportError::PdfImageTooLarge)), "{r:?}");
+    }
+
+    /// The font [`drawn_font`] without resources: `a` is object 5, `b`
+    /// object 6.
+    fn bare_font(encoding: &str) -> String {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] /FirstChar 97 /LastChar 98 /Widths [1 1] /Encoding {encoding} /CharProcs << /a 5 0 R /b 6 0 R >> >>"
+        )
+    }
+
+    /// hayro counts how deep a pattern is from where its colour was set,
+    /// not from where it paints.
+    #[test]
+    fn a_pattern_set_outside_is_followed_in_the_deepest_form() {
+        let tile = format!("{TILE} /Resources << /XObject << /I 5 0 R >> >>");
+        let forms: Vec<String> = (8..57)
+            .map(|n| format!("{FORM} /Resources << /XObject << /F {n} 0 R >> >>"))
+            .collect();
+        let mut objects: Vec<(&str, &[u8])> = vec![(PICTURE, &[128; 3]), (&tile, b"/I Do")];
+        objects.extend(forms.iter().map(|f| (&f[..], &b"/F Do"[..])));
+        objects.push((FORM, b"0 0 50 50 re f"));
+        picture_is_measured(&testing::pdf(
+            "<< /Pattern << /P 6 0 R >> /XObject << /F 7 0 R >> >>",
+            b"/Pattern cs /P scn /F Do",
+            &objects,
+        ));
+    }
+
+    /// hayro keeps the font when the one in the graphics state is broken.
+    #[test]
+    fn a_broken_font_in_the_graphics_state_changes_nothing() {
+        let font = bare_font("<< /Differences [97 /a /b] >>");
+        let helvetica = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        for broken in [
+            format!("[{helvetica}]"),
+            "[7 1]".into(),
+            format!("[{helvetica} /X]"),
+        ] {
+            let resources = format!(
+                "<< /Font << /T {font} >> /ExtGState << /G << /Font {broken} >> >> /XObject << /I 7 0 R >> >>"
+            );
+            picture_is_measured(&testing::pdf(
+                &resources,
+                b"BT /T 1 Tf /G gs (a) Tj ET",
+                &[
+                    ("<<", b"9 0 d0 /I Do"),
+                    ("<<", b"9 0 d0"),
+                    (PICTURE, &[128; 3]),
+                ],
+            ));
+        }
+    }
+
+    /// What the heaviest letter takes depends on the colour, the
+    /// resources and the depth it is shown with.
+    #[test]
+    fn the_heaviest_letter_is_found_again_when_it_can_differ() {
+        let font = bare_font("/StandardEncoding");
+        let tile = format!("{TILE} /Resources << /XObject << /I 7 0 R >> >>");
+        // Black first, then with a pattern that shows the picture.
+        picture_is_measured(&testing::pdf(
+            &format!("<< /Font << /T {font} >> /Pattern << /P 8 0 R >> >>"),
+            b"BT /T 1 Tf (a) Tj /Pattern cs /P scn (a) Tj ET",
+            &[
+                ("<<", b"9 0 0 0 9 9 d1 0 0 9 9 re f"),
+                ("<<", b"9 0 0 0 9 9 d1 0 0 9 9 re f"),
+                (PICTURE, &[128; 3]),
+                (&tile, b"/I Do"),
+            ],
+        ));
+        // The letters have no resources: only in the form is there an `/I`.
+        let form = format!("{FORM} /Resources << /XObject << /I 7 0 R >> >>");
+        picture_is_measured(&testing::pdf(
+            &format!("<< /Font << /T {font} >> /XObject << /F 8 0 R >> >>"),
+            b"BT /T 1 Tf (a) Tj ET /F Do",
+            &[
+                ("<<", b"9 0 d0 /I Do"),
+                ("<<", b"9 0 d0 /I Do"),
+                (PICTURE, &[128; 3]),
+                (&form, b"BT (a) Tj ET"),
+            ],
+        ));
+        // At the last depth a letter draws no form, higher up it does. The
+        // font has resources of its own, so only the depth differs.
+        let own = font.replace(
+            "/CharProcs",
+            "/Resources << /XObject << /F 7 0 R >> >> /CharProcs",
+        );
+        let deep: Vec<String> = (10..58)
+            .map(|n| format!("{FORM} /Resources << /XObject << /N {n} 0 R >> >>"))
+            .collect();
+        let shown = format!("{FORM} /Resources << /XObject << /I 8 0 R >> >>");
+        let mut objects: Vec<(&str, &[u8])> = vec![
+            ("<<", b"9 0 d0 /F Do"),
+            ("<<", b"9 0 d0 /F Do"),
+            (&shown, b"/I Do"),
+            (PICTURE, &[128; 3]),
+        ];
+        objects.extend(deep.iter().map(|f| (&f[..], &b"/N Do"[..])));
+        objects.push((FORM, b"BT (a) Tj ET"));
+        picture_is_measured(&testing::pdf(
+            &format!("<< /Font << /T {own} >> /XObject << /N 9 0 R >> >>"),
+            b"/T 1 Tf /N Do BT (a) Tj ET",
+            &objects,
+        ));
+    }
+
+    /// Finding the heaviest letter again and again is work too.
+    #[test]
+    fn finding_the_heaviest_letter_is_bounded() {
+        let font = bare_font("/StandardEncoding");
+        let patterns: String = (0..50).map(|i| format!("/P{i} {} 0 R ", 7 + i)).collect();
+        let show: String = (0..50).map(|i| format!("/P{i} scn (a) Tj ")).collect();
+        let mut objects: Vec<(&str, &[u8])> = vec![("<<", b"9 0 d0 0 0 m 9 9 l S"); 2];
+        objects.extend([(TILE, &b"0 0 m"[..]); 50]);
+        let pdf = testing::pdf(
+            &format!("<< /Font << /T {font} >> /Pattern << {patterns} >> >>"),
+            format!("BT /T 1 Tf /Pattern cs {show} ET").as_bytes(),
+            &objects,
+        );
+        // The page and 50 letters are drawn, 100 are tried.
+        assert!(first_page_svg_within(&pdf, &few_draws(100)).is_ok());
+        is_too_much(first_page_svg_within(&pdf, &few_draws(99)));
+    }
+
+    /// A letter that is only a shape (`d1`) is painted in the colour of
+    /// the text, whatever colour it sets itself, also by a form in it, a
+    /// shading, or another such letter. One without `d0` is a shape too.
+    #[test]
+    fn a_letter_that_is_a_shape_keeps_the_colour_of_the_text() {
+        let font = bare_font("<< /Differences [97 /a /b] >>");
+        let tile = format!("{TILE} /Resources << /XObject << /I 7 0 R >> >>");
+        let resources = format!(
+            "<< /Font << /T {font} >> /Pattern << /P 8 0 R >> /XObject << /F 9 0 R >> /Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 9 9] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> >>"
+        );
+        for letter in [
+            "9 0 0 0 9 9 d1 0 g 0 0 9 9 re f",
+            "9 0 0 0 9 9 d1 0 G 0 0 9 9 re S",
+            "0 g 0 0 9 9 re f",
+            "9 0 0 0 9 9 d1 0 g /F Do",
+            "9 0 0 0 9 9 d1 /S sh",
+            "9 0 0 0 9 9 d1 0 g BT /T 1 Tf (b) Tj ET",
+        ] {
+            picture_is_measured(&testing::pdf(
+                &resources,
+                b"BT /T 1 Tf /Pattern cs /P scn /Pattern CS /P SCN (a) Tj ET",
+                &[
+                    ("<<", letter.as_bytes()),
+                    ("<<", b"9 0 0 0 9 9 d1 0 g 0 0 9 9 re f"),
+                    (PICTURE, &[128; 3]),
+                    (&tile, b"/I Do"),
+                    (FORM, b"0 g 0 0 9 9 re f"),
+                ],
+            ));
+        }
+    }
+
+    /// hayro takes all names that are no text for the same one.
+    #[test]
+    fn a_letter_with_an_unreadable_name_is_followed() {
+        let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] /FirstChar 97 /LastChar 97 /Widths [1] /Encoding << /Differences [97 /#fe] >> /CharProcs << /#ff 5 0 R >> >>";
+        picture_is_measured(&testing::pdf(
+            &format!("<< /Font << /T {font} >> /XObject << /I 6 0 R >> >>"),
+            b"BT /T 1 Tf (a) Tj ET",
+            &[("<<", b"9 0 d0 /I Do"), (PICTURE, &[128; 3])],
+        ));
+    }
+
+    /// Where hayro draws a pattern or a mask twice, it counts twice. In
+    /// parts that nest, a single one too few would double at each level.
+    #[test]
+    fn what_hayro_draws_twice_counts_twice() {
+        let stencil = "<< /Subtype /Image /ImageMask true /Height 8 /Width";
+        let (narrow, wide) = (format!("{stencil} 8"), format!("{stencil} 16"));
+        let group = format!("{FORM} /Group << /S /Transparency >>");
+        let colours = TILE.replace("/PaintType 1", "/PaintType 2");
+        let square: &[u8] = b"0 0 9 9 re f";
+        let resources = "<< /Pattern << /P 5 0 R >> /XObject << /A 6 0 R /B 7 0 R >> /ExtGState << /H << /ca 0.5 >> /M << /SMask << /S /Alpha /G 5 0 R >> >> >> /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /ColorSpace << /G [/Pattern /DeviceGray] /C [/Pattern [/CalGray << /WhitePoint [0.95 1 1.09] /Gamma 3 >>]] >> >>";
+        type Case<'a> = (&'a str, &'a [u8], &'a [(&'a str, &'a [u8])], &'a str, u64);
+        let cases: [Case<'_>; 6] = [
+            (
+                "a group starts with full opacity",
+                b"/Pattern cs /P scn /H gs 0 0 9 9 re f /A Do",
+                &[(TILE, square), (&group, square)],
+                "<pattern ",
+                1,
+            ),
+            (
+                "stencils of two sizes",
+                b"/Pattern cs /P scn /A Do /B Do",
+                &[(TILE, square), (&narrow, &[0; 8]), (&wide, &[0; 16])],
+                "<pattern ",
+                2,
+            ),
+            (
+                "letters filled and stroked",
+                b"/Pattern cs /P scn /Pattern CS /P SCN BT 2 Tr /H 9 Tf 5 5 Td (a) Tj ET",
+                &[(TILE, square)],
+                "<pattern ",
+                // The letter.
+                1,
+            ),
+            (
+                "the same number in two colour spaces",
+                b"/G cs 0.5 /P scn 0 0 9 9 re f /C cs 0.5 /P scn 0 0 9 9 re f",
+                &[(&colours, square)],
+                "<pattern ",
+                0,
+            ),
+            (
+                "a mask before and after a clip takes effect",
+                b"0 0 5 5 re W /M gs n 0 0 9 9 re f /M gs 0 0 9 9 re f",
+                &[(&group, square)],
+                "<mask ",
+                0,
+            ),
+            (
+                "a mask before and after text that clips",
+                b"/M gs 0 0 9 9 re f BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f",
+                &[(&group, square)],
+                "<mask ",
+                // The letter.
+                1,
+            ),
+        ];
+        for (what, content, objects, drawn, others) in cases {
+            let pdf = testing::pdf(resources, content, objects);
+            let page = first_page_svg_within(&pdf, &few_draws(1 + others + 2)).unwrap();
+            assert_eq!(page.svg.matches(drawn).count(), 2, "{what}: {}", page.svg);
+            let r = first_page_svg_within(&pdf, &few_draws(others + 2)).map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfDrawsTooMuch { page: 0 })),
+                "{what}: {r:?}"
+            );
+        }
+    }
+
+    /// A pattern with colours of its own is the same one whatever colour
+    /// space is set: hayro draws it once, so it counts once.
+    #[test]
+    fn a_pattern_with_its_own_colours_counts_once_in_every_colour_space() {
+        let pdf = testing::pdf(
+            "<< /Pattern << /P 5 0 R >> /ColorSpace << /G [/Pattern /DeviceGray] /C [/Pattern /DeviceRGB] >> >>",
+            b"/G cs 0.5 /P scn 0 0 9 9 re f /C cs 1 0 0 /P scn 0 0 9 9 re f /Pattern cs /P scn 0 0 9 9 re f",
+            &[(TILE, b"0 0 9 9 re f")],
+        );
+        let page = first_page_svg_within(&pdf, &few_draws(2)).unwrap();
+        assert_eq!(page.svg.matches("<pattern ").count(), 1, "{}", page.svg);
+        is_too_much(first_page_svg_within(&pdf, &few_draws(1)));
+    }
+
+    /// Text clips once, at its `ET`. A later `BT ET` without such text
+    /// changes no clip, so a mask set again there is the same one. The mode
+    /// itself stays set: text shown later clips again.
+    #[test]
+    fn text_clips_only_where_it_is_shown() {
+        let resources = "<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let group = format!("{FORM} /Group << /S /Transparency >>");
+        // How many masks are drawn, and how many letters.
+        let cases: [(&[u8], u64, u64); 3] = [
+            (
+                b"BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f BT ET /M gs 0 0 9 9 re f",
+                1,
+                1,
+            ),
+            (b"/M gs 0 0 9 9 re f BT 7 Tr ET /M gs 0 0 9 9 re f", 1, 0),
+            (
+                b"BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f BT 3 3 Td (a) Tj ET /M gs 0 0 9 9 re f",
+                2,
+                2,
+            ),
+        ];
+        for (content, masks, letters) in cases {
+            let what = String::from_utf8_lossy(content);
+            let pdf = testing::pdf(resources, content, &[(&group, b"0 0 9 9 re f")]);
+            let page = first_page_svg_within(&pdf, &few_draws(1 + masks + letters));
+            let page = page.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(page.svg.matches("<mask ").count() as u64, masks, "{what}");
+            let less = few_draws(masks + letters);
+            is_too_much(first_page_svg_within(&pdf, &less));
+        }
+    }
+
+    /// A pattern in the deepest form shows a pattern in its deepest form,
+    /// and so on: 50 + 49 + 48 ... parts inside each other.
+    #[test]
+    fn parts_far_inside_each_other_do_not_overflow_the_stack() {
+        // Object 5 + d is the form that lies d deep, 55 + d the pattern.
+        let resources = |d: usize| {
+            format!(
+                "<< /XObject << /F {} 0 R >> /Pattern << /P {} 0 R >> >>",
+                5 + d,
+                55 + d
+            )
+        };
+        let forms: Vec<String> = (0..50)
+            .map(|d| format!("{FORM} /Resources << /XObject << /F {} 0 R >> >>", 6 + d))
+            .collect();
+        let tiles: Vec<String> = (0..50)
+            .map(|d| format!("{TILE} /Resources {}", resources(d + 1)))
+            .collect();
+        let content: &[u8] = b"/Pattern cs /P scn /F Do";
+        let mut objects: Vec<(&str, &[u8])> = Vec::new();
+        objects.extend(forms[..49].iter().map(|f| (&f[..], &b"/F Do"[..])));
+        objects.push((FORM, b"0 0 9 9 re f"));
+        objects.extend(tiles.iter().map(|t| (&t[..], content)));
+        let pdf = testing::pdf(&resources(0), content, &objects);
+        let page = first_page_svg(&pdf).unwrap();
+        assert!(page.svg.matches("<pattern ").count() > 40);
+        // The import of the SVG goes through it too.
+        crate::svg::import_svg(page.svg.as_bytes(), Default::default()).unwrap();
+    }
+
+    /// Letters of any font cost memory, also those that draw nothing: a
+    /// space, invisible text, a letter its font has no drawing for.
+    #[test]
+    fn letters_that_draw_nothing_are_counted() {
+        let plain = "<< /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let drawn = format!(
+            "<< /Font << /T {} >> >>",
+            drawn_font("<< /Differences [97 /c] >>")
+        );
+        for (resources, text) in [
+            (plain, "3 Tr (aaaa) Tj (aaaaaa) Tj"),
+            (plain, "(          ) Tj"),
+            (plain, "[(     ) 9 (     )] TJ"),
+            (&drawn, "(aaaaaaaaaa) Tj"),
+        ] {
+            let pdf = letters(resources, format!("BT /T 1 Tf {text} ET").as_bytes());
+            assert!(
+                first_page_svg_within(&pdf, &few_draws(11)).is_ok(),
+                "{text}"
+            );
+            let r = first_page_svg_within(&pdf, &few_draws(10)).map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfTooManyLetters { page: 0 })),
+                "{text}: {r:?}"
+            );
+        }
+    }
+
+    /// Letters are named only where they are what takes the most: here the
+    /// page draws a part again and again, and each has one letter.
+    #[test]
+    fn parts_with_a_letter_each_are_no_text_that_is_too_long() {
+        let pdf = testing::pdf(
+            "<< /XObject << /F 5 0 R >> >>",
+            &b"/F Do ".repeat(20),
+            &[(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+                b"BT /T 1 Tf (a) Tj ET",
+            )],
+        );
+        assert!(first_page_svg_within(&pdf, &few_draws(41)).is_ok());
+        is_too_much(first_page_svg_within(&pdf, &few_draws(40)));
+    }
+
+    /// hayro keeps a byte for every colour of a pixel, whatever its stream
+    /// has, so a picture with many colours takes more than its size says.
+    #[test]
+    fn a_picture_with_many_colours_counts_them() {
+        const CMYK: &str = "/DeviceCMYK << /FunctionType 2 /Domain [0 1 0 1 0 1 0 1 0 1 0 1] /C0 [0 0 0 0] /C1 [1 1 1 1] /N 1 >>";
+        let six = format!("[/DeviceN [/A /B /C /D /E /F] {CMYK}]");
+        let image = "<< /Type /XObject /Subtype /Image /Width 100 /Height 10 /BitsPerComponent 1";
+        let own = format!("{image} /ColorSpace {six}");
+        let named = format!("{image} /ColorSpace /Six");
+        let resources = format!("<< /ColorSpace << /Six {six} >> /XObject << /I 5 0 R >> >>");
+        let inline = b"BI /W 100 /H 10 /CS /Six /BPC 1 ID \x80 EI";
+        for (pdf, what) in [
+            (
+                testing::pdf(&resources, b"/I Do", &[(&own, &[0; 9])]),
+                "own",
+            ),
+            (
+                testing::pdf(&resources, b"/I Do", &[(&named, &[0; 9])]),
+                "named",
+            ),
+            (testing::pdf(&resources, inline, &[]), "inline"),
+        ] {
+            assert!(
+                first_page_svg_within(&pdf, &image_limit(6000)).is_ok(),
+                "{what}"
+            );
+            let r = first_page_svg_within(&pdf, &image_limit(5999)).map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfImageTooLarge)),
+                "{what}: {r:?}"
+            );
+        }
+    }
+
+    /// A gradient that SVG does not know (here one by a function of x and
+    /// y) becomes a picture as large as the shape it fills, also where the
+    /// shape leaves the page.
+    #[test]
+    fn a_gradient_that_becomes_a_picture_has_a_limit() {
+        let shading =
+            "<< /ShadingType 1 /ColorSpace /DeviceRGB /Matrix [100 0 0 100 0 0] /Function 5 0 R >>";
+        let pattern = format!("/P << /PatternType 2 /Shading {shading} >>");
+        let own = format!("/Resources << /Pattern << {pattern} >> >>");
+        let resources = format!(
+            "<< /Shading << /S {shading} >> /Pattern << {pattern} /T 6 0 R >> /XObject << /F 7 0 R >> /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
+        );
+        let function = "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]";
+        let tile = format!(
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 200] /XStep 200 /YStep 200 {own}"
+        );
+        let form = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] {own}");
+        let page = |content: &str| {
+            let fill = b"/Pattern cs /P scn 0 0 200 100 re f";
+            testing::pdf(
+                &resources,
+                content.as_bytes(),
+                &[(function, b"{ 0.5 }"), (&tile, fill), (&form, fill)],
+            )
+        };
+        let too_large = |r: Result<PdfPage, ImportError>, content: &str| {
+            let r = r.map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfGradientsTooLarge { page: 0 })),
+                "{content}: {r:?}"
+            );
+        };
+        // 200 x 100 pixels each, 20 bytes a pixel.
+        for content in [
+            "/Pattern cs /P scn 0 0 200 100 re f",
+            "/Pattern cs /P scn 2 0 0 1 0 0 cm 0 0 100 100 re f",
+            "/Pattern cs /P scn 0 0 m 200 0 l 100 100 l f",
+            "/Pattern CS /P SCN 10 w 20 20 180 80 re S",
+            "/Pattern cs /T scn 0 0 5 5 re f",
+            "/F Do",
+        ] {
+            let pdf = page(content);
+            let r = first_page_svg_within(&pdf, &image_limit(410_000)).map(|p| p.svg.len());
+            assert!(r.is_ok(), "{content}: {r:?}");
+            too_large(first_page_svg_within(&pdf, &image_limit(390_000)), content);
+        }
+        // Letters, and a gradient that fills the whole page.
+        for content in ["BT /H 900 Tf /Pattern cs /P scn (H) Tj ET", "/S sh"] {
+            let pdf = page(content);
+            assert!(first_page_svg(&pdf).is_ok(), "{content}");
+            too_large(first_page_svg_within(&pdf, &image_limit(150_000)), content);
+        }
+        // Many of them count together, one drawn again only once.
+        let many = page("/Pattern cs /P scn 0 0 200 100 re f 0 0 200 100 re f 1 0 200 100 re f");
+        let pictures = |pictures| Limits {
+            pictures,
+            ..Limits::default()
+        };
+        assert!(first_page_svg_within(&many, &pictures(820_000)).is_ok());
+        let r = first_page_svg_within(&many, &pictures(780_000)).map(|p| p.svg.len());
+        assert!(
+            matches!(r, Err(ImportError::PdfGradientsTooLarge { page: 0 })),
+            "{r:?}"
+        );
+        // The real limit, on a small page: 2 million x 2 million points.
+        let huge = "/Pattern cs /P scn 0 0 2000000 2000000 re f";
+        too_large(first_page_svg(&page(huge)), huge);
+        // One that stays a gradient has none.
+        let plain = testing::pdf(
+            "<< /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0 0] /N 1 >> >> >> >> >>",
+            huge.as_bytes(),
+            &[],
+        );
+        assert!(first_page_svg_within(&plain, &image_limit(1000)).is_ok());
     }
 
     /// The PDFs of the project stay far below the limits.
@@ -788,13 +1716,13 @@ mod tests {
     #[test]
     fn a_page_whose_size_cannot_be_found_is_refused() {
         // Only the root's size counts, not that of a shape in it.
-        let err = in_points(NO_SIZE.to_string(), 10.0, 10.0).unwrap_err();
+        let err = in_points(NO_SIZE.to_string(), [10.0; 2], 1.0).unwrap_err();
         assert!(
             matches!(&err, ImportError::Parse(t) if t == NO_PAGE_SIZE),
             "{err:?}"
         );
         assert!(err.to_string().contains(NO_PAGE_SIZE));
-        let svg = in_points(SIZED.to_string(), 10.0, 10.0).unwrap();
+        let svg = in_points(SIZED.to_string(), [10.0; 2], 1.0).unwrap();
         let root = &svg[..svg.find('>').unwrap()];
         assert!(root.ends_with("width=\"10pt\" height=\"10pt\""), "{svg}");
         assert!(svg.contains("<rect width=\"10\" height=\"10\"/>"), "{svg}");

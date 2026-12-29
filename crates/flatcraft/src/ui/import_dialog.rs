@@ -64,7 +64,7 @@ pub fn import_filters(all_name: &str, kind: Option<FileKind>) -> Vec<(String, Ve
 pub fn import_request() -> FileRequest {
     FileRequest {
         title: "Import".into(),
-        filters: import_filters("SVG, PDF or image", None),
+        filters: import_filters("SVG, PDF, DXF or image", None),
         ..Default::default()
     }
 }
@@ -105,7 +105,7 @@ fn name_key(name: &str) -> Vec<(u32, usize, String)> {
 pub enum DropKind {
     /// A FlatCraft project: `project.open`.
     Project,
-    /// An SVG, a PDF or an image: `object.import`.
+    /// An SVG, a PDF, a DXF or an image: `object.import`.
     Import,
     Unsupported,
 }

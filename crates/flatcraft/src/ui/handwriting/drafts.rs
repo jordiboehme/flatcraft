@@ -225,7 +225,7 @@ impl Drafts {
     }
 
     /// Changes the draft for `of`, when there is one.
-    pub(super) fn change(&mut self, doc_id: u64, of: Of, change: impl FnOnce(&mut Draft)) {
+    pub(in crate::ui) fn change(&mut self, doc_id: u64, of: Of, change: impl FnOnce(&mut Draft)) {
         if let Some(k) = self.find(doc_id, of) {
             change(&mut k.draft);
         }

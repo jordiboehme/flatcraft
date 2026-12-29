@@ -18,9 +18,11 @@ use super::Action;
 use super::groups;
 use super::icons::{self, Icon};
 use super::rng::XorShift;
-use super::settings_handwriting::DUCTUS_URL;
 use super::theme;
 use super::theme::Tokens;
+
+/// The page of the model behind the built-in hand.
+pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";
 
 /// The release motto under the version. It is set per release.
 pub const MOTTO: &str = "Number 5 Is Alive!";

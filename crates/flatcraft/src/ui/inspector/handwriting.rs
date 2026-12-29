@@ -1,6 +1,6 @@
 //! The Handwriting section of the object inspector: shown above Lines while
-//! one handwriting is selected alone. It holds the words, the size, the
-//! line spacing, the alignment and the neatness, then Apply and Write it
+//! one handwriting is selected alone. It holds the words, the hand, the
+//! size, the line spacing, the alignment and the neatness, then Apply and Write it
 //! again, the notes and Convert to paths.
 //!
 //! Unlike the other sections nothing here changes the document at once:
@@ -8,27 +8,33 @@
 //! ([`Draft`](super::super::handwriting::Draft)) until Apply wrote it, as
 //! writing takes seconds. While it is written, Stop takes the place of the
 //! two buttons and the fields wait.
+//!
+//! With several selected only their hand can be picked
+//! ([`several_section`]).
 
 use egui::{Ui, vec2};
 use flatcraft_core::document::Tool;
-use flatcraft_core::handwriting::{Handwriting, LINE_SPACING, SIZE_MM};
+use flatcraft_core::handwriting::{HandRef, Handwriting, LINE_SPACING, SIZE_MM};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::text::Align;
+use flatcraft_engine::handwriting::hands::{self, Whose};
 use flatcraft_engine::handwriting::{
     Ask, EMPTY, FOR_A_PEN, Target, VINYL_NEEDS_OFFSET, was_stopped,
 };
 
 use super::super::calc::{self, Number};
+use super::super::handwriting::cannot_write;
 use super::super::handwriting::draft::{Fields, MAX_SHOWN};
-use super::super::handwriting::no_model;
 use super::super::handwriting::tool::MARKER_CARD;
 use super::super::handwriting::{
-    AgentWriting, Draft, HandwritingState as State, Of, Running, picked,
+    AgentWriting, Draft, HandwritingState as State, Of, Running, picked, same, several,
 };
 use super::super::prepare::{ObjView, PrepareState, Snapshot};
 use super::super::settings::set_name;
+use super::super::settings_handwriting::Env;
 use super::super::theme::Tokens;
 use super::super::{Action, groups, metrics, tools};
+use super::hand_picker::{self, Pick};
 use super::{blocks, job, text};
 
 /// The section's id (its open state is remembered under it).
@@ -45,7 +51,7 @@ pub const NAME: &str = "Handwriting section";
 pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it writes them. Change what you like, then press Apply: until then nothing changes on the mat. Each Apply is one step to undo.";
 
 /// The labels of the section's rows, in their order.
-pub const ROWS: [&str; 5] = [WORDS, "Size", "Line spacing", "Align", NEATNESS];
+pub const ROWS: [&str; 6] = [WORDS, HAND, "Size", "Line spacing", "Align", NEATNESS];
 
 /// The label of the field with the words, as in the Text section.
 pub use super::text::WORDS;
@@ -77,8 +83,45 @@ pub const LINE_SPACING_CARD: &str = "How far the lines are apart. 1.0 is two let
 pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the starting point. That side stays in place when the words get longer or shorter.";
 pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and harder to read, neat is calm and even. A new value writes all lines again.";
 
+/// The label of the row with the hand.
+pub const HAND: &str = "Hand";
+pub const HAND_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font. Nothing changes before you press Apply, then the hand writes all lines anew, and one Undo brings the old ones back.";
+/// The same for a new handwriting, which has no old lines.
+pub const HAND_NEW_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font. Nothing is written before you press Apply. The hand you wrote with last is picked at the start.";
+/// What the row says when the hand is not in the list.
+pub const NOT_ON_THIS_COMPUTER: &str = "{name} (not on this computer)";
+pub const NOT_KNOWN_NAME: &str = "Not known";
+/// The line under the row then, and the card.
+pub const NOT_HERE: &str = "This hand is not on this computer. The lines keep their look.";
+pub const NOT_HERE_CARD: &str = "Another computer has the hand that wrote these lines, or it was removed here. The lines keep their look, and you can still change their size, spacing and side. For new words add the hand in Settings, or pick another one.";
+pub const NOT_KNOWN: &str = "Nobody noted which hand wrote these lines. They keep their look.";
+pub const NOT_KNOWN_CARD: &str = "These lines are from before FlatCraft kept the hand of each handwriting, and no hand on this computer fits them for sure. They keep their look, and you can still change their size, spacing and side. For new words pick a hand.";
+
+/// The same for a hand that wrote nothing here yet: it was picked, or a new
+/// handwriting began with it.
+pub const PICK_GONE: &str = "This hand is not on this computer any more.";
+/// `{link}` is the link that forgets it: [`TAKE_BACK`], or [`DISCARD`] with
+/// several.
+pub const PICK_GONE_CARD: &str = "Pick another hand, or add this one again in Settings. \"{link}\" forgets it here, and your words stay.";
+/// Under the row: forgets only this hand.
+pub const TAKE_BACK: &str = "Take back the hand";
+pub const TAKE_BACK_CARD: &str = "Forgets only this hand. Your words and the other settings stay.";
+
+/// Several handwritings at once: only their hand can be picked.
+pub const SEVERAL_CARD: &str = "Gives all selected handwritings the same hand. To change the words or the size, select one alone.";
+pub const SEVERAL_NOTE: &str = "Select one alone to change its words.";
+pub const APPLY_SEVERAL_CARD: &str = "Writes the selected handwritings anew with the hand you picked. It takes a few seconds for each line, and nothing changes on the mat before all of it is written. One Undo brings the old ones back.";
+pub const DISCARD_SEVERAL_CARD: &str = "Forgets the hand you picked here. Words you typed stay.";
+/// Why Apply is dimmed for several.
+pub const NOTHING_PICKED: &str = "Nothing changed yet. Pick another hand first.";
+
 /// The buttons' cards.
 pub const APPLY_CARD: &str = "Writes what you changed. Only lines with new words are written again, the others keep their strokes. It takes a few seconds for each line, and you can go on working.";
+/// The same when the hand or the neatness changes.
+pub const APPLY_ALL_CARD: &str = "Writes what you changed. Another hand or another Neatness writes all lines anew. It takes a few seconds for each line, and you can go on working. One Undo brings the old lines back.";
+/// The same for a new handwriting.
+pub const APPLY_NEW_CARD: &str =
+    "Writes your words by hand. It takes a few seconds for each line, and you can go on working.";
 pub const AGAIN_CARD: &str = "Writes the same words once more. Every try looks a little different, like a real hand. Undo brings the old one back.";
 pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your words stay here.";
 /// The same for a new handwriting, which has no old writing.
@@ -139,6 +182,9 @@ pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
 /// The field cannot show all the words of the object.
 pub const CUT_SHORT: &str = "The field shows only the first 20000 characters. If you change them and press Apply, the rest is gone. Undo brings it back.";
+
+/// The most characters that name a handwriting in a note.
+const FIRST_WORDS: usize = 24;
 
 /// The rows of the Words field.
 const WORDS_ROWS: usize = metrics::HANDWRITING_LINES;
@@ -207,9 +253,7 @@ pub fn notes(snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<String> {
     };
     let mut out = Vec::new();
     if !differs {
-        let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
-        let first = models.next();
-        out.extend(hard_note(h, models.any(|m| Some(m) != first)));
+        out.extend(hard_note(h, hands::is_mixed(h, &snap.hands)));
     }
     let outline = o.greyed_by.and_then(|id| snap.object(id));
     if cut_by_knife(o, snap) {
@@ -235,10 +279,11 @@ pub fn summary(f: &Fields) -> String {
 
 /// The section, for the handwriting that is selected alone or the new one
 /// of the draft. Draws nothing without one.
-pub fn section(
+pub(in crate::ui) fn section(
     ui: &mut Ui,
     st: &mut PrepareState,
     snap: &Snapshot,
+    hands: &mut Env<'_>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
@@ -258,7 +303,7 @@ pub fn section(
     let draft = state.draft_of(snap, of);
     let fields = Fields::of(o, snap.handwriting_defaults).with(&draft);
     // A fresh marker has nothing to write or to discard yet.
-    let differs = !writes && draft.has_changes() && draft.ask(o).is_some();
+    let differs = !writes && draft.has_changes() && draft.ask(o, &snap.hands).is_some();
     let linked = o.and_then(|o| o.link_group);
     let card = if linked.is_some_and(|g| snap.group_size(g) > 1) {
         format!("{SECTION_CARD} {}", text::LINKED_CARD)
@@ -274,7 +319,7 @@ pub fn section(
         summary(&fields)
     };
     blocks::section_live_named(ui, SECTION, TITLE, NAME, &card, &folded, live, true, |ui| {
-        body(ui, state, snap, o, draft, fields, writes, t, actions)
+        body(ui, state, snap, hands, o, draft, fields, writes, t, actions)
     });
     // With one step the Tool row of the job comes next, without a header.
     if o.is_none() && !job::several(snap) {
@@ -287,6 +332,7 @@ fn body(
     ui: &mut Ui,
     state: &mut State,
     snap: &Snapshot,
+    hands: &mut Env<'_>,
     o: Option<&ObjView>,
     mut draft: Draft,
     fields: Fields,
@@ -318,6 +364,34 @@ fn body(
     }
     if let Some(words) = words {
         draft.words = (words != own.words).then_some(words);
+    }
+
+    let whose = draft.whose(o, &snap.hands);
+    let its_own = Draft::new(draft.doc_id, draft.of).whose(o, &snap.hands);
+    let row = HandRow {
+        whose: Some(&whose),
+        picked: draft.hand.is_some().then_some(TAKE_BACK),
+        new: o.is_none(),
+        wait,
+    };
+    if let Some(hand) = hand_row(ui, snap, hands, &row, t, actions) {
+        // The one it has already is no change. A new one has none, and the
+        // one used last may be another one soon.
+        let same = matches!(&its_own, Whose::Here(own) if own.id == hand.id);
+        draft.hand = (o.is_none() || !same).then_some(hand);
+    }
+    // The list does not have the way back.
+    let here = |w: &Whose| matches!(w, Whose::Here(_));
+    let stuck = !here(&whose) || (o.is_some() && !here(&its_own));
+    if row.picked.is_some() && stuck && !writes {
+        blocks::actions_row(ui, "", TAKE_BACK_CARD, |ui| {
+            let r = ui.link(TAKE_BACK);
+            set_name(ui, &r, TAKE_BACK);
+            groups::card(&r, TAKE_BACK, TAKE_BACK_CARD, None, false);
+            if r.clicked() {
+                draft.hand = None;
+            }
+        });
     }
 
     let size = Number::new(
@@ -396,24 +470,16 @@ fn body(
     typing.neatness = typed.pending.or(typing.neatness);
 
     buttons(ui, state, snap, o, &draft, &typing, writes, actions);
-    let differs = !writes && typing.has_changes() && typing.ask(o).is_some();
+    let differs = !writes && typing.has_changes() && typing.ask(o, &snap.hands).is_some();
     if differs {
         ui.add_space(metrics::SPACE_8);
         discard(ui, state, &draft);
     }
     let dim = t.text_dim;
-    if writes {
-        progress(ui, state, t);
-    } else if let Some(agent) = &state.agent {
-        let end = if agent.stopping() { "" } else { "." };
-        blocks::note(ui, &format!("{}{end}", agent_note(agent)), dim);
-        blocks::actions_row(ui, "", SECTION_CARD, |ui| {
-            stop_agent(ui, agent, actions);
-        });
-    }
+    progress_or_agent(ui, state, writes, t, actions);
     let mut shown: Vec<(String, egui::Color32)> = Vec::new();
     // Why Apply is dimmed, for all who do not rest the mouse on it.
-    let refused = match typing.ask(o).filter(|_| differs) {
+    let refused = match typing.ask(o, &snap.hands).filter(|_| differs) {
         Some(ask) => refused(state, snap, o, &ask),
         None => None,
     };
@@ -458,6 +524,310 @@ fn body(
     }
     let Some(o) = o else { return };
     convert_row(ui, snap, o, writes, differs, actions);
+}
+
+/// What is written now: here, or by an agent.
+fn progress_or_agent(
+    ui: &mut Ui,
+    state: &State,
+    writes: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    if writes {
+        progress(ui, state, t);
+    } else if let Some(agent) = &state.agent {
+        let end = if agent.stopping() { "" } else { "." };
+        blocks::note(ui, &format!("{}{end}", agent_note(agent)), t.text_dim);
+        blocks::actions_row(ui, "", SECTION_CARD, |ui| {
+            stop_agent(ui, agent, actions);
+        });
+    }
+}
+
+/// What the Hand row shows.
+struct HandRow<'a> {
+    /// `None` is "Mixed".
+    whose: Option<&'a Whose>,
+    /// It wrote nothing here yet; the link that forgets it.
+    picked: Option<&'static str>,
+    /// For a new handwriting.
+    new: bool,
+    /// Why nothing can be picked now.
+    wait: Option<&'a str>,
+}
+
+/// The Hand row. Gives the hand that was picked.
+fn hand_row(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    env: &mut Env<'_>,
+    row: &HandRow<'_>,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> Option<HandRef> {
+    let wait = row.wait;
+    let here = match row.whose {
+        Some(Whose::Here(hand)) => Some(hand),
+        _ => None,
+    };
+    let (label, lost) = match row.whose {
+        None => ("Mixed".into(), None),
+        Some(Whose::Here(hand)) => (hand.name.clone(), None),
+        Some(Whose::NotHere(name)) => (
+            NOT_ON_THIS_COMPUTER.replace("{name}", name),
+            Some(match row.picked {
+                Some(link) => (PICK_GONE, PICK_GONE_CARD.replace("{link}", link)),
+                None => (NOT_HERE, NOT_HERE_CARD.into()),
+            }),
+        ),
+        Some(Whose::NotKnown) => (
+            NOT_KNOWN_NAME.into(),
+            Some((NOT_KNOWN, NOT_KNOWN_CARD.into())),
+        ),
+    };
+    let about = if row.new { HAND_NEW_CARD } else { HAND_CARD };
+    let card = match &lost {
+        // The button may cut the name.
+        Some((_, card)) => format!("{label}. {card}\n\n{about}"),
+        None => about.into(),
+    };
+    let mut picked = None;
+    blocks::row_dimmed(ui, HAND, &card, wait, None, |ui| {
+        ui.add_enabled_ui(wait.is_none(), |ui| {
+            let (r, pick) = hand_picker::show(ui, &snap.hands, env, &label, here);
+            picked = pick;
+            r
+        })
+        .inner
+    });
+    if let Some((note, _)) = lost {
+        // The button may be too narrow for all of it.
+        blocks::note(ui, note, t.text_dim);
+        ui.add_space(metrics::SPACE_4);
+    }
+    match picked? {
+        Pick::Hand(hand) => Some(hand),
+        Pick::Add => {
+            actions.push(Action::ShowHands);
+            None
+        }
+    }
+}
+
+/// The section while several handwritings are selected and nothing else:
+/// they get one hand together, in one undo step.
+pub(in crate::ui) fn several_section(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    env: &mut Env<'_>,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let state = &mut st.handwriting;
+    // Linked copies are one handwriting.
+    let mut all: Vec<&ObjView> = Vec::new();
+    for o in several(snap) {
+        let of = Of::Object(o.id);
+        if !all.iter().any(|x| same(snap, Of::Object(x.id), of)) {
+            all.push(o);
+        }
+    }
+    let writes = all.iter().any(|o| state.writes(snap, Of::Object(o.id)));
+    let differs = !writes && !hand_asks(state, snap, &all).is_empty();
+    let count = format!("{} handwritings", snap.selection.len());
+    let live = if differs { NOT_WRITTEN } else { "" };
+    let folded = match differs {
+        true => format!("{count} · {NOT_WRITTEN}"),
+        false => count,
+    };
+    let card = SEVERAL_CARD;
+    blocks::section_live_named(ui, SECTION, TITLE, NAME, card, &folded, live, true, |ui| {
+        several_body(ui, state, snap, env, &all, writes, t, actions);
+    });
+}
+
+/// What Apply asks for: the picked hand of each one that has another.
+fn hand_asks<'a>(state: &State, snap: &Snapshot, all: &[&'a ObjView]) -> Vec<(&'a ObjView, Ask)> {
+    let ask = |o: &&'a ObjView| {
+        let hand = state.draft_of(snap, Of::Object(o.id)).hand?;
+        let target = Target::Change(flatcraft_core::document::ObjectId(o.id));
+        let ask = Ask {
+            hand: Some(hand),
+            ..Ask::new(target)
+        };
+        Some((*o, ask))
+    };
+    all.iter().filter_map(ask).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn several_body(
+    ui: &mut Ui,
+    state: &mut State,
+    snap: &Snapshot,
+    env: &mut Env<'_>,
+    all: &[&ObjView],
+    writes: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    for o in all {
+        state.shows_fields(snap, Of::Object(o.id));
+    }
+    blocks::labels(ui, &[HAND]);
+    let whose = |o: &&ObjView| {
+        let draft = state.draft_of(snap, Of::Object(o.id));
+        draft.whose(Some(o), &snap.hands)
+    };
+    let mut every = all.iter().map(whose);
+    let first = every.next();
+    let common = first.filter(|first| every.all(|w| w == *first));
+    let wait = writes.then_some(FIELDS_WAIT);
+    let picked = |o: &&ObjView| state.draft_of(snap, Of::Object(o.id)).hand.is_some();
+    let row = HandRow {
+        whose: common.as_ref(),
+        // One without a pick has it as its own: its lines are from it.
+        picked: all.iter().all(picked).then_some(DISCARD),
+        new: false,
+        wait,
+    };
+    if let Some(hand) = hand_row(ui, snap, env, &row, t, actions) {
+        for o in all {
+            let mut draft = state.draft_of(snap, Of::Object(o.id));
+            let own = Draft::new(draft.doc_id, draft.of).whose(Some(o), &snap.hands);
+            let its_own = matches!(own, Whose::Here(own) if own.id == hand.id);
+            draft.hand = (!its_own).then(|| hand.clone());
+            draft.failed = None;
+            state.drafts.keep(draft, Some(&o.geometry));
+        }
+        ui.ctx().request_repaint();
+    }
+    blocks::note(ui, SEVERAL_NOTE, t.text_dim);
+    ui.add_space(metrics::SPACE_4);
+
+    let asks = hand_asks(state, snap, all);
+    let wrong = wrong_ones(state, snap, &asks);
+    if writes {
+        blocks::actions_row(ui, "", SEVERAL_CARD, |ui| {
+            stop_own(ui, state, STOP, STOP_CARD, actions);
+        });
+    } else {
+        let mut why = asks.is_empty().then(|| NOTHING_PICKED.to_string());
+        why = why.or_else(|| wrong.first().map(|(_, named)| named.clone()));
+        for (o, ask) in &asks {
+            why = why.or_else(|| why_not(state, snap, Some(o), ask, APPLY));
+        }
+        blocks::actions_row(ui, "", SEVERAL_CARD, |ui| {
+            let r = ui.add_enabled(why.is_none(), egui::Button::new(APPLY));
+            set_name(ui, &r, APPLY);
+            groups::card(&r, APPLY, APPLY_SEVERAL_CARD, why.as_deref(), false);
+            if r.clicked() && !repeats(ui) {
+                let asks = asks.iter().map(|(_, ask)| ask.clone()).collect();
+                let doc_id = snap.doc_id;
+                actions.push(Action::WriteByHand { doc_id, asks });
+            }
+        });
+    }
+    if !writes && !asks.is_empty() {
+        ui.add_space(metrics::SPACE_8);
+        blocks::actions_row(ui, "", SEVERAL_CARD, |ui| {
+            let r = ui.link(DISCARD);
+            set_name(ui, &r, DISCARD);
+            groups::card(&r, DISCARD, DISCARD_SEVERAL_CARD, None, false);
+            if r.clicked() {
+                for o in all {
+                    let of = Of::Object(o.id);
+                    state.drafts.change(snap.doc_id, of, |d| {
+                        d.hand = None;
+                        d.failed = None;
+                    });
+                }
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+    progress_or_agent(ui, state, writes, t, actions);
+    if writes {
+        return;
+    }
+    let mut shown: Vec<(String, egui::Color32)> = Vec::new();
+    let mut add = |note: String, ink| {
+        if !shown.iter().any(|(there, _)| *there == note) {
+            shown.push((note, ink));
+        }
+    };
+    if (all.iter()).any(|o| state.stops(snap, Of::Object(o.id))) {
+        add(STOPPING.into(), t.text_dim);
+    }
+    for (_, named) in &wrong {
+        add(named.clone(), t.warn_text);
+    }
+    for o in all {
+        let failed = state.draft_of(snap, Of::Object(o.id)).failed;
+        // What is still wrong is told above, with a name.
+        let told = |failed: &String| wrong.iter().any(|(why, _)| why == failed);
+        if let Some(why) = failed.filter(|failed| !told(failed)) {
+            let ink = match was_stopped(&why) {
+                true => t.text_dim,
+                false => t.warn_text,
+            };
+            add(why, ink);
+        }
+    }
+    for (i, (note, ink)) in shown.iter().take(NOTES).enumerate() {
+        if i > 0 {
+            ui.add_space(metrics::SPACE_4);
+        }
+        blocks::note(ui, note, *ink);
+    }
+}
+
+/// Why some of `asks` cannot be written: the reason, and the same with the
+/// first words of the handwriting it is about. What is wrong with all of
+/// them needs no name.
+fn wrong_ones(
+    state: &mut State,
+    snap: &Snapshot,
+    asks: &[(&ObjView, Ask)],
+) -> Vec<(String, String)> {
+    let mut wrong = Vec::new();
+    for (o, ask) in asks {
+        if let Some(why) = refused(state, snap, Some(o), ask) {
+            wrong.push((*o, why));
+        }
+    }
+    let first = wrong.first().map(|(_, why)| why.clone());
+    let all = asks.len() > 1
+        && wrong.len() == asks.len()
+        && wrong.iter().all(|(_, why)| Some(why) == first.as_ref());
+    let named = |(o, why): (&ObjView, String)| {
+        let words = o.handwriting.as_ref().map(first_words);
+        match words.filter(|_| !all) {
+            Some(words) => (why.clone(), format!("\"{words}\": {why}")),
+            None => (why.clone(), why),
+        }
+    };
+    wrong.into_iter().map(named).collect()
+}
+
+/// The first words of `h`, enough to know it by.
+fn first_words(h: &Handwriting) -> String {
+    let mut lines = h.lines.iter().map(|l| l.words.trim());
+    let line = lines.find(|l| !l.is_empty()).unwrap_or_default();
+    match line.char_indices().nth(FIRST_WORDS) {
+        Some((end, _)) => {
+            let cut = &line[..end];
+            // Not in the middle of a word, when there are several.
+            let whole = cut.rfind(' ').filter(|_| !line[end..].starts_with(' '));
+            format!(
+                "{}...",
+                cut[..whole.unwrap_or(end)].trim_end_matches(|c: char| !c.is_alphanumeric())
+            )
+        }
+        None => line.to_owned(),
+    }
 }
 
 /// Throws away what was typed.
@@ -586,10 +956,16 @@ fn buttons(
         });
         return;
     }
-    let changes = typing.ask(o);
+    let changes = typing.ask(o, &snap.hands);
     let apply_why = match &changes {
         None => Some(NOTHING_CHANGED.to_string()),
         Some(ask) => why_not(state, snap, o, ask, APPLY),
+    };
+    let all_lines = typing.hand.is_some() || typing.neatness.is_some();
+    let apply_card = match (o, all_lines) {
+        (None, _) => APPLY_NEW_CARD,
+        (Some(_), true) => APPLY_ALL_CARD,
+        (Some(_), false) => APPLY_CARD,
     };
     let again = o.map(|o| Ask {
         again: true,
@@ -602,7 +978,7 @@ fn buttons(
     };
     blocks::actions_row(ui, "", SECTION_CARD, |ui| {
         for (name, card, why, ask) in [
-            (APPLY, APPLY_CARD, apply_why, draft.ask(o)),
+            (APPLY, apply_card, apply_why, draft.ask(o, &snap.hands)),
             (AGAIN, AGAIN_CARD, again_why, again),
         ] {
             let r = ui.add_enabled(why.is_none(), egui::Button::new(name));
@@ -613,7 +989,8 @@ fn buttons(
                 && calc::click(ui, &r)
                 && let Some(ask) = ask
             {
-                actions.push(Action::WriteByHand { doc_id, ask });
+                let asks = vec![ask];
+                actions.push(Action::WriteByHand { doc_id, asks });
             }
         }
     });
@@ -624,9 +1001,7 @@ fn buttons(
 /// they are about to be typed.
 fn refused(state: &mut State, snap: &Snapshot, o: Option<&ObjView>, ask: &Ask) -> Option<String> {
     match state.check(snap, o, ask) {
-        Ok(new_lines) => no_model(&snap.handwriter)
-            .filter(|_| new_lines)
-            .map(str::to_owned),
+        Ok(hand) => hand.and_then(|hand| cannot_write(snap, &hand).map(str::to_owned)),
         Err(why) => (why != EMPTY).then_some(why),
     }
 }
@@ -639,8 +1014,8 @@ fn why_not(
     ask: &Ask,
     button: &str,
 ) -> Option<String> {
-    let new_lines = match state.check(snap, o, ask) {
-        Ok(new_lines) => new_lines,
+    let hand = match state.check(snap, o, ask) {
+        Ok(hand) => hand,
         Err(why) => return Some(why),
     };
     if state.worker.stopping() {
@@ -651,10 +1026,8 @@ fn why_not(
         return Some(why.replace("{button}", button));
     }
     // Without new lines it needs neither a model nor its turn.
-    if !new_lines {
-        return None;
-    }
-    let model = no_model(&snap.handwriter);
+    let hand = hand?;
+    let model = cannot_write(snap, &hand);
     let agent = || state.agent.is_some().then_some(AGENT_WRITES);
     let why = model.or_else(agent)?;
     Some(why.replace("{button}", button))

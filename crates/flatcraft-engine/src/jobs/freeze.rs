@@ -544,7 +544,7 @@ pub fn freeze(
         earlier,
         designs: Vec::new(),
         design: DesignSlot::new(Design::Frozen {
-            document: Arc::new(take::as_saved(s, &st.document)),
+            document: Arc::new(take::as_saved(s, st)),
             only: only.map(|ids| Arc::new(ids.clone())),
             plotter_name: take::plotter_name(s, &st.document),
         }),
@@ -961,7 +961,7 @@ pub fn freeze_built(
     let summary = job::summary(&result);
     let mirror = result.cut_mirror;
     // A calibration series cuts its own tiles, not the document.
-    let design = (result.calibration.is_none()).then(|| take::as_saved(s, &st.document));
+    let design = (result.calibration.is_none()).then(|| take::as_saved(s, st));
     let payload = if profile.transport == TransportSpec::Simulator {
         Payload::Simulate(Arc::clone(&result))
     } else {

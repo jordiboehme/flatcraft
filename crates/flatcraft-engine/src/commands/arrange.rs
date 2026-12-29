@@ -14,6 +14,7 @@ use super::{
 use crate::earlier::around::{self, Around};
 use crate::offset::links::{joined, outline_sources, redirect};
 use crate::placement;
+use crate::report::Report;
 use crate::session::{CommandError, Origin, Session};
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -701,11 +702,28 @@ fn run_side_by_side(
     _: Origin,
 ) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
+    let units = units_named(&s.doc().document, &p.ids, &ids);
+    let report = place_side_by_side(s, &ids, &units)?;
+    Ok(json!({ "ids": ids_json(&ids), "report": report.to_json() }))
+}
+
+/// Lays out `ids`, new objects outside every group, as `arrange.side_by_side`
+/// does. Returns the checks at their new places.
+pub(crate) fn side_by_side(s: &mut Session, ids: &[ObjectId]) -> Result<Report, CommandError> {
+    let named: Vec<u64> = ids.iter().map(|id| id.0).collect();
+    let units = units_named(&s.doc().document, &named, ids);
+    place_side_by_side(s, ids, &units)
+}
+
+fn place_side_by_side(
+    s: &mut Session,
+    ids: &[ObjectId],
+    units: &[ObjectId],
+) -> Result<Report, CommandError> {
     let area = cutting_area(s)?;
     let mw = knife_of(s);
     let doc = &s.doc().document;
-    let units = units_named(doc, &p.ids, &ids);
-    refuse_members(doc, &units)?;
+    refuse_members(doc, units)?;
     // What has a box, in the order given, with the objects that move for it.
     let items: Vec<(Vec<ObjectId>, Rect)> = units
         .iter()
@@ -743,8 +761,7 @@ fn run_side_by_side(
     }
     // The checks at the new places; what reading the files found is the
     // import's to say.
-    let report = super::object::report_of(s, &ids, Vec::new());
-    Ok(json!({ "ids": ids_json(&ids), "report": report.to_json() }))
+    Ok(super::object::report_of(s, ids, Vec::new()))
 }
 
 command!(

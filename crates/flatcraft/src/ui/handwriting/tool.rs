@@ -19,7 +19,7 @@ use super::{Draft, HandwritingState, Of};
 pub const TITLE: &str = "Handwriting";
 
 /// The hover card of the Handwriting button.
-pub const CARD: &str = "Click on the mat and type a few lines. FlatCraft writes them with a pen like a person would, no two letters quite the same. Made for cards, envelopes and gift tags.";
+pub const CARD: &str = "Click on the mat and type a few lines. FlatCraft writes them with a pen like a person would, no two letters quite the same. You pick the hand like a font: the built-in one, or one you added in Settings. Made for cards, envelopes and gift tags.";
 
 /// The one line the canvas shows while the tool is on.
 pub const HINT: &str = "Click where the first line starts. Esc: back to selecting.";
@@ -147,8 +147,8 @@ impl HandwritingState {
     /// The first writing of a new handwriting in this document is made, or
     /// was stopped a moment ago.
     pub fn writes_new(&self, doc_id: u64) -> bool {
-        let sent = self.sent.as_ref();
-        sent.is_some_and(|d| d.doc_id == doc_id && matches!(d.of, Of::New { .. }))
+        let mut sent = self.sent.iter();
+        sent.any(|d| d.doc_id == doc_id && matches!(d.of, Of::New { .. }))
     }
 
     /// Takes the markers without words off the mats, but the one of the

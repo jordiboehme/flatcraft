@@ -1898,9 +1898,9 @@ dependencies = [
 
 [[package]]
 name = "gargot"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f88e021db568e15f5816ebd716521cf5007cc17129bf0649e43a1b62bb59804"
+checksum = "d914dd090699031f67cdcd67bfe24c6f18f60c8563f52519e0da26287af0ae6d"
 dependencies = [
  "kurbo",
  "serde",

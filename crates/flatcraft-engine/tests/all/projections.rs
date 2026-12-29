@@ -932,6 +932,7 @@ fn written(words: &[&str]) -> flatcraft_core::handwriting::Handwriting {
         align: flatcraft_core::text::Align::Left,
         neatness: 0.5,
         baseline: [0.0, 8.0],
+        hand: None,
     }
 }
 

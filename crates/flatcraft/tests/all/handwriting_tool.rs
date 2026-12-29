@@ -138,6 +138,12 @@ fn slow_double_clicks(d: &mut Desk) {
 // ---------------------------------------------------------------- the way
 
 #[test]
+fn the_card_says_that_a_hand_is_picked_like_a_font() {
+    let mut d = desk();
+    assert!(d.card_says(tool::TITLE, "You pick the hand like a font"));
+}
+
+#[test]
 fn click_type_apply() {
     let mut d = desk();
     let step = d.run("steps.add", json!({}))["id"].as_u64().unwrap();

@@ -354,7 +354,8 @@ pub(crate) fn reason(e: CommandError) -> String {
         CommandError::InvalidParams(m)
         | CommandError::NotFound(m)
         | CommandError::Refused(m)
-        | CommandError::Failed(m) => m,
+        | CommandError::Failed(m)
+        | CommandError::UnitMissing { text: m, .. } => m,
         unknown @ CommandError::UnknownCommand(_) => unknown.to_string(),
     }
 }

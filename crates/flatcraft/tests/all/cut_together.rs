@@ -1679,6 +1679,170 @@ fn closing_while_a_job_is_cut_warns_at_the_next_start() {
     assert_eq!(notes(&next_start(next.dir.path()).h, CLOSED), 0);
 }
 
+/// The person called the quit off while a job was cut: the note was there to
+/// read, so the next start does not say that FlatCraft closed.
+#[test]
+fn a_quit_that_was_called_off_leaves_no_mark() {
+    let mut w = window(MAT, CARD, &LARGE);
+    let hold = common::held::Hold::default();
+    w.s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    let id = waits_at_its_check(&mut w);
+    let runner = common::held::runner(&w.s);
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(
+        &mut w.h,
+        "the job runs",
+        |_| matches!(runner.get(id).unwrap().state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    app_mut(&mut w.h).ui.closing = true;
+    runner.stop(id);
+    step_until(&mut w.h, "the job is over", |_| {
+        !runner.get(id).unwrap().state.is_active()
+    });
+    w.h.run_plan();
+    let state = runner.get(id).unwrap().state;
+    let row = w.on_disk("Rocket");
+    assert_eq!(row.out.len(), 1, "{state:?} {row:?}");
+    app_mut(&mut w.h).ui.closing = false;
+    w.h.run_plan();
+    assert!(w.on_disk("Rocket").out.is_empty());
+    let next = next_start(w.dir.path());
+    assert_eq!(notes(&next.h, CLOSED), 0);
+}
+
+/// Another window crashes while this one is open and no file of the list
+/// changes: this one finds out by itself. Until the pieces are back their
+/// design cannot be ticked, its number would be too small.
+#[test]
+fn a_crash_of_another_window_is_noticed() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    let (mut h, _) = harness_with_clock(&w.dir, another(w.dir.path()));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let name = || leak(list::tick_name("Rocket"));
+    let free = |h: &AppHarness| {
+        let tick = h.get_by_role_and_label(Role::CheckBox, name());
+        !tick.accesskit_node().is_disabled()
+    };
+    assert!(free(&h) && h.query_by_label_contains("2 of 8 left").is_some());
+
+    let held: Arc<Mutex<Vec<list::Job>>> = Arc::default();
+    let line = Arc::clone(&held);
+    let cut = &mut app_mut(&mut h).ui.jobs.cut;
+    cut.checker.look_every = std::time::Duration::ZERO;
+    cut.writer.start = Arc::new(move |job| {
+        line.lock().unwrap().push(job);
+        Ok(())
+    });
+    w.s.lock().unwrap().cut_list.end_run();
+    step_until(&mut h, "it is noticed", |_| {
+        !held.lock().unwrap().is_empty()
+    });
+    h.step();
+    assert!(!free(&h), "its number is not known");
+    for job in std::mem::take(&mut *held.lock().unwrap()) {
+        job();
+    }
+    step_until(&mut h, "the pieces are back", |h| {
+        h.query_by_label_contains("of 8 left").is_none() && free(h)
+    });
+    assert_eq!(told(&h, CLOSED), [format!("Rocket: {CLOSED}")]);
+}
+
+/// Another window that is there has pieces of a design in a job. Each change
+/// of the list asks whether it still is, and meanwhile the row stays as it
+/// is: a plus that is held goes on.
+#[test]
+fn a_design_in_a_job_of_a_living_window_is_never_dimmed() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    let other = another(w.dir.path());
+    let (mut h, _) = harness_with_clock(&w.dir, other.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let held = hold_writes(&mut h);
+    let note = |e: &mut Entry| e.job.steps[0].note = "x".into();
+    assert!(flatcraft_engine::cut_list::change(&other, &EntryId("rocket".into()), note).unwrap());
+    step_until(&mut h, "it asks", |_| !held.lock().unwrap().is_empty());
+    for _ in 0..3 {
+        h.step();
+        let tick = h.get_by_role_and_label(Role::CheckBox, leak(list::tick_name("Rocket")));
+        assert!(!tick.accesskit_node().is_disabled());
+        assert!(!says(&h, list::COUNTING));
+    }
+    run_held(&held);
+    h.run_plan();
+    assert_eq!(notes(&h, CLOSED), 0);
+}
+
+/// The pieces of a window that crashed cannot be written, as on a full disk:
+/// that is not tried in every look, and between two tries the row is free.
+#[cfg(unix)]
+#[test]
+fn pieces_that_cannot_be_given_back_are_not_tried_all_the_time() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    let (mut h, _) = harness_with_clock(&w.dir, another(w.dir.path()));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let cut = &mut app_mut(&mut h).ui.jobs.cut;
+    cut.checker.look_every = std::time::Duration::ZERO;
+    cut.checker.back_after = std::time::Duration::from_secs(600);
+    let (count, start) = (Arc::clone(&tries), Arc::clone(&cut.writer.start));
+    cut.writer.start = Arc::new(move |job| {
+        count.fetch_add(1, SeqCst);
+        start(job)
+    });
+    let folder = w.dir.path().join(store::DIR);
+    let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    w.s.lock().unwrap().cut_list.end_run();
+    let free = |h: &AppHarness| {
+        let tick = h.get_by_role_and_label(Role::CheckBox, leak(list::tick_name("Rocket")));
+        !tick.accesskit_node().is_disabled()
+    };
+    step_until(&mut h, "it is tried", |_| tries.load(SeqCst) > 0);
+    step_until(&mut h, "it failed", free);
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(free(&h));
+    }
+    let tried = tries.load(SeqCst);
+    mode(0o755);
+    assert_eq!(tried, 1);
+    assert_eq!(notes(&h, CLOSED), 0);
+}
+
+/// Another process hangs with the lock of the list while FlatCraft closes:
+/// the last number is written all the same.
+#[test]
+fn closing_writes_the_last_number_when_the_lock_is_held() {
+    let mut w = window(ROLL, CARD, &THREE);
+    let path = w.dir.path().join(flatcraft_engine::locks::LOCKS_DIR);
+    std::fs::create_dir_all(&path).unwrap();
+    let mut options = std::fs::File::options();
+    let options = options.read(true).write(true).create(true).truncate(false);
+    let lock = options.open(path.join("cut-list.lock")).unwrap();
+    lock.try_lock().unwrap();
+    type_into(&mut w.h, "Rocket", "7");
+    eframe::App::on_exit(app_mut(&mut w.h), None);
+    assert_eq!(w.on_disk("Rocket").count, 7);
+    lock.unlock().unwrap();
+}
+
 /// Killed, or no power any more: nothing was closed, and the pieces that were
 /// in the job are there again at the next start, with a warning.
 #[test]

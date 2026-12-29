@@ -1565,3 +1565,45 @@ fn the_menu_of_a_linked_drawing_fits_a_900_pt_window() {
         assert!(window.contains_rect(row), "{item:?} {row:?} in {window:?}");
     }
 }
+
+/// Two pages of one PDF are two designs: there is nothing to link.
+#[test]
+fn two_pages_of_one_pdf_are_not_offered_as_copies() {
+    use flatcraft_core::document::{Document, JobSettings, Source};
+    let mut r = rig(1);
+    let pdf: std::sync::Arc<[u8]> = flatcraft_import::pdf::testing::pages_pdf(
+        &[
+            ("/MediaBox [0 0 200 200]", b"20 20 50 30 re S"),
+            ("/MediaBox [0 0 200 200]", b"20 20 80 30 re S"),
+        ],
+        &[],
+    )
+    .into();
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock-light", "a4"));
+    for page in [0, 1, 1] {
+        let source = Source::Pdf {
+            name: "s.pdf".into(),
+            bytes: pdf.clone(),
+            page,
+            real_size: false,
+        };
+        doc.add(format!("page {page}"), source, vec![]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.flatcraft");
+    flatcraft_core::project::save(&doc, &path).unwrap();
+    r.s.lock()
+        .unwrap()
+        .execute("project.open", json!({ "path": path }), Origin::User)
+        .unwrap();
+    r.h.run_plan();
+    let ids: Vec<u64> = doc.objects.iter().map(|o| o.id.0).collect();
+    let snap = snapshot(&mut r.h);
+    let offered = |ids: &[u64]| {
+        flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, ids)
+            .concat()
+            .contains(&LinkCopies)
+    };
+    assert!(!offered(&ids[..2]));
+    assert!(offered(&ids[1..]));
+}

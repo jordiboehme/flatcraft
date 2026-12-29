@@ -226,6 +226,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("simulation", app.ui.cut.sim.busy()),
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
+        ("look into files", app.ui.import_ask.looking()),
         ("send", app.sends.busy()),
         ("save file", app.file_save.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
@@ -234,7 +235,10 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("offset preview", app.ui.prepare.offset_preview.busy()),
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("handwriting", app.ui.prepare.handwriting.worker.busy()),
-        ("own handwriting", app.ui.settings.handwriting.busy()),
+        (
+            "own handwriting",
+            app.ui.settings.handwriting.checking() || app.ui.hand_samples.busy(),
+        ),
         ("home pictures", app.ui.home.busy()),
         ("clipboard", app.sysclip.busy()),
         ("save folder", app.ui.start_check.looking()),
@@ -263,6 +267,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.cut.sim.busy()
         || app.ui.cut.kept.pending()
         || app.long.busy()
+        || app.ui.import_ask.looking()
         || app.sends.busy()
         || app.file_save.busy()
         || app.ui.prepare.object_hints.busy()
@@ -576,7 +581,7 @@ pub fn wait_for_source_check(h: &mut AppHarness) {
 /// `FlatCraftApp::apply` waits only [`flatcraft::ui::long::LONG_WAIT`] for
 /// one, so a test reads their result only after this.
 pub fn wait_for_long(h: &mut AppHarness) {
-    wait_until(h, |app| app.long.busy());
+    wait_until(h, |app| app.long.busy() || app.ui.import_ask.looking());
 }
 
 /// Runs frames until `busy` is false and the window settled. Every worker

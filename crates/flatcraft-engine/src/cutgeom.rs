@@ -254,7 +254,10 @@ pub(crate) struct Solo {
 impl Solo {
     fn cut(o: &JobObject, tol: f64, min_width_mm: f64) -> Self {
         #[cfg(test)]
-        tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+        {
+            tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+            crate::report::tests::slow_step("cut");
+        }
         if let Some(b) = &o.bridge {
             // A bridge cuts nothing of its own: it changes the cuts of the
             // shapes under it (`bridges::apply`). Its box is its band's.
@@ -352,6 +355,9 @@ pub struct CutGeometry {
     /// dash (those keep their own style, so they are told from None
     /// lines). Drawn faint and dotted, never cut or exported.
     pub uncut: BTreeMap<ObjectId, Arc<Vec<StyledLine>>>,
+    /// The objects with a dashed line that has too many dashes, so it is cut
+    /// whole.
+    pub whole: BTreeMap<ObjectId, dashes::Whole>,
     /// The final pieces of each object in a cross-object mode whose own
     /// style is not Cut, as its styled lines ([`dashes::take_wholes`]):
     /// they depend on the other objects, so the dash layer lays them out
@@ -589,6 +595,7 @@ impl CutGeometry {
                 })
                 .collect(),
             uncut: self.uncut.iter().map(|(id, l)| (*id, lines(l))).collect(),
+            whole: self.whole.clone(),
             wholes: self.wholes.iter().map(|(id, l)| (*id, lines(l))).collect(),
             solo: solo.collect(),
             order: self.order.clone(),
@@ -715,6 +722,8 @@ fn union_of(
             .extend(p.seen_shapes.iter().map(|(k, v)| (*k, v.clone())));
         out.uncut
             .extend(p.uncut.iter().map(|(k, v)| (*k, v.clone())));
+        out.whole
+            .extend(p.whole.iter().map(|(k, v)| (*k, v.clone())));
         out.solo.extend(p.solo.iter().map(|(k, v)| (*k, v.clone())));
         out.cross |= p.cross;
         out.bridged |= p.bridged;
@@ -732,6 +741,9 @@ fn union_of(
         if facts.slivers > 0 {
             out.warnings
                 .push(sliver_warning(&o.name, facts, min_width_mm));
+        }
+        if let Some(whole) = out.whole.get(&o.id) {
+            out.warnings.push(whole_warning(&o.name, whole.lines));
         }
     }
     out.parts = parts;
@@ -792,6 +804,9 @@ fn one_step_cut_geometry(
             out.warnings
                 .push(sliver_warning(&o.name, facts, min_width_mm));
         }
+        if let Some(whole) = out.whole.get(&o.id) {
+            out.warnings.push(whole_warning(&o.name, whole.lines));
+        }
     }
     Some(Arc::new(out))
 }
@@ -816,6 +831,19 @@ pub(crate) fn merged_seed(
         out.solo.entry(*id).or_insert_with(|| solo.clone());
     }
     Arc::new(out)
+}
+
+/// The warning about the `lines` of the object `name` that have too many
+/// dashes and are cut whole.
+pub fn whole_warning(name: &str, lines: usize) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match lines {
+        1 => format!("'{name}' has far too many dashes, so it is cut as a whole line."),
+        n => format!("'{name}' has {n} lines with far too many dashes, so they are cut whole."),
+    }
 }
 
 /// The warning about the filled slivers in the `facts` of the object `name`,
