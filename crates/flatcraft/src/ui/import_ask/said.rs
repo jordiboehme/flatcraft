@@ -7,6 +7,7 @@ use std::path::Path;
 use flatcraft_engine::commands::import::pages_text;
 use serde_json::Value;
 
+use crate::ui::toasts::Came;
 use crate::ui::{Toast, display_name, unreadable};
 
 /// "5 pages", "1 file", "5 pages and 2 files".
@@ -22,11 +23,27 @@ pub fn amount(pages: usize, files: usize) -> String {
     }
 }
 
-/// How much came in with the reply `v` of an import of several.
-pub fn came(v: &Value) -> String {
+/// How many pages and how many whole files came in with the reply `v` of an
+/// import of several.
+fn counts(v: &Value) -> (usize, usize) {
     let all = v["imported"].as_array().map_or(0, Vec::len);
     let pages = v["pages"].as_u64().unwrap_or(0) as usize;
-    amount(pages, all - pages.min(all))
+    (pages, all - pages.min(all))
+}
+
+/// [`counts`] in words.
+pub fn came(v: &Value) -> String {
+    let (pages, files) = counts(v);
+    amount(pages, files)
+}
+
+/// What [`counts`] counts.
+pub fn kinds(v: &Value) -> Came {
+    match counts(v) {
+        (0, _) => Came::Files,
+        (_, 0) => Came::Pages,
+        _ => Came::Both,
+    }
 }
 
 /// A file that did not come in, or some of its pages.

@@ -1893,14 +1893,32 @@ fn a_failed_file_stands_among_the_drawings() {
     assert_says(&h, SIZE);
     assert_says(&h, "broken.dxf");
     assert_says(&h, &why.clone());
-    assert_says(&h, "1 more file comes in with it.");
+    assert_says(
+        &h,
+        "1 more file comes in with it. 1 file cannot be read and stays out.",
+    );
+    // The keyboard gets there, and a screen reader hears the reason.
+    let why = why.clone();
+    let row = format!("broken.dxf, cannot be read: {why}");
+    assert!(h.query_by_role_and_label(Role::Image, &row).is_some());
     h.key_press(Key::ArrowDown);
     h.run_plan();
-    h.key_press(Key::ArrowRight);
-    h.run_plan();
-    assert!(is_on(&h, "a.dxf: Inches"), "the keys skip it");
+    let list = format!("Sizes of the drawings. {row}");
+    assert!(h.query_by_role_and_label(Role::Group, &list).is_some());
+    for key in [Key::ArrowRight, Key::Space] {
+        h.key_press(key);
+        h.run_plan();
+    }
+    assert!(is_on(&h, "a.dxf: Millimetres"), "nothing to pick there");
     import_in(&mut h, SIZE, "Import 2 files");
     assert_eq!(names(&s), ["a", "known"]);
+    let said = toasts(&h);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].matches("broken.dxf").count(), 1, "{said:?}");
+    assert!(
+        said[0].contains("FlatCraft cannot read broken.dxf."),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -2047,4 +2065,196 @@ fn the_cards_say_why_it_asks() {
         h.run_plan();
         assert_says(&h, text);
     }
+}
+
+/// The hover card of the size `name` of a drawing of `w` x `h`, on the 12x12
+/// mat or on a roll.
+fn size_card(roll: bool, w: f64, h: f64, name: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    if roll {
+        for (id, params) in [
+            ("job.set_plotter", json!({ "id": "jinka-xl-pro-1351" })),
+            ("job.set_media", json!({ "id": "roll" })),
+        ] {
+            let mut s = s.lock().unwrap();
+            s.execute(id, params, Origin::User).unwrap();
+        }
+    }
+    let mut h = dropped(&dir, &s, &[dxf(&dir, "a.dxf", w, h)]);
+    choice(&h, &format!("a.dxf: {name}")).hover();
+    h.run_plan();
+    let all = painted_texts(&h);
+    let card = all.iter().find(|t| t.contains("Pick this when"));
+    card.unwrap_or_else(|| panic!("no card: {all:#?}")).clone()
+}
+
+/// With something against both sizes, none of the cards calls its size the
+/// wrong one: FlatCraft picked one of them.
+#[test]
+fn no_card_advises_against_the_picked_size() {
+    let wrong = "probably the wrong one";
+    for (roll, w, h, fact, help) in [
+        (
+            false,
+            400.0,
+            330.0,
+            "It does not fit on your mat.",
+            "make it smaller after the import, or cut it on a larger mat",
+        ),
+        (
+            true,
+            5000.0,
+            90000.0,
+            "It is wider or longer than your roll.",
+            "make it smaller after the import, or cut it on a larger roll",
+        ),
+        (
+            false,
+            0.1,
+            0.1,
+            "under 5 mm on its longer side",
+            "make it larger after the import",
+        ),
+    ] {
+        for name in ["Millimetres", "Inches"] {
+            let card = size_card(roll, w, h, name);
+            assert!(card.contains(fact) && card.contains(help), "{name}: {card}");
+            assert!(!card.contains(wrong), "{name}: {card}");
+        }
+    }
+    // Nothing is against the other one.
+    assert!(size_card(false, 120.0, 80.0, "Inches").contains(wrong));
+    assert!(size_card(false, 2.5, 2.5, "Millimetres").contains(wrong));
+    assert!(!size_card(false, 120.0, 80.0, "Millimetres").contains(wrong));
+}
+
+/// Far below the fold: the head counts it and the notice names it.
+#[test]
+fn a_failed_file_out_of_sight_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut files = many_drawings(&dir, 36);
+    files.push(write(&dir, "broken.dxf", "no drawing"));
+    files.push(write(&dir, "worse.dxf", "no drawing"));
+    let title = "How big are these 36 drawings?";
+    let mut h = dropped(&dir, &s, &files);
+    assert!(!painted_texts(&h).iter().any(|t| t == "broken.dxf"));
+    assert_says(&h, "2 files cannot be read and stay out.");
+    h.key_press(Key::End);
+    h.run_plan();
+    assert_says(&h, "worse.dxf");
+    import_in(&mut h, title, "Import 36 files");
+    let said = toasts(&h);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Could not import broken.dxf, worse.dxf."),
+        "{said:?}"
+    );
+}
+
+/// The same in the window for the pages.
+#[test]
+fn a_failed_file_among_pages_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = [
+        pdf(&dir, "a.pdf", 2),
+        write(&dir, "broken.pdf", b"%PDF-1.4 broken"),
+        pdf(&dir, "c.pdf", 2),
+    ];
+    let mut h = dropped(&dir, &s, &files);
+    assert_says(&h, "1 file cannot be read and stays out.");
+    let State::Failed(why) = &ask(&h).files[1].state else {
+        panic!("broken.pdf can be read");
+    };
+    let broken = format!("broken.pdf, cannot be read: {why}");
+    let mut goes = |key: Key, text: &str| {
+        h.key_press(key);
+        h.run_plan();
+        let text = format!("Pages of the files. {text}");
+        let list = h.query_by_role_and_label(Role::Group, &text);
+        assert!(list.is_some(), "{key:?}: {text}");
+    };
+    goes(Key::ArrowRight, "Page 2 of a.pdf, picked");
+    goes(Key::ArrowRight, &broken);
+    goes(Key::Space, &broken);
+    goes(Key::ArrowRight, "Page 1 of c.pdf, picked");
+    goes(Key::ArrowLeft, &broken);
+    goes(Key::ArrowLeft, "Page 2 of a.pdf, picked");
+    goes(Key::ArrowDown, &broken);
+    goes(Key::ArrowDown, "Page 1 of c.pdf, picked");
+    import(&mut h, "Import 4 pages");
+    let said = toasts(&h);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("FlatCraft cannot read broken.pdf."),
+        "{said:?}"
+    );
+}
+
+/// Pages and files in one import: the notice speaks of both.
+#[test]
+fn the_way_back_speaks_of_pages_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2), svg(&dir, "b.svg")]);
+    import(&mut h, "Import 2 pages and 1 file");
+    let toast = &app(&h).ui.toasts[0];
+    assert_eq!(
+        toast.detail.as_deref(),
+        Some(
+            "Do they belong on top of each other, like one page or file per colour? Put them back where their files have them."
+        )
+    );
+    let card = toast.action.as_ref().unwrap().card();
+    assert!(card.contains("everything stays imported"), "{card}");
+}
+
+/// The last drawing names its unit by the time of the click.
+#[test]
+fn a_unit_gained_meanwhile_leaves_nothing_to_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let file = dxf(&dir, "a.dxf", 120.0, 80.0);
+    let mut h = dropped(&dir, &s, std::slice::from_ref(&file));
+    std::fs::write(&file, dxf_text(Some(4), 120.0, 80.0)).unwrap();
+    import_in(&mut h, SIZE, "Import");
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.is_some_and(|a| a.blocked().is_some())
+    });
+    assert_eq!(objects(&s), 0);
+    assert_says(
+        &h,
+        "There are no drawings to ask about any more. 1 file comes in.",
+    );
+    assert_says(&h, "imported nothing yet. Click Import once more.");
+    let all = painted_texts(&h);
+    for text in ["with them", "Check the sizes", "Use for all", "Inches"] {
+        assert!(!all.iter().any(|t| t.contains(text)), "{text}: {all:#?}");
+    }
+    import_in(&mut h, SIZE, "Import 1 file");
+    assert_eq!(names(&s), ["a"]);
+}
+
+/// Pages can be left, but not picked again, in the window for the sizes.
+#[test]
+fn nothing_left_among_the_sizes_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let b = dxf(&dir, "b.dxf", 120.0, 80.0);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2), b.clone()]);
+    click(&mut h, "None");
+    click(&mut h, "Next");
+    std::fs::remove_file(&b).unwrap();
+    import_in(&mut h, SIZE, "Import");
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.and_then(|a| a.blocked())
+            .is_some_and(|why| why.contains("again"))
+    });
+    assert_says(&h, "There is nothing here that I can import.");
+    let all = painted_texts(&h);
+    assert!(!all.iter().any(|t| t.contains("once more")), "{all:#?}");
 }

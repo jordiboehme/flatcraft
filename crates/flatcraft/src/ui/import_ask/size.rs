@@ -186,9 +186,30 @@ fn unlikely_text(why: Unlikely) -> &'static str {
     }
 }
 
-/// The hover card of a size.
-fn choice_card(size: &str, why: Option<Unlikely>) -> String {
-    let more = match why {
+/// The hover card of a size: `why` is what is against it, `other` what is
+/// against the other one. It is probably the wrong one only when nothing is
+/// against the other: else FlatCraft may have picked this one itself.
+fn choice_card(size: &str, why: Option<Unlikely>, other: Option<Unlikely>) -> String {
+    let more = match why.filter(|_| other.is_some()) {
+        Some(Unlikely::LargerThanYour(Sheet::Mat)) => {
+            " It does not fit on your mat. You can make it smaller after the import, or cut it on a larger mat.".into()
+        }
+        Some(Unlikely::LargerThanYour(Sheet::Roll)) => {
+            " It is wider or longer than your roll. You can make it smaller after the import, or cut it on a larger roll.".into()
+        }
+        Some(Unlikely::VerySmall) => format!(
+            " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing. You can make it larger after the import."
+        ),
+        None => wrong_one(why),
+    };
+    format!(
+        "{WHY_ASK} Pick this when the drawing should be {size}.{more} The wrong one is 25.4 times too large or too small."
+    )
+}
+
+/// Why a size is probably the wrong one of the two.
+fn wrong_one(why: Option<Unlikely>) -> String {
+    match why {
         None => String::new(),
         Some(Unlikely::LargerThanYour(Sheet::Mat)) => {
             " It would not fit on your mat, so this is probably the wrong one.".into()
@@ -199,10 +220,7 @@ fn choice_card(size: &str, why: Option<Unlikely>) -> String {
         Some(Unlikely::VerySmall) => format!(
             " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing, so this is probably the wrong one."
         ),
-    };
-    format!(
-        "{WHY_ASK} Pick this when the drawing should be {size}.{more} The wrong one is 25.4 times too large or too small."
-    )
+    }
 }
 
 /// A line of text, cut at `width`.
@@ -235,6 +253,8 @@ struct Choice<'a> {
     size: [f64; 2],
     on: bool,
     why: Option<Unlikely>,
+    /// What is against the other size.
+    other: Option<Unlikely>,
     kind: Kind,
 }
 
@@ -253,7 +273,13 @@ impl Choice<'_> {
         }
         let role = egui::accesskit::Role::RadioButton;
         r.widget_info(|| egui::WidgetInfo::selected(role, true, self.on, &name));
-        card(&r, unit, &choice_card(&size, self.why), None, false);
+        card(
+            &r,
+            unit,
+            &choice_card(&size, self.why, self.other),
+            None,
+            false,
+        );
 
         let [picked, _] = pages::grounds(t);
         let (fill, edge) = match (self.on, r.hovered()) {
@@ -384,12 +410,16 @@ impl ImportAsk {
     }
 
     /// The name of the list for a screen reader: the drawing the keyboard is
-    /// on, its size and the picked unit.
+    /// on, its size and the picked unit, or why the file cannot be read.
     pub(super) fn sizes_name(&self) -> String {
         const LIST: &str = "Sizes of the drawings";
-        let file = self.files.get(self.cursor.file);
-        let Some((f, d)) = file.and_then(|f| Some((f, f.drawing()?))) else {
+        let Some(f) = self.files.get(self.cursor.file) else {
             return LIST.into();
+        };
+        let d = match &f.state {
+            State::Size(drawing) => drawing,
+            State::Failed(_) => return format!("{LIST}. {}", f.spoken()),
+            State::Looking | State::Plain | State::Pages(_) => return LIST.into(),
         };
         match &d.why {
             Some(why) => format!("{LIST}. {}, cannot be imported: {}", f.name, why.short),
@@ -418,7 +448,8 @@ impl ImportAsk {
                 LengthUnit::In => LengthUnit::Mm,
             },
             _ => {
-                let is = |i: &usize| self.files[*i].drawing().is_some();
+                // A file that cannot be read too: its reason is to be read.
+                let is = |i: &usize| self.files[*i].drawing().is_some() || self.files[*i].failed();
                 let mut all = (0..self.files.len()).filter(is);
                 let now = self.cursor.file;
                 let file = match key {
@@ -465,14 +496,19 @@ impl ImportAsk {
         let pages = self.files.iter().map(|f| f.picked().len()).sum();
         let plain = |f: &&AskFile| matches!(f.state, State::Plain);
         let files = self.files.iter().filter(plain).count();
-        let with = if drawings == 1 { "it" } else { "them" };
+        let (more, with) = match drawings {
+            0 => ("", ""),
+            1 => (" more", " with it"),
+            _ => (" more", " with them"),
+        };
         match (pages, files) {
             (0, 0) => {}
-            (0, 1) => text.push_str(&format!(" 1 more file comes in with {with}.")),
-            (0, n) => text.push_str(&format!(" {n} more files come in with {with}.")),
-            (1, 0) => text.push_str(&format!(" 1 page comes in with {with}.")),
-            _ => text.push_str(&format!(" {} come in with {with}.", amount(pages, files))),
+            (0, 1) => text.push_str(&format!(" 1{more} file comes in{with}.")),
+            (0, n) => text.push_str(&format!(" {n}{more} files come in{with}.")),
+            (1, 0) => text.push_str(&format!(" 1 page comes in{with}.")),
+            _ => text.push_str(&format!(" {} come in{with}.", amount(pages, files))),
         }
+        text.push_str(&self.stays_out());
         text
     }
 
@@ -488,7 +524,7 @@ impl ImportAsk {
             drawings.clone().filter(picked).count()
         });
         self.headline(ui, &title, self.sizes_intro(), t);
-        if kind == Kind::One {
+        if kind == Kind::One || !self.has_drawings() {
             return;
         }
         let line = Rect::from_min_size(ui.cursor().min, vec2(kind.width(), LINE));
@@ -569,7 +605,7 @@ impl ImportAsk {
             Sense::HOVER,
         );
         let role = egui::accesskit::Role::Image;
-        r.widget_info(|| egui::WidgetInfo::labeled(role, true, &f.name));
+        r.widget_info(|| egui::WidgetInfo::labeled(role, true, f.spoken()));
         let broken = drawing.is_some_and(|d| matches!(d.pic, Pic::Broken));
         let what = match broken {
             true => "Something went wrong while I drew its picture. You can still import it.",
@@ -606,6 +642,10 @@ impl ImportAsk {
                     size: d.look.size,
                     on: d.unit == unit,
                     why: d.unlikely(unit),
+                    other: d.unlikely(match unit {
+                        LengthUnit::Mm => LengthUnit::In,
+                        LengthUnit::In => LengthUnit::Mm,
+                    }),
                     kind,
                 };
                 if choice.show(ui, rect, t) {
@@ -661,6 +701,56 @@ mod tests {
         }
         // The lower rows are lower.
         assert!(Kind::Low.pitch() < Kind::Large.pitch());
+    }
+
+    /// Where the parts of a row stand, in points.
+    #[test]
+    fn the_columns_of_a_row_have_their_places() {
+        for (kind, name, mm, inch, size) in [
+            (Kind::One, None, [192.0, 0.0], [192.0, 88.0], [560.0, 180.0]),
+            (
+                Kind::Large,
+                Some([96.0, 216.0]),
+                [228.0, 0.0],
+                [448.0, 0.0],
+                [672.0, 84.0],
+            ),
+            (
+                Kind::Low,
+                Some([64.0, 184.0]),
+                [196.0, 0.0],
+                [472.0, 0.0],
+                [752.0, 56.0],
+            ),
+        ] {
+            assert_eq!(kind.place(LengthUnit::Mm), vec2(mm[0], mm[1]), "{kind:?}");
+            assert_eq!(kind.place(LengthUnit::In), vec2(inch[0], inch[1]));
+            assert_eq!([kind.width(), kind.pitch()], size, "{kind:?}");
+            if let Some(name) = name {
+                let place = name_column(Rect::from_min_size(Pos2::ZERO, kind.picture()));
+                assert_eq!([place.left(), place.right()], name, "{kind:?}");
+            }
+        }
+    }
+
+    /// "Probably the wrong one" only against a size with nothing against it.
+    #[test]
+    fn a_card_calls_a_size_wrong_only_beside_a_good_one() {
+        let all = [
+            Unlikely::LargerThanYour(Sheet::Mat),
+            Unlikely::LargerThanYour(Sheet::Roll),
+            Unlikely::VerySmall,
+        ];
+        let card = |why, other| choice_card("1 x 1 mm (0.04 x 0.04 in)", why, other);
+        for why in all {
+            assert!(card(Some(why), None).contains("probably the wrong one"));
+            assert!(!card(None, Some(why)).contains("probably"));
+            for other in all {
+                let text = card(Some(why), Some(other));
+                assert!(!text.contains("probably"), "{why:?} {other:?}: {text}");
+                assert!(text.contains("after the import"), "{why:?}: {text}");
+            }
+        }
     }
 
     #[test]

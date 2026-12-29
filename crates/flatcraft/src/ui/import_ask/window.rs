@@ -116,8 +116,8 @@ impl View {
     fn row_of(&self, at: At) -> Option<usize> {
         let is = |r: &Row| match r {
             Row::Pages(first) => first.file == at.file && at.page - at.page % COLUMNS == first.page,
-            Row::Drawing(file) => *file == at.file,
-            Row::Heading(_) | Row::Reason(_) => false,
+            Row::Drawing(file) | Row::Reason(file) => *file == at.file,
+            Row::Heading(_) => false,
         };
         self.rows.iter().position(is)
     }
@@ -191,7 +191,10 @@ impl ImportAsk {
         const LIST: &str = "Pages of the files";
         let At { file, page } = self.cursor;
         let Some(name) = self.page_name(self.cursor) else {
-            return LIST.into();
+            return match self.files.get(file).filter(|f| f.failed()) {
+                Some(f) => format!("{LIST}. {}", f.spoken()),
+                None => LIST.into(),
+            };
         };
         let page = &self.files[file].pages()[page];
         match (&page.why, page.ticked) {
@@ -301,7 +304,8 @@ impl ImportAsk {
         }
     }
 
-    /// The page before or after the cursor, across files.
+    /// The page before or after the cursor, across files. A file that cannot
+    /// be read counts as one, so the keyboard gets to its reason.
     fn step(&self, way: isize) -> Option<At> {
         let At { file, page } = self.cursor;
         if let Some(page) = page.checked_add_signed(way)
@@ -309,10 +313,10 @@ impl ImportAsk {
         {
             return Some(At { file, page });
         }
-        let has = |i: &usize| !self.files[*i].pages().is_empty();
+        let has = |i: &usize| self.files[*i].has_place();
         if way < 0 {
             let file = (0..file).rev().find(has)?;
-            let page = self.files[file].pages().len() - 1;
+            let page = self.files[file].pages().len().saturating_sub(1);
             Some(At { file, page })
         } else {
             let file = (file + 1..self.files.len()).find(has)?;
@@ -325,20 +329,24 @@ impl ImportAsk {
         let mut row = self.view.row_of(self.cursor)?;
         loop {
             row = row.checked_add_signed(way)?;
-            if let Row::Pages(first) = *self.view.rows.get(row)? {
-                let last = self.files[first.file].pages().len() - 1;
-                let page = first.page + self.cursor.page % COLUMNS;
-                let page = page.min(last);
-                return Some(At { page, ..first });
+            match *self.view.rows.get(row)? {
+                Row::Pages(first) => {
+                    let last = self.files[first.file].pages().len() - 1;
+                    let page = first.page + self.cursor.page % COLUMNS;
+                    let page = page.min(last);
+                    return Some(At { page, ..first });
+                }
+                Row::Reason(file) => return Some(At { file, page: 0 }),
+                Row::Heading(_) | Row::Drawing(_) => {}
             }
         }
     }
 
     fn end(&self, last: bool) -> Option<At> {
-        let mut firsts = (self.files.iter().enumerate()).filter(|(_, f)| !f.pages().is_empty());
+        let mut firsts = (self.files.iter().enumerate()).filter(|(_, f)| f.has_place());
         if last {
             let (file, f) = firsts.next_back()?;
-            let page = f.pages().len() - 1;
+            let page = f.pages().len().saturating_sub(1);
             return Some(At { file, page });
         }
         firsts.next().map(|(file, _)| At { file, page: 0 })
@@ -503,11 +511,16 @@ impl ImportAsk {
             ),
         };
         let plain = |f: &&super::AskFile| matches!(f.state, State::Plain);
+        let (more, with) = match files {
+            0 => ("", ""),
+            _ => (" more", " with them"),
+        };
         match self.files.iter().filter(plain).count() {
             0 => {}
-            1 => text.push_str(" 1 more file comes in with them."),
-            n => text.push_str(&format!(" {n} more files come in with them.")),
+            1 => text.push_str(&format!(" 1{more} file comes in{with}.")),
+            n => text.push_str(&format!(" {n}{more} files come in{with}.")),
         }
+        text.push_str(&self.stays_out());
         match self.files.iter().filter(|f| f.drawing().is_some()).count() {
             0 => {}
             1 => text.push_str(" After that I ask how big 1 drawing is."),
@@ -573,8 +586,17 @@ impl ImportAsk {
                     Row::Heading(file) => self.heading(ui, file, t),
                     Row::Reason(file) => {
                         if let State::Failed(why) = &self.files[file].state {
+                            // Room for the mark of the keyboard.
+                            ui.add_space(metrics::SPACE_4);
                             let text = RichText::new(why).color(t.text_dim);
-                            ui.add(egui::Label::new(text).wrap());
+                            let mut on = ui.add(egui::Label::new(text).wrap()).rect;
+                            if marked == Some(At { file, page: 0 }) {
+                                on.max.x = ui.max_rect().right() - list::BAR_ROOM;
+                                let line = egui::Stroke::new(metrics::SPACE_2, t.accent_layout);
+                                let ring = on.expand(metrics::SPACE_4);
+                                let kind = egui::StrokeKind::Inside;
+                                ui.painter().rect_stroke(ring, t.radius, line, kind);
+                            }
                         }
                     }
                     Row::Pages(first) => self.pages(ui, first, marked, t),

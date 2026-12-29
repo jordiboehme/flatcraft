@@ -3163,7 +3163,7 @@ impl FlatCraftApp {
         let later = "The report shows when you open its tab.";
         self.toast(match v["arranged"].as_u64() {
             Some(revision) => toast
-                .with_detail(format!("{later} {}", own_places_ask(v)))
+                .with_detail(format!("{later} {}", import_ask::said::kinds(v).ask()))
                 .with_action(toasts::ToastAction::OwnPlaces {
                     doc_id,
                     revision,
@@ -3171,7 +3171,7 @@ impl FlatCraftApp {
                     asked: None,
                     split: None,
                     back: own_places(v),
-                    pages: has_pages(v),
+                    came: import_ask::said::kinds(v),
                 }),
             None => toast.with_detail(later),
         });
@@ -5896,26 +5896,13 @@ fn own_places(v: &Value) -> Vec<(u64, f64, f64)> {
     serde_json::from_value(v["own_places"].clone()).unwrap_or_default()
 }
 
-/// Whether pages of a file came in with the reply `v`.
-fn has_pages(v: &Value) -> bool {
-    v["pages"].as_u64().is_some_and(|n| n > 0)
-}
-
-/// The question above "Use their own places" for the reply `v`.
-fn own_places_ask(v: &Value) -> &'static str {
-    match has_pages(v) {
-        true => toasts::PAGE_PLACES_ASK,
-        false => toasts::OWN_PLACES_ASK,
-    }
-}
-
 /// The notice of the imported files or pages of the reply `v` that were put
 /// next to each other in document `doc_id` at `revision`, with the way back
 /// to the places the files gave. `failure` is the notice of what did not
 /// come in; both are one.
 fn arranged_notice(doc_id: u64, revision: u64, v: &Value, failure: Option<Toast>) -> Toast {
     let mut title = format!("{} imported side by side", import_ask::said::came(v));
-    let mut detail = own_places_ask(v).to_string();
+    let mut detail = import_ask::said::kinds(v).ask().to_string();
     let (mut after, mut toast) = (None, Toast::info(""));
     if let Some(f) = failure {
         title = format!("{title}. {}", f.text);
@@ -5934,7 +5921,7 @@ fn arranged_notice(doc_id: u64, revision: u64, v: &Value, failure: Option<Toast>
         asked: None,
         split: None,
         back: own_places(v),
-        pages: has_pages(v),
+        came: import_ask::said::kinds(v),
     })
 }
 

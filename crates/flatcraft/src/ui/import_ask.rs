@@ -231,6 +231,30 @@ impl AskFile {
         matches!(self.state, State::Failed(_))
     }
 
+    /// Whether the keyboard has a place in it in the window for the pages: a
+    /// page, or why it cannot be read.
+    fn has_place(&self) -> bool {
+        !self.pages().is_empty() || self.failed()
+    }
+
+    /// Why the whole file does not come in, when that is known.
+    fn stays_out(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed(why) => Some(why),
+            State::Size(drawing) => drawing.why.as_ref().map(|w| w.reason.as_str()),
+            State::Looking | State::Plain | State::Pages(_) => None,
+        }
+    }
+
+    /// Its name for a screen reader, with the reason when it stays out.
+    fn spoken(&self) -> String {
+        let what = if self.failed() { "read" } else { "imported" };
+        match self.stays_out() {
+            Some(why) => format!("{}, cannot be {what}: {why}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// Writes the field from the ticks.
     fn write(&mut self) {
         self.field = write_pages(&self.picked());
@@ -563,7 +587,10 @@ impl ImportAsk {
             Stage::Pages => f.pages().len(),
             Stage::Sizes => usize::from(f.drawing().is_some()),
         };
-        let is = |at: At| (self.files.get(at.file)).is_some_and(|f| at.page < count(f));
+        let is = |at: At| {
+            let file = self.files.get(at.file);
+            file.is_some_and(|f| at.page < count(f).max(usize::from(f.failed())))
+        };
         let first = self.files.iter().position(|f| count(f) > 0);
         match is(at) {
             true => at,
@@ -676,7 +703,9 @@ impl ImportAsk {
             return None;
         }
         let mut pages = self.files.iter().flat_map(|f| f.pages());
-        Some(match pages.any(|p| p.why.is_none()) {
+        // The window for the sizes has no pages to pick.
+        let pick = self.stage == Stage::Pages && pages.any(|p| p.why.is_none());
+        Some(match pick {
             true => "Pick at least one page.".into(),
             false => "There is nothing here that I can import.".into(),
         })
@@ -745,6 +774,16 @@ impl ImportAsk {
         true
     }
 
+    /// " 2 files cannot be read and stay out.", or nothing: the row of such a
+    /// file may be out of sight.
+    fn stays_out(&self) -> String {
+        match self.files.iter().filter(|f| f.failed()).count() {
+            0 => String::new(),
+            1 => " 1 file cannot be read and stays out.".into(),
+            n => format!(" {n} files cannot be read and stay out."),
+        }
+    }
+
     /// What became of files since the window opened, and what to do.
     fn message(&self) -> Option<String> {
         let (has, is, it) = match self.changed.len() {
@@ -753,13 +792,20 @@ impl ImportAsk {
             _ => ("have", "are", "them"),
         };
         let names = self.changed.join(", ");
-        let what = match self.stage {
-            Stage::Pages => "pages",
-            Stage::Sizes => "sizes",
-        };
         let button = if self.goes_on() { "Next" } else { "Import" };
+        let then = match self.stage {
+            Stage::Pages if self.has_pages() => {
+                format!(" Check the pages, then click {button} once more.")
+            }
+            Stage::Sizes if self.has_drawings() => {
+                format!(" Check the sizes, then click {button} once more.")
+            }
+            // Nothing to import: the foot says so.
+            _ if self.amount() == (0, 0) => String::new(),
+            _ => format!(" Click {button} once more."),
+        };
         Some(format!(
-            "{names} {has} changed or {is} gone. I looked at {it} again and imported nothing yet. Check the {what}, then click {button} once more."
+            "{names} {has} changed or {is} gone. I looked at {it} again and imported nothing yet.{then}"
         ))
     }
 
@@ -1065,13 +1111,14 @@ impl FlatCraftApp {
                 None => return,
             },
         };
+        let out = |f: &AskFile| Some((f.path.clone(), f.stays_out()?.to_string()));
         self.run_long(long::LongJob {
             work: long::Work::ImportPages {
                 doc_id,
                 files: ask.answer(),
             },
             then: long::Then::ImportToPrepare {
-                failed: Vec::new(),
+                failed: ask.files.iter().filter_map(out).collect(),
                 from: self.ui.workspace,
             },
         });
