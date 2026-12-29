@@ -2711,3 +2711,72 @@ fn the_busy_note_says_a_project_is_opening_next() {
     drop(go);
     wait_for_long(&mut h);
 }
+
+/// New pages of a file that grew are picked only when all old ones were.
+#[test]
+fn new_pages_are_picked_when_all_old_ones_were() {
+    for all in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let a = pdf(&dir, "a.pdf", 3);
+        let mut h = dropped(&dir, &s, std::slice::from_ref(&a));
+        if !all {
+            click_page(&mut h, "Page 1");
+            click_page(&mut h, "Page 3");
+        }
+        at_the_import(&mut h, move || {
+            std::fs::write(&a, pages_pdf(&[(PAGE, SQUARE); 5], &[])).unwrap();
+        });
+        import(
+            &mut h,
+            if all {
+                "Import 3 pages"
+            } else {
+                "Import 1 page"
+            },
+        );
+        assert!(is_open(&h), "{:?}", toasts(&h));
+        let want = if all { vec![1, 2, 3, 4, 5] } else { vec![2] };
+        assert_eq!(picked(&h, 0), want);
+    }
+}
+
+/// A file that is gone at the import and comes back with another number of
+/// pages keeps the pick of every page it still has.
+#[test]
+fn a_file_gone_at_the_import_keeps_its_picks_by_page() {
+    for pages in [2, 5] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let a = pdf(&dir, "a.pdf", 3);
+        let mut h = dropped(&dir, &s, std::slice::from_ref(&a));
+        click_page(&mut h, "Page 1");
+        click_page(&mut h, "Page 3");
+        let gone = a.clone();
+        at_the_import(&mut h, move || std::fs::remove_file(&gone).unwrap());
+        import(&mut h, "Import 1 page");
+        assert!(matches!(ask(&h).files[0].state, State::Failed(_)));
+        std::fs::write(&a, pages_pdf(&vec![(PAGE, SQUARE); pages], &[])).unwrap();
+        wait_until(&mut h, |app| {
+            let ask = app.ui.import_ask.current.as_ref();
+            ask.is_some_and(|a| a.files[0].pages().is_empty())
+        });
+        assert_eq!(picked(&h, 0), [2], "{pages} pages");
+    }
+}
+
+/// Cancel at the second question takes nobody away from a tab that came to
+/// the front meanwhile.
+#[test]
+fn cancel_on_home_after_asking_again_leaves_the_tab_in_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let mut h = asked_twice_from_home(&dir, &s);
+    other_tab(&s);
+    h.run_plan();
+    let (front, at) = (s.lock().unwrap().doc().id(), app(&h).ui.workspace);
+    click(&mut h, "Cancel");
+    assert_eq!(s.lock().unwrap().doc().id(), front);
+    assert_eq!(app(&h).ui.workspace, at);
+    assert_eq!(names_of_all(&s), [vec!["old".to_string()], vec![]]);
+}

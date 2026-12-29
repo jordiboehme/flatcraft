@@ -78,6 +78,8 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picks {
     ticks: Vec<bool>,
+    /// Whether every page that could be picked was.
+    all: bool,
     /// The size of the drawing and its unit.
     unit: Option<([f64; 2], LengthUnit)>,
     /// The version of the file they were picked in.
@@ -137,6 +139,9 @@ pub struct AskFile {
     again: bool,
     /// The picks of a file that is not there now or not looked at yet.
     picks: Option<Picks>,
+    /// Its picks came with the window, from before an import, and it has not
+    /// been read since.
+    carried: bool,
     /// It could not be read, and is looked at once more.
     retried: bool,
     /// Counts up when older pictures no longer count.
@@ -150,6 +155,7 @@ pub struct AskFile {
 impl AskFile {
     fn new(path: PathBuf, picks: Option<Picks>) -> Self {
         Self {
+            carried: picks.is_some(),
             picks,
             retried: false,
             name: display_name(&path),
@@ -319,8 +325,10 @@ impl AskFile {
             return self.picks.clone();
         }
         let ticks = self.pages().iter().map(|p| p.ticked || p.lost);
+        let mut pages = self.pages().iter();
         Some(Picks {
             ticks: ticks.collect(),
+            all: pages.all(|p| p.ticked || p.lost || p.why.is_some()),
             unit: self.drawing().map(|d| (d.look.size, d.unit)),
             version: (self.looked.as_ref()?.version()).map(String::from),
         })
@@ -340,16 +348,14 @@ impl AskFile {
     /// Takes a look. After a second one the picks stay when the file has as
     /// many pages as before, and the unit when the drawing is as big. A
     /// window that comes back after the import keeps them for every page the
-    /// file still has. A file
-    /// that is not there keeps them for when it is back. True when it is
-    /// another file than the one they were picked in.
+    /// file still has, and picks its new pages only when all old ones were
+    /// picked. A file that is not there keeps them for when it is back. True
+    /// when it is another file than the one they were picked in.
     fn take(&mut self, looked: Looked) -> bool {
         self.round += 1;
-        // Picks that came with the window, from before the import.
-        let carried = self.looked.is_none();
+        let carried = self.carried;
         let picks = self.picks();
         let changed = (picks.as_ref()).is_some_and(|p| p.version.as_deref() != looked.version());
-        let before = picks.as_ref().map(|p| &p.ticks);
         let sized = picks.as_ref().and_then(|p| p.unit);
         self.again = false;
         self.retried = false;
@@ -365,15 +371,17 @@ impl AskFile {
             Look::Failed(why) => State::Failed(why.clone()),
             Look::Pages(looks) => {
                 let mut pages: Vec<Page> = looks.iter().map(Page::new).collect();
-                if let Some(before) = before.filter(|b| carried || b.len() == pages.len()) {
-                    for (page, ticked) in pages.iter_mut().zip(before) {
-                        page.tick(*ticked);
+                let fits = |p: &&Picks| carried || p.ticks.len() == pages.len();
+                if let Some(before) = picks.as_ref().filter(fits) {
+                    for (i, page) in pages.iter_mut().enumerate() {
+                        page.tick(before.ticks.get(i).copied().unwrap_or(before.all));
                     }
                 }
                 State::Pages(pages)
             }
         };
         self.picks = picks.filter(|_| self.failed());
+        self.carried = carried && self.failed();
         self.looked = Some(looked);
         self.write();
         changed
@@ -1158,16 +1166,21 @@ impl FlatCraftApp {
     /// Cancel at a later question of an import from Home does what it does
     /// at the first: no empty project stays that the import made.
     fn back_home(&mut self, doc: u64, before: Option<u64>) {
-        let (empty, known) = {
+        let (empty, front, known) = {
             let s = lock(&self.session);
             let empty = s.doc_index(doc).is_ok_and(|i| s.docs[i].is_pristine());
-            (empty, before.filter(|id| s.doc_index(*id).is_ok()))
+            let known = before.filter(|id| s.doc_index(*id).is_ok());
+            (empty, s.doc().id() == doc, known)
         };
         if !empty {
             return;
         }
         if before.is_some() {
             self.close_document(doc, false);
+        }
+        // Whoever is on another tab by now stays there.
+        if !front {
+            return;
         }
         if let Some(before) = known {
             self.execute("document.switch", json!({ "doc_id": before }));

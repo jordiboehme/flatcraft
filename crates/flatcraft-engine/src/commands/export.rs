@@ -27,7 +27,9 @@ pub struct ExportParams {
     /// "steps" (one layer per step in the colour of the step, named "<n> <step name>") or "objects" (one layer per object, all in black). Default: "steps" when the exported objects lie on more than one step, else "objects".
     pub layers: Option<ExportLayers>,
     /// What "selected" means instead of the selection as it is now. The
-    /// window gives what was selected at the click; no agent is told of it.
+    /// window gives what was selected at the click. It is left out of the
+    /// schema, so agents are not offered it; the error for a wrong parameter
+    /// still names it.
     #[schemars(skip)]
     pub selected: Option<Vec<u64>>,
 }
