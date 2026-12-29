@@ -4,14 +4,14 @@
 //! window: none of this is a registry command.
 
 use flatcraft_core::document::{Step, Tool};
-use flatcraft_device::PlotterProfile;
+use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
 
 use super::{
     MachineTool, NamedOffset, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset,
     list_before, preset_of, usable,
 };
 use crate::jobs::FrozenJob;
-use crate::machines::{self, Machine, MachineId, MachineKind, Machines, blade_of_cuts};
+use crate::machines::{self, Machine, MachineId, Machines, blade_of_cuts};
 use crate::session::Session;
 use crate::step_tools::steered_mm;
 
@@ -79,14 +79,27 @@ pub enum BladeOfJob {
     Older { was_mm: f64, now_mm: f64 },
 }
 
+/// Whether the cuts of `preset` go to a real cutter that takes the path as
+/// FlatCraft steers it: a plotter on USB, or an HPGL file for one. A GPGL file
+/// is for a plotter that corrects the corners itself, and the simulator moves
+/// no blade.
+fn steers_a_cutter(preset: &PlotterProfile) -> bool {
+    let cutter = match preset.transport {
+        TransportSpec::Usb { .. } => true,
+        TransportSpec::File { .. } => matches!(preset.protocol, Protocol::Hpgl { .. }),
+        TransportSpec::Simulator | TransportSpec::Test => false,
+    };
+    cutter && steered_mm(preset).is_some()
+}
+
 impl Session {
     /// Whether somebody said which blade the machine `m` cuts with: its
     /// angle, or an offset, of the blade or in the preset. `None` where it
-    /// makes no difference: FlatCraft steers no blade there, or it is no
-    /// plotter on USB.
+    /// makes no difference: FlatCraft steers no blade there
+    /// ([`steers_a_cutter`]).
     pub fn blade_known(&self, m: &Machine) -> Option<bool> {
         let preset = self.profiles.plotter(&m.profile_id).ok()?;
-        if preset.id != m.profile_id || machines::kind(&preset) != MachineKind::Usb {
+        if preset.id != m.profile_id || !steers_a_cutter(&preset) {
             return None;
         }
         let steered = steered_mm(&preset)?;
@@ -149,7 +162,7 @@ impl Session {
         machine: Option<&MachineId>,
     ) -> Option<BladeQuestion> {
         // The Simulator plays as the plotter would cut, and moves no blade.
-        if step.tool != Tool::Blade || machines::kind(plotter) != MachineKind::Usb {
+        if step.tool != Tool::Blade || !steers_a_cutter(plotter) {
             return None;
         }
         let m = self.machine_for_step(plotter, machine)?;
@@ -181,7 +194,7 @@ impl Session {
     /// What the start check of `job` says about its blade.
     pub fn blade_of_job(&self, job: &FrozenJob) -> Option<BladeOfJob> {
         let frozen = steered_mm(&job.profile)?;
-        if machines::kind(&job.profile) != MachineKind::Usb {
+        if !steers_a_cutter(&job.profile) {
             return None;
         }
         let m = self.machines.get(&job.machine)?;

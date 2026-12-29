@@ -5528,6 +5528,9 @@ impl FlatCraftApp {
         if let Some(e) = result["cut_log_error"].as_str() {
             self.toast(Toast::error(e.to_string()));
         }
+        if let Some(id) = result["job_id"].as_u64() {
+            self.file_passed_by(flatcraft_engine::jobs::JobId(id));
+        }
         // The one-tap rating on the end note of a cut on a plotter, never
         // after File Output. "How did it go?" no longer opens by itself.
         let rating = result["cut_log_entry"].as_str().and_then(|id| {

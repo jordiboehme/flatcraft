@@ -5,10 +5,11 @@
 
 use egui::{Align, Layout, RichText, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
+use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::machine_tools::{
     ANSWERED, BladeOfJob, BladeQuestion, BladeSet, checked_offset,
 };
-use flatcraft_engine::machines::MachineId;
+use flatcraft_engine::machines::{self, MachineId, MachineKind};
 
 use super::inspector::blocks::{self, HIDE_TIP_TARGET};
 use super::settings::set_name;
@@ -396,6 +397,22 @@ impl FlatCraftApp {
         match done {
             Ok(()) => self.ui.toasts.retain(|t| t.id != toast),
             Err(why) => self.toast(Toast::error(why)),
+        }
+    }
+
+    /// The person's `job` was done. A written file has no start check, so
+    /// here it counts as an answer when the question is open for its blade.
+    pub(crate) fn file_passed_by(&mut self, job: JobId) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let Some(job) = runner.frozen(job) else {
+            return;
+        };
+        if machines::kind(&job.profile) != MachineKind::File {
+            return;
+        }
+        let said = lock(&self.session).blade_of_job(&job);
+        if matches!(said, Some(BladeOfJob::NotKnown { .. })) {
+            self.blade_passed_by(&job.machine);
         }
     }
 

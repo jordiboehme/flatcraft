@@ -29,6 +29,7 @@ use serde_json::json;
 const JINKA: &str = "jinka-xl-pro-721";
 const VEVOR: &str = "vevor-sk-720t";
 const CAMEO: &str = "silhouette-cameo-2";
+const FILE: &str = "file-output-hpgl";
 const ASKS: &str = "Which blade is in your Garage?";
 const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 
@@ -360,6 +361,85 @@ fn a_waiting_job_names_the_offset_it_was_made_with() {
     assert_eq!(count(&h, LINE), 0);
     let older = "This job was made with a blade offset of 0.23 mm, and your blade has 0.38 mm now. To use that, cancel this job and send it again.";
     assert_eq!(count(&h, older), 1);
+}
+
+/// HPGL File Output in Garage, saving into a folder of its own.
+fn file_garage(dir: &tempfile::TempDir) -> (SharedSession, MachineId, tempfile::TempDir) {
+    let out = tempfile::tempdir().unwrap();
+    let s = session(dir);
+    import_square(&s);
+    let id = add_machine(&s, FILE, "Garage", Some(out.path().to_path_buf()));
+    held::run(&s, "job.set_plotter", json!({ "id": FILE }));
+    (s, id, out)
+}
+
+fn files(out: &tempfile::TempDir) -> usize {
+    std::fs::read_dir(out.path()).unwrap().count()
+}
+
+/// A file has no start check: the card asks, and a written file counts as
+/// the sent job.
+#[test]
+fn a_written_file_counts_as_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, out) = file_garage(&dir);
+    let mut h = prepare(&dir, &s, &id);
+    assert_eq!(count(&h, ASKS), 1);
+    // What an agent sends answers nothing.
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(&s2, "job.send", json!({}), Origin::Agent)
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    assert!(files(&out) > 0);
+    run(&mut h);
+    assert_eq!(count(&h, ASKS), 1);
+
+    click(&mut h, "Send to Garage");
+    step_until(&mut h, "the question is put away", |h| {
+        machine(&app(h).session, &id).remembered.blade_answered
+    });
+    run(&mut h);
+    assert_eq!(offset(&s, &id), None, "the blade is still not known");
+    for at in [Workspace::Prepare, Workspace::Machines] {
+        go(&mut h, at);
+        assert_eq!(count(&h, ASKS), 0, "{at:?}");
+    }
+}
+
+/// A pen draws without the offset, so its file answers nothing.
+#[test]
+fn a_written_drawing_leaves_the_question_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, out) = file_garage(&dir);
+    held::run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let mut h = prepare(&dir, &s, &id);
+    click(&mut h, "Send to Garage");
+    step_until(&mut h, "the end of the send", |h| {
+        files(&out) > 0 && !app(h).sends.busy()
+    });
+    run(&mut h);
+    assert!(!machine(&s, &id).remembered.blade_answered);
+    go(&mut h, Workspace::Machines);
+    assert_eq!(count(&h, ASKS), 1);
+}
+
+/// An answer for a file machine: no blade file knows such a cutter.
+#[test]
+fn a_file_machine_takes_a_typed_offset() {
+    for at in [Workspace::Prepare, Workspace::Machines] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, _out) = file_garage(&dir);
+        let mut h = window(&dir, &s, &id, at, [1400.0, 1000.0]);
+        click(&mut h, "45°");
+        assert_eq!(count(&h, &text::where_to_find(45.0)), 1, "{at:?}");
+        type_offset(&mut h, "0.4");
+        click(&mut h, text::SET);
+        assert_eq!(offset(&s, &id), Some(0.4));
+        assert_eq!(count(&h, ASKS), 0);
+    }
 }
 
 #[test]

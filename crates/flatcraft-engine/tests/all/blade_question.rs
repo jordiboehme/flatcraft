@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 const JINKA: &str = "jinka-xl-pro-721";
 const CAMEO: &str = "silhouette-cameo-2";
 const VEVOR: &str = "vevor-sk-720t";
+const FILE: &str = "file-output-hpgl";
 const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 
 fn garage() -> MachineId {
@@ -265,11 +266,80 @@ fn firmware_is_never_asked() {
     assert!(asks(&s));
     switch(&mut s, CAMEO);
     assert!(!asks(&s));
-    // Nor is a file or another app.
-    for preset in ["file-output-hpgl", "cricut-design-space-svg"] {
+    // Nor is a file for such a plotter, or another app.
+    for preset in ["file-output-gpgl-cameo2", "cricut-design-space-svg"] {
         let d = dirs();
         assert!(!asks(&session_with(&d, &plain(preset))), "{preset}");
     }
+}
+
+/// Every built-in preset whose plotter FlatCraft steers is asked about, on USB
+/// and as an HPGL file, and no other one. A preset added later counts by
+/// itself.
+#[test]
+fn every_plotter_that_flatcraft_steers_is_asked() {
+    use flatcraft_device::{KnifeCompensation, Protocol, TransportSpec};
+    let d = dirs();
+    let s = session_with(&d, &plain(JINKA));
+    let mut asked = Vec::new();
+    let mut steers_itself = 0;
+    let presets = s.profiles.plotters();
+    for info in presets.iter().filter(|p| !p.simulator) {
+        let p = s.profiles.plotter(&info.id).unwrap();
+        let steered = matches!(p.knife_compensation, KnifeCompensation::Host { .. });
+        let expect = steered
+            && match p.transport {
+                TransportSpec::Usb { .. } => true,
+                TransportSpec::File { .. } => matches!(p.protocol, Protocol::Hpgl { .. }),
+                _ => false,
+            };
+        let d = dirs();
+        let one = session_with(&d, &plain(&p.id));
+        assert_eq!(asks(&one), expect, "{}", p.id);
+        steers_itself += usize::from(matches!(
+            p.knife_compensation,
+            KnifeCompensation::Firmware { .. }
+        ));
+        if expect {
+            asked.push(p.id);
+        }
+    }
+    for id in [
+        JINKA,
+        "jinka-xl-pro-1351",
+        VEVOR,
+        "vevor-eh-720ts",
+        "uscutter-mh-mk2",
+        "skycut-makercraft",
+        FILE,
+    ] {
+        assert!(asked.iter().any(|a| a == id), "{id}: {asked:?}");
+    }
+    assert!(steers_itself > 1);
+}
+
+/// The file goes to a cutter that FlatCraft steers: the answer is in it.
+#[test]
+fn an_hpgl_file_is_asked_about_and_gets_the_answer() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(FILE));
+    with_a_star(&mut s, FILE);
+    assert!(asks(&s) && step_asks(&s));
+    assert_eq!(known(&mut s), json!(false));
+    let before = bytes(&s);
+    s.answer_blade(&garage(), 45.0, Some(0.4)).unwrap();
+    assert!(!asks(&s) && !step_asks(&s));
+    assert_eq!(known(&mut s), json!(true));
+    assert_ne!(bytes(&s), before);
+}
+
+/// A file for a Cameo 2 is not asked about, whatever its copy says.
+#[test]
+fn a_gpgl_file_is_not_asked_about() {
+    let d = dirs();
+    own_preset(&d, "file-output-gpgl-cameo2", &host(0.45));
+    let s = session_with(&d, &plain("mine"));
+    assert!(!asks(&s));
 }
 
 #[test]
