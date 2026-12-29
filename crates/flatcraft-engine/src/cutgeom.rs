@@ -1060,6 +1060,7 @@ fn object_pieces_clipped(
                     tolerance_mm: tol,
                     min_width_mm,
                 },
+                false,
             );
             (pieces, facts, bounds, false)
         }
@@ -1188,7 +1189,8 @@ fn cut_bounds_in(
         Some(b) => b,
         None => {
             let affine = centred.affine(object.local_bounds);
-            let b = cut_bounds_of(&object.geometry, &object.cut, affine, knife);
+            let styled = crate::line_styles::has_any(object);
+            let b = cut_bounds_of(&object.geometry, &object.cut, affine, knife, styled);
             memo.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .put(key, &object.geometry, b);
@@ -1262,6 +1264,8 @@ pub(crate) struct BoundsMemoKey {
     mirror: bool,
     mode: u8,
     strokes: u8,
+    /// It has a line style other than cut.
+    styled: bool,
 }
 
 impl BoundsMemoKey {
@@ -1285,6 +1289,7 @@ impl BoundsMemoKey {
             mirror: t.mirror,
             mode: object.cut.mode as u8,
             strokes: object.cut.strokes as u8,
+            styled: crate::line_styles::has_any(object),
         }
     }
 }
@@ -1368,17 +1373,20 @@ fn for_box(options: &CutOptions, knife: Knife) -> CutOptions {
 }
 
 /// [`cut_bounds`] of geometry placed with `affine` and cut with `options`,
-/// worked out every time.
+/// worked out every time. `styled` says that a line of the object has a style
+/// other than cut.
 pub fn cut_bounds_of(
     geometry: &[CutPath],
     options: &CutOptions,
     affine: Affine,
     knife: Knife,
+    styled: bool,
 ) -> Option<Rect> {
+    let whole = draws_whole(options, styled);
     let options = &for_box(options, knife);
     geometry
         .iter()
-        .filter_map(|p| measured(p, options, affine, knife)?.bounds())
+        .filter_map(|p| measured(p, options, affine, knife, whole)?.bounds())
         .reduce(|a, b| a.union(b))
 }
 
@@ -1389,9 +1397,11 @@ pub fn cut_outline(object: &Object, knife: Knife) -> Option<Traced> {
         let points = crate::bridge::object::placed_points(object);
         return band_outline(&points, b.width_mm);
     }
+    let whole = draws_whole(&object.cut, crate::line_styles::has_any(object));
     let options = for_box(&object.cut, knife);
     let affine = object.transform.affine(object.local_bounds);
-    let all = (object.geometry.iter()).filter_map(|p| measured(p, &options, affine, knife));
+    let measured = |p| measured(p, &options, affine, knife, whole);
+    let all = object.geometry.iter().filter_map(measured);
     let all: Vec<Drawn> = all.collect();
     (!all.is_empty()).then(|| Traced::new(&all))
 }
@@ -1437,10 +1447,23 @@ impl Drawn {
     }
 }
 
+/// Whether the job draws the edges of an object as they are, slivers too: a
+/// line with a style does not go through the cut ([`styled_pieces`]). The
+/// modes across objects cut every line solid.
+fn draws_whole(options: &CutOptions, styled: bool) -> bool {
+    styled && !options.mode.is_cross_object()
+}
+
 /// What a box of `path` measures (see [`path_box`]). `options` are those of
-/// [`for_box`].
-fn measured(path: &CutPath, options: &CutOptions, affine: Affine, knife: Knife) -> Option<Drawn> {
-    if cuts_its_fill(path, options, affine) {
+/// [`for_box`]; `whole` is [`draws_whole`].
+fn measured(
+    path: &CutPath,
+    options: &CutOptions,
+    affine: Affine,
+    knife: Knife,
+    whole: bool,
+) -> Option<Drawn> {
+    if !whole && cuts_its_fill(path, options, affine) {
         let (pieces, left) = cut_path_counted(
             path,
             options,

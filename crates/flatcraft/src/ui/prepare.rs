@@ -921,6 +921,8 @@ struct ShapeKey {
     /// The knife's tolerance and narrowest feature, as bits: slivers do
     /// not count for the bounds.
     knife: [u64; 2],
+    /// It has a line style other than cut: then slivers count.
+    styled: bool,
     /// It has shapes to edit, so the counts are built.
     editable: bool,
 }
@@ -937,6 +939,7 @@ impl ShapeKey {
             min_width,
         );
         key.editable = has_shapes(o);
+        key.styled = flatcraft_engine::line_styles::has_any(o);
         key
     }
 
@@ -962,6 +965,7 @@ impl ShapeKey {
                 min_width.tolerance_mm.to_bits(),
                 min_width.min_width_mm.to_bits(),
             ],
+            styled: false,
             editable: false,
         }
     }
@@ -1008,6 +1012,8 @@ pub struct ShapeInput {
     pub min_width: flatcraft_engine::cutgeom::Knife,
     /// The object's shape edits, with the last build.
     pub shapes: Option<flatcraft_core::shapes::ShapeEdits>,
+    /// It has a line style other than cut: the box then holds slivers too.
+    pub styled: bool,
     /// It can have shapes to edit (see `has_shapes`).
     pub editable: bool,
     /// The counts and ring map of the last shape built from the same
@@ -1026,6 +1032,7 @@ impl ShapeInput {
             cut: o.cut,
             min_width,
             shapes: o.shapes.clone(),
+            styled: flatcraft_engine::line_styles::has_any(o),
             editable: has_shapes(o),
             counted: None,
         }
@@ -1034,6 +1041,7 @@ impl ShapeInput {
     fn key(&self) -> ShapeKey {
         ShapeKey {
             editable: self.editable,
+            styled: self.styled,
             ..ShapeKey::placed(
                 &self.geometry,
                 &self.transform,
@@ -1059,6 +1067,10 @@ impl ShapeInput {
         );
         o.frame = self.frame;
         o.shapes = self.shapes.clone();
+        if self.styled {
+            // Which one is no matter to a box.
+            o.line_style = flatcraft_core::line_style::LineStyle::None;
+        }
         o
     }
 }
@@ -4225,6 +4237,7 @@ mod tests {
             cut: CutOptions::default(),
             min_width: Default::default(),
             shapes: None,
+            styled: false,
             editable: true,
             counted: None,
         };

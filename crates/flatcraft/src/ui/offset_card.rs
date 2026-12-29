@@ -108,6 +108,7 @@ pub fn object_of(o: &ObjView) -> Object {
     let mut x = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
     x.id = ObjectId(o.id);
     x.handwriting = o.handwriting.clone();
+    x.line_style = o.line_style.clone();
     x
 }
 

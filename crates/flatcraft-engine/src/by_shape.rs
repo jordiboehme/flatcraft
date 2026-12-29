@@ -376,8 +376,7 @@ impl Outlines {
         }
         #[cfg(test)]
         tests::TRACED.with(|n| n.set(n.get() + 1));
-        let mut centred =
-            Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
+        let mut centred = crate::line_styles::shape_of(o);
         centred.transform.center_mm = Point::ORIGIN;
         let traced = cut_outline(&centred, knife)
             .unwrap_or_else(|| Traced::of_lines(&centred.placed_paths()));

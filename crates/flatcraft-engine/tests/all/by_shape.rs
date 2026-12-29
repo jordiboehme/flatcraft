@@ -300,6 +300,65 @@ fn keeps_by_group(shop: &Shop, spacing: f64) {
 
 // --------------------------------------------------------------- what counts
 
+/// A square and a sliver beside it that no blade cuts: with a line style the
+/// job draws all of its edge, so the box and the outline hold it all.
+#[test]
+fn a_line_style_counts_with_all_that_is_drawn() {
+    // 10 mm wide where the sliver is left out, else 30.
+    let path = "M0 0H10V10H0Z M12 0H30V0.02H12Z";
+    let whole = |b: Rect, id: u64, shop: &Shop| {
+        let lines = cut(shop)[&id].bounds().unwrap();
+        assert!(lines.width() > 25.0, "{lines:?}");
+        let slack = b.inflate(0.001, 0.001);
+        assert!(slack.union(lines) == slack, "{lines:?} in {b:?}");
+    };
+    for fit in ["boxes", "shapes"] {
+        let mut shop = Shop::new(MAT);
+        let mut ids = Vec::new();
+        for n in 0..12 {
+            let y = 6.0 + 12.0 * f64::from(n);
+            ids.push(shop.shape("s", [50.0, y, 30.0, 10.0], path));
+        }
+        let solid = at(&shop.s, ids[0]);
+        assert!((solid.width() - 10.0).abs() < 0.01, "{solid:?}");
+        // One as a whole, one with a single line of that style.
+        let fold = json!({ "ids": ids[..11], "style": "fold" });
+        shop.run("object.set_line_style", fold);
+        let one = json!({ "id": ids[11], "shapes": [{ "shape": 1 }], "style": "fold" });
+        shop.run("shape.set_line_style", one);
+        let params = json!({ "fit": fit, "spacing_mm": 3.0, "allow_turning": true });
+        let done = arrange(&mut shop, params);
+        assert_eq!(done["did_not_fit"], json!([]), "{fit}: {done}");
+        for id in &ids[..11] {
+            whole(at(&shop.s, *id), *id, &shop);
+        }
+        keeps(&shop, 3.0);
+    }
+}
+
+/// The check for earlier cuts sees the same outline.
+#[test]
+fn a_line_style_counts_for_earlier_cuts_too() {
+    for styled in [false, true] {
+        // The bay of the "C" begins at 48 mm, and the sliver reaches out of it.
+        let mut shop = cut_cee(5.0);
+        let s = shop.shape(
+            "s",
+            [60.0, 100.0, 30.0, 10.0],
+            "M20 0H30V10H20Z M0 5H18V5.02H0Z",
+        );
+        if styled {
+            shop.run(
+                "object.set_line_style",
+                json!({ "ids": [s], "style": "fold" }),
+            );
+        }
+        crate::earlier_place::read(&mut shop.s);
+        let found = earlier::around::found(&shop.s, shop.s.doc()).unwrap();
+        assert_eq!(!found.too_near.is_empty(), styled, "{found:?}");
+    }
+}
+
 /// Copies, linked ones, hidden and skipped objects.
 #[test]
 fn everything_on_the_mat_counts_as_it_does_by_boxes() {
