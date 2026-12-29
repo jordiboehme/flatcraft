@@ -21,7 +21,7 @@ use super::{FlatCraftApp, Toast, groups, lock, metrics};
 // ---------------------------------------------------------------- texts
 
 /// The text of the card.
-pub const WHY_IT_MATTERS: &str = "The tip of a blade trails a little behind its middle, and how far depends on the blade. FlatCraft steers around that. With the wrong value small circles do not close and corners get little tails.";
+pub const WHY_IT_MATTERS: &str = "The tip of a blade trails a little behind its middle, and how far depends on the blade. With the wrong value small circles do not close.";
 pub const ANOTHER: &str = "Another one...";
 pub const ANOTHER_CARD: &str = "For a blade with another angle, or when you know its offset. Opens the blade in Machines, where you type the offset.";
 pub const UNKNOWN: &str = "I don't know";

@@ -132,6 +132,18 @@ fn offset(s: &SharedSession, id: &MachineId) -> Option<f64> {
 }
 
 #[test]
+fn the_card_says_why_in_two_sentences() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    let mut h = prepare(&dir, &s, &id);
+    let why = "The tip of a blade trails a little behind its middle, and how far depends on the blade. With the wrong value small circles do not close.";
+    for at in [Workspace::Prepare, Workspace::Machines] {
+        go(&mut h, at);
+        assert!(h.query_by_label(why).is_some(), "{at:?}");
+    }
+}
+
+#[test]
 fn a_click_on_45_sets_the_offset_of_the_blade_file() {
     for at in [Workspace::Prepare, Workspace::Machines] {
         let dir = tempfile::tempdir().unwrap();
