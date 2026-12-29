@@ -160,6 +160,9 @@ pub struct SeriesInput {
     /// and the resolved profiles, with the cached cut geometry as a seed.
     pub input: JobInput,
     pub offsets_mm: Vec<f64>,
+    /// What earlier cuts take on the sheet, for a search that keeps
+    /// [`GAP_MM`].
+    pub earlier: Vec<Rect>,
 }
 
 /// Step 1, under the lock: checks the offsets, the send gate (with
@@ -199,6 +202,7 @@ pub fn prepare(
     // is never mirrored, and neither is the design for it.
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let gap = s.prefs.roll_start_gap();
+    let earlier = crate::earlier::around::Around::of(s, st).ready()?;
     let placing = s.plotter_of_job(doc, &plotter, machine.as_ref());
     let start = crate::start::cut_place(doc, &facts, &placing, input.knife(), gap).start;
     Ok(SeriesInput {
@@ -207,6 +211,7 @@ pub fn prepare(
             None => input,
         },
         offsets_mm: offsets_mm.to_vec(),
+        earlier: earlier.of_step(doc.job.primary().id, GAP_MM),
     })
 }
 
@@ -441,6 +446,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         .objects
         .iter()
         .filter_map(|o| crate::report::object_bounds(job_input, o))
+        .chain(input.earlier.iter().copied())
         .collect();
     let on_moved_roll;
     let (origin, job_input, used) = match &job_input.start {

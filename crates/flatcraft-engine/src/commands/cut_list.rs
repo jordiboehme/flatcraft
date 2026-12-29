@@ -20,6 +20,7 @@ use crate::cut_list::send::{self, NOTHING_FITS};
 use crate::cut_list::sheet::{self, MAX_PIECES, NoRoom, Options, Pick, Sheet};
 use crate::cut_list::ticks::Row;
 use crate::cut_list::{self as list, CutDesign, Entry, EntryId, fits, store, take};
+use crate::earlier::around::OnSheet;
 use crate::job::{DEFAULT_NAME, display_name};
 use crate::jobs::{JobId, JobState};
 use crate::machines::MachineId;
@@ -564,11 +565,17 @@ fn cut_together(
         let options = Options {
             gap_mm: p.gap_mm,
             may_turn: p.allow_turning,
+            earlier: OnSheet::read(&own, &picks),
         };
+        let earlier = options.earlier.clone();
+        let taken = !earlier.boxes.is_empty();
         let sheet = sheet::join(&own, &picks, options)?;
         let too_large = too_large(&sheet, &picks);
         if sheet.placed.is_empty() {
-            let whys: Vec<String> = too_large.into_iter().map(|(_, why)| why).collect();
+            let mut whys: Vec<String> = too_large.into_iter().map(|(_, why)| why).collect();
+            if taken && !sheet.left.is_empty() {
+                whys.push(NO_ROOM_BESIDE.into());
+            }
             return Err(CommandError::Refused(format!(
                 "{NOTHING_FITS} {}",
                 whys.join(" ")
@@ -594,15 +601,27 @@ fn cut_together(
             .collect();
         let name = send::job_name(&designs);
         let mut value = send::cut_now(session, &sheet, designs, &machine, origin, |s| {
-            since.check(s)
+            since.check(s)?;
+            match earlier.is_current(s) {
+                true => Ok(()),
+                false => Err(CommandError::Refused(TICKED_MEANWHILE.into())),
+            }
         })?;
         value["name"] = json!(name);
         value["placed"] = json!(placed);
         value["left"] = json!(left);
+        if taken || !earlier.missing.is_empty() {
+            value["earlier_cuts"] =
+                json!({ "distance_mm": earlier.distance_mm, "missing": earlier.missing });
+        }
         value["used_mm"] = json!([round3(sheet.used_mm.0), round3(sheet.used_mm.1)]);
         Ok(value)
     })
 }
+
+const TICKED_MEANWHILE: &str = "The earlier cuts on the sheet changed while the designs were packed, so nothing was sent. Cut them together again.";
+
+const NO_ROOM_BESIDE: &str = "The earlier cuts on the sheet leave no room. Ask the person to put in a new sheet and say so in FlatCraft.";
 
 /// What a call that packs started from.
 struct Since {
@@ -748,7 +767,7 @@ command!(
     mutates: false,
     params: CutTogetherParams,
     run: run_cut_together,
-    description: "Packs designs of the cut list onto one sheet and sends them as one job to their machine, by the rules of job.send. A piece is a whole design with all its steps and is never taken apart. All entries must have the same machine, mat and settings as the first one; else it is refused and says which entry differs in what. A plotter or the test machine waits at its start check: read it with jobs.get, tell the person what it says, and confirm it with jobs.start only while the person turned on 'Allow agents to start jobs'. Without that the person starts the job at the FlatCraft window, and without a window the call is refused. While nobody has chosen how to mirror a design that is cut from the back it is refused: job.set_mirror in its project, then cut_list.add again, since an entry is a copy. gap_mm and allow_turning count for this job only and never change what the person has set in Jobs. The list does not change either: the entries, their numbers and what the person ticked stay, so tell the person what is in the job before they cut the same once more. What does not fit is not cut and never queued: call again with the numbers of left for the next sheet. When nothing fits, or the job cannot be planned, or the person takes one of the designs off the list or cuts it meanwhile, it is an error with the reason and nothing is queued. When you got no answer, look at jobs.list before you call again: the job may be there. Returns what job.send returns for this machine (job_id, state, and check while it waits, or files, bytes_sent and cut_log_entry of a machine that writes files; warnings: [text] when there is something to watch out for, tell the person), with name (of the job), placed: [{id, name, count}] (the pieces in the job), left: [{id, name, count, too_large (null: it fits on another sheet, or why it fits on none and what to do)}] and used_mm: [width, height] (the size of what is cut).",
+    description: "Packs designs of the cut list onto one sheet and sends them as one job to their machine, by the rules of job.send. A piece is a whole design with all its steps and is never taken apart. All entries must have the same machine, mat and settings as the first one; else it is refused and says which entry differs in what. A plotter or the test machine waits at its start check: read it with jobs.get, tell the person what it says, and confirm it with jobs.start only while the person turned on 'Allow agents to start jobs'. Without that the person starts the job at the FlatCraft window, and without a window the call is refused. While nobody has chosen how to mirror a design that is cut from the back it is refused: job.set_mirror in its project, then cut_list.add again, since an entry is a copy. gap_mm and allow_turning count for this job only and never change what the person has set in Jobs. The list does not change either: the entries, their numbers and what the person ticked stay, so tell the person what is in the job before they cut the same once more. When the person switched earlier cuts on for the machine and ticked jobs, the pieces go around what those jobs cut, and the answer has earlier_cuts: {distance_mm, missing: [a ticked job whose place is not known, with the reason]}: tell the person what is missing, the job may lie on it. What does not fit is not cut and never queued: call again with the numbers of left for the next sheet. When nothing fits, or the job cannot be planned, or the person takes one of the designs off the list or cuts it meanwhile, it is an error with the reason and nothing is queued. When you got no answer, look at jobs.list before you call again: the job may be there. Returns what job.send returns for this machine (job_id, state, and check while it waits, or files, bytes_sent and cut_log_entry of a machine that writes files; warnings: [text] when there is something to watch out for, tell the person), with name (of the job), placed: [{id, name, count}] (the pieces in the job), left: [{id, name, count, too_large (null: it fits on another sheet, or why it fits on none and what to do)}] and used_mm: [width, height] (the size of what is cut).",
 );
 
 #[cfg(test)]

@@ -864,6 +864,9 @@ pub struct JobInput {
     pub placing_offset_mm: Option<f64>,
     /// The whole job is larger than the roll, so no part of it is built.
     pub too_large: Option<Oversize>,
+    /// How the design lies to the earlier cuts on its sheets. Only the
+    /// report reads it, and only who asks for one fills it in.
+    pub earlier: Option<crate::earlier::around::Found>,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1676,6 +1679,7 @@ impl JobInput {
             start: self.start,
             placing_offset_mm: self.placing_offset_mm,
             too_large: self.too_large.clone(),
+            earlier: None,
         }
     }
 
@@ -1738,6 +1742,7 @@ impl JobInput {
             start: None,
             placing_offset_mm: None,
             too_large: None,
+            earlier: None,
         }
     }
 

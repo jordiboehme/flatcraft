@@ -13,6 +13,7 @@ use flatcraft_engine::cut_list::send;
 use flatcraft_engine::cut_list::sheet::{self, Options, Pick as Piece, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{Entry, store};
+use flatcraft_engine::earlier::around::OnSheet;
 use flatcraft_engine::jobs::draft::Draft;
 use flatcraft_engine::jobs::{FrozenJob, stored};
 use flatcraft_engine::machines::MachineId;
@@ -174,6 +175,7 @@ pub(super) fn pack(
     let options = Options {
         gap_mm: key.gap_mm,
         may_turn: key.turn,
+        earlier: OnSheet::read(s, &picks),
     };
     let sheet = sheet::join(s, &picks, options).map_err(|e| person_text(&e))?;
     let first = &key.wants[0].entry;

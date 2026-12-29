@@ -7,10 +7,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    arrange_bounds, centred_turned_arrange_bounds, command, common_box, covered_groups,
+    NoParams, arrange_bounds, centred_turned_arrange_bounds, command, common_box, covered_groups,
     cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, refuse_members,
     resolve_ids, translate, unit_leaves, units_named,
 };
+use crate::earlier::around::{self, Around};
 use crate::offset::links::{joined, outline_sources, redirect};
 use crate::placement;
 use crate::session::{CommandError, Origin, Session};
@@ -425,6 +426,8 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         resolve_ids(s, &p.ids)?
     };
     let mw = knife_of(s);
+    let earlier = Around::of(s, s.doc()).ready()?;
+    let as_one = !earlier.is_idle() && around::flips_as_one(s, &s.doc().document);
     let doc = &mut s.doc_mut().document;
     // A whole group packs as one item, a member picked inside a group
     // alone (see `placement::auto_keys` and `placement::auto_units`).
@@ -492,8 +495,15 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         })
         .collect();
     let objects = placement::auto_units(&leaves);
-    let plan =
-        placement::auto_arrange(&objects, &chosen_units, area, p.spacing_mm, p.allow_turning);
+    let of_units: Vec<(ObjectId, ObjectId)> = leaves.iter().map(|(u, o)| (*u, o.key)).collect();
+    let plan = placement::auto_arrange(
+        &objects,
+        &chosen_units,
+        area,
+        p.spacing_mm,
+        p.allow_turning,
+        &earlier.for_units(doc, &of_units, as_one),
+    );
     let mut did_not_fit = plan.did_not_fit.clone();
     let mut placed = Vec::new();
     let mut turned = Vec::new();
@@ -520,13 +530,17 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
             did_not_fit.push(id);
         }
     }
-    Ok(json!({
+    let mut out = json!({
         "placed": ids_json(&placed),
         "did_not_fit": ids_json(&did_not_fit),
         "fixed": ids_json(&plan.fixed),
         "hidden": ids_json(&plan.hidden),
         "turned": ids_json(&turned),
-    }))
+    });
+    if as_one && !did_not_fit.is_empty() {
+        out["why"] = around::AS_ONE.into();
+    }
+    Ok(out)
 }
 
 command!(
@@ -536,7 +550,7 @@ command!(
     mutates: true,
     params: AutoParams,
     run: run_auto,
-    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; neither are bridges (see object.add_bridge), which move with the shapes they hold; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange or Auto-copy group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
+    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; neither are bridges (see object.add_bridge), which move with the shapes they hold; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange or Auto-copy group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. When the person switched earlier cuts on for the machine and ticked jobs, the objects also keep the distance set there from what those jobs cut on the same sheet, and the reply has earlier_cuts: {distance_mm, too_near: [ids], missing: [a ticked job whose place is not known, with the reason], warnings: [text]}; tell the person every warning. With Mirror set to Whole layout the pieces change sides when they are cut, so next to earlier cuts all of them are placed together where none is, or nothing moves and why says so. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
 );
 
 /// Why Place beside the design cannot move the objects.
@@ -595,7 +609,8 @@ pub(crate) enum Placed {
 }
 
 /// Moves the objects `leaves` as one block to the nearest free spot of
-/// the cutting area, `spacing` mm from every other object.
+/// the cutting area, `spacing` mm from every other object and clear of the
+/// earlier cuts on their sheets. Refused while those are not read.
 pub(crate) fn place_beside(
     s: &mut Session,
     leaves: &[ObjectId],
@@ -603,8 +618,13 @@ pub(crate) fn place_beside(
 ) -> Result<Placed, CommandError> {
     let area = cutting_area(s)?;
     let mw = knife_of(s);
+    let earlier = Around::of(s, s.doc()).ready()?;
+    let as_one = !earlier.is_idle() && around::flips_as_one(s, &s.doc().document);
     let doc = &mut s.doc_mut().document;
-    let beside = beside_of(doc, leaves, mw);
+    let mut beside = beside_of(doc, leaves, mw);
+    beside.earlier = earlier.boxes_for(doc, leaves);
+    beside.earlier_mm = earlier.distance_mm;
+    beside.as_one = as_one;
     if beside.block().is_none() {
         return Ok(Placed::Nothing);
     }
@@ -651,7 +671,7 @@ command!(
     mutates: true,
     params: PlaceBesideParams,
     run: run_place_beside,
-    description: "Moves objects as one block, keeping size and rotation, to the free spot of the cutting area nearest to where they are, in one undo step: the block keeps spacing_mm (default 5) from every other visible object (members of Auto-arrange and Auto-copy groups included) and from the frame of every Auto-arrange or Auto-copy group that keeps clear of other objects (around_others, see group.auto_arrange and group.auto_copy). Use it after an import that landed on the design. A block that already lies inside the cutting area and at least spacing_mm from everything stays where it is. Works on bounding boxes (as arrange.auto sees them); the spot is looked for on a 1 mm grid, the nearest top-left corner to the block's top-left (ties: nearer the top, then nearer the left). A whole group moves with the block and keeps its places; a whole Auto-arrange or Auto-copy group counts by its frame. A linked outline (see object.offset) moves with its sources. Hidden objects in the list move with the block but do not count in its box; when nothing in the list has a box (all hidden, or no shapes), the call is refused with \"There is nothing to place: these objects are hidden or have no shapes. Show them first, or pick others.\" An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be moved on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Without room, nothing moves and the call is refused with \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" An empty ids list means the current selection. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {ids, moved_by_mm: [dx, dy]}.",
+    description: "Moves objects as one block, keeping size and rotation, to the free spot of the cutting area nearest to where they are, in one undo step: the block keeps spacing_mm (default 5) from every other visible object (members of Auto-arrange and Auto-copy groups included) and from the frame of every Auto-arrange or Auto-copy group that keeps clear of other objects (around_others, see group.auto_arrange and group.auto_copy). Use it after an import that landed on the design. A block that already lies inside the cutting area and at least spacing_mm from everything stays where it is. Works on bounding boxes (as arrange.auto sees them); the spot is looked for on a 1 mm grid, the nearest top-left corner to the block's top-left (ties: nearer the top, then nearer the left). A whole group moves with the block and keeps its places; a whole Auto-arrange or Auto-copy group counts by its frame. A linked outline (see object.offset) moves with its sources. Hidden objects in the list move with the block but do not count in its box; when nothing in the list has a box (all hidden, or no shapes), the call is refused with \"There is nothing to place: these objects are hidden or have no shapes. Show them first, or pick others.\" An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be moved on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Without room, nothing moves and the call is refused with \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" An empty ids list means the current selection. Origin the 0,0 of the grid printed on the mat, y down, units mm. When the person switched earlier cuts on for the machine and ticked jobs, the objects also keep the distance set there from what those jobs cut on the same sheet, and the reply has earlier_cuts: {distance_mm, too_near: [ids], missing: [a ticked job whose place is not known, with the reason], warnings: [text]}; tell the person every warning. Returns {ids, moved_by_mm: [dx, dy]}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -693,7 +713,9 @@ fn run_side_by_side(
     moved.extend(doc.objects.iter().map(|o| o.id).filter(|id| {
         !set.contains(id) && set.contains(&crate::projection::redirect_one(doc, *id))
     }));
-    let taken = beside_of(doc, &moved, mw).taken;
+    let mut taken = beside_of(doc, &moved, mw).taken;
+    let earlier = Around::of(s, s.doc()).ready()?;
+    taken.extend(earlier.obstacles_for(doc, &moved, DEFAULT_SPACING_MM));
     let places = placement::side_by_side(&sizes, &taken, area, DEFAULT_SPACING_MM);
     let doc = &mut s.doc_mut().document;
     for ((leaves, from), to) in items.into_iter().zip(places) {
@@ -719,7 +741,32 @@ command!(
     mutates: true,
     params: SideBySideParams,
     run: run_side_by_side,
-    description: "Puts objects next to each other in reading order, in one undo step: from the top left of the cutting area to the right, 5 mm apart, a new row when the row is full, in the order of ids. Other objects stay where they are, and a place less than 5 mm from one is skipped: every other visible object counts by its box, in every step, and so does the frame of every Auto-arrange or Auto-copy group that keeps clear of other objects (as for object.place_beside). An object the rows have no room for takes the first free place of the cutting area; only when there is none do the rows go on below it (the report says outside_area). A roll has the length for more rows. The window runs it after an import of several files, so one edit.undo gives each file the place object.import gave it. A group moves as one. Refused for an object inside an Auto-arrange or Auto-copy group. An empty ids list means the current selection. Units mm, origin the 0,0 of the grid printed on the mat, y down. Returns {ids, report: {shapes, issues}}: the checks of the objects at their new places.",
+    description: "Puts objects next to each other in reading order, in one undo step: from the top left of the cutting area to the right, 5 mm apart, a new row when the row is full, in the order of ids. Other objects stay where they are, and a place less than 5 mm from one is skipped: every other visible object counts by its box, in every step, and so does the frame of every Auto-arrange or Auto-copy group that keeps clear of other objects (as for object.place_beside). An object the rows have no room for takes the first free place of the cutting area; only when there is none do the rows go on below it (the report says outside_area). A roll has the length for more rows. The window runs it after an import of several files, so one edit.undo gives each file the place object.import gave it. A group moves as one. Refused for an object inside an Auto-arrange or Auto-copy group. An empty ids list means the current selection. Units mm, origin the 0,0 of the grid printed on the mat, y down. When the person switched earlier cuts on for the machine and ticked jobs, the objects also keep the distance set there from what those jobs cut on the same sheet, and the reply has earlier_cuts: {distance_mm, too_near: [ids], missing: [a ticked job whose place is not known, with the reason], warnings: [text]}; tell the person every warning. Returns {ids, report: {shapes, issues}}: the checks of the objects at their new places.",
+);
+
+fn run_next_to_earlier(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
+    let d = match around::place_block(s)? {
+        around::Placed::Free => return Ok(json!({ "placed": "free" })),
+        around::Placed::NoRoom => return Ok(json!({ "placed": "no_room", "why": NO_ROOM })),
+        around::Placed::Moved(d) => d,
+    };
+    // All of it, hidden and skipped objects too: it stays one design.
+    let doc = &mut s.doc_mut().document;
+    let all: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+    for id in redirect(doc, &all) {
+        translate(object_mut(doc, id)?, d);
+    }
+    Ok(json!({ "placed": "moved", "moved_by_mm": [d.x, d.y] }))
+}
+
+command!(
+    ArrangeNextToEarlierCuts,
+    id: "arrange.next_to_earlier_cuts",
+    title: "Place next to earlier cuts",
+    mutates: true,
+    params: NoParams,
+    run: run_next_to_earlier,
+    description: "Moves the whole design as one block, never turned, to the free spot of the cutting area nearest to where it is, clear of the earlier cuts the person ticked for the sheet on the mat. Only the person switches earlier cuts on and ticks jobs, in the window; while they are off, on a roll, or with nothing ticked, the design stays. FlatCraft cannot see the mat: it only knows the ticked jobs. The design moves when one of its objects lies on an earlier cut or nearer than the distance the person set, as it is cut (mirrored when the job is mirrored), or when its weeding lines may run over one. Each step keeps clear of the cuts on its own sheet, and the spot is free for all of them. Hidden and skipped objects move along. Units mm, on a 1 mm grid. Returns {placed: 'free' (it was clear, nothing changed), 'moved' or 'no_room' (nothing moved, with why), moved_by_mm: [dx, dy] when it moved, earlier_cuts: {distance_mm, too_near: [ids], missing: [a ticked job whose place is not known, with the reason], warnings: [text]} when something is ticked}. Tell the person every warning: a job in missing was not kept clear of.",
 );
 
 #[cfg(test)]

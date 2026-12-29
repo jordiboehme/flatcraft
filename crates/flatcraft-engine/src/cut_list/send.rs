@@ -82,7 +82,9 @@ pub(crate) fn cut_now(
     let (click, hook) = click(session, sheet, designs, machine, origin, false)?;
     let ready = unlocked::compute("job.send", hook, || click.freeze(None))?;
     let sent = ready.send_after(|| {
-        let s = session.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut s = session.lock().unwrap_or_else(PoisonError::into_inner);
+        // A job that just ended may be ticked as an earlier cut.
+        s.follow_machines();
         still(&s).map(|()| s)
     })?;
     Ok(sent.value)

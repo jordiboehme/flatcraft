@@ -142,11 +142,14 @@ pub enum Code {
     /// Handwriting that is cut itself in a step with a blade: it is made
     /// for a pen. One for all of them in a step. Information only.
     HandwritingBlade,
+    /// What is cut lies on an earlier cut the person ticked, or too near to
+    /// one. Also when a ticked job has no outline: then nobody knows.
+    OnEarlierCut,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 41] = [
+    pub const ALL: [Code; 42] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -188,6 +191,7 @@ impl Code {
         Code::LineStylesUnused,
         Code::LinesCutNowhere,
         Code::HandwritingBlade,
+        Code::OnEarlierCut,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -234,6 +238,7 @@ impl Code {
             Code::LineStylesUnused => "line_styles_unused",
             Code::LinesCutNowhere => "lines_cut_nowhere",
             Code::HandwritingBlade => "handwriting_blade",
+            Code::OnEarlierCut => "on_earlier_cut",
         }
     }
 
@@ -281,6 +286,7 @@ impl Code {
             Code::LineStylesUnused => "Line styles not used",
             Code::LinesCutNowhere => "Lines cut in no step",
             Code::HandwritingBlade => "Handwriting under a blade",
+            Code::OnEarlierCut => "On an earlier cut",
         }
     }
 
@@ -341,6 +347,9 @@ impl Code {
             | Code::AutoArrangeOverflow
             | Code::AutoCopyOverflow
             | Code::LinesCutNowhere
+            // It ruins the cut, and it is about what is ticked now, not
+            // about the project.
+            | Code::OnEarlierCut
             // Only an import says it, and its card has a Dismiss.
             | Code::MissingFont
             | Code::ClipIgnored
@@ -636,7 +645,7 @@ pub(crate) fn quoted(name: &str) -> String {
 
 /// "'a'", "'a' and 'b'", "'a', 'b' and 'c'", "'a', 'b' and 3 more". Equal
 /// names are listed once with their count: "'Ellipse 1' (330) and 'Star'".
-fn names(list: &[&str]) -> String {
+pub(crate) fn names(list: &[&str]) -> String {
     let mut counted: Vec<(String, usize)> = Vec::new();
     for name in list {
         let name = quoted(name);
@@ -1195,8 +1204,69 @@ fn check_light_until(
         .extend(pair_issues(input, ids, &limits, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
     report.issues.extend(handwriting_under_a_blade(input, ids));
+    report.issues.extend(on_earlier_cuts(input, ids));
     mark_hidden(input, &mut report.issues);
     Some(report)
+}
+
+/// `on_earlier_cut`: the objects among `ids` (all when `None`) that lie on an
+/// earlier cut or too near to one, the weeding that may run over one, and each
+/// ticked job whose place is not known.
+fn on_earlier_cuts(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let Some(found) = &input.earlier else {
+        return Vec::new();
+    };
+    let issue = |object_ids: Vec<u64>, message: String, hint: &str| Issue {
+        code: Code::OnEarlierCut,
+        severity: Severity::Warning,
+        hidden: false,
+        object_ids,
+        paths: 0,
+        message,
+        hint: hint.into(),
+        fixes: Vec::new(),
+    };
+    let place = |mut issue: Issue| {
+        issue.fixes.push(Fix {
+            label: "Place next to earlier cuts".into(),
+            description: "Moves the whole design as one block to the nearest free spot.".into(),
+            command: crate::earlier::around::PLACE.into(),
+            args: json!({}),
+        });
+        issue
+    };
+    let mut out = Vec::new();
+    let named = |id: &ObjectId| ids.is_none_or(|ids| ids.contains(id));
+    let near: Vec<&JobObject> = (input.objects.iter())
+        .filter(|o| found.too_near.contains(&o.id) && named(&o.id))
+        .collect();
+    if !near.is_empty() {
+        let list: Vec<&str> = near.iter().map(|o| o.name.as_str()).collect();
+        let (lie, are) = match near.len() {
+            1 => ("lies", "is"),
+            _ => ("lie", "are"),
+        };
+        let message = format!(
+            "{} {lie} on an earlier cut or {are} nearer to one than {}.",
+            names(&list),
+            mm(found.distance_mm)
+        );
+        let hint = "Move the design to a free spot, or untick the earlier job when another sheet is on the mat.";
+        out.push(place(issue(
+            near.iter().map(|o| o.id.0).collect(),
+            message,
+            hint,
+        )));
+    }
+    if ids.is_none()
+        && let Some(message) = found.of_weeding()
+    {
+        let hint = "Place the whole design next to the earlier cuts, or switch the weeding off.";
+        out.push(place(issue(Vec::new(), message, hint)));
+    }
+    let look = "Look at the mat before you cut, or untick that job.";
+    out.extend((found.not_known().into_iter()).map(|m| issue(Vec::new(), m, look)));
+    out
 }
 
 /// `handwriting_blade`: the handwriting among `ids` (all when `None`) that

@@ -281,6 +281,9 @@ fn execute_on(
     origin: Origin,
     pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
 ) -> Result<Value, CommandError> {
+    if let Some(again) = crate::earlier::around::reads(id) {
+        crate::earlier::around::catch_up_in(session, doc, again);
+    }
     if id == "job.send" {
         return send(session, doc, params, origin, None);
     }

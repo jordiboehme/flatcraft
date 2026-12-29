@@ -470,6 +470,8 @@ impl PlanKey {
             self.area,
             self.spacing_mm,
             self.allow_turning,
+            // Earlier cuts come with their switch in the window.
+            &Default::default(),
         )
     }
 }

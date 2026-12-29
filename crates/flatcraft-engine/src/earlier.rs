@@ -12,6 +12,7 @@
 //! [`key`] says which sheet a design is for, [`sheet`] what is remembered of
 //! it. Both are cheap. [`Look`] is a copy of what is needed to read the
 //! files; reading is slow: never on the UI thread or under the session lock.
+//! [`around`] places a new job next to the earlier ones.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::colour;
-use flatcraft_core::document::{Document, Object, Step, Tool};
+use flatcraft_core::document::{Document, JobSettings, Object, Step, Tool};
 use flatcraft_path::ToolpathKind;
 use kurbo::{Point, Rect};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -28,6 +29,7 @@ use crate::commands::effective_media;
 use crate::cut_list::fits::reason;
 use crate::cut_list::sheet::GAP_MM;
 use crate::cutlog::{self, CutEntry, CutLog, JobEnd, LoggedStep};
+use crate::destination::Destination;
 use crate::jobs::StepState;
 use crate::jobs::state::FrozenJob;
 use crate::jobs::stored::Unusable;
@@ -38,6 +40,10 @@ use crate::offset::links;
 use crate::outlines::{self, Outline, OutlineMedia, OutlinePath, OutlineStep};
 use crate::session::Session;
 use crate::steps::{CutFrom, surely_another_sheet};
+
+pub mod around;
+
+pub use around::{Known, Placed, PlacedNext, Reading, catch_up, hand_in, known, may_read, place};
 
 /// The distance a new job keeps from an earlier cut until the person changes
 /// it, mm. The range is that of the cut list ([`GAP_MM`]).
@@ -269,21 +275,42 @@ pub struct Ghosts {
 pub fn key(s: &Session) -> Result<SheetKey, String> {
     let doc = &s.doc().document;
     let to = s.destination(s.doc().id()).map_err(reason)?;
-    let machine = to
-        .machine
-        .filter(|_| machines::kind(&to.plotter) == MachineKind::Usb)
-        .ok_or(ONLY_A_PLOTTER)?;
-    let (mat, _) = effective_media(&to.plotter, &doc.job).map_err(reason)?;
-    if mat.is_roll() {
-        return Err(ON_A_ROLL.into());
-    }
     let step = doc.job.step(doc.active_step()).unwrap_or(doc.job.primary());
-    Ok(SheetKey {
-        machine: machine.id,
-        mat_id: mat.id.clone(),
-        material_id: step.material_id.clone(),
-        colour: sheet_colour(doc, step),
-    })
+    Ok(OnMat::of(to, &doc.job)?.key(doc, step))
+}
+
+/// The mat of a job on a plotter: what all its sheets have in common.
+struct OnMat {
+    machine: MachineId,
+    mat_id: String,
+}
+
+impl OnMat {
+    /// The error is that of [`key`].
+    fn of(to: Destination, job: &JobSettings) -> Result<Self, String> {
+        let machine = to
+            .machine
+            .filter(|_| machines::kind(&to.plotter) == MachineKind::Usb)
+            .ok_or(ONLY_A_PLOTTER)?;
+        let (mat, _) = effective_media(&to.plotter, job).map_err(reason)?;
+        if mat.is_roll() {
+            return Err(ON_A_ROLL.into());
+        }
+        Ok(Self {
+            machine: machine.id,
+            mat_id: mat.id.clone(),
+        })
+    }
+
+    /// The sheet of `step` of `doc`.
+    fn key(&self, doc: &Document, step: &Step) -> SheetKey {
+        SheetKey {
+            machine: self.machine.clone(),
+            mat_id: self.mat_id.clone(),
+            material_id: step.material_id.clone(),
+            colour: sheet_colour(doc, step),
+        }
+    }
 }
 
 /// The colour of the sheet `step` of the design works on: its own, else that

@@ -1018,6 +1018,9 @@ pub struct Session {
     /// lock is free while it reads.
     #[doc(hidden)]
     pub journal_reader: JournalReader,
+    /// Where the ticked earlier jobs cut, read off the lock
+    /// ([`crate::earlier::hand_in`]).
+    pub(crate) earlier_known: Vec<Arc<crate::earlier::Known>>,
     /// Tests only: runs in the compute step of every command that runs off
     /// the session lock (`crate::unlocked`), without the lock, with the
     /// command id.
@@ -1196,6 +1199,7 @@ impl Session {
             unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: JournalReader::default(),
+            earlier_known: Vec::new(),
             unlocked_hook: None,
         };
         s.docs.push(s.new_doc_state());
@@ -1267,6 +1271,7 @@ impl Session {
             unwritten: BTreeSet::new(),
             save_write_hook: None,
             journal_reader: self.journal_reader.clone(),
+            earlier_known: self.earlier_known.clone(),
             unlocked_hook: None,
         }
     }
@@ -2195,6 +2200,7 @@ impl Session {
                 continue;
             }
             let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
+            let earlier = crate::earlier::around::Around::of(self, &self.docs[index]);
             let state = &mut self.docs[index];
             let before = state.document.clone();
             let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
@@ -2202,7 +2208,7 @@ impl Session {
             let document = &mut state.document;
             // A panic leaves the document as it was.
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::auto_group::pass::run(document, &before, knife, true);
+                crate::auto_group::pass::run(document, &before, knife, true, &earlier);
                 crate::projection::follow_chain(document, Some(&before), None);
                 crate::bridge::follow::follow(document, &before, knife, seed);
             }));
@@ -2400,6 +2406,11 @@ impl Session {
             // A text projection with its own Draw as is set again in its
             // font when its original's words change.
             let fonts = self.fonts();
+            // What earlier jobs cut, for the Auto-arrange groups.
+            let earlier = match crate::auto_group::pass::has_auto(&self.docs[index].document) {
+                true => crate::earlier::around::Around::of(self, &self.docs[index]),
+                false => Default::default(),
+            };
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut resets = crate::shapes::rebuild_all(document);
@@ -2445,7 +2456,8 @@ impl Session {
                     chain(document, &mut projected, &mut detached);
                 }
                 if auto {
-                    crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
+                    let knife_changed = knife != knife_before;
+                    crate::auto_group::pass::run(document, &before, knife, knife_changed, &earlier);
                     chain(document, &mut projected, &mut detached);
                 }
                 // Linked copies this command made get the projections of
@@ -2512,6 +2524,9 @@ impl Session {
                     d.prune_selection();
                 }
                 return Err(CommandError::Failed(LINKS_DRIFTED.into()));
+            }
+            if let Ok(reply) = &mut result {
+                crate::earlier::around::add_to_answer(self, index, command.id(), reply);
             }
         }
         let state = &mut self.docs[index];

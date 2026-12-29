@@ -3038,6 +3038,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             });
         }
         let tree = st.document.tree();
+        // An Auto-arrange group keeps clear of them while its frame is drawn.
+        let around = match frame_live.is_some() || copy_live.is_some() {
+            true => flatcraft_engine::earlier::around::Around::of(&s, st),
+            false => Default::default(),
+        };
         let frame_preview = frame_live.and_then(|(g, frame)| {
             let a = tree.group(ObjectId(g))?.auto_arrange.as_ref()?;
             let key = (doc_id, g, st.revision());
@@ -3049,6 +3054,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     &st.document,
                     ObjectId(g),
                     min_width,
+                    &around,
                 );
                 *frame_prepared = Some((key.0, key.1, key.2, FramePrepared(Arc::new(p))));
             }
@@ -3102,7 +3108,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .as_ref()
                 .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
             if fresh {
-                let p = copies::prepare_source(&st.document, ObjectId(src), min_width)
+                let p = copies::prepare_source(&st.document, ObjectId(src), min_width, &around)
                     .map(|p| FramePrepared(Arc::new(p)));
                 *copy_prepared = Some((key.0, key.1, key.2, p));
             }

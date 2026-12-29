@@ -132,7 +132,7 @@ fn set(s: &mut Session, g: u64, edit: impl FnOnce(&mut AutoArrange)) -> Vec<Obje
             .as_mut()
             .unwrap(),
     );
-    pass::run(doc, &before, knife, false)
+    pass::run(doc, &before, knife, false, &Default::default())
 }
 
 fn settings(s: &Session, g: u64) -> AutoArrange {
@@ -295,7 +295,7 @@ fn rearranging_twice_changes_nothing() {
     let mut doc = s.doc().document.clone();
     let arranged = pass::affected(&g, &doc, knife, true);
     assert_eq!(arranged.len(), 1);
-    pass::run(&mut doc, &g, knife, true);
+    pass::run(&mut doc, &g, knife, true, &Default::default());
     let again: Vec<(u64, Transform)> = doc.objects.iter().map(|o| (o.id.0, o.transform)).collect();
     assert_eq!(again, before);
 }
@@ -589,7 +589,7 @@ fn nothing_happens_without_auto_arrange_groups() {
     // Even an unknown "before" with a moved object does not wake the pass.
     let mut moved = before.clone();
     moved.get_mut(ObjectId(a)).unwrap().transform.center_mm += kurbo::Vec2::new(5.0, 0.0);
-    assert!(pass::run(&mut doc, &moved, knife, true).is_empty());
+    assert!(pass::run(&mut doc, &moved, knife, true, &Default::default()).is_empty());
     assert_eq!(doc.groups, before.groups);
     let t = |d: &flatcraft_core::document::Document| -> Vec<Transform> {
         d.objects.iter().map(|o| o.transform).collect()
@@ -882,7 +882,7 @@ fn a_move_of_one_member_does_not_move_the_frame() {
     let doc = &mut s.doc_mut().document;
     let was = doc.clone();
     doc.get_mut(ObjectId(ids[0])).unwrap().transform.center_mm.x += 10.0;
-    pass::run(doc, &was, knife, false);
+    pass::run(doc, &was, knife, false, &Default::default());
     assert_eq!(settings(&s, g).frame, frame);
     // The group puts it back in its place.
     let after: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();

@@ -28,14 +28,14 @@ use crate::cut_list_sheet::{PLAIN, Shop};
 use crate::stored_jobs::{Ends, finished, until, workshop};
 
 const CAMEO: &str = "silhouette-cameo-2";
-const MAT: &str = "mat-12x12";
+pub(crate) const MAT: &str = "mat-12x12";
 const LONG_MAT: &str = "mat-12x24";
-const ROLL: &str = "no-mat";
+pub(crate) const ROLL: &str = "no-mat";
 const VINYL: &str = "adhesive-vinyl-permanent";
 const PAPER: &str = "copy-paper";
 
 /// A shop with one rectangle, whose Cameo 2 takes every job.
-fn shop() -> (Shop, Ends) {
+pub(crate) fn shop() -> (Shop, Ends) {
     let mut shop = Shop::new(MAT);
     let ends = Ends::default();
     shop.s.use_transports(Box::new(ends.clone()));
@@ -45,36 +45,36 @@ fn shop() -> (Shop, Ends) {
 }
 
 /// Values every material has something to send for.
-fn values(shop: &mut Shop, step: u64) {
+pub(crate) fn values(shop: &mut Shop, step: u64) {
     let what = json!({ "id": step, "speed": 5, "force": 10, "passes": 1 });
     shop.run("steps.set", what);
 }
 
-fn set_material(shop: &mut Shop, id: &str) {
+pub(crate) fn set_material(shop: &mut Shop, id: &str) {
     shop.run("job.set_material", json!({ "id": id }));
     values(shop, 1);
 }
 
 /// The job of the active design where it goes.
-fn frozen(s: &Session) -> FrozenJob {
+pub(crate) fn frozen(s: &Session) -> FrozenJob {
     let doc = s.doc().id();
     let machine = s.destination(doc).unwrap().machine.unwrap();
     freeze(s, doc, &machine, None, None).unwrap()
 }
 
 /// Cuts the active design; the id of the job.
-fn cut(s: &mut Session) -> String {
+pub(crate) fn cut(s: &mut Session) -> String {
     let view = finished(s, s.jobs.submit(frozen(s)));
     assert_eq!(view.cut_log_entry.as_ref(), Some(&view.entry_id));
     s.follow_tools();
     view.entry_id
 }
 
-fn key(s: &Session) -> SheetKey {
+pub(crate) fn key(s: &Session) -> SheetKey {
     earlier::key(s).unwrap()
 }
 
-fn now(s: &Session) -> Sheet {
+pub(crate) fn now(s: &Session) -> Sheet {
     earlier::sheet(s, &key(s))
 }
 
@@ -90,19 +90,19 @@ fn ghosts(s: &Session) -> Ghosts {
     Look::of(s).unwrap().ghosts()
 }
 
-fn on(s: &mut Session) {
+pub(crate) fn on(s: &mut Session) {
     let key = key(s);
     earlier::set(s, &key, true).unwrap();
 }
 
-fn tick(s: &mut Session, ids: &[&String]) {
+pub(crate) fn tick(s: &mut Session, ids: &[&String]) {
     let key = key(s);
     let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
     earlier::set_jobs(s, &key, &ids).unwrap();
 }
 
 /// Another window on the same computer, with an empty design for `like`.
-fn window(shop: &Shop) -> Session {
+pub(crate) fn window(shop: &Shop) -> Session {
     let config = shop.d.config.path();
     let profiles = ProfileStore::load(config).unwrap();
     let mut s = Session::new(profiles, Preferences::default(), false, config.into());
@@ -568,7 +568,7 @@ fn a_stopped_job_keeps_its_whole_outline_free() {
 }
 
 /// Adds a step on a sheet of its own with one rectangle at `x`.
-fn next_sheet(shop: &mut Shop, material: &str, x: f64) {
+pub(crate) fn next_sheet(shop: &mut Shop, material: &str, x: f64) {
     let steps = &shop.s.doc().document.job.steps;
     let last = u64::from(steps.last().unwrap().id.0);
     shop.run(
@@ -583,17 +583,17 @@ fn next_sheet(shop: &mut Shop, material: &str, x: f64) {
     shop.run("object.set_step", json!({ "ids": [r], "step": id }));
 }
 
-fn active(shop: &mut Shop, step: u32) {
+pub(crate) fn active(shop: &mut Shop, step: u32) {
     shop.s.doc_mut().document.step_view.active = StepId(step);
 }
 
-fn colour(shop: &mut Shop, step: u32, colour: Option<&str>) {
+pub(crate) fn colour(shop: &mut Shop, step: u32, colour: Option<&str>) {
     let what = json!({ "id": step, "material_colour": colour });
     shop.run("steps.set", what);
 }
 
-const RED: &str = "#D62828";
-const BLUE: &str = "#1D4ED8";
+pub(crate) const RED: &str = "#D62828";
+pub(crate) const BLUE: &str = "#1D4ED8";
 
 #[test]
 fn each_colour_is_a_sheet_of_its_own() {

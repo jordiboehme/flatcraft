@@ -25,6 +25,7 @@ use crate::commands::{
     arrange_bounds, centred_arrange_bounds, centred_arrange_bounds_turned, translate,
 };
 use crate::cutgeom::Knife;
+use crate::earlier::around::Around;
 use crate::offset::links::outline_sources;
 use crate::placement::{self, AUTO_TURN_DEG};
 
@@ -146,11 +147,12 @@ fn settings_of(doc: &Document, g: ObjectId) -> Option<&AutoArrange> {
 }
 
 /// The [`Prepared`] input of `g`: its members in group order (hidden
-/// units and units without a box left out) and its obstacles.
-pub fn prepare(doc: &Document, g: ObjectId, knife: Knife) -> Prepared {
+/// units and units without a box left out) and its obstacles, `earlier` cuts
+/// with them.
+pub fn prepare(doc: &Document, g: ObjectId, knife: Knife, earlier: &Around) -> Prepared {
     let tree = doc.tree();
     let units = units_in(doc, &tree, g);
-    prepare_units(doc, &tree, g, &units, knife, None)
+    prepare_units(doc, &tree, g, &units, knife, None, earlier)
 }
 
 /// [`prepare`] for the units of `g`, already worked out. With `near`, only
@@ -162,8 +164,10 @@ fn prepare_units(
     units: &[Unit],
     knife: Knife,
     near: Option<Rect>,
+    earlier: &Around,
 ) -> Prepared {
-    let obstacles = obstacles_in(doc, tree, g, knife, near);
+    let mut obstacles = obstacles_in(doc, tree, g, knife, near);
+    obstacles.extend(earlier.of_group(doc, tree, g));
     prepare_with(doc, g, units, knife, obstacles)
 }
 
@@ -366,20 +370,34 @@ fn nothing() -> GroupArranged {
 /// `prepare` (its obstacles only those near `frame`, the rest cannot
 /// change a place), then `layout::arrange` with the settings and `frame`.
 /// `arrange_group` uses the same two steps, and so does the window's live preview.
-pub fn plan_for(doc: &Document, g: ObjectId, frame: Rect, knife: Knife) -> GroupArranged {
+pub fn plan_for(
+    doc: &Document,
+    g: ObjectId,
+    frame: Rect,
+    knife: Knife,
+    earlier: &Around,
+) -> GroupArranged {
     let Some(a) = settings_of(doc, g) else {
         return nothing();
     };
     let settings = AutoArrange { frame, ..a.clone() };
     let tree = doc.tree();
     let units = units_in(doc, &tree, g);
-    let p = prepare_units(doc, &tree, g, &units, knife, Some(zone(&settings)));
+    let near = Some(zone(&settings));
+    let p = prepare_units(doc, &tree, g, &units, knife, near, earlier);
     layout::arrange(&settings, &p.members, &p.obstacles)
 }
 
-/// Arranges `g` now: turns, moves, and stores `turned` and `overflow`.
-pub fn arrange_group(doc: &mut Document, g: ObjectId, knife: Knife) -> GroupArranged {
-    arrange_moving(doc, g, knife).0
+/// Arranges `g` now: turns, moves, and stores `turned` and `overflow`. It
+/// keeps clear of `earlier` cuts, also with Arrange around others off: that
+/// is about the objects of the design.
+pub fn arrange_group(
+    doc: &mut Document,
+    g: ObjectId,
+    knife: Knife,
+    earlier: &Around,
+) -> GroupArranged {
+    arrange_moving(doc, g, knife, earlier).0
 }
 
 /// Moves every object of the unit with `objects` by `d`: an outline
@@ -403,12 +421,17 @@ fn in_group_order(tree: &Tree, g: ObjectId, set: &BTreeSet<ObjectId>) -> Vec<Obj
 
 /// [`arrange_group`], and the boxes before and after of every unit it
 /// moved (only units that really moved).
-fn arrange_moving(doc: &mut Document, g: ObjectId, knife: Knife) -> (GroupArranged, Vec<Rect>) {
+fn arrange_moving(
+    doc: &mut Document,
+    g: ObjectId,
+    knife: Knife,
+    earlier: &Around,
+) -> (GroupArranged, Vec<Rect>) {
     let mut tree = doc.tree();
     let mut units = units_in(doc, &tree, g);
     // An Auto-copy group first gets the units it should hold; the boxes of
     // the copies it lost count as moved.
-    let synced = super::copies::sync_count(doc, g, &tree, &units, knife);
+    let synced = super::copies::sync_count(doc, g, &tree, &units, knife, earlier);
     if synced.changed {
         tree = doc.tree();
         units = units_in(doc, &tree, g);
@@ -421,7 +444,10 @@ fn arrange_moving(doc: &mut Document, g: ObjectId, knife: Knife) -> (GroupArrang
     // the change of the units does not change them.
     let prepared = match synced.obstacles {
         Some(obstacles) => prepare_with(doc, g, &units, knife, obstacles),
-        None => prepare_units(doc, &tree, g, &units, knife, Some(zone(&settings))),
+        None => {
+            let near = Some(zone(&settings));
+            prepare_units(doc, &tree, g, &units, knife, near, earlier)
+        }
     };
     let arranged = layout::arrange(&settings, &prepared.members, &prepared.obstacles);
     // The group's own angle (and its parents') stays: the group turns a
@@ -791,12 +817,14 @@ fn changed_boxes(was: Option<&&Object>, now: Option<&&Object>, knife: Knife) -> 
     old.into_iter().chain(new).collect()
 }
 
-/// The whole pass. Returns the groups it arranged, in order.
+/// The whole pass, around `earlier` cuts. Returns the groups it arranged, in
+/// order.
 pub fn run(
     doc: &mut Document,
     before: &Document,
     knife: Knife,
     knife_changed: bool,
+    earlier: &Around,
 ) -> Vec<ObjectId> {
     if !has_auto(doc) && !has_auto(before) {
         return Vec::new();
@@ -814,7 +842,7 @@ pub fn run(
     while at < queue.len() {
         let g = queue[at];
         at += 1;
-        let (_, moved) = arrange_moving(doc, g, knife);
+        let (_, moved) = arrange_moving(doc, g, knife, earlier);
         if moved.is_empty() {
             continue;
         }
@@ -907,20 +935,26 @@ mod tests {
             AutoArrange::new(Rect::new(20.0, 20.0, 120.0, 120.0)),
         );
         let start = calls();
-        assert_eq!(run(&mut doc, &before, knife, false), vec![g]);
+        assert_eq!(
+            run(&mut doc, &before, knife, false, &Around::default()),
+            vec![g]
+        );
         // The members' boxes (each a few times), never the far objects'.
         assert!(calls() - start < 50, "{} cut boxes", calls() - start);
         // A far object nudged: no group is affected, two cut boxes at most.
         let before = doc.clone();
         doc.get_mut(far[0]).unwrap().transform.center_mm.x += 0.1;
         let start = calls();
-        assert!(run(&mut doc, &before, knife, false).is_empty());
+        assert!(run(&mut doc, &before, knife, false, &Around::default()).is_empty());
         assert!(calls() - start <= 2, "{} cut boxes", calls() - start);
         // A member resized: the group arranges, again without the far boxes.
         let before = doc.clone();
         doc.get_mut(members[0]).unwrap().transform.scale_x = 1.5;
         let start = calls();
-        assert_eq!(run(&mut doc, &before, knife, false), vec![g]);
+        assert_eq!(
+            run(&mut doc, &before, knife, false, &Around::default()),
+            vec![g]
+        );
         assert!(calls() - start < 50, "{} cut boxes", calls() - start);
     }
 }

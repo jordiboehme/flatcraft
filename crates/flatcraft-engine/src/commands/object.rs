@@ -241,7 +241,10 @@ fn import_report(s: &Session, id: ObjectId, found: Vec<Issue>) -> Report {
 /// checks of `ids`.
 pub(crate) fn report_of(s: &Session, ids: &[ObjectId], found: Vec<Issue>) -> Report {
     let mut report = crate::job::JobInput::of(s)
-        .map(|input| report::check(&input, Some(ids)))
+        .map(|mut input| {
+            input.earlier = crate::earlier::around::found(s, s.doc());
+            report::check(&input, Some(ids))
+        })
         .unwrap_or_default();
     let mut issues = found;
     issues.append(&mut report.issues);
@@ -551,6 +554,15 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
     }
     let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
     use super::arrange::Placed;
+    // An import never fails for this: the files are on the mat already.
+    let unread = crate::earlier::around::Around::of(s, s.doc()).unread;
+    if unread {
+        out["placed_beside"] = false.into();
+        if let Some(w) = out["warnings"].as_array_mut() {
+            w.push(crate::earlier::around::UNREAD.into());
+        }
+        return Ok(());
+    }
     let placed = super::arrange::place_beside(s, &ids, spacing)?;
     out["placed_beside"] = matches!(placed, Placed::Moved(_)).into();
     let why = match placed {

@@ -103,7 +103,13 @@ fn near_rect(a: Rect, b: Rect, tol: f64) -> bool {
 fn plan(s: &SharedSession, g: u64, frame: Rect) -> GroupArranged {
     let guard = s.lock().unwrap();
     let knife = flatcraft_engine::commands::knife_of(&guard);
-    pass::plan_for(&guard.doc().document, ObjectId(g), frame, knife)
+    pass::plan_for(
+        &guard.doc().document,
+        ObjectId(g),
+        frame,
+        knife,
+        &Default::default(),
+    )
 }
 
 /// The box of the objects of unit `key` as placed now (the engine's
@@ -2563,7 +2569,13 @@ fn new_copy_badge(s: &SharedSession, source: u64, frame: Rect) -> String {
     use flatcraft_engine::auto_group::copies;
     let guard = s.lock().unwrap();
     let knife = flatcraft_engine::commands::knife_of(&guard);
-    let p = copies::prepare_source(&guard.doc().document, ObjectId(source), knife).unwrap();
+    let p = copies::prepare_source(
+        &guard.doc().document,
+        ObjectId(source),
+        knife,
+        &Default::default(),
+    )
+    .unwrap();
     let settings = AutoArrange {
         copies: Some(AutoCopies {
             source: ObjectId(source),
@@ -2593,7 +2605,7 @@ fn copy_plan(
         .clone()
         .unwrap();
     let source = a.copies.unwrap().source;
-    let p = pass::prepare(doc, ObjectId(g), knife);
+    let p = pass::prepare(doc, ObjectId(g), knife, &Default::default());
     let member = p.members.iter().find(|m| m.key == source).unwrap();
     let settings = AutoArrange { frame, ..a };
     copies::plan(&settings, member, &p.obstacles)
@@ -2883,8 +2895,13 @@ fn the_frame_tool_counts_around_the_same_obstacles_as_the_pass() {
         let guard = s.lock().unwrap();
         let knife = flatcraft_engine::commands::knife_of(&guard);
         let doc = &guard.doc().document;
-        let p =
-            flatcraft_engine::auto_group::copies::prepare_source(doc, ObjectId(a), knife).unwrap();
+        let p = flatcraft_engine::auto_group::copies::prepare_source(
+            doc,
+            ObjectId(a),
+            knife,
+            &Default::default(),
+        )
+        .unwrap();
         let outline_box =
             flatcraft_engine::commands::arrange_bounds(doc.get(ObjectId(outline)).unwrap(), knife)
                 .unwrap();
@@ -2896,7 +2913,15 @@ fn the_frame_tool_counts_around_the_same_obstacles_as_the_pass() {
     let after = {
         let guard = s.lock().unwrap();
         let knife = flatcraft_engine::commands::knife_of(&guard);
-        sorted(pass::prepare(&guard.doc().document, ObjectId(g), knife).obstacles)
+        sorted(
+            pass::prepare(
+                &guard.doc().document,
+                ObjectId(g),
+                knife,
+                &Default::default(),
+            )
+            .obstacles,
+        )
     };
     assert_eq!(before.len(), after.len(), "{before:?} {after:?}");
     for (p, q) in before.iter().zip(&after) {
