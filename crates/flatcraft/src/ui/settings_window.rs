@@ -918,7 +918,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
-        app.ui.settings.handwriting.follow(&app.config_dir, &p);
+        app.ui.settings.handwriting.stored();
         app.ui.settings.base = Some(p.clone());
         app.ui.settings.draft = Some(p);
     }
@@ -1069,7 +1069,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     if result.is_ok() {
         // The model that was picked is in use now, and the one before is not
         // needed any more.
-        st.handwriting.follow(&app.config_dir, &fresh);
+        st.handwriting.stored();
         if differs("handwriting", &draft, &base) {
             hand::sweep(app.config_dir.clone());
         }

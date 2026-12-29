@@ -556,10 +556,10 @@ fn sweep_makes_no_folder() {
     assert!(!d.config.path().join("handwriting").exists());
 }
 
-/// A window that did not read the new choice yet still writes with the old
-/// model.
+/// A window that did not read the new choice yet reads it before it writes,
+/// and it keeps no model of a hand that was removed.
 #[test]
-fn a_model_another_window_writes_with_stays() {
+fn another_window_writes_with_the_new_choice() {
     let d = dirs();
     let config = d.config.path();
     let old = writer_as(&d, "old.pth").hand;
@@ -569,21 +569,15 @@ fn a_model_another_window_writes_with_stays() {
     other.watch_prefs_file();
     other.prefs = Preferences::load(config);
     choose(&mut other, chosen(&old));
-    // It has looked at the file just now, so its next command does not.
+    let r = write(&mut other, "abc").unwrap();
+    assert_eq!(hand_of(&other, &r), "old");
+    // It has looked at the file just now, so a frame does not.
     let hour = Duration::from_secs(3600);
     other.refresh_prefs(Instant::now() + hour);
 
     let new = writer_as(&d, "new.pth");
     choose(&mut mine, chosen(&new.hand));
     drop(new);
-    own::sweep(config);
-    assert_eq!(models(config).len(), 2, "the other one reads it first now");
-    let r = write(&mut other, "abc").unwrap();
-    assert_eq!(hand_of(&other, &r), "old");
-
-    // Once it follows, the old one goes.
-    let later = Instant::now() + 2 * hour;
-    assert!(other.refresh_prefs(later));
     own::sweep(config);
     let file = mine.prefs.handwriting.chosen().unwrap().id.file();
     assert_eq!(models(config), [file]);

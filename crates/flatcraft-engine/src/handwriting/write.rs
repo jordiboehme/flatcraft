@@ -389,7 +389,7 @@ pub fn begin(s: &Session, doc_id: u64, ask: Ask) -> Result<Job, CommandError> {
     }
     let mut job = plan(doc_id, old, s.handwriting_defaults(), &s.hands(), ask)?;
     let id = job.hand.as_ref().and_then(|h| HandId::parse(&h.id));
-    job.needs = id.map(|id| s.handwriter.needs(&s.config_dir, &id));
+    job.needs = id.map(|id| Needs::new(&s.config_dir, &id));
     Ok(job)
 }
 
@@ -712,14 +712,18 @@ pub fn write(
     let turn = turn.ok_or_else(|| internal_error(job.command()))?;
     let pace = turn.pace();
     job.goes_on(&pace)?;
-    let own = job.needs.as_ref().and_then(Needs::file);
+    let own = job.needs.as_ref().map(Needs::file);
     if own.is_none() && job.hand.as_ref().is_none_or(|h| h.id != BUILT_IN_ID) {
         return Err(internal_error(job.command()));
     }
     let loaded = catch_unwind(AssertUnwindSafe(|| turn.load(own))).map_err(broken)?;
     // Stopped while it loaded, whatever came out.
     job.goes_on(&pace)?;
-    let (model, writer) = loaded?;
+    let (model, writer) = match loaded {
+        Ok(loaded) => loaded,
+        // Its file may be gone because the person removed the hand.
+        Err(e) => return Err(still().err().unwrap_or(e)),
+    };
     written.model = model;
     for (done, i) in new.iter().enumerate() {
         job.goes_on(&pace)?;

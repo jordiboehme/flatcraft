@@ -101,17 +101,44 @@ fn name_in(path: &Path) -> Option<String> {
     start.starts_with(b"FCHW").then_some(header.name)
 }
 
-/// The model file of a hand, kept in its folder while this lives.
+/// Keeps the model of a hand in its folder while this lives. When the person
+/// removed the hand meanwhile, the model goes with this.
 #[derive(Debug)]
-struct Own {
-    file: PathBuf,
+struct Held {
     hold: Option<Hold>,
+    config_dir: PathBuf,
+    id: HandId,
 }
 
-/// A hand of the list.
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Everybody has a hold of their own and looks after giving it back,
+        // so whoever is last sweeps. Who removes a hand marks it first and
+        // sweeps then.
+        drop(self.hold.take());
+        if !own::is_unwanted(&self.config_dir, &self.id) {
+            return;
+        }
+        let config_dir = std::mem::take(&mut self.config_dir);
+        // This may be the thread of the window, or one with the session.
+        let spawned = std::thread::Builder::new()
+            .name("handwriting models".into())
+            .spawn(move || own::sweep(&config_dir));
+        if let Err(e) = spawned {
+            eprintln!("warning: cannot clean up the handwriting models: {e}");
+        }
+    }
+}
+
+/// A hand of the list. Its model needs no hold: a sweep deletes only what
+/// the person gave up and the stored list does not have. An idle program
+/// must not keep what another one removes.
 struct Listed {
     id: HandId,
-    own: Arc<Own>,
+    file: PathBuf,
+    /// Only for one that could not be stored yet: nobody else knows that it
+    /// is wanted.
+    _held: Option<Held>,
     /// Why its model could not be used, when it was looked at last.
     broken: Option<String>,
     /// What the file looked like then.
@@ -119,12 +146,14 @@ struct Listed {
 }
 
 impl Listed {
-    fn new(id: HandId, own: Arc<Own>) -> Self {
+    fn new(config_dir: &Path, id: HandId, held: Option<Held>) -> Self {
+        let file = own::path(config_dir, &id);
         Self {
             id,
-            broken: (!own.file.is_file()).then(|| NOT_THERE.into()),
-            looked: stamp(&own.file),
-            own,
+            _held: held,
+            broken: (!file.is_file()).then(|| NOT_THERE.into()),
+            looked: stamp(&file),
+            file,
         }
     }
 }
@@ -157,34 +186,24 @@ fn stamp(file: &Path) -> Stamp {
 /// the person removes the hand meanwhile: then it goes with the job.
 #[derive(Debug, Clone)]
 pub(super) struct Needs {
-    /// `None` once it is given back.
-    own: Option<Arc<Own>>,
-    config_dir: PathBuf,
+    file: PathBuf,
+    _held: Arc<Held>,
 }
 
 impl Needs {
-    pub(super) fn file(&self) -> Option<&Path> {
-        self.own.as_ref().map(|o| &*o.file)
-    }
-}
-
-impl Drop for Needs {
-    fn drop(&mut self) {
-        let last = self.own.take().filter(|own| Arc::strong_count(own) == 1);
-        let Some(own) = last else {
-            return;
-        };
-        let config_dir = std::mem::take(&mut self.config_dir);
-        // This may be the thread of the window, or one with the session.
-        let spawned = std::thread::Builder::new()
-            .name("handwriting models".into())
-            .spawn(move || {
-                drop(own);
-                own::sweep(&config_dir);
-            });
-        if let Err(e) = spawned {
-            eprintln!("warning: cannot clean up the handwriting models: {e}");
+    pub(super) fn new(config_dir: &Path, id: &HandId) -> Self {
+        Self {
+            file: own::path(config_dir, id),
+            _held: Arc::new(Held {
+                hold: own::hold(config_dir, id),
+                config_dir: config_dir.to_path_buf(),
+                id: id.clone(),
+            }),
         }
+    }
+
+    pub(super) fn file(&self) -> &Path {
+        &self.file
     }
 }
 
@@ -268,69 +287,53 @@ impl Handwriter {
         self
     }
 
-    /// The hands there are, as the preferences have them now. Their files
-    /// stay in the config dir while they are in this list. A job that runs
+    /// The hands there are, as the preferences have them now. A job that runs
     /// goes on with its hand. A model that could not be used is looked at
     /// again.
     pub fn follow(&self, config_dir: &Path, list: &HandwritingPrefs) {
-        // Who has a hold keeps it: getting one may have to wait.
-        let mut held: Vec<(HandId, Arc<Own>)> = (lock(&self.known).hands.iter())
-            .filter(|h| h.own.hold.is_some())
-            .map(|h| (h.id.clone(), Arc::clone(&h.own)))
+        let ids: Vec<&HandId> = list.hands.iter().map(|h| &h.id).collect();
+        let mut held: Vec<Held> = own::hold_not_stored(config_dir, &ids)
+            .into_iter()
+            .map(|(id, hold)| Held {
+                hold: Some(hold),
+                config_dir: config_dir.to_path_buf(),
+                id,
+            })
             .collect();
-        let ids = || list.hands.iter().map(|h| &h.id);
-        let new: Vec<&HandId> = ids()
-            .filter(|id| held.iter().all(|h| h.0 != **id))
-            .collect();
-        let holds = own::hold_each(config_dir, &new);
-        for (id, hold) in new.into_iter().zip(holds) {
-            let file = own::path(config_dir, id);
-            held.push((id.clone(), Arc::new(Own { file, hold })));
-        }
-        let own_of = |id: &HandId| held.iter().find(|h| h.0 == *id).map(|h| Arc::clone(&h.1));
+        let hands = ids.into_iter().map(|id| {
+            let at = held.iter().position(|h| h.id == *id);
+            Listed::new(config_dir, id.clone(), at.map(|i| held.swap_remove(i)))
+        });
         let next = Known {
             built_in: self.built_in.ready(),
-            hands: ids()
-                .filter_map(|id| Some(Listed::new(id.clone(), own_of(id)?)))
-                .collect(),
+            hands: hands.collect(),
             last: list.last.clone(),
         };
-        let gone = |file: &Path| next.hands.iter().all(|h| h.own.file != file);
-        let unused = lock(&self.loaded).take_if(|l| l.file.as_deref().is_some_and(gone));
+        // First the list, then the model in memory: a turn that loads one
+        // does it the other way round, so one of the two sees a removed one.
         let old = std::mem::replace(&mut *lock(&self.known), next);
+        let unused = lock(&self.loaded).take_if(|l| {
+            let file = l.file.as_deref();
+            file.is_some_and(|file| !self.lists(file))
+        });
         // A model is large: it goes when nobody waits for the lock.
         drop((unused, old));
     }
 
-    /// The model of the hand `id`, for a job.
-    pub(super) fn needs(&self, config_dir: &Path, id: &HandId) -> Needs {
-        let listed = {
-            let known = lock(&self.known);
-            let hand = known.hands.iter().find(|h| h.id == *id);
-            hand.map(|h| Arc::clone(&h.own))
-        };
-        Needs {
-            own: Some(listed.unwrap_or_else(|| {
-                Arc::new(Own {
-                    file: own::path(config_dir, id),
-                    hold: own::hold(config_dir, id),
-                })
-            })),
-            config_dir: config_dir.to_path_buf(),
-        }
+    /// Whether the model `file` is one of the list.
+    fn lists(&self, file: &Path) -> bool {
+        lock(&self.known).hands.iter().any(|h| h.file == file)
     }
 
     /// A model of the list could not be used, and its file is another one
     /// now: the person picked it again, maybe in another window. Then
     /// [`follow`](Self::follow) looks at it again.
     pub(crate) fn may_be_back(&self) -> bool {
-        let broken: Vec<(Arc<Own>, Stamp)> = (lock(&self.known).hands.iter())
+        let broken: Vec<(PathBuf, Stamp)> = (lock(&self.known).hands.iter())
             .filter(|h| h.broken.is_some())
-            .map(|h| (Arc::clone(&h.own), h.looked))
+            .map(|h| (h.file.clone(), h.looked))
             .collect();
-        broken
-            .iter()
-            .any(|(own, looked)| stamp(&own.file) != *looked)
+        broken.iter().any(|(file, looked)| stamp(file) != *looked)
     }
 
     /// The name of the built-in model, which its lines have.
@@ -346,7 +349,7 @@ impl Handwriter {
             known.built_in = ready;
             return;
         };
-        if let Some(hand) = known.hands.iter_mut().find(|h| h.own.file == file) {
+        if let Some(hand) = known.hands.iter_mut().find(|h| h.file == file) {
             hand.looked = looked;
             hand.broken = match ready {
                 Ready::OwnBroken(why) => Some(why),
@@ -421,7 +424,7 @@ impl Handwriter {
                     // Whoever writes with it looks.
                     None => return Ready::NotLoaded,
                     Some(h) => (
-                        Some(h.own.file.clone()),
+                        Some(h.file.clone()),
                         (h.broken.clone()).map_or(Ready::NotLoaded, Ready::OwnBroken),
                     ),
                 },
@@ -510,6 +513,7 @@ impl Handwriter {
         Ok(Turn {
             of: Arc::clone(self),
             pace,
+            sample,
         })
     }
 }
@@ -519,6 +523,7 @@ impl Handwriter {
 pub struct Turn {
     of: Arc<Handwriter>,
     pace: Arc<Pace>,
+    sample: bool,
 }
 
 impl Drop for Turn {
@@ -545,6 +550,8 @@ impl Turn {
     /// built-in one. When another one is in memory, that goes first, and
     /// this one is read, which takes a moment: call it without the session
     /// lock. A file that could not be used is read again on the next call.
+    /// The model stays in memory for the next one, unless its hand was
+    /// removed while it loaded. A sample may show a hand of no list.
     ///
     /// # Errors
     ///
@@ -579,6 +586,11 @@ impl Turn {
                     writer: Arc::clone(&writer),
                 });
                 self.of.note(own, looked, Ready::NotLoaded);
+                // Asked last, see `follow`.
+                if !self.sample && own.is_some_and(|own| !self.of.lists(own)) {
+                    let mut loaded = lock(&self.of.loaded);
+                    drop(loaded.take_if(|l| l.file.as_deref() == own));
+                }
                 Ok((model, writer))
             }
             Err((ready, why)) => {

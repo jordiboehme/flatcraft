@@ -19,8 +19,8 @@ use flatcraft_core::project::{self, Archive};
 use flatcraft_engine::debug_report::{ReportOptions, Snapshot};
 use flatcraft_engine::handwriting::hands::{self, Hand, HandId, Whose};
 use flatcraft_engine::handwriting::{
-    self as hand, Ask, HAND_GONE, Handwriter, LineWriter, NO_HAND, Strokes, Target, own, sample,
-    strokes_of,
+    self as hand, Ask, BUSY_WINDOW, HAND_GONE, Handwriter, LineWriter, NO_HAND, Strokes, Target,
+    own, sample, strokes_of,
 };
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
@@ -55,7 +55,7 @@ struct Desk {
     s: Arc<Mutex<Session>>,
     log: Log,
     alive: Arc<AtomicUsize>,
-    d: Dirs,
+    d: Arc<Dirs>,
 }
 
 /// The strokes of `words` by `model`: one for each letter, as wide as the
@@ -79,7 +79,14 @@ fn desk() -> Desk {
 }
 
 fn desk_with(gate: Option<()>) -> (Desk, Option<Gate>) {
-    let d = dirs();
+    let (desk, gate) = program(Arc::new(dirs()), gate);
+    desk.add(MARTA, "Marta", "marta-model");
+    desk.add(JON, "Jon", "jon-model");
+    (desk, gate)
+}
+
+/// A FlatCraft on the folders `d`.
+fn program(d: Arc<Dirs>, gate: Option<()>) -> (Desk, Option<Gate>) {
     let (log, alive) = (Log::default(), Arc::<AtomicUsize>::default());
     let (entered_tx, entered) = mpsc::channel();
     let (go, go_rx) = mpsc::channel::<()>();
@@ -122,8 +129,6 @@ fn desk_with(gate: Option<()>) -> (Desk, Option<Gate>) {
         log,
         alive,
     };
-    desk.add(MARTA, "Marta", "marta-model");
-    desk.add(JON, "Jon", "jon-model");
     (desk, gate.map(|()| Gate { entered, go }))
 }
 
@@ -160,6 +165,28 @@ impl Desk {
             letters_from: model.into(),
         };
         self.s().update_prefs(|p| p.handwriting.add(hand)).unwrap();
+    }
+
+    /// Another FlatCraft with the same folders.
+    fn another(&self, gate: Option<()>) -> (Self, Option<Gate>) {
+        let (other, gate) = program(Arc::clone(&self.d), gate);
+        {
+            let mut s = other.s();
+            s.prefs = Preferences::load(self.d.config.path());
+            s.follow_hand();
+            s.watch_prefs_file();
+        }
+        (other, gate)
+    }
+
+    /// Waits until nothing is left of the hand `id`.
+    fn until_gone(&self, id: &str) {
+        let start = Instant::now();
+        let mark = own::path(self.d.config.path(), &id_of(id)).with_extension("gone");
+        while self.file(id) || mark.exists() {
+            assert!(start.elapsed() < WAIT, "the model goes with the job");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn remove(&self, id: &str) {
@@ -284,6 +311,9 @@ fn the_same_hand_keeps_unchanged_lines() {
     let was = k.strokes(id);
     let steps = k.undo_len();
     // With another one used last: this one has its own.
+    k.s()
+        .update_prefs(|p| p.handwriting.last = Some(id_of(JON)))
+        .unwrap();
     for hand in [json!("Marta"), json!(MARTA), Value::Null] {
         k.change(id, json!({ "hand": hand })).unwrap();
         assert!(k.taken().is_empty());
@@ -298,37 +328,49 @@ fn the_same_hand_keeps_unchanged_lines() {
     assert_eq!(k.hand(id), Some(called(MARTA, "Marta")));
 }
 
-/// The person at the window with Marta's hand, an agent with Jon's, both
-/// planned before one of them writes. What was used last changes meanwhile.
+/// The person at the window writes with Marta's hand when an agent comes with
+/// Jon's: the agent is told to wait, tries again, and both have their own.
 #[test]
 fn person_and_agent_get_their_own_hand() {
-    let k = desk();
-    let (a, b) = (k.make(&["a"], "Marta"), k.make(&["b"], "Jon"));
-    let begin = |id: u64, words: &str| {
-        let ask = Ask {
-            lines: Some(vec![words.into()]),
-            ..Ask::new(Target::Change(ObjectId(id)))
-        };
-        let s = k.s();
-        hand::begin(&s, s.doc().id(), ask).unwrap()
+    let (k, gate) = desk_with(Some(()));
+    let gate = gate.unwrap();
+    // Written with the built-in hand, which needs no gate.
+    let (a, b) = (k.make(&["a"], "Built-in"), k.make(&["b"], "Built-in"));
+    let change = |id: u64, words: &str, hand: &str, who: Origin| {
+        let params = json!({ "id": id, "lines": [words], "hand": hand });
+        unlocked::execute(&k.s, "object.set_handwriting", params, who)
     };
-    let jobs = [
-        (begin(a, "mine"), Origin::User, "marta-model"),
-        (begin(b, "its"), Origin::Agent, "jon-model"),
-    ];
-    k.s()
-        .update_prefs(|p| p.handwriting.last = Some(id_of(JON)))
-        .unwrap();
-    for (job, who, model) in jobs {
-        let turn = k.s().handwriter.take(who).unwrap();
-        assert!(k.s().handwriter.take(Origin::Agent).is_err());
-        let written = hand::write(&job, Some(&turn), &|_, _| (), &|| Ok(())).unwrap();
-        let id = job.object().unwrap().0;
-        hand::store(&mut k.s(), job, written, who).unwrap();
-        assert_eq!(k.models(id), [model]);
-    }
+    let (refused, told) = mpsc::channel();
+    std::thread::scope(|t| {
+        let person = t.spawn(|| change(a, "mine", "Marta", Origin::User));
+        assert_eq!(gate.wait(), "mine");
+        let agent = t.spawn(|| {
+            loop {
+                match change(b, "its", "Jon", Origin::Agent) {
+                    Err(e) => {
+                        let _ = refused.send(e);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(r) => return r,
+                }
+            }
+        });
+        let why = told.recv_timeout(WAIT).unwrap();
+        assert_eq!(why, CommandError::Refused(BUSY_WINDOW.into()));
+        // What was used last changes nothing for either.
+        k.s()
+            .update_prefs(|p| p.handwriting.last = Some(id_of(JON)))
+            .unwrap();
+        gate.go();
+        person.join().unwrap().unwrap();
+        assert_eq!(gate.wait(), "its");
+        gate.go();
+        agent.join().unwrap();
+    });
     assert_eq!(k.hand(a), Some(called(MARTA, "Marta")));
+    assert_eq!(k.models(a), ["marta-model"]);
     assert_eq!(k.hand(b), Some(called(JON, "Jon")));
+    assert_eq!(k.models(b), ["jon-model"]);
 }
 
 /// A new one starts with the hand the person used last. What an agent picks
@@ -463,14 +505,131 @@ fn a_removed_hand_ends_the_writing() {
         assert_eq!(k.undo_len(), steps);
         assert!(k.s().handwriter.busy().is_none());
         // Nobody needs the file now, and nobody else sweeps.
-        let start = Instant::now();
-        let mark = own::path(k.d.config.path(), &id_of(MARTA)).with_extension("gone");
-        while k.file(MARTA) || mark.exists() {
-            assert!(start.elapsed() < WAIT, "the model goes with the job");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        k.until_gone(MARTA);
         k.add(MARTA, "Marta", "marta-model");
     }
+}
+
+// ------------------------------------------------- two FlatCrafts
+
+/// Another FlatCraft that only runs keeps no model on the disk, also when it
+/// wrote with it before.
+#[test]
+fn a_removed_model_goes_while_another_program_is_idle() {
+    let a = desk();
+    let (b, _) = a.another(None);
+    let id = b.make(&["one"], "Marta");
+    a.remove(MARTA);
+    a.until_gone(MARTA);
+    // It looks at the list before it writes.
+    assert_eq!(b.change(id, json!({ "again": true })), no_hand());
+    assert_eq!(b.alive.load(Ordering::SeqCst), 0);
+    assert!(a.file(JON));
+}
+
+#[test]
+fn a_model_removed_while_another_program_writes_goes_after_that() {
+    let a = desk();
+    let (b, gate) = a.another(Some(()));
+    let gate = gate.unwrap();
+    std::thread::scope(|t| {
+        let new = json!({ "lines": ["x"], "at": { "x": 50.0, "y": 60.0 }, "hand": "Marta" });
+        let job = t.spawn(|| b.call("object.handwriting", new));
+        gate.wait();
+        a.remove(MARTA);
+        assert!(a.file(MARTA), "the other one writes with it");
+        gate.go();
+        let r = job.join().unwrap();
+        assert_eq!(r, Err(CommandError::Refused(HAND_GONE.into())));
+    });
+    assert!(b.s().doc().document.objects.is_empty());
+    a.until_gone(MARTA);
+}
+
+/// Two jobs let go at the same moment: each one could think the other one
+/// is left.
+#[test]
+fn a_removed_model_goes_whoever_lets_go_last() {
+    let k = desk();
+    let id = k.make(&["one"], "Marta");
+    let begin = || {
+        let ask = Ask {
+            again: true,
+            ..Ask::new(Target::Change(ObjectId(id)))
+        };
+        let s = k.s();
+        hand::begin(&s, s.doc().id(), ask).unwrap()
+    };
+    for _ in 0..20 {
+        let jobs = [begin(), begin()];
+        k.remove(MARTA);
+        assert!(k.file(MARTA));
+        let both = std::sync::Barrier::new(2);
+        std::thread::scope(|t| {
+            for job in jobs {
+                t.spawn(|| {
+                    both.wait();
+                    drop(job);
+                });
+            }
+        });
+        k.until_gone(MARTA);
+        k.add(MARTA, "Marta", "marta-model");
+    }
+}
+
+/// Nobody holds a listed model, and a lost list still costs none.
+#[test]
+fn lost_preferences_keep_the_models_with_another_program() {
+    let a = desk();
+    let (b, _) = a.another(None);
+    std::fs::remove_file(a.d.config.path().join("preferences.toml")).unwrap();
+    own::sweep(a.d.config.path());
+    b.s().refresh_prefs(Instant::now() + WAIT);
+    own::sweep(a.d.config.path());
+    assert!(a.file(MARTA) && a.file(JON));
+}
+
+/// The preferences could not be stored: the session has the new hand, and
+/// nobody else knows that it is wanted.
+#[cfg(unix)]
+#[test]
+fn a_hand_that_is_not_stored_yet_stays() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let k = desk();
+    let config = k.d.config.path();
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(config, mode).unwrap();
+    };
+    let new = "cccccccccccc";
+    let file = own::path(config, &id_of(new));
+    std::fs::write(&file, "ann-model").unwrap();
+    // As a pick leaves it.
+    std::fs::write(file.with_extension("gone"), "").unwrap();
+    let hand = Hand {
+        id: id_of(new),
+        name: "Ann".into(),
+        passed: 1,
+        tries: 2,
+        sample: None,
+        letters_from: "ann-model".into(),
+    };
+    allow(0o555);
+    let stored = k.s().update_prefs(|p| p.handwriting.add(hand));
+    allow(0o755);
+    if stored.is_ok() {
+        return; // The administrator may write everywhere.
+    }
+    own::sweep(config);
+    assert!(k.file(new));
+    k.make(&["one"], "Ann");
+    own::sweep(config);
+    assert!(k.file(new));
+    // Stored now, so nobody needs to hold it any more.
+    k.s().update_prefs(|_| ()).unwrap();
+    k.remove(new);
+    k.until_gone(new);
 }
 
 // ------------------------------------------------- old projects
@@ -609,6 +768,55 @@ fn one_model_in_memory() {
     assert_eq!(k.alive.load(Ordering::SeqCst), 1);
     k.remove(MARTA);
     assert_eq!(k.alive.load(Ordering::SeqCst), 0);
+}
+
+/// Loading takes a moment. A hand removed meanwhile leaves no model in
+/// memory, but a sample may show one that is in no list yet.
+#[test]
+fn a_model_removed_while_it_loads_does_not_stay() {
+    let alive = Arc::<AtomicUsize>::default();
+    let (entered, loads) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let reads = {
+        let alive = Arc::clone(&alive);
+        move |_: &Path| {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(WAIT).unwrap();
+            alive.fetch_add(1, Ordering::SeqCst);
+            let this = Alive(Arc::clone(&alive));
+            let writer: LineWriter = Arc::new(move |words, _, _, _| {
+                let _ = &this;
+                Ok(scribble("m", words))
+            });
+            Ok(("m".to_owned(), writer))
+        }
+    };
+    let k = desk();
+    let config = k.d.config.path();
+    let list = k.s().prefs.handwriting.clone();
+    let handwriter = Arc::new(Handwriter::none().reading_with(Box::new(reads)));
+    handwriter.follow(config, &list);
+    let file = own::path(config, &id_of(MARTA));
+    for (sample, removed, left) in [(false, true, 0), (false, false, 1), (true, false, 1)] {
+        let turn = match sample {
+            true => handwriter.take_for_sample().unwrap(),
+            false => handwriter.take(Origin::User).unwrap(),
+        };
+        std::thread::scope(|t| {
+            let job = t.spawn(|| turn.load(Some(&file)).map(drop));
+            loads.recv_timeout(WAIT).unwrap();
+            if removed || sample {
+                handwriter.follow(config, &Default::default());
+            }
+            go.send(()).unwrap();
+            assert_eq!(job.join().unwrap(), Ok(()));
+        });
+        assert_eq!(alive.load(Ordering::SeqCst), left, "{sample} {removed}");
+        handwriter.follow(config, &Default::default());
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+        handwriter.follow(config, &list);
+    }
 }
 
 /// A sample of the Settings page still writes its line when the person

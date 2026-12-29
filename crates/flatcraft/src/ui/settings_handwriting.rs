@@ -13,7 +13,7 @@ use std::time::Duration;
 use egui::{Rect, RichText, Sense, Ui, pos2, vec2};
 use flatcraft_engine::handwriting::hands::{BUILT_IN_NAME, Hand, HandId};
 use flatcraft_engine::handwriting::own::{
-    self, Control, Hold, Imported, Measure, Model, NotImported, Pick,
+    self, Control, Imported, Measure, Model, NotImported, Pick,
 };
 use flatcraft_engine::handwriting::{Handwriter, MISSING, Pace, Strokes, sample};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
@@ -145,9 +145,8 @@ pub struct HandwritingPage {
     check: Option<Check>,
     /// Why the last check gave no model.
     refused: Option<NotImported>,
-    /// Keeps the models of the stored preferences and the one in the draft
-    /// that is not stored yet, whatever another window does.
-    stored: Vec<Hold>,
+    /// The one in the draft that is not stored yet. It keeps its model,
+    /// whatever another window does. The stored ones need no hold.
     picked: Option<Imported>,
     sample: Option<Sample>,
     /// The page showed its sample in this frame.
@@ -190,9 +189,8 @@ impl HandwritingPage {
         }
     }
 
-    /// The preferences `p` are the stored ones now.
-    pub(super) fn follow(&mut self, config_dir: &Path, p: &Preferences) {
-        self.stored = own::hold_all(config_dir, p.handwriting.hands.iter().map(|h| &h.id));
+    /// The draft is what is stored now.
+    pub(super) fn stored(&mut self) {
         self.picked = None;
     }
 

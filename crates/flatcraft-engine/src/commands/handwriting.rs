@@ -96,6 +96,7 @@ pub(crate) fn handwriting_json(o: &Object, h: &Handwriting, hands: &Hands) -> Va
 
 /// All steps in a row, inside the command that runs.
 fn run_ask(s: &mut Session, asked: Asked, origin: Origin) -> Result<Value, CommandError> {
+    s.refresh_prefs_now();
     let job = begin(s, s.doc().id(), asked.of(s)?)?;
     let turn = match job.new_lines().is_empty() {
         true => None,

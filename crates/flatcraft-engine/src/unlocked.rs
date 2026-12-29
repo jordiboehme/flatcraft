@@ -415,6 +415,7 @@ fn by_hand(
     let (job, turn, hook) = {
         let mut s = lock(session);
         begin(&mut s, origin);
+        s.refresh_prefs_now();
         let index = target(&s, doc, id)?;
         let doc_id = s.docs[index].id();
         let job = hand::begin(&s, doc_id, ask.of(&s)?)?;
@@ -428,14 +429,14 @@ fn by_hand(
     let still = || {
         let mut s = lock(session);
         // Another window may have removed the hand.
-        s.refresh_prefs(std::time::Instant::now());
+        s.refresh_prefs_now();
         job.still_fits(&s)
     };
     let written = compute(id, hook, || {
         hand::write(&job, turn.as_ref(), &|_, _| (), &still)
     })?;
     let mut s = lock(session);
-    s.refresh_prefs(std::time::Instant::now());
+    s.refresh_prefs_now();
     hand::store(&mut s, job, written, origin)
 }
 

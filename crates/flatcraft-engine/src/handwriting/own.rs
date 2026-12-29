@@ -5,8 +5,10 @@
 //! reason or become a model that writes. [`import`] changes nothing in use:
 //! the preferences have the list.
 //!
-//! Several FlatCrafts share that folder. Who needs a model has a [`Hold`]
-//! on it, a lock other processes see, and [`sweep`] leaves it alone then.
+//! Several FlatCrafts share that folder. Who writes with a model, or has one
+//! that is in no stored list yet, has a [`Hold`] on it, a lock other
+//! processes see, and [`sweep`] leaves it alone then. A model of the list
+//! needs none, so a program that only runs keeps nothing.
 //!
 //! A model may be the person's only copy. So the sweep never deletes one
 //! just because the list does not name it: the list may be lost or broken.
@@ -553,20 +555,32 @@ pub fn hold(config_dir: &Path, id: &HandId) -> Option<Hold> {
     hold_in(&folder, id)
 }
 
-/// A [`hold`] on each of these hands. It waits for the others only once.
-pub fn hold_all<'a>(config_dir: &Path, hands: impl IntoIterator<Item = &'a HandId>) -> Vec<Hold> {
-    let hands: Vec<&HandId> = hands.into_iter().collect();
-    let holds = hold_each(config_dir, &hands);
-    holds.into_iter().flatten().collect()
+/// A [`hold`] on each of these hands of a list that could not be stored:
+/// they still have the mark, and the stored list does not name them.
+pub(super) fn hold_not_stored(config_dir: &Path, hands: &[&HandId]) -> Vec<(HandId, Hold)> {
+    let marked = |id: &HandId| beside(config_dir, id, GONE).exists();
+    if !hands.iter().any(|id| marked(id)) {
+        return Vec::new();
+    }
+    let folder = config_dir.join(FOLDER);
+    let _gate = gate(&folder, SHORT);
+    // Who stores a list has the gate until the marks are right.
+    let stored = Preferences::read(config_dir);
+    let stored = |id: &HandId| {
+        let list = stored.as_ref().map(|p| &p.handwriting);
+        list.is_ok_and(|list| list.find(id).is_some())
+    };
+    hands
+        .iter()
+        .filter(|id| marked(id) && !stored(id))
+        .filter_map(|id| Some(((*id).clone(), hold_in(&folder, id)?)))
+        .collect()
 }
 
-/// [`hold_all`], with `None` in the place of a hand that has none.
-pub(super) fn hold_each(config_dir: &Path, hands: &[&HandId]) -> Vec<Option<Hold>> {
-    let folder = config_dir.join(FOLDER);
-    let there = !hands.is_empty() && folder.is_dir();
-    let _gate = there.then(|| gate(&folder, SHORT));
-    let hold = |id: &&HandId| there.then(|| hold_in(&folder, id)).flatten();
-    hands.iter().map(hold).collect()
+/// Whether [`sweep`] may have something to do for the hand `id`: it was
+/// given up, or its model is gone.
+pub(super) fn is_unwanted(config_dir: &Path, id: &HandId) -> bool {
+    beside(config_dir, id, GONE).exists() || is_gone(&path(config_dir, id))
 }
 
 fn hold_in(folder: &Path, id: &HandId) -> Option<Hold> {

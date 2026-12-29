@@ -232,7 +232,8 @@ impl Worker {
         let pace = Arc::new(Pace::new());
         pace.set_document(doc_id);
         let (job, turn, hook) = {
-            let s = lock(&session);
+            let mut s = lock(&session);
+            s.refresh_prefs_now();
             let job = handwriting::begin(&s, doc_id, ask)?;
             let turn = match job.new_lines().is_empty() {
                 true => None,
@@ -446,7 +447,12 @@ impl Work {
             let _ = self.tx.send(Told::Line(i, strokes.clone()));
             self.ctx.request_repaint();
         };
-        let still = || job.still_fits(&lock(&self.session));
+        let still = || {
+            let mut s = lock(&self.session);
+            // Another window may have removed the hand.
+            s.refresh_prefs_now();
+            job.still_fits(&s)
+        };
         let written = handwriting::write(&job, turn.as_ref(), &on, &still)?;
         let reply = self.store(job, written)?;
         if let Some(hook) = &self.hook {
@@ -457,6 +463,7 @@ impl Work {
 
     fn store(&self, job: Job, written: handwriting::Written) -> Result<Value, CommandError> {
         let mut s = lock(&self.session);
+        s.refresh_prefs_now();
         // `store` asks this only for lines the network wrote.
         if self.pace.is_stopped() {
             return Err(job.stopped());

@@ -1710,6 +1710,16 @@ impl Session {
         self.prefs_warning.take()
     }
 
+    /// [`refresh_prefs`](Self::refresh_prefs) without waiting for the next
+    /// look: before and while something is written by hand, another window
+    /// may have removed the hand.
+    pub fn refresh_prefs_now(&mut self) -> bool {
+        if let Some(w) = &mut self.prefs_watch {
+            w.last_check = None;
+        }
+        self.refresh_prefs(Instant::now())
+    }
+
     /// Reloads the preferences when the file changed since the last look,
     /// at most once per [`PREFS_CHECK_INTERVAL`] at `now`. A file that cannot
     /// be read or parsed keeps the preferences as they are, except that
