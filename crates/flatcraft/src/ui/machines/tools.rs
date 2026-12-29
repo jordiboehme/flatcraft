@@ -96,7 +96,7 @@ const ANGLE_FIELD_HINT: &str = "The angle of the tip in degrees, above 0 and up 
 pub const COUNT_ANGLE: &str = "How steep the tip stands, counted from the material: 60° is the steep one, for thick material. Some makers count from the shaft and call that blade 30°.";
 /// The id of [`COUNT_ANGLE`], for hiding it (`Preferences.hidden_tips`).
 pub const ANGLE_TIP: &str = "tools.blade_angle";
-/// Under the offset when no manual names one.
+/// Under the offset when the blade files name none.
 pub const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
 
 /// The notice of a removed tool, and the card of its Undo.
@@ -1057,7 +1057,7 @@ fn dialog_content(
                 .and_then(|(a, p)| session.named_offset(p, a));
             if !d.offset_typed {
                 d.offset = match &named {
-                    Some(n) => millimetres(n.offset_mm),
+                    Some(mm) => millimetres(*mm),
                     None => preset
                         .as_ref()
                         .and_then(|p| session.profiles.plotter(p).ok())
@@ -1073,14 +1073,10 @@ fn dialog_content(
                 ToolField::Offset,
                 before.as_ref(),
             );
-            // A typed value is the person's, not the manual's.
-            let source = match &named {
-                _ if d.offset_typed => None,
-                Some(n) => Some(n.source.as_str()),
-                None => Some(LOOK_UP),
-            };
-            if let Some(source) = source {
-                under_field(ui, t, source);
+            // Nothing to add to a value the person typed.
+            if !d.offset_typed {
+                let line = named.map_or(LOOK_UP, |_| blade_question::PACKET);
+                under_field(ui, t, line);
             }
             let sets_itself = preset
                 .as_ref()

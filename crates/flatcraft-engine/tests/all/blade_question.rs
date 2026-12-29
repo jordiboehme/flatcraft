@@ -19,7 +19,6 @@ const JINKA: &str = "jinka-xl-pro-721";
 const CAMEO: &str = "silhouette-cameo-2";
 const VEVOR: &str = "vevor-sk-720t";
 const FILE: &str = "file-output-hpgl";
-const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 
 fn garage() -> MachineId {
     MachineId("m-0000000000000721".into())
@@ -135,8 +134,7 @@ fn a_jinka_of_0_5_0_is_asked_once() {
         let mut s = session_with(&d, &text);
         let q = s.blade_question(&garage()).expect("the question is open");
         assert_eq!((q.name.as_str(), q.offset_mm), ("Garage", 0.23));
-        assert_eq!(q.named(45.0).unwrap().offset_mm, 0.38);
-        assert_eq!(q.named(60.0).unwrap().offset_mm, 0.23);
+        assert_eq!((q.named(45.0), q.named(60.0)), (Some(0.38), Some(0.23)));
         // Nothing of it is in the file yet.
         assert_eq!(file(&d), text);
         s.answer_blade(&garage(), 45.0, None).unwrap();
@@ -199,7 +197,7 @@ fn an_answer_gives_the_blade_its_angle_and_the_offset_of_the_file() {
             let mut s = session_with(&d, &text);
             let set = s.answer_blade(&garage(), angle, None).unwrap();
             assert_eq!((set.offset_mm, set.was_mm), (mm, 0.23));
-            assert_eq!(set.source.as_deref() == Some(OLDER), angle == 45.0);
+            assert!(!set.typed);
             let m = stored(&d);
             assert_eq!(s.machines.get(&garage()), Some(&m));
             let blade = m.blade_tool().unwrap();
@@ -342,10 +340,102 @@ fn a_gpgl_file_is_not_asked_about() {
     assert!(!asks(&s));
 }
 
+/// What 45 and 60 degrees give on every built-in preset that is asked. One
+/// added later fails here until its values are decided.
+#[test]
+fn every_asked_plotter_has_a_value_for_45_and_60() {
+    let values = [
+        (JINKA, 0.38, 0.23),
+        ("jinka-xl-pro-1351", 0.38, 0.23),
+        ("skycut-makercraft", 0.30, 0.35),
+        ("uscutter-mh-mk2", 0.25, 0.25),
+        (VEVOR, 0.25, 0.25),
+        ("vevor-eh-720ts", 0.25, 0.25),
+        (FILE, 0.25, 0.25),
+        ("file-output-hpgl-lines", 0.25, 0.25),
+        ("file-output-hpgl-pen-select", 0.25, 0.25),
+    ];
+    let d = dirs();
+    let presets = session(&d).profiles.plotters();
+    let mut asked = 0;
+    for p in presets.iter().filter(|p| !p.simulator) {
+        let of = |angle: f64| {
+            let d = dirs();
+            let mut s = session_with(&d, &plain(&p.id));
+            asks(&s).then(|| {
+                let set = s.answer_blade(&garage(), angle, None);
+                let mm = set
+                    .unwrap_or_else(|e| panic!("{} {angle}: {e}", p.id))
+                    .offset_mm;
+                assert_eq!(stored(&d).blade_tool().unwrap().offset_mm, Some(mm));
+                mm
+            })
+        };
+        let Some((at_45, at_60)) = of(45.0).zip(of(60.0)) else {
+            continue;
+        };
+        asked += 1;
+        assert!(
+            values.contains(&(&*p.id, at_45, at_60)),
+            "{} {at_45} {at_60}",
+            p.id
+        );
+    }
+    assert_eq!(asked, values.len());
+}
+
+/// What a person set before is theirs, whatever the blade files say now.
+#[test]
+fn a_set_offset_stays_when_the_files_change() {
+    for preset in [JINKA, "skycut-makercraft", VEVOR, FILE] {
+        for angle in ["", "angle_deg = 45.0\n", "angle_deg = 60.0\n"] {
+            let d = dirs();
+            let text = listed(preset, &format!("{angle}offset_mm = 0.31\n"));
+            let mut s = session_with(&d, &text);
+            with_a_star(&mut s, preset);
+            assert!(!asks(&s));
+            assert_eq!(frozen(&s).steps[0].offset_mm, Some(0.31), "{preset}");
+            s.machines.save(d.config.path()).unwrap();
+            assert_eq!(
+                stored(&d).tools,
+                toml::from_str::<Machines>(&text).unwrap().list[0].tools
+            );
+        }
+    }
+}
+
+/// An older Skycut nobody answered for cuts as before: with the 0.25 mm of
+/// its preset, also when the preset is the person's own copy.
+#[test]
+fn an_older_skycut_cuts_as_before() {
+    const SKYCUT: &str = "skycut-makercraft";
+    let today = {
+        let d = dirs();
+        let mut s = session_with(&d, &listed(SKYCUT, "offset_mm = 0.25\n"));
+        with_a_star(&mut s, SKYCUT);
+        bytes(&s)
+    };
+    for (preset, text) in [
+        (SKYCUT, plain(SKYCUT)),
+        (SKYCUT, listed(SKYCUT, "")),
+        ("mine", plain("mine")),
+    ] {
+        let d = dirs();
+        own_preset(&d, SKYCUT, "");
+        let mut s = session_with(&d, &text);
+        with_a_star(&mut s, preset);
+        assert_eq!(s.blade_question(&garage()).unwrap().offset_mm, 0.25);
+        assert_eq!(bytes(&s), today, "{preset}");
+        assert_eq!(file(&d), text);
+    }
+}
+
+/// A preset no blade file knows, of the person: nothing is guessed.
 #[test]
 fn without_a_value_nothing_is_guessed() {
     let d = dirs();
-    let mut s = session_with(&d, &plain(VEVOR));
+    own_preset(&d, CAMEO, &host(0.45));
+    let mut s = session_with(&d, &plain("mine"));
     let q = s.blade_question(&garage()).unwrap();
     assert_eq!((q.named(45.0), q.named(60.0)), (None, None));
     let before = file(&d);
@@ -353,7 +443,7 @@ fn without_a_value_nothing_is_guessed() {
     assert_eq!(file(&d), before);
     assert!(asks(&s));
     let set = s.answer_blade(&garage(), 45.0, Some(0.3)).unwrap();
-    assert_eq!((set.offset_mm, set.source), (0.3, None));
+    assert_eq!((set.offset_mm, set.typed), (0.3, true));
     assert_eq!(stored(&d).blade_tool().unwrap().offset_mm, Some(0.3));
 }
 

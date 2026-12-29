@@ -7,8 +7,8 @@ use flatcraft_core::document::{Step, Tool};
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
 
 use super::{
-    MachineTool, NamedOffset, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset,
-    list_before, preset_of, usable,
+    MachineTool, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset, list_before,
+    preset_of, usable,
 };
 use crate::jobs::FrozenJob;
 use crate::machines::{self, Machine, MachineId, Machines, blade_of_cuts};
@@ -35,17 +35,17 @@ pub struct BladeQuestion {
     pub name: String,
     /// The offset its cuts have until somebody answers, mm.
     pub offset_mm: f64,
-    /// What the blade files name for 45 and for 60 degrees here.
-    pub at_45: Option<NamedOffset>,
-    pub at_60: Option<NamedOffset>,
+    /// The offsets the blade files name for 45 and for 60 degrees here, mm.
+    pub at_45: Option<f64>,
+    pub at_60: Option<f64>,
 }
 
 impl BladeQuestion {
-    pub fn named(&self, angle_deg: f64) -> Option<&NamedOffset> {
+    pub fn named(&self, angle_deg: f64) -> Option<f64> {
         if angle_deg == 45.0 {
-            self.at_45.as_ref()
+            self.at_45
         } else if angle_deg == 60.0 {
-            self.at_60.as_ref()
+            self.at_60
         } else {
             None
         }
@@ -58,14 +58,21 @@ impl BladeQuestion {
 pub struct BladeSet {
     pub angle_deg: f64,
     pub offset_mm: f64,
-    /// Where a value that was not typed comes from.
-    pub source: Option<String>,
+    /// The person typed the offset; else it is the one of the blade files.
+    pub typed: bool,
     /// The offset of before.
     pub was_mm: f64,
     /// The blade before the answer.
     before: MachineTool,
     /// The blade was not on a list; and `Machine.blade` then.
     unlisted: Option<Option<String>>,
+}
+
+impl BladeSet {
+    /// The id of the blade that was answered for.
+    pub fn blade_id(&self) -> &str {
+        &self.before.id
+    }
 }
 
 /// What the start check of a job says about the blade.
@@ -238,11 +245,8 @@ impl Session {
             }
             s.no_job_cuts(machine)?;
             let named = s.named_offset(&m.profile_id, angle_deg);
-            let (offset_mm, source) = match (typed, named) {
-                (Some(mm), _) => (mm, None),
-                (None, Some(n)) => (n.offset_mm, Some(n.source)),
-                (None, None) => return Err("Type the offset of the blade, in millimetres.".into()),
-            };
+            let offset_mm =
+                (typed.or(named)).ok_or("Type the offset of the blade, in millimetres.")?;
             let preset = preset_of(s, m)?;
             let was_mm = steered_mm(&preset).unwrap_or(preset.blade_offset_mm);
             let (id, unlisted) = on_the_list(s, m)?;
@@ -261,7 +265,7 @@ impl Session {
             Ok(BladeSet {
                 angle_deg,
                 offset_mm,
-                source,
+                typed: typed.is_some(),
                 was_mm,
                 before,
                 unlisted,

@@ -227,10 +227,17 @@ pub enum ToastAction {
         card: String,
     },
     /// Undoes an answer to "Which blade is in your ...?"
-    /// ([`super::FlatCraftApp::take_blade_back`]).
+    /// ([`super::FlatCraftApp::take_blade_back`]). [`Self::ChangeBlade`] stands
+    /// beside it.
     BladeBack {
         machine: flatcraft_engine::machines::MachineId,
         set: Box<flatcraft_engine::machine_tools::BladeSet>,
+    },
+    /// Opens the blade `tool` of `machine` to type another offset. Never the
+    /// action of a toast itself, only the second button ([`Self::beside`]).
+    ChangeBlade {
+        machine: flatcraft_engine::machines::MachineId,
+        tool: String,
     },
     /// The Undo of the note after that question was put away: asks about
     /// `machine` again. Keeps a lifetime.
@@ -316,9 +323,21 @@ impl ToastAction {
             | Self::ShowTip { .. }
             | Self::ShowHint { .. }
             | Self::UndoRemove { .. } => UNDO,
+            Self::ChangeBlade { .. } => super::blade_question::CHANGE,
             Self::OpenJobs => super::put_on_list::OPEN_JOBS,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
+        }
+    }
+
+    /// What a second button beside this one does, if there is one.
+    pub fn beside(&self) -> Option<Self> {
+        match self {
+            Self::BladeBack { machine, set } => Some(Self::ChangeBlade {
+                machine: machine.clone(),
+                tool: set.blade_id().to_string(),
+            }),
+            _ => None,
         }
     }
 
@@ -334,6 +353,7 @@ impl ToastAction {
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,
             Self::BladeBack { .. } => super::blade_question::BACK_CARD,
+            Self::ChangeBlade { .. } => super::blade_question::CHANGE_CARD,
             Self::AskBlade { .. } => super::blade_question::ASK_AGAIN_CARD,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
@@ -927,10 +947,21 @@ fn card(
                         }
                     }
                     Some(action) => {
-                        let b = ui.button(action.label());
-                        super::groups::card(&b, action.label(), action.card(), None, false);
-                        if b.clicked() {
-                            clicked = Some(Event::Action(toast.id, action.clone()));
+                        let mut button = |ui: &mut egui::Ui, action: &ToastAction| {
+                            let b = ui.button(action.label());
+                            super::groups::card(&b, action.label(), action.card(), None, false);
+                            if b.clicked() {
+                                clicked = Some(Event::Action(toast.id, action.clone()));
+                            }
+                        };
+                        match action.beside() {
+                            Some(second) => {
+                                ui.horizontal(|ui| {
+                                    button(ui, action);
+                                    button(ui, &second);
+                                });
+                            }
+                            None => button(ui, action),
                         }
                     }
                     None => {}

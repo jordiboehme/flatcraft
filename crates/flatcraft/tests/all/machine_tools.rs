@@ -31,8 +31,7 @@ const PUT_IN: &str = "It is in the machine";
 const NEW_HERE: &str = "This blade is new";
 const NEW_ONE: &str = "I put in a new blade";
 const FIRST_ROW: &str = "The blade in the machine now";
-const XL_PRO: &str = "From the manual of the Jinka XL Pro.";
-const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
+const PACKET: &str = "Does the packet name another offset? Then take that one.";
 const LOOK_UP: &str = "Look it up at the maker of your blade, or keep this value.";
 const COUNT_ANGLE: &str = "How steep the tip stands, counted from the material: 60° is the steep one, for thick material. Some makers count from the shaft and call that blade 30°.";
 const RUNS: &str = "A job is running on this machine. Change its tools when it is done.";
@@ -349,10 +348,10 @@ fn add_a_blade() {
     open_dialog(h);
     segment(h, "Angle: 60°");
     assert_eq!(value(h, "Offset (mm)"), "0.23");
-    h.get_by_label(XL_PRO);
+    h.get_by_label(PACKET);
     segment(h, "Angle: 45°");
     assert_eq!(value(h, "Offset (mm)"), "0.38");
-    h.get_by_label(OLDER);
+    h.get_by_label(PACKET);
     segment(h, "Angle: 60°");
     press_add(h);
     let t = tool(&s, &jinka, "60° blade");
@@ -1036,12 +1035,12 @@ fn an_offset_typed_in_the_dialog_stays() {
     let id = add_machine(&s, JINKA, "Jinka");
     let h = &mut window(&dir, &s, &id);
     open_dialog(h);
-    h.get_by_label(XL_PRO);
+    h.get_by_label(PACKET);
     type_only(h, "Offset (mm)", "0.3");
     segment(h, "Angle: 45°");
     assert_eq!(value(h, "Offset (mm)"), "0.3");
-    for source in [XL_PRO, OLDER, LOOK_UP] {
-        assert!(h.query_by_label(source).is_none(), "{source}");
+    for line in [PACKET, LOOK_UP] {
+        assert!(h.query_by_label(line).is_none(), "{line}");
     }
 }
 

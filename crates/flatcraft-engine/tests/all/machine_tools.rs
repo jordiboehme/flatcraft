@@ -482,7 +482,7 @@ fn two_windows_lose_nothing() {
 }
 
 #[test]
-fn offsets_are_named_only_with_a_source() {
+fn offsets_are_named_only_by_the_blade_files() {
     let d = dirs();
     let mut s = ready(&d);
     // A copy of the preset is the same plotter.
@@ -496,15 +496,8 @@ fn offsets_are_named_only_with_a_source() {
         "simulator:jinka-xl-pro-721",
         "own-jinka",
     ] {
-        let sixty = s.named_offset(preset, 60.0).unwrap();
-        assert_eq!(sixty.offset_mm, 0.23);
-        assert_eq!(sixty.source, "From the manual of the Jinka XL Pro.");
-        let older = s.named_offset(preset, 45.0).unwrap();
-        assert_eq!(older.offset_mm, 0.38);
-        assert_eq!(
-            older.source,
-            "From the manual of the older Jinka XL and JK. Check it with a small test cut."
-        );
+        assert_eq!(s.named_offset(preset, 60.0), Some(0.23));
+        assert_eq!(s.named_offset(preset, 45.0), Some(0.38));
         assert_eq!(s.named_offset(preset, 52.5), None);
     }
     for deg in [45.0, 60.0] {

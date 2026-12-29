@@ -192,10 +192,10 @@ impl Database {
                                 format!("offset_mm goes above 0 and up to {MAX_HOST_OFFSET_MM}"),
                             ));
                         }
-                        if o.profiles.is_empty() || o.source.trim().is_empty() {
+                        if o.profiles.is_empty() {
                             return Err(DataError::new(
                                 path,
-                                "an offset needs its plotter profiles and its source",
+                                "an offset needs its plotter profiles",
                             ));
                         }
                     }

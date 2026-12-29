@@ -5,6 +5,7 @@
 
 use egui::{Align, Layout, RichText, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
+use flatcraft_device::KnifeCompensation;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::machine_tools::{
     ANSWERED, BladeOfJob, BladeQuestion, BladeSet, checked_offset,
@@ -37,6 +38,17 @@ pub const ASK_AGAIN_CARD: &str = "Shows the question about the blade again.";
 pub const BACK_CARD: &str =
     "Gives the blade back the offset it had before, and shows the question again.";
 
+/// Under a value of the blade files: what is printed on the packet wins.
+pub const PACKET: &str = "Does the packet name another offset? Then take that one.";
+/// The same after 60 degrees, where the values differ most.
+pub const THICK: &str = "Blades for thick material often have 0.50 mm.";
+/// The button beside the Undo of an answer.
+pub const CHANGE: &str = "Change...";
+pub const CHANGE_CARD: &str = "Opens the blade in Machines, where you type another offset.";
+
+/// "Change..." when that blade was removed since.
+pub const BLADE_GONE: &str = "That blade is not in the list of tools any more.";
+
 /// The field for an offset no blade file names.
 pub const OFFSET: &str = "Offset (mm)";
 pub const OFFSET_CARD: &str = "How far the tip of the blade trails behind its middle, in millimetres. The maker calls it offset or blade offset.";
@@ -63,10 +75,9 @@ pub fn angle_label(angle_deg: f64) -> String {
 /// The card of the button of an angle.
 pub fn angle_card(q: &BladeQuestion, angle_deg: f64) -> String {
     match q.named(angle_deg) {
-        Some(n) => format!(
-            "Sets the offset of the blade in this machine to {} mm. {} The notice has an Undo.",
-            mm(n.offset_mm),
-            n.source
+        Some(offset) => format!(
+            "Sets the offset of the blade in this machine to {} mm. The notice has an Undo.",
+            mm(offset)
         ),
         None => format!(
             "FlatCraft knows no offset for a {angle_deg}° blade on this plotter. It asks you for the value next."
@@ -87,6 +98,26 @@ pub fn set_note(set: &BladeSet) -> String {
         "Set to {} mm for a {}° blade.",
         mm(set.offset_mm),
         set.angle_deg
+    )
+}
+
+/// What stands below it: nothing for an offset the person typed, since they
+/// have just looked it up.
+pub fn set_detail(set: &BladeSet) -> Option<String> {
+    if set.typed {
+        None
+    } else if set.angle_deg == 60.0 {
+        Some(format!("{PACKET}\n{THICK}"))
+    } else {
+        Some(PACKET.into())
+    }
+}
+
+/// The line in the notice of the written file that closed the question.
+pub fn file_line(offset_mm: f64) -> String {
+    format!(
+        "Made with the blade offset of the preset, {} mm. Another blade? Set it in Machines.",
+        mm(offset_mm)
     )
 }
 
@@ -345,8 +376,8 @@ impl FlatCraftApp {
                 match done {
                     Ok(set) => {
                         let mut note = Toast::success(set_note(&set));
-                        if let Some(source) = &set.source {
-                            note = note.with_detail(source);
+                        if let Some(detail) = set_detail(&set) {
+                            note = note.with_detail(detail);
                         }
                         self.toast(note.with_action(ToastAction::BladeBack {
                             machine: machine.clone(),
@@ -387,6 +418,22 @@ impl FlatCraftApp {
         self.close_or_say(toast, done);
     }
 
+    /// "Change..." on the notice `toast` of an answer: opens the field of
+    /// that blade. The notice goes, since its value may not be true any more.
+    pub(crate) fn change_blade(&mut self, toast: u64, machine: &MachineId, tool: String) {
+        self.ui.toasts.retain(|t| t.id != toast);
+        let there = {
+            let s = lock(&self.session);
+            let m = s.machines.get(machine);
+            m.is_some_and(|m| m.tool(&tool).is_some())
+        };
+        if there {
+            self.show_blade(machine, tool);
+        } else {
+            self.toast(Toast::info(BLADE_GONE));
+        }
+    }
+
     /// The Undo of "I don't know" and of the X.
     pub(crate) fn ask_blade_again(&mut self, toast: u64, machine: &MachineId) {
         let done = lock(&self.session).ask_blade_again(machine);
@@ -402,18 +449,22 @@ impl FlatCraftApp {
 
     /// The person's `job` was done. A written file has no start check, so
     /// here it counts as an answer when the question is open for its blade.
-    pub(crate) fn file_passed_by(&mut self, job: JobId) {
+    /// Then its notice says so with the line this returns ([`file_line`]).
+    pub(crate) fn file_passed_by(&mut self, job: JobId) -> Option<String> {
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
-        let Some(job) = runner.frozen(job) else {
-            return;
-        };
+        let job = runner.frozen(job)?;
         if machines::kind(&job.profile) != MachineKind::File {
-            return;
+            return None;
         }
+        let KnifeCompensation::Host { offset_mm, .. } = job.profile.knife_compensation else {
+            return None;
+        };
         let said = lock(&self.session).blade_of_job(&job);
-        if matches!(said, Some(BladeOfJob::NotKnown { .. })) {
-            self.blade_passed_by(&job.machine);
+        if !matches!(said, Some(BladeOfJob::NotKnown { .. })) {
+            return None;
         }
+        self.blade_passed_by(&job.machine);
+        Some(file_line(offset_mm))
     }
 
     /// A job of `machine` was started with the question open: that is an

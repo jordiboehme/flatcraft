@@ -258,13 +258,6 @@ impl Machine {
     }
 }
 
-/// An offset a manual names, and the line that says which one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NamedOffset {
-    pub offset_mm: f64,
-    pub source: String,
-}
-
 /// All a machine says about the tool in it: `Machine.blade` and `pen_in`,
 /// and what is remembered of it. It differs after every job step and every
 /// "It is in the machine" ([`crate::machines::Remembered::tool_at`]), also
@@ -965,10 +958,10 @@ impl Session {
             })
     }
 
-    /// The offset a manual names for a blade of `angle_deg` on the plotter
-    /// preset `preset` (or on one it was copied from). `None` when no
-    /// manual we know names one: then nothing is guessed.
-    pub fn named_offset(&self, preset: &str, angle_deg: f64) -> Option<NamedOffset> {
+    /// The offset in mm the blade files name for a blade of `angle_deg` on
+    /// the plotter preset `preset` (or on one it was copied from). `None`
+    /// when they name none: then nothing is guessed.
+    pub fn named_offset(&self, preset: &str, angle_deg: f64) -> Option<f64> {
         let infos = self.profiles.plotters();
         let preset = imitated_or_self(preset);
         self.materials
@@ -980,9 +973,6 @@ impl Session {
                 let mut ids = o.profiles.iter();
                 ids.any(|id| machines::follows(&infos, preset, id))
             })
-            .map(|o| NamedOffset {
-                offset_mm: o.offset_mm,
-                source: o.source.clone(),
-            })
+            .map(|o| o.offset_mm)
     }
 }

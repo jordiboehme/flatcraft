@@ -1,11 +1,30 @@
-# The offset is from one distributor's manuals of the older XL and JK
-# (docs/protocol/research/jinka.md, "Vendor knife offset and overcut"). No
-# manual names one for 45 degrees on the XL Pro, so the source says so.
+# The sources of the offsets are in docs/protocol/research/blade-offsets.md.
+# FlatCraft does not show them. An offset is never calculated from the angle.
 id = "blade-45"
 name = "45° blade"
 angle_deg = 45.0
 
+# One distributor's manual of the older XL. No manual names 45 degrees for the
+# XL Pro.
 [[offsets]]
 profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351"]
 offset_mm = 0.38
-source = "From the manual of the older Jinka XL and JK. Check it with a small test cut."
+
+# Skycut's manuals of 2020 (about 0.3), inside the 0.25 to 0.35 of the later
+# ones.
+[[offsets]]
+profiles = ["skycut-makercraft"]
+offset_mm = 0.30
+
+# The usual value of a Roland type blade: USCutter's blade page, Vevor's manual
+# of the KW-720D, Roland, GCC and Siser.
+[[offsets]]
+profiles = [
+  "uscutter-mh-mk2",
+  "vevor-sk-720t",
+  "vevor-eh-720ts",
+  "file-output-hpgl",
+  "file-output-hpgl-lines",
+  "file-output-hpgl-pen-select",
+]
+offset_mm = 0.25

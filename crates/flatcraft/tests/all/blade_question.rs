@@ -12,26 +12,26 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::blade_question as text;
+use flatcraft::ui::cut::SEND_REST;
 use flatcraft::ui::inspector::pattern::switch_card;
 use flatcraft::ui::settings_window;
 use flatcraft_core::document::Tool;
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_engine::jobs::state::JobState;
-use flatcraft_engine::machine_tools::{
-    BLADE_TIP, BladeOfJob, BladeQuestion, JOB_RUNS, NamedOffset,
-};
+use flatcraft_engine::machine_tools::{BLADE_TIP, BladeOfJob, BladeQuestion, JOB_RUNS, NewTool};
 use flatcraft_engine::machines::{FILE_NAME, Machine, MachineId};
+use flatcraft_engine::patterns::GuideSetting;
 use flatcraft_engine::prefs::PanelUser;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
+use std::time::Duration;
 
 const JINKA: &str = "jinka-xl-pro-721";
 const VEVOR: &str = "vevor-sk-720t";
 const CAMEO: &str = "silhouette-cameo-2";
 const FILE: &str = "file-output-hpgl";
 const ASKS: &str = "Which blade is in your Garage?";
-const OLDER: &str = "From the manual of the older Jinka XL and JK. Check it with a small test cut.";
 
 /// A square that goes to the machine "Garage" of `preset`.
 fn garage(dir: &tempfile::TempDir, preset: &str) -> (SharedSession, MachineId) {
@@ -140,7 +140,7 @@ fn a_click_on_45_sets_the_offset_of_the_blade_file() {
         let mut h = window(&dir, &s, &id, at, [1400.0, 1000.0]);
         assert_eq!(count(&h, ASKS), 1, "{at:?}");
         assert_eq!(count(&h, text::WHY_IT_MATTERS), 1);
-        assert!(card_says(&mut h, "45°", OLDER));
+        assert!(card_says(&mut h, "45°", "in this machine to 0.38 mm."));
         assert_eq!(file(&dir), before, "looking at it changes nothing");
         click(&mut h, "45°");
         assert_eq!(offset(&s, &id), Some(0.38));
@@ -159,10 +159,115 @@ fn a_click_on_45_sets_the_offset_of_the_blade_file() {
     }
 }
 
+const PACKET: &str = "Does the packet name another offset? Then take that one.";
+const THICK: &str = "Blades for thick material often have 0.50 mm.";
+const CHANGE: &str = "Change...";
+
+/// Nowhere does the app say which manual a value is from.
+#[test]
+fn no_source_is_shown() {
+    let named = |h: &AppHarness| {
+        let words = ["manual", "From the", "source"];
+        words.into_iter().find(|w| count(h, w) > 0)
+    };
+    for preset in [JINKA, VEVOR, "skycut-makercraft"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id) = garage(&dir, preset);
+        let mut h = machines(&dir, &s, &id);
+        click(&mut h, "Add tool...");
+        for angle in ["Angle: 45°", "Angle: 60°"] {
+            h.get_by_role_and_label(Role::RadioButton, angle).click();
+            run(&mut h);
+            assert_eq!(named(&h), None, "Add tool... {angle} {preset}");
+            assert_eq!(count(&h, PACKET), 1, "{angle} {preset}");
+        }
+        press(&mut h, "Cancel");
+        run(&mut h);
+        for angle in ["45°", "60°"] {
+            assert!(card_says(&mut h, angle, "Sets the offset of the blade"));
+            assert_eq!(named(&h), None, "card {angle} {preset}");
+            click(&mut h, angle);
+            assert_eq!(count(&h, "Set to 0."), 1);
+            assert_eq!(named(&h), None, "notice {angle} {preset}");
+            undo(&mut h);
+        }
+    }
+}
+
+#[test]
+fn the_notice_names_the_packet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, VEVOR);
+    let mut h = prepare(&dir, &s, &id);
+    click(&mut h, "45°");
+    assert_eq!(count(&h, "Set to 0.25 mm for a 45° blade."), 1);
+    assert_eq!((count(&h, PACKET), count(&h, THICK)), (1, 0));
+    undo(&mut h);
+    click(&mut h, "60°");
+    assert_eq!(count(&h, "Set to 0.25 mm for a 60° blade."), 1);
+    assert_eq!((count(&h, PACKET), count(&h, THICK)), (1, 1));
+    // The way to another value: the field of the blade, beside the Undo.
+    let change = h.get_by_role_and_label(Role::Button, CHANGE).rect();
+    let undo = h.query_all_by_role_and_label(Role::Button, "Undo");
+    let undo = undo.last().unwrap().rect();
+    assert!((undo.center().y - change.center().y).abs() < 1.0 && !undo.intersects(change));
+    click(&mut h, CHANGE);
+    assert_eq!(app(&h).ui.workspace, Workspace::Machines);
+    let field = h.get_by_role_and_label(Role::TextInput, text::OFFSET);
+    assert!(field.accesskit_node().is_focused());
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("0.25"));
+    // It would not be true any more.
+    assert_eq!(count(&h, "Set to 0.25 mm"), 0);
+    type_offset(&mut h, "0.5");
+    h.key_press(Key::Enter);
+    run(&mut h);
+    assert_eq!(offset(&s, &id), Some(0.5));
+    assert_eq!(count(&h, ASKS), 0);
+}
+
+/// The blade was taken off the list while the notice stood there.
+#[test]
+fn change_says_when_the_blade_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, VEVOR);
+    let mut h = prepare(&dir, &s, &id);
+    click(&mut h, "45°");
+    {
+        let mut g = s.lock().unwrap();
+        let first = g.machines.get(&id).unwrap().blade_tool().unwrap();
+        let first = first.id.clone();
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.5,
+            name: "Another".into(),
+        };
+        let other = g.add_tool(&id, new, None).unwrap();
+        g.put_tool_in(&id, &other).unwrap();
+        g.remove_tool(&id, &first).unwrap();
+    }
+    run(&mut h);
+    click(&mut h, CHANGE);
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    assert_eq!(count(&h, text::BLADE_GONE), 1);
+    assert_eq!(count(&h, "Set to 0.25 mm"), 0);
+}
+
+/// Garage with a preset of the person's own that no blade file knows.
+fn own_garage(dir: &tempfile::TempDir) -> (SharedSession, MachineId) {
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let text = format!(
+        "id = \"mine\"\nname = \"mine\"\ninherits = \"{CAMEO}\"\nknife_compensation = {{ Host = {{ offset_mm = 0.45, pivot_threshold_deg = 0.0 }} }}\n"
+    );
+    std::fs::write(plotters.join("mine.toml"), text).unwrap();
+    garage(dir, "mine")
+}
+
 #[test]
 fn no_value_known_asks_for_the_offset() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, id) = garage(&dir, VEVOR);
+    let (s, id) = own_garage(&dir);
     let before = file(&dir);
     let mut h = prepare(&dir, &s, &id);
     click(&mut h, "45°");
@@ -185,6 +290,7 @@ fn no_value_known_asks_for_the_offset() {
     run(&mut h);
     assert_eq!(offset(&s, &id), Some(0.3));
     assert_eq!(count(&h, "Set to 0.3 mm for a 45° blade."), 1);
+    assert_eq!(count(&h, PACKET), 0, "the person has just looked");
     assert_eq!(count(&h, ASKS), 0);
 }
 
@@ -426,18 +532,56 @@ fn a_written_drawing_leaves_the_question_open() {
     assert_eq!(count(&h, ASKS), 1);
 }
 
-/// An answer for a file machine: no blade file knows such a cutter.
+const FILE_LINE: &str =
+    "Made with the blade offset of the preset, 0.25 mm. Another blade? Set it in Machines.";
+
+/// Sends to the file machine and waits for the notice.
+fn write_a_file(h: &mut AppHarness, clock: &Clock, out: &tempfile::TempDir) {
+    app_mut(h).ui.toasts.clear();
+    // The button rests a moment after a send.
+    *clock.lock().unwrap() += SEND_REST + Duration::from_millis(1);
+    go(h, Workspace::Prepare);
+    click(h, "Send to Garage");
+    step_until(h, "the notice of the file", |h| {
+        app(h).ui.toasts.iter().any(|t| t.reveal.is_some())
+    });
+    run(h);
+    assert!(files(out) > 0);
+}
+
+/// The file that closes the question says so, and no other one.
 #[test]
-fn a_file_machine_takes_a_typed_offset() {
+fn the_first_file_names_the_offset_of_the_preset() {
+    let start = |more: &dyn Fn(&SharedSession, &MachineId)| {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, out) = file_garage(&dir);
+        more(&s, &id);
+        let (mut h, clock) = harness_with_clock(&dir, s);
+        write_a_file(&mut h, &clock, &out);
+        (dir, out, h, clock)
+    };
+    let (_dir, out, mut h, clock) = start(&|_, _| {});
+    assert_eq!(count(&h, FILE_LINE), 1);
+    write_a_file(&mut h, &clock, &out);
+    assert_eq!(count(&h, FILE_LINE), 0, "the second file");
+    let (_dir, _out, h, _) = start(&|s, _| {
+        held::run(s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    });
+    assert_eq!(count(&h, FILE_LINE), 0, "a drawing");
+    let (_dir, _out, h, _) = start(&|s, id| {
+        s.lock().unwrap().answer_blade(id, 45.0, Some(0.3)).unwrap();
+    });
+    assert_eq!(count(&h, FILE_LINE), 0, "after an answer");
+}
+
+#[test]
+fn a_file_machine_takes_the_answer() {
     for at in [Workspace::Prepare, Workspace::Machines] {
         let dir = tempfile::tempdir().unwrap();
         let (s, id, _out) = file_garage(&dir);
         let mut h = window(&dir, &s, &id, at, [1400.0, 1000.0]);
         click(&mut h, "45°");
-        assert_eq!(count(&h, &text::where_to_find(45.0)), 1, "{at:?}");
-        type_offset(&mut h, "0.4");
-        click(&mut h, text::SET);
-        assert_eq!(offset(&s, &id), Some(0.4));
+        assert_eq!(offset(&s, &id), Some(0.25), "{at:?}");
         assert_eq!(count(&h, ASKS), 0);
     }
 }
@@ -551,7 +695,7 @@ fn show_all_hints_waits_to_be_stored() {
 #[test]
 fn a_half_typed_answer_goes_when_the_offset_is_known() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, id) = garage(&dir, VEVOR);
+    let (s, id) = own_garage(&dir);
     let mut h = machines(&dir, &s, &id);
     let preset = |to: &str| {
         let mut g = s.lock().unwrap();
@@ -560,7 +704,7 @@ fn a_half_typed_answer_goes_when_the_offset_is_known() {
     };
     click(&mut h, "45°");
     type_offset(&mut h, "0.3");
-    for to in [JINKA, VEVOR] {
+    for to in [JINKA, "mine"] {
         preset(to);
         run(&mut h);
         assert_eq!(count(&h, "FlatCraft knows no offset"), 0, "{to}");
@@ -707,15 +851,11 @@ fn the_start_check_says_what_helps() {
 #[test]
 fn the_texts_are_plain() {
     assert!(says_we("We cut it.") && says_we("It is our cut") && !says_we("Use it"));
-    let named = NamedOffset {
-        offset_mm: 0.38,
-        source: OLDER.into(),
-    };
     let q = BladeQuestion {
         machine: MachineId("m-1".into()),
         name: "Garage".into(),
         offset_mm: 0.23,
-        at_45: Some(named),
+        at_45: Some(0.38),
         at_60: None,
     };
     let unknown = |again| BladeOfJob::NotKnown {
@@ -729,13 +869,17 @@ fn the_texts_are_plain() {
     let dir = tempfile::tempdir().unwrap();
     let (s, id) = garage(&dir, JINKA);
     let set = s.lock().unwrap().answer_blade(&id, 45.0, None).unwrap();
-    let presets: Vec<_> = {
+    let mut presets: Vec<_> = {
         let g = s.lock().unwrap();
         let all = g.profiles.plotters();
         all.iter()
             .map(|p| g.profiles.plotter(&p.id).unwrap())
             .collect()
     };
+    // Where nobody corrects the corners.
+    let mut nobody = presets.iter().find(|p| p.id == JINKA).unwrap().clone();
+    nobody.knife_compensation = flatcraft_device::KnifeCompensation::None;
+    presets.push(nobody);
     let mut guide = Vec::new();
     for p in &presets {
         for test in &flatcraft_engine::patterns::GUIDE {
@@ -747,6 +891,9 @@ fn the_texts_are_plain() {
         }
         guide.push(switch_card(PatternTest::Offset, Some(p)).into_owned());
     }
+    // The lines of the guide on tests 2 and 6, and the card of the switch.
+    let nobody = guide.iter().filter(|t| t.contains("Knife compensation"));
+    assert_eq!(nobody.count(), 3);
     for t in guide.iter().map(String::as_str).chain([
         &*text::job_line(&unknown(false)),
         &text::job_line(&unknown(true)),
@@ -755,6 +902,14 @@ fn the_texts_are_plain() {
         &text::angle_card(&q, 60.0),
         &text::title(&q.name),
         &text::set_note(&set),
+        &text::set_detail(&set).unwrap(),
+        &text::file_line(0.25),
+        text::PACKET,
+        text::THICK,
+        text::CHANGE_CARD,
+        text::BLADE_GONE,
+        flatcraft::ui::cut::OWN_OFFSET_CARD,
+        &flatcraft::ui::cut::guide_link_card(GuideSetting::KnifeCompensation),
         text::HINT_LABEL,
         text::WHY_IT_MATTERS,
         text::ANOTHER_CARD,

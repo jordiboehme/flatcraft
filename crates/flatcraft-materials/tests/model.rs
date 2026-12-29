@@ -55,28 +55,43 @@ fn the_shipped_tree_loads() {
     assert!(db.blades.contains_key("silhouette-ratchet"));
 }
 
-/// An offset of a blade needs a value the knife can have, the plotters it
-/// is for and its source.
+/// An offset of a blade needs a value the knife can have and the plotters it
+/// is for.
 #[test]
-fn a_blade_offset_needs_its_source() {
-    let blade = |angle: &str, profiles: &str, mm: &str, source: &str| {
+fn a_blade_offset_needs_a_value_and_its_plotters() {
+    let blade = |angle: &str, profiles: &str, mm: &str| {
         let text = format!(
-            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\nsource = \"{source}\"\n"
+            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\n"
         );
         load(&[MANIFEST, ("blades/b.toml", &text)])
     };
-    let db = blade("60.0", "\"m\"", "0.23", "A manual.").unwrap();
+    let db = blade("60.0", "\"m\"", "0.23").unwrap();
     assert_eq!(db.blades["b"].angle_deg, Some(60.0));
     assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
-    for (angle, profiles, mm, source) in [
-        ("0.0", "\"m\"", "0.23", "A manual."),
-        ("60.0", "", "0.23", "A manual."),
-        ("60.0", "\"m\"", "0.0", "A manual."),
-        ("60.0", "\"m\"", "2.1", "A manual."),
-        ("60.0", "\"m\"", "nan", "A manual."),
-        ("60.0", "\"m\"", "0.23", " "),
+    for (angle, profiles, mm) in [
+        ("0.0", "\"m\"", "0.23"),
+        ("60.0", "", "0.23"),
+        ("60.0", "\"m\"", "0.0"),
+        ("60.0", "\"m\"", "2.1"),
+        ("60.0", "\"m\"", "nan"),
     ] {
-        assert!(blade(angle, profiles, mm, source).is_err(), "{mm} {source}");
+        assert!(
+            blade(angle, profiles, mm).is_err(),
+            "{angle} {profiles} {mm}"
+        );
+    }
+}
+
+/// 0.5.0 wanted a `source` line for each offset. A file with one still loads,
+/// whatever it says.
+#[test]
+fn a_blade_file_with_a_source_still_loads() {
+    for source in ["A manual.", " "] {
+        let text = format!(
+            "id = \"b\"\nname = \"B\"\nangle_deg = 60.0\n[[offsets]]\nprofiles = [\"m\"]\noffset_mm = 0.23\nsource = \"{source}\"\n"
+        );
+        let db = load(&[MANIFEST, ("blades/b.toml", &text)]).unwrap();
+        assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
     }
 }
 
