@@ -796,6 +796,19 @@ mod tests {
         assert_eq!(files(dir.path()), 0);
     }
 
+    /// Nobody knows then whether the list has it.
+    #[test]
+    fn a_list_that_cannot_be_read_gives_no_new_model_up() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(crate::prefs::FILE_NAME), b"= broken").unwrap();
+        let write = &fsio::write_atomic;
+        let (hand, hold) = keep(dir.path(), TINY, hand(), &Control::new(), write).unwrap();
+        assert!(!beside(dir.path(), &hand.id, GONE).exists());
+        drop(hold);
+        sweep(dir.path());
+        assert!(path(dir.path(), &hand.id).exists());
+    }
+
     /// The model `TINY` was in a list, and somebody took it out.
     fn given_up() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

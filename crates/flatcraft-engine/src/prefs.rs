@@ -795,7 +795,13 @@ impl Preferences {
         let given_up = own::give_up(config_dir, &before, &fresh.handwriting);
         let written = save(&fresh, config_dir);
         match written {
-            Ok(_) => own::wanted(config_dir, fresh.handwriting.hands.iter().map(|h| &h.id)),
+            Ok(_) if lock.is_some() => {
+                own::wanted(config_dir, fresh.handwriting.hands.iter().map(|h| &h.id));
+            }
+            // Another window may have removed one of these just now, so their
+            // marks stay: the next sweep clears those of the list. And one
+            // that swept may have cleared a mark set above.
+            Ok(_) => drop(own::give_up(config_dir, &before, &fresh.handwriting)),
             Err(_) => own::wanted(config_dir, &given_up),
         }
         drop(lock);
@@ -1106,5 +1112,44 @@ mod tests {
         assert!(r.is_err() && !mark(dir.path()));
         own::sweep(dir.path());
         assert!(own::path(dir.path(), &hand(ONE).id).exists());
+    }
+
+    /// Another window removes the hand while this one, which did not get
+    /// the lock, stores a setting.
+    #[test]
+    fn a_store_without_the_lock_clears_no_mark() {
+        let (dir, p) = with_one();
+        let busy = |_: &Path, _: Duration| None;
+        let save = |p: &Preferences, dir: &Path| {
+            let r = p.save(dir);
+            theirs(dir, |p| p.handwriting.remove(&hand(ONE).id));
+            fs::write(dir.join("handwriting").join(format!("{ONE}.gone")), b"")?;
+            r
+        };
+        let other = |p: &mut Preferences| p.auto_reload = !p.auto_reload;
+        Preferences::update_with(dir.path(), &p, other, &busy, &save)
+            .1
+            .unwrap();
+        assert!(mark(dir.path()));
+    }
+
+    /// Another window clears the mark while the stored list still has the
+    /// hand.
+    #[test]
+    fn a_removal_without_the_lock_marks_once_more() {
+        let (dir, p) = with_one();
+        let busy = |_: &Path, _: Duration| None;
+        let save = |p: &Preferences, dir: &Path| {
+            own::sweep(dir);
+            assert!(!mark(dir), "the sweep cleared it");
+            p.save(dir)
+        };
+        let remove = |p: &mut Preferences| p.handwriting.remove(&hand(ONE).id);
+        Preferences::update_with(dir.path(), &p, remove, &busy, &save)
+            .1
+            .unwrap();
+        assert!(mark(dir.path()));
+        own::sweep(dir.path());
+        assert!(!own::path(dir.path(), &hand(ONE).id).exists());
     }
 }
