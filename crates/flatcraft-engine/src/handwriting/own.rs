@@ -259,20 +259,21 @@ fn make(
         true => files.swap_remove(0),
         false => model.to_bytes(),
     };
+    // 0.5.0 named its copy after the finished model.
+    let earlier = HandId::of(&[&bytes]);
     if old.is_none() && !whole {
-        // 0.5.0 named its copy after the finished model.
-        let earlier = HandId::of(&[&bytes]);
         old = known.find(&earlier);
         if let Some(hand) = old {
             if is_fine(config_dir, &earlier) {
                 return Ok(Made::Known(with_sample(config_dir, hand)));
             }
-            id = earlier;
+            id = earlier.clone();
         } else if no_room {
             return Err(full());
         }
     }
     let hand = Hand {
+        model: Some(earlier).filter(|m| *m != id),
         id,
         name: old.map_or_else(|| known.unique_name(name), |h| h.name.clone()),
         passed: u32::try_from(readable.passed).unwrap_or(u32::MAX),
@@ -760,6 +761,7 @@ mod tests {
             tries: 40,
             sample: Some(Strokes::default()),
             letters_from: "tiny".into(),
+            model: None,
         }
     }
 

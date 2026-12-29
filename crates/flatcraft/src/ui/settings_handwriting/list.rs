@@ -243,6 +243,7 @@ impl Rename {
             tries: 0,
             sample: None,
             letters_from: String::new(),
+            model: None,
         });
         !one.rename(&self.id, &self.text)
     }

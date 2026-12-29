@@ -3,6 +3,8 @@
 //! hand is a file beside it ([`super::own`]), and so is its sample: one
 //! line in that hand, written once and kept as strokes.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
@@ -33,6 +35,9 @@ const ID_LETTERS: usize = 12;
 pub const MAX_NAME_CHARS: usize = 60;
 /// No sample FlatCraft wrote is near this.
 const MAX_SAMPLE_BYTES: u64 = 4 << 20;
+/// What a line says instead of a file name that several hands came from: one
+/// of them wrote it, and nobody knows which. It fits no hand.
+const ONE_OF_SEVERAL: &str = "own hand";
 
 /// Which hand it is: the start of the sha256 of the file it was made from.
 /// So the same file is the same hand on every computer.
@@ -88,9 +93,15 @@ pub struct Hand {
     /// in the preferences: [`load_sample`] reads it.
     #[serde(skip)]
     pub sample: Option<Strokes>,
-    /// The name the model has in its file, which every line it writes keeps.
-    /// It finds the hand of a handwriting from before there was a list.
+    /// The name the model has in its file, often a file name. It finds the
+    /// hand of a handwriting from before there was a list, and stays in the
+    /// preferences: no line written now has it.
     pub letters_from: String,
+    /// The id of its finished model file, when that is another one than
+    /// `id`. 0.5.0 took that for the id of the hand. `None` in a list from
+    /// before it was noted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<HandId>,
 }
 
 impl Hand {
@@ -125,8 +136,9 @@ impl PartialEq for Hand {
                 tries,
                 sample: _,
                 letters_from,
+                model,
             } = h.clone();
-            (id, name, passed, tries, letters_from)
+            (id, name, passed, tries, letters_from, model)
         };
         all(self) == all(other)
     }
@@ -286,6 +298,8 @@ pub struct HandNow {
     pub hand: HandRef,
     /// The name its model gives the lines ([`Hand::letters_from`]).
     pub letters_from: String,
+    /// The id of its finished model file ([`Hand::model`]).
+    pub model: Option<HandId>,
     /// Whether FlatCraft can write with it.
     pub ready: Ready,
 }
@@ -300,6 +314,10 @@ impl fmt::Debug for HandNow {
 }
 
 impl HandNow {
+    fn is_built_in(&self) -> bool {
+        self.hand.id == BUILT_IN_ID
+    }
+
     pub(super) fn built_in(letters_from: &str, ready: Ready) -> Self {
         Self {
             hand: HandRef {
@@ -307,6 +325,7 @@ impl HandNow {
                 name: BUILT_IN_NAME.into(),
             },
             letters_from: letters_from.into(),
+            model: None,
             ready,
         }
     }
@@ -315,6 +334,7 @@ impl HandNow {
         Self {
             hand: hand.to_ref(),
             letters_from: hand.letters_from.clone(),
+            model: hand.model.clone(),
             ready,
         }
     }
@@ -356,9 +376,31 @@ impl Hands {
         own.unwrap_or(&self.built_in)
     }
 
-    /// The one with this id.
+    /// The one with this id, or the one whose finished model file has it: a
+    /// hand of 0.5.0 that was removed and added again.
     pub fn find(&self, id: &str) -> Option<&HandNow> {
-        self.iter().find(|h| h.hand.id == id)
+        let model = |h: &&HandNow| h.model.as_ref().is_some_and(|m| m.as_str() == id);
+        (self.iter().find(|h| h.hand.id == id)).or_else(|| self.iter().find(model))
+    }
+
+    /// Who wrote a line that says `model`.
+    fn wrote(&self, model: &str) -> Wrote<'_> {
+        if HandId::parse(model).is_some()
+            && let Some(hand) = self.find(model)
+        {
+            return Wrote::One(hand);
+        }
+        if model == ONE_OF_SEVERAL {
+            return Wrote::NotKnown;
+        }
+        let mut fit = self.iter().filter(|h| h.letters_from == model);
+        match (fit.next(), fit.next()) {
+            (None, _) => Wrote::NotKnown,
+            (Some(one), None) => Wrote::One(one),
+            // The name of the built-in model is no secret.
+            (Some(one), Some(_)) if one.is_built_in() => Wrote::NotKnown,
+            _ => Wrote::OneOfSeveral,
+        }
     }
 
     /// The one an agent calls `text`: its id, or its name.
@@ -394,6 +436,14 @@ impl Hands {
     }
 }
 
+/// The hand a line says it is from.
+enum Wrote<'a> {
+    One(&'a HandNow),
+    /// Hands the person added from files with the same name.
+    OneOfSeveral,
+    NotKnown,
+}
+
 /// The hand of a handwriting, seen from this computer.
 #[derive(Clone, PartialEq)]
 pub enum Whose {
@@ -427,17 +477,125 @@ pub fn of(h: &Handwriting, hands: &Hands) -> Whose {
             None => Whose::NotHere(clean_name(&hand.name)),
         };
     }
-    let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
-    let Some(model) = models.next() else {
-        return Whose::NotKnown;
-    };
-    if models.any(|m| m != model) {
-        return Whose::NotKnown;
+    let mut all: Option<&HandNow> = None;
+    for line in h.lines.iter().filter(|l| !l.model.is_empty()) {
+        match (hands.wrote(&line.model), all) {
+            (Wrote::One(one), None) => all = Some(one),
+            (Wrote::One(one), Some(all)) if one.hand.id == all.hand.id => {}
+            _ => return Whose::NotKnown,
+        }
     }
-    let mut fit = hands.iter().filter(|h| h.letters_from == *model);
-    match (fit.next(), fit.next()) {
-        (Some(one), None) => Whose::Here(one.hand.clone()),
-        _ => Whose::NotKnown,
+    all.map_or(Whose::NotKnown, |one| Whose::Here(one.hand.clone()))
+}
+
+/// Whether the lines of `h` come from different models. A line from before
+/// a hand was noted and a new one of the same hand do not.
+pub fn is_mixed(h: &Handwriting, hands: &Hands) -> bool {
+    let now = named_now(h, hands);
+    let mut models = (now.as_ref().unwrap_or(h).lines.iter())
+        .map(|l| &l.model)
+        .filter(|m| !m.is_empty());
+    let first = models.next();
+    models.any(|m| Some(m) != first)
+}
+
+/// `h` as others may see it: its hand has the name the person gave it last,
+/// and no line says the name of a file. `None` when there is nothing to
+/// change, as for a hand that is not in `hands`: only its own computer
+/// knows better.
+fn named_now(h: &Handwriting, hands: &Hands) -> Option<Handwriting> {
+    let mut now = h.clone();
+    if let Some(hand) = &mut now.hand {
+        let here = hands.find(&hand.id).filter(|h| !h.is_built_in())?;
+        hand.name.clone_from(&here.hand.name);
+        // One hand wrote all of them.
+        for line in now.lines.iter_mut().filter(|l| !l.model.is_empty()) {
+            line.model.clone_from(&here.hand.id);
+        }
+    } else {
+        for line in &mut now.lines {
+            match hands.wrote(&line.model) {
+                Wrote::One(one) if !one.is_built_in() => line.model.clone_from(&one.hand.id),
+                Wrote::OneOfSeveral => line.model = ONE_OF_SEVERAL.into(),
+                _ => {}
+            }
+        }
+        if let Whose::Here(hand) = of(&now, hands)
+            && hand.id != BUILT_IN_ID
+        {
+            now.hand = Some(hand);
+        }
+    }
+    (now != *h).then_some(now)
+}
+
+/// A hand somebody removed while this FlatCraft runs, as it was then.
+#[derive(Debug, Clone)]
+pub(crate) struct Gone {
+    hand: Hand,
+    /// The documents that were open. In others it is a hand that is not
+    /// here, like any other.
+    docs: BTreeSet<u64>,
+}
+
+/// Keeps in `gone` what `list` had and `now` does not have any more. `docs`
+/// are the documents that may still hold it.
+pub(crate) fn note_gone(
+    gone: &mut Vec<Gone>,
+    list: &HandwritingPrefs,
+    now: &HandwritingPrefs,
+    docs: impl Iterator<Item = u64> + Clone,
+) {
+    let new = (list.hands.iter()).filter(|h| now.find(&h.id).is_none());
+    for hand in new {
+        gone.retain(|g| g.hand.id != hand.id);
+        gone.push(Gone {
+            hand: hand.clone(),
+            docs: docs.clone().collect(),
+        });
+    }
+    gone.retain(|g| now.find(&g.hand.id).is_none());
+}
+
+/// The names the hands have now, for all that leaves the memory: a project,
+/// a copy of it, an answer to an agent ([`crate::Session::names`]). The
+/// documents in memory stay as they are, so a new name changes none of them.
+#[derive(Debug)]
+pub(crate) struct Names {
+    here: Hands,
+    gone: Hands,
+}
+
+impl Names {
+    /// For the document `doc`. It asks nobody for a model or a lock: the
+    /// panic hook needs it too.
+    pub(crate) fn new(built_in: &str, list: &HandwritingPrefs, gone: &[Gone], doc: u64) -> Self {
+        let hands = |own: &mut dyn Iterator<Item = &Hand>| {
+            let own = own.map(|h| HandNow::of(h, Ready::NotLoaded));
+            Hands::new(HandNow::built_in(built_in, Ready::NotLoaded), own, None)
+        };
+        let gone = gone.iter().filter(|g| g.docs.contains(&doc));
+        Self {
+            here: hands(&mut list.hands.iter()),
+            gone: hands(&mut gone.map(|g| &g.hand)),
+        }
+    }
+
+    /// `h` with the names of now.
+    pub(crate) fn of<'a>(&self, h: &'a Handwriting) -> Cow<'a, Handwriting> {
+        match named_now(h, &self.here).or_else(|| named_now(h, &self.gone)) {
+            Some(now) => Cow::Owned(now),
+            None => Cow::Borrowed(h),
+        }
+    }
+
+    /// The same for all of `doc`.
+    pub(crate) fn put_into(&self, doc: &mut Document) {
+        for h in (doc.objects.iter_mut()).filter_map(|o| o.handwriting.as_mut()) {
+            if let Cow::Owned(now) = self.of(h) {
+                *h = now;
+            }
+        }
     }
 }
 
@@ -484,6 +642,7 @@ fn hand_from(id: HandId, entry: &toml::Value) -> Hand {
         tries: number("tries"),
         sample: None,
         letters_from: text("letters_from").unwrap_or(name).into(),
+        model: text("model").and_then(HandId::parse),
     }
 }
 

@@ -134,12 +134,13 @@ fn write(s: &mut Session, line: &str) -> Result<Value, CommandError> {
     s.execute("object.handwriting", params, Origin::User)
 }
 
-/// The model that wrote the first line of the handwriting `r` tells of.
+/// The name of the model that wrote the first line of the handwriting `r`
+/// tells of. A line of an own hand has only its id.
 fn hand_of(s: &Session, r: &Value) -> String {
     let o = s.doc().document.get(ObjectId(r["id"].as_u64().unwrap()));
-    o.unwrap().handwriting.as_ref().unwrap().lines[0]
-        .model
-        .clone()
+    let model = &o.unwrap().handwriting.as_ref().unwrap().lines[0].model;
+    let hand = HandId::parse(model).map(|id| s.prefs.handwriting.find(&id).unwrap());
+    hand.map_or(model, |h| &h.letters_from).clone()
 }
 
 fn refused(why: &str) -> Option<NotImported> {
@@ -792,6 +793,7 @@ fn hand(id: &str, name: &str) -> Hand {
         tries: 40,
         sample: None,
         letters_from: name.into(),
+        model: None,
     }
 }
 

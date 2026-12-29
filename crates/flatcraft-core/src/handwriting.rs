@@ -27,7 +27,9 @@ pub struct Line {
     /// How many paths of the source are this line's, after those of the
     /// lines before it.
     pub strokes: usize,
-    /// The name of the model that wrote the line, empty for a blank line.
+    /// What wrote the line, empty for a blank line: the name of the built-in
+    /// model, or the id of a hand the person added. 0.5.0 noted the name of
+    /// the file such a hand came from.
     pub model: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hard_to_read: bool,
@@ -39,7 +41,8 @@ pub struct Line {
 pub struct HandRef {
     /// Tells which one it is, also on another computer.
     pub id: String,
-    /// What the person called it when it wrote.
+    /// What the person called it when it wrote, and what they call it now
+    /// once the project is saved on their computer.
     pub name: String,
 }
 

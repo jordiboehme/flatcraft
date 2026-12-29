@@ -48,6 +48,7 @@ impl Desk {
                 tries: 60,
                 sample: None,
                 letters_from: format!("{name}-model"),
+                model: None,
             };
             let mut s = self.s.lock().unwrap();
             s.update_prefs(|p| p.handwriting.add(hand)).unwrap();
@@ -192,7 +193,7 @@ fn hand_is_a_change_until_apply() {
     d.pick("Marta");
     d.click(APPLY);
     d.done();
-    assert_eq!(d.models(card), ["Marta-model"; 2]);
+    assert_eq!(d.models(card), [id("Marta").as_str(); 2]);
     assert_eq!(d.its_hand(card).as_deref(), Some("Marta"));
     assert_eq!(d.words(card), "ab\ncd");
     assert_eq!((undo_len(&d.s), d.hand()), (undo + 1, "Marta".into()));
@@ -215,7 +216,7 @@ fn a_new_handwriting_starts_with_the_last_hand() {
     d.click(APPLY);
     d.done();
     let new = d.s.lock().unwrap().doc().document.objects[0].id.0;
-    assert_eq!(d.models(new), ["Marta-model"]);
+    assert_eq!(d.models(new), [id("Marta").as_str()]);
     assert_eq!(d.last(), Some(id("Marta")));
     d.new_card();
     assert_eq!(d.hand(), "Marta");
@@ -250,7 +251,7 @@ fn a_last_hand_that_cannot_be_stored_stops_nothing() {
     d.click(APPLY);
     d.done();
     d.locked(false);
-    assert_eq!(d.models(card), ["Marta-model"]);
+    assert_eq!(d.models(card), [id("Marta").as_str()]);
     assert!(!d.has(NOT_WRITTEN));
     if locked {
         assert_eq!(d.last(), None);
@@ -311,7 +312,7 @@ fn a_new_handwriting_keeps_the_hand_that_was_picked() {
     d.click(APPLY);
     d.done();
     let new = d.s.lock().unwrap().doc().document.objects[0].id.0;
-    assert_eq!(d.models(new), ["Marta-model"]);
+    assert_eq!(d.models(new), [id("Marta").as_str()]);
 }
 
 #[test]
@@ -372,7 +373,7 @@ fn a_new_handwriting_is_written_by_the_hand_it_shows() {
     d.click(APPLY);
     d.done();
     let new = d.s.lock().unwrap().doc().document.objects[0].id.0;
-    assert_eq!(d.models(new), ["Marta-model"]);
+    assert_eq!(d.models(new), [id("Marta").as_str()]);
     assert_eq!(d.last(), Some(id("Marta")));
 }
 
@@ -496,8 +497,8 @@ fn several_selected_show_mixed() {
     assert_eq!((d.strokes(a), d.strokes(b)), old);
     d.pen.finish();
     d.done();
-    assert_eq!(d.models(a), ["Jon-model"; 2]);
-    assert_eq!(d.models(b), ["Jon-model"]);
+    assert_eq!(d.models(a), [id("Jon").as_str(); 2]);
+    assert_eq!(d.models(b), [id("Jon").as_str()]);
     assert_eq!((d.hand(), d.last()), ("Jon".into(), Some(id("Jon"))));
     assert_eq!(undo_len(&d.s), undo + 1);
     d.run("edit.undo", json!({}));
@@ -536,7 +537,7 @@ fn several_only_write_what_has_another_hand() {
     d.pen.finish();
     d.done();
     assert_eq!(d.strokes(a), old);
-    assert_eq!(d.models(copy), ["Marta-model"]);
+    assert_eq!(d.models(copy), [id("Marta").as_str()]);
     assert!(!d.on(APPLY));
     // Words typed for it still wait.
     d.select(&[b]);
@@ -626,7 +627,7 @@ fn a_missing_hand_says_so_and_dims_apply() {
     d.set("Line spacing", "1.5");
     d.click(APPLY);
     d.done();
-    assert_eq!(d.models(card), ["Marta-model"; 2]);
+    assert_eq!(d.models(card), [id("Marta").as_str(); 2]);
     assert_eq!(d.object(card).handwriting.unwrap().line_spacing, 1.5);
     assert_eq!(d.hand(), missing);
     // It is not in the list, and another one can take over.
@@ -637,7 +638,7 @@ fn a_missing_hand_says_so_and_dims_apply() {
     assert!(!d.has(NOT_HERE));
     d.click(APPLY);
     d.done();
-    assert_eq!(d.models(card), ["Jon-model"; 2]);
+    assert_eq!(d.models(card), [id("Jon").as_str(); 2]);
 }
 
 #[test]
@@ -657,6 +658,29 @@ fn not_known_can_be_picked_anew() {
     // One whose lines say who wrote them has its hand.
     d.forget_hand(card, "Marta-model");
     assert_eq!(d.hand(), "Marta");
+}
+
+/// A line from before says the name of the model, a new one the hand.
+#[test]
+fn an_old_line_and_a_new_one_are_of_one_hand() {
+    let mut d = desk();
+    d.hands(&["Marta"]);
+    let card = d.card_by("Marta", &["ab"]);
+    d.forget_hand(card, "Marta-model");
+    let was = d.strokes(card);
+    d.type_in(WORDS, "ab\ncd");
+    d.click(APPLY);
+    d.done();
+    let now = d.object(card).handwriting.unwrap();
+    assert_ne!(now.lines[0].model, now.lines[1].model);
+    let new = d.strokes(card);
+    assert!(
+        new[0]
+            .iter()
+            .zip(&was[0])
+            .all(|(a, b)| a.distance(*b) < 1e-4)
+    );
+    assert!(!d.has(TWO_HANDS));
 }
 
 #[test]

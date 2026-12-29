@@ -17,6 +17,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::settings_handwriting::*;
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS};
 use flatcraft_core::document::ObjectId;
+use flatcraft_engine::handwriting::hands::HandId;
 use flatcraft_engine::handwriting::own::{self, Control, Measure, Readable};
 use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Ready, Strokes, sample};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
@@ -264,9 +265,9 @@ impl Desk {
             .execute("object.handwriting", params, Origin::Agent)
             .unwrap();
         let o = s.doc().document.get(ObjectId(r["id"].as_u64().unwrap()));
-        o.unwrap().handwriting.as_ref().unwrap().lines[0]
-            .model
-            .clone()
+        let model = &o.unwrap().handwriting.as_ref().unwrap().lines[0].model;
+        let hand = HandId::parse(model).map(|id| s.prefs.handwriting.find(&id).unwrap());
+        hand.map_or(model, |h| &h.letters_from).clone()
     }
 }
 

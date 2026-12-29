@@ -985,6 +985,9 @@ pub struct Session {
     /// The hand a person wrote with last (`None` in it is the built-in one),
     /// while the file does not have it: the next store takes it along.
     pub(crate) hand_not_stored: Option<Option<crate::handwriting::hands::HandId>>,
+    /// The hands that were removed since this session began: the documents
+    /// open then may still hold an older name of one.
+    hands_gone: Vec<crate::handwriting::hands::Gone>,
     /// The last warning about a broken or unreadable preferences file that
     /// nobody showed yet (see [`Session::take_prefs_warning`]).
     prefs_warning: Option<String>,
@@ -1212,6 +1215,7 @@ impl Session {
             prefs_not_stored: false,
             agents_off: false,
             hand_not_stored: None,
+            hands_gone: Vec::new(),
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
@@ -1289,6 +1293,7 @@ impl Session {
             prefs_not_stored: false,
             agents_off: false,
             hand_not_stored: None,
+            hands_gone: self.hands_gone.clone(),
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
@@ -1795,11 +1800,12 @@ impl Session {
             Ok(prefs) => {
                 w.stamp = stamp;
                 w.warned = None;
-                self.prefs = prefs;
+                let old = std::mem::replace(&mut self.prefs, prefs);
                 // Switched off there too: nothing is left to store.
                 self.agents_off &= self.prefs.allow_agent_cuts;
                 keep_unstored(&mut self.prefs, self.agents_off, &self.hand_not_stored);
                 self.prefs_not_stored = false;
+                self.note_gone_hands(&old);
                 self.follow_hand();
                 true
             }
@@ -1833,6 +1839,25 @@ impl Session {
             true => (self.handwriter).follow_not_stored(&self.config_dir, list),
             false => self.handwriter.follow(&self.config_dir, list),
         }
+    }
+
+    /// After a change of the preferences, which were `old` before.
+    fn note_gone_hands(&mut self, old: &Preferences) {
+        let copied = self.clipboard.as_ref().map(|c| c.from_doc_id);
+        let docs = self.docs.iter().map(DocState::id).chain(copied);
+        let (old, now) = (&old.handwriting, &self.prefs.handwriting);
+        crate::handwriting::hands::note_gone(&mut self.hands_gone, old, now, docs);
+    }
+
+    /// The names the hands in the document `doc` have now. Whatever writes
+    /// or tells what is in a document puts them in first.
+    pub(crate) fn names(&self, doc: u64) -> crate::handwriting::hands::Names {
+        crate::handwriting::hands::Names::new(
+            self.handwriter.built_in_name(),
+            &self.prefs.handwriting,
+            &self.hands_gone,
+            doc,
+        )
     }
 
     /// Changes the preferences and stores them: re-reads the file, applies
@@ -1882,7 +1907,8 @@ impl Session {
         fresh: Preferences,
         written: std::io::Result<Option<String>>,
     ) -> std::io::Result<()> {
-        self.prefs = fresh;
+        let old = std::mem::replace(&mut self.prefs, fresh);
+        self.note_gone_hands(&old);
         self.prefs_not_stored = written.is_err();
         self.agents_off &= written.is_err();
         self.hand_not_stored.take_if(|_| written.is_ok());

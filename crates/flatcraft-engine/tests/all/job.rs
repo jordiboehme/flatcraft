@@ -845,6 +845,7 @@ fn no_command_changes_preferences() {
                         tries: 2,
                         sample: None,
                         letters_from: "mine".into(),
+                        model: None,
                     }],
                 },
                 ..prefs(&d)

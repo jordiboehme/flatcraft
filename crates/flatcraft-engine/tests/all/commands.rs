@@ -2676,6 +2676,7 @@ fn a_last_hand_that_was_not_stored_is_stored_later() {
             tries: 60,
             sample: None,
             letters_from: "made-up".into(),
+            model: None,
         };
         s.update_prefs(|p| p.handwriting.add(hand)).unwrap();
         let used = s.hands().find(id.as_str()).unwrap().hand.clone();

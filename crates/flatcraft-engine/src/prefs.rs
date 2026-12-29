@@ -937,6 +937,7 @@ mod tests {
             tries: 2,
             sample: None,
             letters_from: "x".into(),
+            model: None,
         }
     }
 

@@ -163,6 +163,7 @@ impl Desk {
             tries: 2,
             sample: None,
             letters_from: model.into(),
+            model: None,
         };
         self.s().update_prefs(|p| p.handwriting.add(hand)).unwrap();
     }
@@ -296,7 +297,7 @@ fn another_hand_writes_all_lines_again() {
         ]
     );
     assert_eq!(k.hand(id), Some(called(MARTA, "Marta")));
-    assert_eq!(k.models(id), ["marta-model", "", "marta-model"]);
+    assert_eq!(k.models(id), [MARTA, "", MARTA]);
     assert_ne!(k.strokes(id), was);
     assert_eq!(k.undo_len(), steps + 1);
     run(&mut k.s(), "edit.undo", json!({}));
@@ -368,9 +369,9 @@ fn person_and_agent_get_their_own_hand() {
         agent.join().unwrap();
     });
     assert_eq!(k.hand(a), Some(called(MARTA, "Marta")));
-    assert_eq!(k.models(a), ["marta-model"]);
+    assert_eq!(k.models(a), [MARTA]);
     assert_eq!(k.hand(b), Some(called(JON, "Jon")));
-    assert_eq!(k.models(b), ["jon-model"]);
+    assert_eq!(k.models(b), [JON]);
 }
 
 /// A new one starts with the hand the person used last. What an agent picks
@@ -629,6 +630,7 @@ fn a_hand_that_is_not_stored_yet_stays() {
         tries: 2,
         sample: None,
         letters_from: "ann-model".into(),
+        model: None,
     };
     allow(0o555);
     let stored = k.s().update_prefs(|p| p.handwriting.add(hand));
@@ -739,15 +741,16 @@ fn a_project_of_0_5_0_loads() {
     run(&mut k.s(), "project.open", json!({ "path": path }));
     assert_eq!(k.hand(1), None);
     assert_eq!(k.whose(1), Whose::Here(called(MARTA, "Marta")));
-    // Saved again, it says the same.
+    // Saved again, it says the same, but for who wrote it: the name and the
+    // id of the hand, not the name of its model.
     let again = k.d.out.path().join("again.flatcraft");
     run(&mut k.s(), "project.save", json!({ "path": again }));
     let saved = Archive::from_bytes(&std::fs::read(again).unwrap()).unwrap();
     assert_eq!(saved.project["format_version"], 1);
-    assert_eq!(
-        saved.project["objects"][0]["handwriting"],
-        text["objects"][0]["handwriting"]
-    );
+    let mut h = text["objects"][0]["handwriting"].clone();
+    h["hand"] = json!({ "id": MARTA, "name": "Marta" });
+    h["lines"][0]["model"] = MARTA.into();
+    assert_eq!(saved.project["objects"][0]["handwriting"], h);
     // Its lines are kept when others are written.
     let was = k.strokes(1);
     k.change(1, json!({ "lines": ["Hi", "you"] })).unwrap();
@@ -975,4 +978,284 @@ fn a_lost_list_changes_no_handwriting() {
     assert_eq!(k.whose(id), Whose::NotHere("Marta".into()));
     assert_eq!(k.change(id, json!({ "again": true })), no_hand());
     assert_eq!(k.strokes(id), was);
+}
+
+/// What the file, the first name and the lines of 0.5.0 say.
+const ERIKA: &str = "Erika Mustermann";
+const FRIEND: &str = "cccccccccccc";
+
+/// No file name and no old name, however it is written.
+fn is_clean(text: &str) {
+    for word in ["erika", "mustermann"] {
+        assert!(!text.to_lowercase().contains(word), "{text}");
+    }
+}
+
+impl Desk {
+    /// A hand from the file `Erika Mustermann.pth`.
+    fn erika(&self) {
+        self.add(FRIEND, ERIKA, ERIKA);
+    }
+
+    fn rename(&self, id: &str, name: &str) {
+        let id = id_of(id);
+        self.s()
+            .update_prefs(|p| assert!(p.handwriting.rename(&id, name)))
+            .unwrap();
+    }
+
+    /// `project.json` of the active document, saved now.
+    fn saved(&self) -> Value {
+        let path = self.d.out.path().join("saved.flatcraft");
+        run(&mut self.s(), "project.save", json!({ "path": path }));
+        project_in(&path)
+    }
+
+    fn open(&self, name: &str) {
+        let path = self.d.out.path().join(name);
+        run(&mut self.s(), "project.open", json!({ "path": path }));
+    }
+
+    /// Whether it is changed, how many steps back there are, and which
+    /// state it is.
+    fn state(&self) -> (bool, usize, u64) {
+        let s = self.s();
+        let st = s.doc();
+        (st.dirty, st.undo.undo_len(), st.revision())
+    }
+
+    /// A project of 0.5.0 on the disk, written by the model `model`.
+    fn of_0_5_0(&self, model: &str) {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10" fill="none" stroke="black"><path d="M0 0L4 8"/><path d="M5 0L9 8"/></svg>"#;
+        let bytes: Arc<[u8]> = Arc::from(&svg[..]);
+        let file = project::source_file(&Source::Svg {
+            name: "handwriting.svg".into(),
+            bytes: bytes.clone(),
+        });
+        let text = PROJECT_0_5_0
+            .replace("FILE", &file)
+            .replace("marta-model", model);
+        let archive = Archive {
+            project: serde_json::from_str(&text).unwrap(),
+            sources: [(file, bytes)].into(),
+            thumbnail: None,
+        };
+        let path = self.d.out.path().join("old.flatcraft");
+        std::fs::write(path, archive.to_bytes().unwrap()).unwrap();
+    }
+}
+
+fn project_in(path: &Path) -> Value {
+    let saved = Archive::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    saved.project
+}
+
+/// The hand and the models of the first object of a saved project.
+fn kept(project: &Value) -> (Value, Vec<String>) {
+    let h = &project["objects"][0]["handwriting"];
+    let models = h["lines"].as_array().unwrap().iter();
+    let models = models.map(|l| l["model"].as_str().unwrap().to_owned());
+    (h["hand"].clone(), models.collect())
+}
+
+#[test]
+fn a_new_line_holds_no_file_name() {
+    let k = desk();
+    k.erika();
+    let id = k.make(&["one", "", "two"], ERIKA);
+    assert_eq!(k.models(id), [FRIEND, "", FRIEND]);
+    // The built-in one is nobody's.
+    let id = k.make(&["one"], "Built-in");
+    assert_eq!(k.models(id), [BUILT_IN]);
+}
+
+#[test]
+fn a_saved_project_holds_only_the_name_of_now() {
+    let k = desk();
+    k.erika();
+    let id = k.make(&["one", "two"], ERIKA);
+    let was = k.strokes(id);
+    k.saved();
+    let state = k.state();
+    k.rename(FRIEND, "Friend");
+    assert_eq!(k.state(), state, "a new name changes no document");
+    let friend = json!({ "id": FRIEND, "name": "Friend" });
+    let clean = |models: &[&str]| {
+        let project = k.saved();
+        is_clean(&project.to_string());
+        let (hand, lines) = kept(&project);
+        assert_eq!(hand, friend);
+        assert_eq!(lines, models);
+    };
+    clean(&[FRIEND, FRIEND]);
+    assert_eq!(k.state(), state, "nor does saving it");
+    k.change(id, json!({ "lines": ["one", "two", "three"] }))
+        .unwrap();
+    assert_eq!(
+        k.taken(),
+        [format!("{ERIKA}: three")],
+        "only the new line is written"
+    );
+    clean(&[FRIEND; 3]);
+    // Undo brings back a state from before the new name.
+    run(&mut k.s(), "edit.undo", json!({}));
+    clean(&[FRIEND, FRIEND]);
+    assert_eq!(k.strokes(id), was);
+    k.open("saved.flatcraft");
+    assert_eq!(k.strokes(id), was);
+    assert_eq!(k.whose(id), Whose::Here(called(FRIEND, "Friend")));
+    k.change(id, json!({ "hand": "Friend" })).unwrap();
+    assert!(k.taken().is_empty(), "nothing is written again");
+}
+
+#[test]
+fn a_project_of_0_5_0_is_saved_without_the_file_name() {
+    let k = desk();
+    k.erika();
+    k.rename(FRIEND, "Friend");
+    k.of_0_5_0(ERIKA);
+    k.open("old.flatcraft");
+    let (was, state) = (k.strokes(1), k.state());
+    assert!(!state.0, "opening it changes nothing");
+    let project = k.saved();
+    is_clean(&project.to_string());
+    let friend = json!({ "id": FRIEND, "name": "Friend" });
+    assert_eq!(
+        kept(&project),
+        (friend.clone(), vec![FRIEND.into(), String::new()])
+    );
+    assert_eq!(k.state(), state);
+    // A line of 0.5.0 and a new one are of the same hand.
+    k.change(1, json!({ "lines": ["Hi", "you"] })).unwrap();
+    assert_eq!(
+        k.taken(),
+        [format!("load {ERIKA}, 0"), format!("{ERIKA}: you")]
+    );
+    assert_eq!(k.strokes(1)[0], was[0]);
+    let project = k.saved();
+    is_clean(&project.to_string());
+    assert_eq!(kept(&project), (friend, vec![FRIEND.into(); 2]));
+    k.open("saved.flatcraft");
+    assert_eq!(k.strokes(1)[0], was[0]);
+    assert_eq!(k.whose(1), Whose::Here(called(FRIEND, "Friend")));
+    k.change(1, json!({ "lines": ["Hi", "we"] })).unwrap();
+    assert_eq!(k.taken(), [format!("{ERIKA}: we")]);
+}
+
+/// Another computer changes nothing about a hand it does not know.
+#[test]
+fn a_hand_that_is_not_here_stays_as_it_is_in_the_file() {
+    let k = desk();
+    k.of_0_5_0(ERIKA);
+    let old = k.d.out.path().join("old.flatcraft");
+    k.open("old.flatcraft");
+    let handwriting = |p: &Value| p["objects"][0]["handwriting"].clone();
+    assert_eq!(handwriting(&k.saved()), handwriting(&project_in(&old)));
+    // The same for one that has a hand.
+    k.erika();
+    k.make(&["one"], ERIKA);
+    let there = k.saved();
+    let other = program(Arc::new(dirs()), None).0;
+    let file = other.d.out.path().join("there.flatcraft");
+    std::fs::copy(k.d.out.path().join("saved.flatcraft"), &file).unwrap();
+    other.open("there.flatcraft");
+    assert_eq!(other.saved(), there);
+}
+
+/// Two hands were made of files with the same name: nobody knows which one
+/// wrote the lines, and the name of the file goes all the same.
+#[test]
+fn two_hands_of_one_file_name_stay_not_known() {
+    let k = desk();
+    k.erika();
+    k.add("dddddddddddd", "Another", ERIKA);
+    k.rename(FRIEND, "Friend");
+    k.of_0_5_0(ERIKA);
+    k.open("old.flatcraft");
+    let project = k.saved();
+    is_clean(&project.to_string());
+    k.open("saved.flatcraft");
+    assert_eq!(k.whose(1), Whose::NotKnown);
+}
+
+/// The hand goes while the project is open: the file gets the name the hand
+/// had last.
+#[test]
+fn a_removed_hand_leaves_no_old_name_in_an_open_project() {
+    let k = desk();
+    k.erika();
+    k.of_0_5_0(ERIKA);
+    k.open("old.flatcraft");
+    run(&mut k.s(), "object.copy", json!({ "ids": [1] }));
+    k.make(&["one"], ERIKA);
+    k.rename(FRIEND, "Friend");
+    k.remove(FRIEND);
+    let state = run(&mut k.s(), "document.state", json!({}));
+    is_clean(&state.to_string());
+    let project = k.saved();
+    is_clean(&project.to_string());
+    let friend = json!({ "id": FRIEND, "name": "Friend" });
+    assert_eq!(kept(&project).0, friend);
+    // Also what was copied before.
+    run(&mut k.s(), "document.new", json!({}));
+    run(&mut k.s(), "object.paste", json!({}));
+    let project = k.saved();
+    is_clean(&project.to_string());
+    assert_eq!(kept(&project).0, friend);
+}
+
+#[test]
+fn an_agent_and_the_clipboard_hear_only_the_name_of_now() {
+    let k = desk();
+    k.erika();
+    let old = k.make(&["old"], ERIKA);
+    k.old(old, &[ERIKA]);
+    let new = k.make(&["one"], ERIKA);
+    k.rename(FRIEND, "Friend");
+    let state = run(&mut k.s(), "document.state", json!({}));
+    is_clean(&state.to_string());
+    for n in 0..2 {
+        let h = &state["objects"][n]["handwriting"];
+        assert_eq!(h["models"], json!([FRIEND]));
+        assert_eq!(h["hand"]["name"], "Friend");
+    }
+    let copied = run(&mut k.s(), "object.copy", json!({ "ids": [old, new] }));
+    is_clean(&copied.to_string());
+    let out = {
+        let s = k.s();
+        flatcraft_engine::paste::out::snapshot(&s, &[old, new])
+            .unwrap()
+            .outgoing()
+    };
+    is_clean(&out.svg.unwrap());
+    is_clean(&String::from_utf8_lossy(&out.pdf.unwrap()));
+    is_clean(&out.text.unwrap());
+    run(&mut k.s(), "document.new", json!({}));
+    let pasted = run(&mut k.s(), "object.paste", json!({}));
+    is_clean(&pasted.to_string());
+    is_clean(&k.saved().to_string());
+}
+
+/// The copies FlatCraft keeps for itself: recovery, the cut list and Recent.
+#[test]
+fn the_copies_flatcraft_keeps_hold_no_file_name() {
+    let k = desk();
+    k.erika();
+    k.of_0_5_0(ERIKA);
+    k.open("old.flatcraft");
+    k.make(&["one"], ERIKA);
+    k.rename(FRIEND, "Friend");
+    let s = k.s();
+    let copies = flatcraft_engine::recovery::copies(&s, &Default::default(), 1);
+    let [copy] = &copies[..] else {
+        panic!("one changed document")
+    };
+    copy.write(k.d.out.path()).unwrap();
+    let file = format!("{}.flatcraft", copy.doc_id);
+    is_clean(&project_in(&k.d.out.path().join(file)).to_string());
+    let id = s.doc().id();
+    let taken = flatcraft_engine::cut_list::take::snapshot(&s, id, None, None).unwrap();
+    drop(s);
+    let (_, design, _) = taken.finish().unwrap();
+    is_clean(&project::to_value(&design).unwrap().to_string());
 }

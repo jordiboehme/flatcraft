@@ -426,6 +426,7 @@ fn made_up(n: usize) -> Hand {
         tries: 2,
         sample: None,
         letters_from: "x".into(),
+        model: None,
     }
 }
 
@@ -649,6 +650,7 @@ fn the_own_model_of_0_5_0_is_in_the_list() {
             tries: 40,
             sample: None,
             letters_from: "Marta".into(),
+            model: None,
         };
         assert_eq!(l.hands, [hand]);
         assert_eq!(l.last, own.then_some(id.clone()));
@@ -691,6 +693,43 @@ fn the_file_of_the_0_5_0_model_is_the_same_hand() {
     drop(again);
     own::sweep(d.config.path());
     assert_eq!(models(&d), [old.id.file()]);
+}
+
+/// The same, removed and added again: its id is that of the picked file now,
+/// and the handwriting from before finds it.
+#[test]
+fn a_hand_of_0_5_0_that_was_removed_comes_back() {
+    let d = dirs();
+    let file = put(&d, "Marta.pth", &fs::read(fixture("writer.pth")).unwrap());
+    let made = take(&d, &HandwritingPrefs::default(), &file).unwrap();
+    let bytes = fs::read(own::path(d.config.path(), &made.hand.id)).unwrap();
+    let old = HandId::of(&[&bytes]);
+    drop(made);
+    own::sweep(d.config.path());
+    assert!(models(&d).is_empty());
+    let text = format!(
+        "[handwriting]\nown = true\n\n[handwriting.model]\nfile = \"{old}.fchw\"\nname = \"Marta\"\npassed = 37\ntries = 40\n"
+    );
+    fs::write(d.config.path().join("preferences.toml"), text).unwrap();
+    fs::write(own::path(d.config.path(), &old), &bytes).unwrap();
+    store(&d, |l| l.remove(&old));
+    own::sweep(d.config.path());
+    assert!(models(&d).is_empty());
+
+    let again = add(&d, "Marta.pth", &fs::read(&file).unwrap());
+    assert_ne!(again.id, old);
+    let mut s = common::session(&d);
+    s.prefs = Preferences::load(d.config.path());
+    let hands = s.hands();
+    let found = hands.find(old.as_str()).expect("found by its model");
+    assert_eq!(found.hand, again.to_ref());
+    // A list from before says nothing about the model.
+    let path = d.config.path().join("preferences.toml");
+    let mut table: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let entry = table["handwriting"]["hands"][0].as_table_mut().unwrap();
+    assert!(entry.remove("model").is_some());
+    fs::write(&path, toml::to_string(&table).unwrap()).unwrap();
+    assert_eq!(list(&d).hands[0].name, "Marta");
 }
 
 #[test]

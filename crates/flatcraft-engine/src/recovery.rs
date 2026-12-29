@@ -202,7 +202,12 @@ pub fn copies(s: &Session, written: &HashMap<u64, u64>, now_unix_s: u64) -> Vec<
     s.docs
         .iter()
         .filter(|st| st.dirty && written.get(&st.id()) != Some(&st.revision()))
-        .map(|st| Pending {
+        .map(|st| {
+            let mut document = st.document.clone();
+            s.names(st.id()).put_into(&mut document);
+            (st, document)
+        })
+        .map(|(st, document)| Pending {
             doc_id: st.id(),
             revision: st.revision(),
             entry: Entry {
@@ -214,7 +219,7 @@ pub fn copies(s: &Session, written: &HashMap<u64, u64>, now_unix_s: u64) -> Vec<
                 saved_unix_s: now_unix_s,
                 objects: st.document.objects.len(),
             },
-            document: st.document.clone(),
+            document,
         })
         .collect()
 }

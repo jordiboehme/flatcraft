@@ -17,7 +17,7 @@ use flatcraft_core::document::Tool;
 use flatcraft_core::handwriting::{HandRef, Handwriting, LINE_SPACING, SIZE_MM};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::text::Align;
-use flatcraft_engine::handwriting::hands::Whose;
+use flatcraft_engine::handwriting::hands::{self, Whose};
 use flatcraft_engine::handwriting::{
     Ask, EMPTY, FOR_A_PEN, Target, VINYL_NEEDS_OFFSET, was_stopped,
 };
@@ -253,9 +253,7 @@ pub fn notes(snap: &Snapshot, o: &ObjView, differs: bool) -> Vec<String> {
     };
     let mut out = Vec::new();
     if !differs {
-        let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
-        let first = models.next();
-        out.extend(hard_note(h, models.any(|m| Some(m) != first)));
+        out.extend(hard_note(h, hands::is_mixed(h, &snap.hands)));
     }
     let outline = o.greyed_by.and_then(|id| snap.object(id));
     if cut_by_knife(o, snap) {

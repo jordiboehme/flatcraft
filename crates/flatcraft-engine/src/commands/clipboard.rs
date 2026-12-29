@@ -93,7 +93,7 @@ pub struct PasteParams {
 
 fn run_paste(s: &mut Session, p: PasteParams, _: Origin) -> Result<Value, CommandError> {
     // Cheap: the shapes and sources are shared `Arc`s.
-    let Some(clip) = s.clipboard.clone() else {
+    let Some(mut clip) = s.clipboard.clone() else {
         return Err(CommandError::Refused(NOTHING_TO_PASTE.into()));
     };
     if p.in_place && p.at_mm.is_some() {
@@ -144,6 +144,10 @@ fn run_paste(s: &mut Session, p: PasteParams, _: Origin) -> Result<Value, Comman
         (shift, if k == 0 { "same" } else { "offset" })
     };
     let same_doc = clip.from_doc_id == s.doc().id();
+    if !same_doc {
+        // The hands that were gone from that document are not known here.
+        s.names(clip.from_doc_id).put_into(&mut clip.content);
+    }
     let st = s.doc_mut();
     let new = insert(&mut st.document, &clip, shift, parent, same_doc);
     // Pasted objects go into the active step, wherever they came from.

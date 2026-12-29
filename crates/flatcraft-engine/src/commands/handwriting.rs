@@ -103,6 +103,9 @@ fn run_ask(s: &mut Session, asked: Asked, origin: Origin) -> Result<Value, Comma
         false => Some(s.handwriter.take(origin)?),
     };
     let written = write(&job, turn.as_ref(), &|_, _| (), &|| Ok(()))?;
+    // Another window may have removed the hand.
+    s.refresh_prefs_now();
+    job.still_fits(s)?;
     job.land(s, &written)
 }
 

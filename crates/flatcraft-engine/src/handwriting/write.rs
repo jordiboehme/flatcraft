@@ -689,7 +689,7 @@ impl Pace {
 pub struct Written {
     /// A stop counts until it is stored. `None` without new lines.
     pace: Option<Arc<Pace>>,
-    /// The name of the model.
+    /// What the new lines say wrote them ([`Line::model`]).
     model: String,
     /// The new lines, by index.
     lines: HashMap<usize, Strokes>,
@@ -799,7 +799,11 @@ fn write_part(
         // Its file may be gone because the person removed the hand.
         Err(e) => return Err(still().err().unwrap_or(e)),
     };
-    written.model = model;
+    // The name in an own model is that of a file, and may be a person's.
+    written.model = match (own, &job.hand) {
+        (Some(_), Some(hand)) => hand.id.clone(),
+        _ => model,
+    };
     for (done, i) in new.iter().enumerate() {
         job.goes_on(&pace)?;
         still()?;

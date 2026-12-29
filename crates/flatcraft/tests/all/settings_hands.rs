@@ -46,6 +46,7 @@ fn stored(d: &Desk, names: &[&str]) {
             tries: 60,
             sample: None,
             letters_from: "tiny".into(),
+            model: None,
         });
     }
     let mut s = d.s.lock().unwrap();
@@ -652,6 +653,7 @@ fn a_hand_removed_elsewhere_can_be_added_again() {
         tries: 2,
         sample: None,
         letters_from: "x".into(),
+        model: None,
     };
     elsewhere(&d, |l| l.add(hand));
     looks(&mut d);

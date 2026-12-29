@@ -2507,6 +2507,7 @@ mod tests {
             tries: 40,
             sample: None,
             letters_from: "mine".into(),
+            model: None,
         };
         flatcraft_engine::prefs::HandwritingPrefs {
             last: id,
