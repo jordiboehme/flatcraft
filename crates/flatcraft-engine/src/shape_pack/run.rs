@@ -163,8 +163,9 @@ fn drawing(shape: &Shape) -> Vec<[(i64, i64); 2]> {
 /// No two pieces are nearer than the `spacing`, no piece is nearer to an
 /// obstacle than that one's distance, and none reaches over the area by more
 /// than [`FRAME_FIT_MM`]. An item that is too large, has no points or a
-/// point that is not a finite number is left over; an obstacle without a
-/// finite box is not there.
+/// point that is not a finite number is left over, and so is one whose
+/// outline stands out of its box by more than the tolerance; an obstacle
+/// without a finite box is not there.
 ///
 /// The pieces are packed in each of the [`PACK_ORDERS`] (ties by key), once
 /// by where the top of a piece comes and once by where its bottom comes when
@@ -274,7 +275,7 @@ impl<K: Copy + Ord> Packer<K> {
             }
             self.obstacles.push(fixed);
         }
-        self.add_pieces(items, of, meter)?;
+        self.add_pieces(items, of, spacing, meter)?;
         let longest = (self.kinds.iter())
             .flat_map(|k| k.turned.iter().flatten())
             .flat_map(|t| &t.mask)
@@ -301,6 +302,7 @@ impl<K: Copy + Ord> Packer<K> {
         &mut self,
         items: &[ShapeItem<K>],
         of: impl Fn(&K) -> usize,
+        spacing: Spacing,
         meter: &mut Meter,
     ) -> Result<(), Halt> {
         let mut kinds: BTreeMap<OnGrid, usize> = BTreeMap::new();
@@ -308,7 +310,17 @@ impl<K: Copy + Ord> Packer<K> {
         items.sort_by_key(|i| i.key);
         for item in items {
             let bounds = item.bounds;
-            if item.outline.bounds().is_none() || !bounds.is_finite() {
+            let Some(lines) = item.outline.bounds() else {
+                continue;
+            };
+            // The masks and the edge count on an outline inside of its box.
+            let over = (spacing.tolerance_mm.max(0.0) + FRAME_FIT_MM).min(self.cell);
+            let inside = bounds.x0 - lines.x0 <= over
+                && bounds.y0 - lines.y0 <= over
+                && lines.x1 - bounds.x1 <= over
+                && lines.y1 - bounds.y1 <= over;
+            let is_box = bounds.is_finite() && bounds.x0 <= bounds.x1 && bounds.y0 <= bounds.y1;
+            if !(is_box && inside) {
                 continue;
             }
             let loops = local(item.outline, bounds.origin());
@@ -626,12 +638,17 @@ impl<K: Copy + Ord> Packer<K> {
             (self.size.x - turned.size.x).max(0.0),
             (self.size.y - turned.size.y).max(0.0),
         );
-        for (way, over) in [(LEFT, at.x - most.x), (UP, at.y - most.y)] {
-            if over > FRAME_FIT_MM {
-                if free(at, way, over, meter)? < over {
+        // Over the edge by up to a hair is inside: pieces side by side leave a
+        // little room between them (see [`BACK_MM`]), which adds up.
+        let out = at + turned.size - self.size;
+        for (way, over, out) in [(LEFT, at.x - most.x, out.x), (UP, at.y - most.y, out.y)] {
+            let must = out - FRAME_FIT_MM;
+            if must > 0.0 {
+                let go = free(at, way, over, meter)?;
+                if go < must {
                     return Ok(None);
                 }
-                at += way * over;
+                at += way * go;
             }
         }
         let mut to = at;

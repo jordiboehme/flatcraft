@@ -690,6 +690,64 @@ fn the_last_piece_may_stand_flush_with_the_edge() {
     }
 }
 
+/// Squares in a row that is exactly long enough for them: the hair that each
+/// stays away from the next one adds up, and the last one still fits.
+#[test]
+fn pieces_that_fit_to_the_hair_all_fit() {
+    for tolerance in [0.0, 0.01] {
+        for (side, count) in [(10.0, 2), (10.0, 3), (10.3, 3), (17.77, 5), (7.9, 12)] {
+            for turns in [&Quarter::ALL[..], OFF] {
+                let n = count as f64;
+                let long = n * side + (n - 1.0) * (2.0 + 2.0 * tolerance);
+                for (w, h) in [(long, side), (side, long)] {
+                    let mut c = Case::new(vec![rect(side, side); count], w, h, 2.0);
+                    c.turns = turns;
+                    c.tolerance = tolerance;
+                    assert_eq!(left(&c.packed()), [0; 0], "{tolerance} {side} {w} {h}");
+                    // Clearly less room is not enough.
+                    c.area = Rect::new(0.0, 0.0, w - 0.002, h - 0.002);
+                    assert!(!left(&c.packed()).is_empty(), "{tolerance} {side}");
+                }
+            }
+        }
+    }
+}
+
+/// An outline that is not inside of its box would stand over the edge or in
+/// another piece: it is left over, and the others are packed.
+#[test]
+fn an_outline_outside_of_its_box_is_left_over() {
+    let with = |bounds: Rect, tolerance: f64| {
+        let mut c = Case::new(vec![rect(10.0, 10.0); 2], 60.0, 60.0, 2.0);
+        c.boxes = vec![bounds, c.bounds(1)];
+        c.tolerance = tolerance;
+        left(&c.packed())
+    };
+    assert_eq!(with(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0), [0; 0]);
+    assert_eq!(with(Rect::new(0.01, 0.01, 9.99, 9.99), 0.01), [0; 0]);
+    for (x0, y0, x1, y1) in [
+        (0.1, 0.0, 10.0, 10.0),
+        (0.0, 0.1, 10.0, 10.0),
+        (0.0, 0.0, 9.9, 10.0),
+        (0.0, 0.0, 10.0, 9.9),
+        // The outline is far from it.
+        (900.0, 900.0, 910.0, 910.0),
+        (4.0, 4.0, 5.0, 5.0),
+        // Swapped.
+        (10.0, 0.0, 0.0, 10.0),
+        (0.0, 10.0, 10.0, 0.0),
+        (10.0, 10.0, 0.0, 0.0),
+        (0.0, 0.0, f64::NAN, 10.0),
+        (0.0, 0.0, f64::INFINITY, 10.0),
+    ] {
+        let bounds = Rect::new(x0, y0, x1, y1);
+        assert_eq!(with(bounds, 0.0), [0], "{bounds:?}");
+        assert_eq!(with(bounds, 0.01), [0], "{bounds:?}");
+    }
+    // A large error does not make the room between the cells larger.
+    assert_eq!(with(Rect::new(4.0, 4.0, 5.0, 5.0), 9.0), [0]);
+}
+
 #[test]
 fn obstacles_over_the_edge_count_and_far_ones_do_not() {
     let square = || rect(20.0, 20.0);
