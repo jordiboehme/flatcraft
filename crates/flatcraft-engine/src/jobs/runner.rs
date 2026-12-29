@@ -2339,13 +2339,21 @@ impl JobRunner {
         );
         let recorded = ran && !simulated;
         if recorded {
-            self.record(id, job, kind, &end);
+            self.record(id, job, kind, &end, reached);
         }
-        let mut logged = None;
+        // Before the job shows as ended: from then on FlatCraft may close. A
+        // job the cut log does not have leaves no outline, since nothing would
+        // name it.
+        let logged = (self.lock().entry(id)).and_then(|e| e.cut_log_entry.clone());
+        if reached
+            && kind == MachineKind::Usb
+            && let (Some(dir), Some(entry)) = (&self.config_dir, &logged)
+        {
+            outlines::keep(dir, job, entry, &end);
+        }
         {
             let mut g = self.lock();
             if let Some(e) = g.entry(id) {
-                logged = e.cut_log_entry.clone();
                 e.state = match &end {
                     JobEnd::Done => JobState::Done,
                     JobEnd::Failed { reason } => JobState::Failed(reason.clone()),
@@ -2358,20 +2366,14 @@ impl JobRunner {
             }
         }
         self.changed();
-        // The job is over and shown so; nothing from here on can change
-        // either.
+        // The job is over and shown so; cleaning up can change neither.
         if recorded && let Some(dir) = &self.config_dir {
-            // A job the cut log does not have leaves no outline: nothing would
-            // name it.
-            if let Some(entry) = logged
-                && reached
-                && kind == MachineKind::Usb
-            {
-                outlines::keep(dir, job, &entry, &end);
-            }
             let swept = catch_unwind(|| stored::sweep(dir, SystemTime::now()));
             if swept.is_err() {
                 eprintln!("warning: internal: cleaning up the recent jobs crashed");
+            }
+            if let Some(entry) = &logged {
+                outlines::clean_up(dir, entry);
             }
         }
     }
@@ -2550,8 +2552,8 @@ impl JobRunner {
     }
 
     /// The cut log entry of a job that ran, and what its machine now
-    /// remembers.
-    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd) {
+    /// remembers. `reached`: something of it may be in the machine.
+    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd, reached: bool) {
         let Some(dir) = &self.config_dir else { return };
         let (steps, files, machine_name, saved, entry_id) = {
             let mut g = self.lock();
@@ -2591,6 +2593,7 @@ impl JobRunner {
                 MachineKind::File | MachineKind::Export => Target::File { files },
             },
             end: end.clone(),
+            reached: (kind == MachineKind::Usb).then_some(reached),
         };
         let entry = entry::of(dir, job, ended, machine.as_ref());
         // The entry first: a cut that happened is in the log whatever

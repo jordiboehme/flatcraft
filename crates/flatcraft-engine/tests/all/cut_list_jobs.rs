@@ -352,7 +352,7 @@ fn settings_that_changed_since_the_sheet_was_packed_are_refused() {
 }
 
 /// Opens nothing: the plotter is in use elsewhere.
-struct Busy;
+pub(crate) struct Busy;
 
 const BUSY: &str = "Another app is using the plotter.";
 

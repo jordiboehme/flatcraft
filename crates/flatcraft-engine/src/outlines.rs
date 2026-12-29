@@ -9,8 +9,11 @@
 //! done is kept whole, with the steps that never ran. A job that was saved as
 //! a file leaves one when the person rates it ([`keep_rated`]).
 //!
-//! The lines are those the plotter got, in mat mm: mirrored when the job was,
-//! with overcut, weeding lines and the warm-up cut, every pass. They are
+//! The lines are where the tip was planned to go, in mat mm: mirrored when the
+//! job was, with overcut, weeding lines and the warm-up cut, every pass. That
+//! is not to the point what the plotter got: a path left out as too small for
+//! it is in here, and with host compensation it gets the path of the axis,
+//! which runs beside that of the tip. The lines are
 //! thinned: no point of a line lies farther than [`THINNED_MM`] from what is
 //! kept of it.
 //!
@@ -254,19 +257,27 @@ fn thinned(points: &[Point]) -> Vec<Point> {
     kept.map(|(p, _)| *p).collect()
 }
 
-/// Keeps the outline of a job that just ended on a plotter, then lets the
-/// oldest ones go. The job is over and logged as `entry_id`: whatever fails
-/// here is only a warning in the output.
+/// Keeps the outline of a job that is over on a plotter and logged as
+/// `entry_id`. The job does not show as ended yet, so nothing in here gets in
+/// the way of that: whatever fails is only a warning in the output.
 pub(crate) fn keep(config_dir: &Path, job: &FrozenJob, entry_id: &str, end: &JobEnd) {
-    let kept = catch_unwind(AssertUnwindSafe(|| {
+    guarded(|| {
         if let Err(e) = write(config_dir, job, entry_id, end) {
             eprintln!("warning: the outline of the job could not be kept: {e}");
         }
-        // It is the newest one, whatever the clock says.
-        sweep(config_dir, &[entry_id.to_string()]);
-    }));
-    if kept.is_err() {
-        eprintln!("warning: internal: keeping the outline of the job crashed");
+    });
+}
+
+/// Lets the oldest outlines go after the job `entry_id`. Its own stays: it is
+/// the newest one, whatever the clock says.
+pub(crate) fn clean_up(config_dir: &Path, entry_id: &str) {
+    guarded(|| sweep(config_dir, &[entry_id.to_string()]));
+}
+
+/// Does `work`; a crash in there ends here.
+fn guarded(work: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(work)).is_err() {
+        eprintln!("warning: internal: keeping the outlines of the jobs crashed");
     }
 }
 
@@ -283,6 +294,7 @@ pub(crate) fn keep_rated(config_dir: &Path, entry_id: &str) {
             }
             if let Ok(was) = stored::read(&dir, &id) {
                 keep(&dir, &was.frozen, &id, &JobEnd::Done);
+                clean_up(&dir, &id);
             }
         });
     if let Err(e) = spawned {
@@ -401,5 +413,36 @@ pub fn remove(config_dir: &Path, ids: &[String]) {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             delete(&path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The runner goes on to show the job as ended.
+    #[test]
+    fn a_crash_ends_in_the_guard() {
+        guarded(|| panic!("on purpose"));
+    }
+
+    #[test]
+    fn thinning_keeps_the_smallest_lines() {
+        let at = |x: f64, y: f64| Point::new(x, y);
+        // A dot, and a dot with two ends.
+        let dot = [at(3.0, 4.0)];
+        assert_eq!(thinned(&dot), dot);
+        let pressed = [at(3.0, 4.0); 2];
+        assert_eq!(thinned(&pressed), pressed);
+        // A ring that is smaller than what is thinned stays where it is.
+        let ring = [
+            at(3.0, 4.0),
+            at(3.03, 4.0),
+            at(3.03, 4.03),
+            at(3.0, 4.03),
+            at(3.0, 4.0),
+        ];
+        assert_eq!(thinned(&ring), pressed);
+        assert!(thinned(&[]).is_empty());
     }
 }

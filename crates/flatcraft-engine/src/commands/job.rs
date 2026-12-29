@@ -445,6 +445,8 @@ pub(crate) fn names_only(e: &crate::cutlog::CutEntry) -> crate::cutlog::CutEntry
         st.bounds = None;
         st.material_colour = None;
     }
+    // The mark is for the window too.
+    e.reached = None;
     e
 }
 

@@ -356,6 +356,12 @@ pub struct CutEntry {
     /// 0.6.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub designs: Vec<CutDesign>,
+    /// Whether anything of a job for a plotter may have reached it: false for
+    /// one that ended before its first byte. Missing on lines before 0.6.0
+    /// and on any other job. Ask [`CutEntry::reached_plotter`], which knows
+    /// the rated files too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached: Option<bool>,
     /// How it went: merged in from the result lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -574,6 +580,16 @@ impl CutEntry {
     /// person rated it, which says that they cut it.
     pub fn was_cut(&self) -> bool {
         !self.is_test() && (!self.is_saved_file() || self.rating.is_some())
+    }
+
+    /// Whether a plotter got anything of the job, so that it takes room on
+    /// its sheet: `None` when nobody knows. A job that was saved as a file
+    /// did once the person rated it.
+    pub fn reached_plotter(&self) -> Option<bool> {
+        match self.is_saved_file() {
+            true => self.rating.is_some().then_some(true),
+            false => self.reached,
+        }
     }
 
     /// A cut of a design with this material: what the material's last
@@ -2140,6 +2156,7 @@ mod tests {
             again_of: None,
             test_cut: false,
             designs: Vec::new(),
+            reached: None,
             rating: None,
             recipe: None,
             notes: Vec::new(),

@@ -25,6 +25,8 @@ pub(crate) struct Ended {
     pub steps: Vec<StepState>,
     pub target: Target,
     pub end: JobEnd,
+    /// [`CutEntry::reached`].
+    pub reached: Option<bool>,
 }
 
 /// The entry of `job` for the log in `dir`, with its picture stored there.
@@ -129,6 +131,7 @@ pub(crate) fn of(dir: &Path, job: &FrozenJob, ended: Ended, machine: Option<&Mac
         again_of: job.again.as_ref().map(|a| a.of.clone()),
         test_cut: !job.tests_alone.is_empty(),
         designs: job.designs.clone(),
+        reached: ended.reached,
         rating: None,
         recipe: None,
         notes: Vec::new(),

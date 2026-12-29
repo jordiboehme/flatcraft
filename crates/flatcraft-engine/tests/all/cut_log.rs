@@ -328,6 +328,40 @@ fn cut_logs_of_0_1_0_and_0_3_0_load_without_the_run_again_fields() {
     }
 }
 
+/// A job as 0.5.0 wrote it says nothing about whether it reached its plotter,
+/// and is written back without the mark.
+#[test]
+fn a_cut_log_of_0_5_0_does_not_know_what_reached_the_plotter() {
+    let cut = LINE_0_3_0.replace(
+        r#""material_type":"vinyl"}"#,
+        r#""material_type":"vinyl","cut_mm":300.0,"blade_name":"Blade"}"#,
+    );
+    let saved = cut
+        .replace(r#""kind":"cut""#, r#""kind":"saved_file""#)
+        .replace(
+            r#""target":{"kind":"usb"}"#,
+            r#""target":{"kind":"saved","files":["/stick/bee.plt"]}"#,
+        );
+    assert!(cut != LINE_0_3_0 && saved != cut);
+    for line in [cut, saved] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(cutlog::FILE), format!("{line}\n")).unwrap();
+        let log = cutlog::read(dir.path());
+        assert!(log.diagnostics.is_empty(), "{:?}", log.diagnostics);
+        let e = &log.entries[0];
+        assert_eq!((e.reached, e.reached_plotter()), (None, None));
+        let other = tempfile::tempdir().unwrap();
+        cutlog::append(other.path(), e).unwrap();
+        assert_eq!(log_text(&other), format!("{line}\n"));
+        for reached in [true, false] {
+            let mut e = e.clone();
+            e.reached = Some(reached);
+            cutlog::append(other.path(), &e).unwrap();
+            assert_eq!(cutlog::read(other.path()).entries.last(), Some(&e));
+        }
+    }
+}
+
 /// Ruling X3: a cut line without "language" and "hpgl_speed" (0.1.0,
 /// 0.2.0) is a GPGL job, and a GPGL entry is written back without them.
 #[test]

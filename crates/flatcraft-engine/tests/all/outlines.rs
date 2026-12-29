@@ -2,8 +2,10 @@
 //! is in it, which jobs leave one, how long it stays, and that it never gets
 //! in the way of a job.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use flatcraft_device::TransportError;
@@ -22,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::common::kept;
 use crate::common::{Dirs, dirs, import_svg, rate_all, run, session};
-use crate::cut_list_jobs::cameo;
+use crate::cut_list_jobs::{Busy, cameo};
 use crate::cut_list_sheet::Shop;
 use crate::save_file::shop;
 use crate::stored_jobs::{finished, frozen_for, frozen_on, set_limit, until, workshop};
@@ -85,10 +87,10 @@ fn read(d: &Dirs, id: &str) -> Result<Outline, Unusable> {
     outlines::read(d.config.path(), id)
 }
 
-/// The outline of a job that ended: it is written after that.
-fn left_by(d: &Dirs, id: &str) -> Outline {
-    until("the job left no outline", || read(d, id).is_ok());
-    read(d, id).unwrap()
+/// Whether the cut log says that something of the job reached its plotter.
+fn reached(d: &Dirs, id: &str) -> Option<bool> {
+    let log = cutlog::read(d.config.path());
+    log.get(id).unwrap().reached_plotter()
 }
 
 fn names(d: &Dirs) -> Vec<String> {
@@ -129,7 +131,7 @@ fn a_cut_job_leaves_its_outline() {
     let job = frozen_for(&s, "Cameo");
     let view = finished(&s, s.jobs.submit(job.clone()));
     assert_eq!(view.state, JobState::Done);
-    let outline = left_by(&d, &view.entry_id);
+    let outline = read(&d, &view.entry_id).unwrap();
     assert_holds(&outline, &job);
     assert_eq!(outline.end, JobEnd::Done);
     assert_eq!(outline.media, OutlineMedia::Mat);
@@ -180,18 +182,52 @@ fn stopped_and_failed_jobs_leave_it_too() {
         ends.next(script);
         let job = frozen_for(&s, "Cameo");
         let view = finished(&s, s.jobs.submit(job.clone()));
-        let outline = left_by(&d, &view.entry_id);
+        let outline = read(&d, &view.entry_id).unwrap();
         // Whole, with the step that never ran.
         assert_holds(&outline, &job);
         assert_eq!(outline.end, end);
+        assert_eq!(reached(&d, &view.entry_id), Some(true));
     }
 }
 
-/// Runs a job on "Cameo" to its end: once its outline is there, those of the
-/// jobs before it would be.
-fn after_one_more(d: &Dirs, s: &Session) -> String {
+/// FlatCraft can close the moment a job shows as ended: its outline is there
+/// by then.
+#[test]
+fn the_outline_is_there_when_the_job_shows_as_ended() {
+    let d = dirs();
+    let (s, ends) = workshop(&d);
+    // What the thread that ends a job finds when it says so.
+    let seen: Arc<Mutex<BTreeMap<String, bool>>> = Arc::default();
+    let (jobs, config) = (Arc::downgrade(&s.jobs), d.config.path().to_path_buf());
+    let found = Arc::clone(&seen);
+    s.jobs.on_change(Box::new(move || {
+        let Some(jobs) = jobs.upgrade() else { return };
+        for j in jobs.jobs().iter().filter(|j| !j.state.is_active()) {
+            let there = outlines::read(&config, &j.entry_id).is_ok();
+            let mut seen = found.lock().unwrap();
+            seen.entry(j.entry_id.clone()).or_insert(there);
+        }
+    }));
+    let gone = TransportError::NeedsReset("It is gone.".into());
+    for script in [vec![], vec![Err(TransportError::Stopped)], vec![Err(gone)]] {
+        ends.next(script);
+        let id = s.jobs.submit(frozen_for(&s, "Cameo"));
+        finished(&s, id);
+        let view = s.jobs.wait_finished(id).unwrap();
+        assert!(read(&d, &view.entry_id).is_ok(), "{:?}", view.state);
+        // The state can be seen a moment before the listeners are told.
+        until("nobody was told", || {
+            seen.lock().unwrap().contains_key(&view.entry_id)
+        });
+        let there = seen.lock().unwrap()[&view.entry_id];
+        assert!(there, "{:?}", view.state);
+    }
+}
+
+/// Runs a job on "Cameo" to its end.
+fn one_more(d: &Dirs, s: &Session) -> String {
     let view = finished(s, s.jobs.submit(frozen_for(s, "Cameo")));
-    left_by(d, &view.entry_id);
+    assert!(read(d, &view.entry_id).is_ok());
     view.entry_id
 }
 
@@ -207,9 +243,10 @@ fn a_job_that_never_reached_the_plotter_leaves_none() {
         ends.next([Err(e)]);
         let view = finished(&s, s.jobs.submit(frozen_for(&s, "Cameo")));
         assert_ne!(view.state, JobState::Done);
-        assert!(view.cut_log_entry.is_some());
+        assert!(!folder(&d).exists());
+        assert_eq!(reached(&d, &view.entry_id), Some(false));
     }
-    let last = after_one_more(&d, &s);
+    let last = one_more(&d, &s);
     assert_eq!(names(&d), [format!("{last}.fcoutline")]);
 }
 
@@ -228,10 +265,13 @@ fn files_simulator_and_unrated_saved_jobs_leave_none() {
         assert!(refused.is_err(), "{}", job.profile.id);
         let view = finished(&s, s.jobs.submit(job));
         assert_eq!(view.state, JobState::Done);
-        // The worker of the machine is done with the job.
-        std::thread::sleep(Duration::from_millis(50));
+        // The outline of a cut job would be there by now.
         assert!(!folder(&d).exists());
     }
+    // The mark is only for plotters.
+    let log = cutlog::read(d.config.path());
+    assert_eq!(log.entries.len(), 3);
+    assert!(log.entries.iter().all(|e| e.reached.is_none()));
 
     let b = shop(CAMEO);
     let job = b.job();
@@ -249,8 +289,12 @@ fn a_saved_job_leaves_it_once_it_is_rated() {
     let (mut b, saved) = b.save(&job, &to, Taken::NextFree);
     let id = saved.unwrap().entry_id.unwrap();
     assert_eq!(read(&b.d, &id), Err(Unusable::Missing));
+    assert_eq!(reached(&b.d, &id), None);
     rate_all(&mut b.s, &id, true, "").unwrap();
-    let outline = left_by(&b.d, &id);
+    // A thread of its own writes it.
+    until("the job left no outline", || read(&b.d, &id).is_ok());
+    let outline = read(&b.d, &id).unwrap();
+    assert_eq!(reached(&b.d, &id), Some(true));
     assert_eq!(outline.end, JobEnd::Done);
     // Read back from Recent, in whole micrometres.
     let kept = stored::read(b.d.config.path(), &id).unwrap();
@@ -263,7 +307,7 @@ fn a_job_of_the_cut_list_leaves_the_whole_sheet() {
     let (job, _) = b.cut(&sheet);
     let entry = b.last_entry();
     assert_eq!(entry.designs.len(), 2);
-    let outline = left_by(&b.d, &entry.id);
+    let outline = read(&b.d, &entry.id).unwrap();
     assert_holds(&outline, &job);
     for (_, ids) in &sheet.pieces {
         let of = |object: u64| ids.iter().any(|id| id.0 == object);
@@ -298,7 +342,7 @@ fn test_patterns_ladders_and_calibration_cuts_leave_it_too() {
         job.machine = on_cameo.clone();
         let view = finished(&s, s.jobs.submit(job.clone()));
         assert_eq!(view.state, JobState::Done);
-        assert_holds(&left_by(&d, &view.entry_id), &job);
+        assert_holds(&read(&d, &view.entry_id).unwrap(), &job);
     }
 }
 
@@ -370,7 +414,7 @@ fn it_outlives_recent() {
     let d = dirs();
     let (s, _) = workshop(&d);
     set_limit(&d, JobsListLimit::Last(7));
-    let ids: Vec<String> = (0..8).map(|_| after_one_more(&d, &s)).collect();
+    let ids: Vec<String> = (0..8).map(|_| one_more(&d, &s)).collect();
     until("Recent still has the first job", || {
         stored::look(d.config.path(), &ids[0]) == Err(Unusable::Missing)
     });
@@ -383,7 +427,7 @@ fn it_outlives_recent() {
 fn deleting_in_the_journal_deletes_it() {
     let d = dirs();
     let (mut s, _) = workshop(&d);
-    let (first, second) = (after_one_more(&d, &s), after_one_more(&d, &s));
+    let (first, second) = (one_more(&d, &s), one_more(&d, &s));
     std::fs::write(d.config.path().join("mine.fcoutline"), b"mine").unwrap();
     let ids = [first.clone(), "../mine".into(), "never-kept".into()];
     s.remove_cut_entries(&ids).unwrap();
@@ -448,7 +492,7 @@ fn a_new_job_lets_the_oldest_outline_go() {
     let d = dirs();
     let (s, _) = workshop(&d);
     let ids = put(&d, outlines::MAX_FILES, 1);
-    let new = after_one_more(&d, &s);
+    let new = one_more(&d, &s);
     until("the oldest one stays", || !there(&d, &ids[0]));
     assert!(there(&d, &new) && there(&d, &ids[1]));
 }
@@ -485,7 +529,7 @@ fn a_job_that_is_not_in_the_log_leaves_none() {
     let view = finished(&s, s.jobs.submit(frozen_for(&s, "Cameo")));
     assert!(view.cut_log_error.is_some());
     std::fs::remove_dir(&log).unwrap();
-    let last = after_one_more(&d, &s);
+    let last = one_more(&d, &s);
     assert_eq!(names(&d), [format!("{last}.fcoutline")]);
 }
 
@@ -638,4 +682,35 @@ fn a_version_1_file_reads_for_ever() {
     assert_eq!(keys(&now), keys(&v1));
     assert_eq!(keys(&now["paths"][0]), keys(&v1["paths"][0]));
     assert_eq!(keys(&now["steps"][0]), keys(&v1["steps"][0]));
+}
+
+/// An agent's reply has nothing of the mark.
+#[test]
+fn the_mark_is_not_in_the_history_of_an_agent() {
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    let id = one_more(&d, &s);
+    let mut v = unpacked_line(&d);
+    assert_eq!(v["reached"].take(), json!(true));
+    let entry = &run(&mut s, "job.history", json!({}))["entries"][0];
+    assert_eq!(entry["id"], json!(id));
+    assert!(entry.get("reached").is_none(), "{entry}");
+}
+
+/// The first line of the cut log.
+fn unpacked_line(d: &Dirs) -> Value {
+    let text = std::fs::read_to_string(d.config.path().join(cutlog::FILE)).unwrap();
+    serde_json::from_str(text.lines().next().unwrap()).unwrap()
+}
+
+/// A plotter that cannot be opened got nothing.
+#[test]
+fn a_plotter_that_cannot_be_opened_leaves_none() {
+    let d = dirs();
+    let (mut s, _) = workshop(&d);
+    s.use_transports(Box::new(Busy));
+    let view = finished(&s, s.jobs.submit(frozen_for(&s, "Cameo")));
+    assert!(matches!(view.state, JobState::Failed(_)));
+    assert!(!folder(&d).exists());
+    assert_eq!(reached(&d, &view.entry_id), Some(false));
 }

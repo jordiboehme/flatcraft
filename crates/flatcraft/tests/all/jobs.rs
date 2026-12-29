@@ -841,6 +841,7 @@ fn file_entry(id: &str, target: Target) -> CutEntry {
         again_of: None,
         test_cut: false,
         designs: Vec::new(),
+        reached: None,
         rating: None,
         recipe: None,
         notes: Vec::new(),

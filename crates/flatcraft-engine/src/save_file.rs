@@ -848,6 +848,7 @@ fn log(
         steps: vec![StepState::Done; job.steps.len()],
         target: Target::Saved { files },
         end: JobEnd::Done,
+        reached: None,
     };
     let entry = entry::of(dir, job, logged, machine);
     let angles = entry::new_angles(dir, job, &entry, machine);
