@@ -29,7 +29,8 @@ pub const SAMPLE_WORDS: &str = "Made by hand, sort of.";
 
 /// The first letters of the sha256 that name a hand.
 const ID_LETTERS: usize = 12;
-const MAX_NAME_CHARS: usize = 60;
+/// No hand has a longer name.
+pub const MAX_NAME_CHARS: usize = 60;
 /// No sample FlatCraft wrote is near this.
 const MAX_SAMPLE_BYTES: u64 = 4 << 20;
 
@@ -179,6 +180,24 @@ impl HandwritingPrefs {
             Some(old) => *old = hand,
             None => self.hands.push(hand),
         }
+    }
+
+    /// Calls the hand `id` `name`, cleaned and with a number when another one
+    /// has it ([`unique_name`](Self::unique_name)). `false` when there is no
+    /// such hand or nothing to see in `name`: then nothing changes.
+    pub fn rename(&mut self, id: &HandId, name: &str) -> bool {
+        let others = Self {
+            last: None,
+            hands: (self.hands.iter().filter(|h| h.id != *id))
+                .cloned()
+                .collect(),
+        };
+        let hand = self.hands.iter_mut().find(|h| h.id == *id);
+        let Some(hand) = hand.filter(|_| !visible(name).is_empty()) else {
+            return false;
+        };
+        hand.name = others.unique_name(name);
+        true
     }
 
     /// Takes a hand out of the list. Once that is stored
@@ -468,8 +487,16 @@ fn hand_from(id: HandId, entry: &toml::Value) -> Hand {
     }
 }
 
-/// `name` on one line, without signs nobody can see and not too long.
+/// [`visible`], and never empty.
 pub(super) fn clean_name(name: &str) -> String {
+    match visible(name) {
+        name if name.is_empty() => NO_NAME.into(),
+        name => name,
+    }
+}
+
+/// `name` on one line, without signs nobody can see and not too long.
+fn visible(name: &str) -> String {
     let unseen = |c: char| {
         matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{feff}')
@@ -479,10 +506,7 @@ pub(super) fn clean_name(name: &str) -> String {
         .collect();
     let words: Vec<&str> = seen.split_whitespace().collect();
     let name: String = words.join(" ").chars().take(MAX_NAME_CHARS).collect();
-    match name.trim_end() {
-        "" => NO_NAME.into(),
-        name => name.into(),
-    }
+    name.trim_end().into()
 }
 
 /// A sample as it is in its file.

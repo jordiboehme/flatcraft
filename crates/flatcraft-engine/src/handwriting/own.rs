@@ -60,7 +60,8 @@ pub enum Pick {
     /// A whole model (.fchw), or the network that writes (.pth). The one
     /// that reads is that of the built-in model then.
     Writer(PathBuf),
-    /// Both, when there is no built-in model.
+    /// Both, when there is no built-in model. When one of them is a whole
+    /// model, that one counts alone.
     Pair { writer: PathBuf, reader: PathBuf },
 }
 
@@ -102,7 +103,7 @@ pub enum NotImported {
 pub type Measure = dyn Fn(Model, &Control) -> Result<(Model, Readable), MeasureError> + Send + Sync;
 
 fn refused(why: &str) -> NotImported {
-    NotImported::Refused(format!("{why} The model in use stays."))
+    NotImported::Refused(format!("{why} The list stays as it is."))
 }
 
 /// Makes a hand of the files in `pick` for the list `known`, and keeps its
@@ -139,24 +140,46 @@ pub fn import_measured(
     measure: &Measure,
 ) -> Result<Imported, NotImported> {
     let made = catch_unwind(AssertUnwindSafe(|| {
-        make(config_dir, built_in, pick, known, control, measure)
+        let (name, files) = files_of(pick, control)?;
+        let made = make(config_dir, built_in, &name, files, known, control, measure);
+        made.map(|made| (made, name))
     }));
     // The engine met numbers it does not know how to handle.
     let made = made.unwrap_or_else(|_| Err(refused(why(&ModelError::Damaged))));
-    let (hand, hold) = match made? {
+    let (made, name) = made?;
+    let (hand, hold) = match made {
         Made::Known(hand) => {
             goes_on(control)?;
             let hold = hold(config_dir, &hand.id);
+            // Another window may have removed it since `make` looked.
+            if is_gone(&path(config_dir, &hand.id)) {
+                return Err(refused(
+                    "Another FlatCraft removed this handwriting just now. Add the file once more.",
+                ));
+            }
             (hand, hold)
         }
         Made::New(hand, bytes) => keep(config_dir, &bytes, hand, control, &fsio::write_atomic)?,
     };
-    let (Pick::Writer(writer) | Pick::Pair { writer, .. }) = pick;
-    Ok(Imported {
-        hand,
-        name: name_of(writer),
-        hold,
-    })
+    Ok(Imported { hand, name, hold })
+}
+
+/// What is in the picked files, and the name for the hand.
+fn files_of(pick: &Pick, control: &Control) -> Result<(String, Vec<Vec<u8>>), NotImported> {
+    let paths = match pick {
+        Pick::Writer(writer) => vec![writer],
+        Pick::Pair { writer, reader } => vec![writer, reader],
+    };
+    let mut files = Vec::new();
+    for path in &paths {
+        let file = read(path, control)?;
+        // A file of Notedown is whole as it is: the other one is not needed.
+        if file.starts_with(MAGIC) {
+            return Ok((name_of(path), vec![file]));
+        }
+        files.push(file);
+    }
+    Ok((name_of(paths[0]), files))
 }
 
 enum Made {
@@ -169,18 +192,12 @@ enum Made {
 fn make(
     config_dir: &Path,
     built_in: Option<&Path>,
-    pick: &Pick,
+    name: &str,
+    mut files: Vec<Vec<u8>>,
     known: &HandwritingPrefs,
     control: &Control,
     measure: &Measure,
 ) -> Result<Made, NotImported> {
-    let (name, mut files) = match pick {
-        Pick::Writer(writer) => (name_of(writer), vec![read(writer, control)?]),
-        Pick::Pair { writer, reader } => (
-            name_of(writer),
-            vec![read(writer, control)?, read(reader, control)?],
-        ),
-    };
     let all: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
     let mut id = HandId::of(&all);
     let mut old = known.find(&id);
@@ -193,13 +210,12 @@ fn make(
         ))
     };
     let no_room = known.hands.len() >= MAX_HANDS;
-    // A file of Notedown is whole as it is.
     let whole = files.len() == 1 && files[0].starts_with(MAGIC);
     if old.is_none() && no_room && whole {
         return Err(full());
     }
     // Made anew, a lost copy is what it was.
-    let letters = old.map_or(&*name, |h| &*h.letters_from);
+    let letters = old.map_or(name, |h| &*h.letters_from);
     let model = network(built_in, letters, &files)?;
     if model.name().chars().count() > MAX_MODEL_NAME_CHARS {
         return Err(refused(why(&ModelError::Damaged)));
@@ -234,7 +250,7 @@ fn make(
     }
     let hand = Hand {
         id,
-        name: old.map_or_else(|| known.unique_name(&name), |h| h.name.clone()),
+        name: old.map_or_else(|| known.unique_name(name), |h| h.name.clone()),
         passed: u32::try_from(readable.passed).unwrap_or(u32::MAX),
         tries: u32::try_from(readable.tries).unwrap_or(u32::MAX),
         letters_from: model.name().to_owned(),

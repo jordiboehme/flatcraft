@@ -36,9 +36,9 @@ pub const TOO_LONG: &str = "Line {n} is too long. A line holds at most 200 chara
 pub const TOO_MANY_LINES: &str = "Handwriting holds at most 40 lines.";
 pub const SIZE_RANGE: &str = "The size of handwriting must stay between 1 and 500 mm.";
 pub const NOT_HANDWRITING: &str = "{id} is not handwriting";
-pub const MISSING: &str = "The handwriting model is not here, so FlatCraft cannot write by hand. Install FlatCraft again, or pick the two files from Ductus in Settings > Handwriting.";
-pub const BROKEN: &str = "The handwriting model is damaged, so FlatCraft cannot write by hand. Install FlatCraft again, or pick the two files from Ductus in Settings > Handwriting.";
-pub const OWN_BROKEN: &str = "Your own handwriting model cannot be read. Pick it again in Settings > Handwriting, or switch to Built-in there.";
+pub const MISSING: &str = "The handwriting model is not here, so FlatCraft cannot write by hand. Install FlatCraft again, or pick a handwriting of your own: you add one in Settings > Handwriting.";
+pub const BROKEN: &str = "The handwriting model is damaged, so FlatCraft cannot write by hand. Install FlatCraft again, or pick a handwriting of your own: you add one in Settings > Handwriting.";
+pub const OWN_BROKEN: &str = "Your own handwriting model cannot be read. Add its file again in Settings > Handwriting, or pick another hand.";
 /// Lines would be written, and their hand is not on this computer or not
 /// known.
 pub const NO_HAND: &str = "Add it in Settings, or pick another hand.";

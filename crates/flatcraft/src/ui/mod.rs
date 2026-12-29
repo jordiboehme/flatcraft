@@ -355,6 +355,8 @@ pub struct UiState {
     pub show_settings: bool,
     pub profiles: profiles_window::ProfilesState,
     pub settings: settings_window::SettingsState,
+    /// The samples of the hands, for every list of them.
+    pub hand_samples: settings_handwriting::Samples,
     pub prepare: prepare::PrepareState,
     /// The number of each untitled document's name, by stable document id,
     /// so "Untitled 3" keeps its name when "Untitled 2" closes.
@@ -900,7 +902,7 @@ pub enum Action {
     ShowShortcuts,
     /// Open a link in the browser.
     OpenUrl(String),
-    /// Pick a file for the Handwriting page of Settings.
+    /// Pick files for the Handwriting page of Settings.
     PickHandwritingModel,
     /// A macOS menu item that needs the snapshot or the keyboard focus.
     Menu(menu_model::Cmd),
@@ -6505,6 +6507,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
+    app.ui.hand_samples.drawn();
     app.machines_workspace(&ctx);
     let now = (app.clock)();
     let t = app.tokens;

@@ -278,7 +278,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 42] = [
+pub const ROWS: [Row; 41] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
@@ -573,25 +573,17 @@ pub const ROWS: [Row; 42] = [
     pref(
         "handwriting",
         Page::Handwriting,
-        hand::MODEL,
-        hand::MODEL,
-        Card::Text(hand::MODEL_CARD),
+        hand::SECTION,
+        hand::HANDS,
+        Card::Text(hand::HANDS_CARD),
         hand::SEARCH,
     ),
     other(
-        "handwriting_file",
+        "handwriting_add",
         Page::Handwriting,
-        hand::MODEL,
-        hand::FILE,
-        Card::Text(hand::FILE_CARD),
-        hand::SEARCH,
-    ),
-    other(
-        "handwriting_sample",
-        Page::Handwriting,
-        hand::MODEL,
-        hand::SAMPLE,
-        Card::Text(hand::SAMPLE_CARD),
+        hand::SECTION,
+        hand::ADD,
+        Card::Text(hand::ADD_CARD),
         hand::SEARCH,
     ),
     pref(
@@ -765,12 +757,12 @@ pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
     }
 }
 
-/// What Restore page defaults gives in place of `d`. The hands the person
-/// added stay, only the built-in one writes again: they may not have the
-/// original file any more.
+/// What Restore page defaults gives in place of `d`. The list of hands
+/// stays as it is: it has no defaults, and the person may not have the
+/// original files any more.
 fn defaults_for(d: &Preferences) -> Preferences {
     let mut def = Preferences::default();
-    def.handwriting.hands.clone_from(&d.handwriting.hands);
+    def.handwriting.clone_from(&d.handwriting);
     // Ids of hidden tips this version does not know stay.
     def.hidden_tips = d.hidden_tips.clone();
     show_all(&mut def.hidden_tips);
@@ -918,7 +910,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let choices = profiles_window::choices(app);
     if app.ui.settings.draft.is_none() {
         let p = lock(&app.session).prefs.clone();
-        app.ui.settings.handwriting.stored();
+        app.ui.hand_samples.follow(&p.handwriting);
         app.ui.settings.base = Some(p.clone());
         app.ui.settings.draft = Some(p);
     }
@@ -932,10 +924,12 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     // dropped the focus, so ask whether one was being typed into).
     let idle = ctx.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ctx)
-        && calc::editing(ctx).is_none();
-    let env = hand::Env {
+        && calc::editing(ctx).is_none()
+        && !app.ui.settings.handwriting.typing();
+    let mut env = hand::Env {
         config_dir: &app.config_dir,
         handwriter: std::sync::Arc::clone(&lock(&app.session).handwriter),
+        samples: &mut app.ui.hand_samples,
     };
     let st = &mut app.ui.settings;
     let active = st
@@ -947,11 +941,27 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let lit = active.map(|(id, _)| id);
 
     let mut draft = st.draft.take().unwrap_or_default();
-    if st.handwriting.poll(ctx, env.config_dir, &mut draft) {
+    let mut base = st.base.take().unwrap_or_default();
+    let end = st.handwriting.end(ctx);
+    {
+        let mut s = lock(&app.session);
+        if end.is_some() {
+            // A hand another window removed just now can be added again.
+            s.refresh_prefs_now();
+        }
+        let now = &s.prefs.handwriting;
+        if *now != base.handwriting {
+            (st.handwriting).follow(now, &mut draft.handwriting, &mut base.handwriting);
+        }
+    }
+    if let Some(end) = end
+        && (st.handwriting).take(end, &mut draft.handwriting, env.samples)
+    {
         lock(&app.session).follow_hand();
     }
+    st.handwriting.next(ctx, &env, &draft.handwriting);
     let checking = st.handwriting.checking();
-    let base = st.base.clone().unwrap_or_default();
+    st.base = Some(base.clone());
     let dirty = fields().any(|f| differs(f, &draft, &base));
     let size = window_size(ctx.content_rect().size());
     let mut footer: Option<Footer> = None;
@@ -990,7 +1000,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
                 |ui| {
                     ui.set_clip_rect(content);
                     if st.search.trim().is_empty() {
-                        page_ui(ui, st, &mut draft, &choices, &env, lit, &t, actions);
+                        page_ui(ui, st, &mut draft, &choices, &mut env, lit, &t, actions);
                     } else {
                         results(ui, st, now, &t);
                     }
@@ -998,7 +1008,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             );
             footer = footer_ui(ui, foot, st.page, &draft, dirty, checking, &t);
         });
-    st.handwriting.drawn();
+    st.handwriting.question(ctx, env.config_dir, &mut draft, &t);
     // The staged theme shows while the window is open.
     st.preview_theme = (draft.theme != base.theme).then_some(draft.theme);
     st.draft = Some(draft);
@@ -1060,16 +1070,21 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     }
     let (result, fresh) = {
         let mut s = lock(&app.session);
-        let result = s.update_prefs(|p| merge(&draft, &base, p));
+        let result = s.update_prefs(|p| {
+            merge(&draft, &base, p);
+            (st.handwriting).keep_picked(&draft.handwriting, &mut p.handwriting);
+        });
         (result, s.prefs.clone())
     };
     if result.is_ok() && differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
     }
+    st.handwriting.applied(false);
     if result.is_ok() {
-        // The model that was picked is in use now, and the one before is not
-        // needed any more.
-        st.handwriting.stored();
+        // The stored list keeps the models that were added, and the removed
+        // ones are not needed any more.
+        st.handwriting.applied(true);
+        app.ui.hand_samples.follow(&fresh.handwriting);
         if differs("handwriting", &draft, &base) {
             hand::sweep(app.config_dir.clone());
         }
@@ -1295,10 +1310,14 @@ fn footer_ui(
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             let can_restore = page != Page::Shortcuts && page_differs(page, draft);
-            let why = if page == Page::Shortcuts {
-                "Shortcuts cannot be changed yet, so there is nothing to restore."
-            } else {
-                "This page already shows the defaults."
+            let why = match page {
+                Page::Shortcuts => {
+                    "Shortcuts cannot be changed yet, so there is nothing to restore."
+                }
+                Page::Handwriting => {
+                    "The list of your handwritings has no defaults, so there is nothing to restore."
+                }
+                _ => "This page already shows the defaults.",
             };
             let r = ui.add_enabled(can_restore, egui::Button::new("Restore page defaults"));
             let card = if page == Page::General {
@@ -1382,7 +1401,7 @@ fn page_ui(
     st: &mut SettingsState,
     draft: &mut Preferences,
     choices: &profiles_window::Choices,
-    env: &hand::Env<'_>,
+    env: &mut hand::Env<'_>,
     lit: Option<&'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
@@ -1412,6 +1431,7 @@ fn page_ui(
         scroll_to: &mut st.scroll_to,
         collapsed: &mut st.collapsed,
     };
+    let room = ui.available_height();
     egui::ScrollArea::vertical()
         .id_salt(("flatcraft-settings-page", page))
         .auto_shrink([false, false])
@@ -1425,7 +1445,7 @@ fn page_ui(
                 Page::Panels => panels(ui, &mut cx, draft),
                 Page::Cutting => cutting(ui, &mut cx, draft, choices, actions),
                 Page::Handwriting => {
-                    hand::page(ui, &mut cx, &mut st.handwriting, draft, env, actions)
+                    hand::page(ui, &mut cx, &mut st.handwriting, draft, env, room, actions)
                 }
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
@@ -1434,12 +1454,7 @@ fn page_ui(
 }
 
 /// A section: an uppercase heading with a rule, folded with its chevron.
-pub(super) fn section(
-    ui: &mut Ui,
-    cx: &mut Cx<'_>,
-    title: &str,
-    add: impl FnOnce(&mut Ui, &mut Cx<'_>),
-) {
+fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, &mut Cx<'_>)) {
     let key = format!("{}/{title}", cx.page.name());
     let open = !cx.collapsed.contains(&key);
     let t = cx.t;
@@ -1496,7 +1511,7 @@ pub(super) fn section(
 
 /// A row: the label with its ⓘ on the left, the control on the right. The
 /// control's response gets the row's card.
-pub(super) fn row_ui(
+fn row_ui(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
     id: &'static str,
@@ -1586,21 +1601,8 @@ fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str, &str)],
     explain: bool,
 ) {
-    segmented_with(ui, t, row, value, options, explain, None);
-}
-
-/// [`segmented`] with one option that cannot be picked now, and why.
-pub(super) fn segmented_with<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    t: &Tokens,
-    row: &Row,
-    value: &mut T,
-    options: &[(T, &str, &str)],
-    explain: bool,
-    dimmed: Option<(T, &str)>,
-) {
     let choices: Vec<(T, &str)> = options.iter().map(|(v, label, _)| (*v, *label)).collect();
-    segments(ui, t, row.label, row.card.text(), value, &choices, dimmed);
+    segments(ui, t, row.label, row.card.text(), value, &choices, None);
     if !explain {
         return;
     }
@@ -1787,7 +1789,13 @@ fn hint_line(
 
 /// Lights the line `id` in `rect` and scrolls to it after a search jumped
 /// there.
-fn light(ui: &Ui, cx: &mut Cx<'_>, id: &'static str, rect: Rect, bg: egui::layers::ShapeIdx) {
+pub(super) fn light(
+    ui: &Ui,
+    cx: &mut Cx<'_>,
+    id: &'static str,
+    rect: Rect,
+    bg: egui::layers::ShapeIdx,
+) {
     let t = cx.t;
     if cx.lit == Some(id) {
         let rr = rect.expand(4.0);
@@ -2553,10 +2561,11 @@ mod tests {
             .collect();
         assert_eq!(names, ["mine", "mine 2"]);
         assert_eq!(stored.handwriting.last, draft.handwriting.last);
-        // Restore page defaults only goes back to the built-in one.
+        // Restore page defaults leaves the list alone.
+        let list = stored.handwriting.clone();
+        assert!(!page_differs(Page::Handwriting, &stored));
         restore_page(Page::Handwriting, &mut stored);
-        assert_eq!(stored.handwriting.hands.len(), 2);
-        assert_eq!(stored.handwriting.last, None);
+        assert_eq!(stored.handwriting, list);
     }
 
     #[test]

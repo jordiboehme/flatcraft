@@ -233,7 +233,10 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("offset preview", app.ui.prepare.offset_preview.busy()),
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("handwriting", app.ui.prepare.handwriting.worker.busy()),
-        ("own handwriting", app.ui.settings.handwriting.busy()),
+        (
+            "own handwriting",
+            app.ui.settings.handwriting.checking() || app.ui.hand_samples.busy(),
+        ),
         ("home pictures", app.ui.home.busy()),
         ("clipboard", app.sysclip.busy()),
         ("save folder", app.ui.start_check.looking()),

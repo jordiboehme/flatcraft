@@ -339,6 +339,49 @@ fn the_same_file_is_one_hand() {
     assert_eq!(add(&d, "mine.fchw", &other(1)).id, hand.id);
 }
 
+/// Without a built-in model FlatCraft may ask for two files.
+#[test]
+fn a_fchw_where_two_files_are_possible_is_whole() {
+    let d = dirs();
+    let (mine, pth) = (put(&d, "Sunday.fchw", &other(1)), fixture("writer.pth"));
+    for (writer, reader) in [(&mine, &pth), (&pth, &mine), (&mine, &mine)] {
+        let pick = Pick::Pair {
+            writer: writer.clone(),
+            reader: reader.clone(),
+        };
+        let control = Control::new();
+        let new = import_measured(d.config.path(), None, &pick, &list(&d), &control, &readable);
+        let new = new.unwrap();
+        assert_eq!(new.hand.id, HandId::of(&[&other(1)]));
+        assert_eq!((&*new.name, &*new.hand.name), ("Sunday", "Sunday"));
+    }
+}
+
+#[test]
+fn a_new_name_is_clean_and_free() {
+    let mut l = HandwritingPrefs::default();
+    (1..4).for_each(|n| l.add(made_up(n)));
+    let id = l.hands[0].id.clone();
+    for (typed, name) in [
+        ("Sunday", "Sunday"),
+        // Its own name is no other's.
+        ("sunday ", "sunday"),
+        ("Hand 2", "Hand 2 2"),
+        ("Built-in", "Built-in 2"),
+    ] {
+        assert!(l.rename(&id, typed));
+        assert_eq!(l.hands[0].name, name);
+    }
+    for nothing in ["", "  ", "\u{200b}\n"] {
+        assert!(!l.rename(&id, nothing));
+    }
+    assert!(!l.rename(&HandId::parse(OLD).unwrap(), "x"));
+    assert_eq!(l.hands[0].name, "Built-in 2");
+    assert!(l.rename(&id, &"x".repeat(80)));
+    assert_eq!(l.hands[0].name.chars().count(), hands::MAX_NAME_CHARS);
+    assert_eq!((l.hands.len(), &l.hands[0].id), (3, &id));
+}
+
 fn made_up(n: usize) -> Hand {
     Hand {
         id: HandId::parse(&format!("{n:012x}")).unwrap(),
@@ -419,7 +462,7 @@ fn a_damaged_file_changes_nothing() {
         ),
     ] {
         let r = take(&d, &list(&d), &put(&d, "bad.fchw", &bytes));
-        assert_eq!(why(r), format!("{says} The model in use stays."), "{what}");
+        assert_eq!(why(r), format!("{says} The list stays as it is."), "{what}");
         assert_eq!(look(), before, "{what}");
     }
 }

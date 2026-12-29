@@ -24,7 +24,7 @@ use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
 
-const STAYS: &str = "The model in use stays.";
+const STAYS: &str = "The list stays as it is.";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

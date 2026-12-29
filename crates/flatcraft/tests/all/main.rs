@@ -96,6 +96,7 @@ mod samples;
 mod save_file;
 mod save_offer;
 mod send_selected;
+mod settings_hands;
 mod settings_handwriting;
 mod settings_window;
 mod shapes;
