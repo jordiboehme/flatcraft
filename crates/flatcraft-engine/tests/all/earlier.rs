@@ -1161,6 +1161,10 @@ fn which_sheet_a_cut_is_on() {
         (&["red", "none|none"], "red", "1 2#1 2#2", "", ""),
         (&["red", "none|none"], "none", "2#2", "1 2#1", ""),
         (&["red|none"], "blue", "1#2", "", "1#1"),
+        (&["red|pen|red"], "red", "1#1 1#2 1#3", "", ""),
+        (&["red", "pen|pen"], "red", "1 2#1 2#2", "", ""),
+        (&["red", "red none|red"], "red", "2#2", "1 2#1", ""),
+        (&["red", "red none blue|blue"], "red none* blue", "1 2#1 2#2", "", ""),
         // A mat that came out elsewhere takes nothing from colours to come.
         (&["none", "blue|blue"], "red", "1", "", "2#1 2#2"),
         (&["none", "blue|blue"], "blue", "2#2", "1 2#1", ""),
@@ -1171,6 +1175,8 @@ fn which_sheet_a_cut_is_on() {
         (&["c", "a"], "b", "1", "2", ""),
         (&["a", "c"], "a", "1", "", "2"),
         (&["a", "c"], "a none* c", "1 2", "", ""),
+        // The step may be on either of two that look the same.
+        (&["c"], "b none* a", "1", "", ""),
     ];
     let mut wrong = Vec::new();
     for (jobs, look, ticked, offers, away) in table {
@@ -1278,6 +1284,27 @@ fn a_job_without_a_colour_can_be_ticked_by_hand() {
     // Unticked by hand it is gone there too.
     earlier::set_jobs(&mut shop.s, &none, &all[1..]).unwrap();
     assert_eq!(there(&shop.s), [second.as_str()]);
+}
+
+/// What another window took off the sheet meanwhile is ticked anew here.
+#[test]
+fn a_tick_after_a_new_sheet_in_another_window() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let plain = cut(&mut shop.s);
+    let none = key(&shop.s);
+    let red = SheetKey {
+        colour: Some([0xD6, 0x28, 0x28]),
+        ..none.clone()
+    };
+    let mut other = window(&shop);
+    earlier::new_sheet(&mut other, &none).unwrap();
+    assert_eq!(earlier::sheet(&other, &red).jobs, [] as [String; 0]);
+    // This window did not read it yet.
+    assert_eq!(now(&shop.s).jobs, [plain.as_str()]);
+    tick(&mut shop.s, &[&plain]);
+    assert_eq!(now(&shop.s).jobs, [plain.as_str()]);
+    assert_eq!(earlier::sheet(&shop.s, &red).jobs, [plain.as_str()]);
 }
 
 /// Nobody can tick a job on a roll.

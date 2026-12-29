@@ -308,8 +308,9 @@ fn sheet_colour(doc: &Document, step: &Step) -> Option<[u8; 3]> {
         on_it.map(|i| CutFrom::from(steps[i])).collect::<Vec<_>>()
     };
     let all = sheet_colours(step.into(), &on_it(0..steps.len()))?;
-    let another = |x: &Option<_>| all.iter().any(|y| !same_colour(*x, *y));
-    if all.iter().any(another) {
+    // Not only those that look different: a job may look like one of two
+    // shades and not like the other.
+    if all.iter().any(|x| *x != all[0]) {
         return None;
     }
     let known = |on_it: &[CutFrom]| sheet_colours(step.into(), on_it)?.into_iter().next()?;
@@ -360,9 +361,10 @@ pub fn set_jobs(s: &mut Session, key: &SheetKey, ids: &[String]) -> Result<(), S
     })
 }
 
-/// Those of `ids` that the person ticks on the sheet `key` now and that were
-/// cut without a colour; none for a sheet with a colour. It reads the outline
-/// only of a job that has steps with and without one.
+/// Those of `ids` that were cut without a colour; none for a sheet with a
+/// colour. Which of them are new only the file knows: another window may have
+/// changed it. It reads the outline only of a job that has steps with and
+/// without one.
 fn without_a_colour(s: &Session, key: &SheetKey, ids: &[String]) -> Vec<String> {
     if key.colour.is_some() {
         return Vec::new();
@@ -373,8 +375,8 @@ fn without_a_colour(s: &Session, key: &SheetKey, ids: &[String]) -> Vec<String> 
         config_dir: s.config_dir.clone(),
         log: s.cut_log(),
     };
-    let new = ids.iter().filter(|id| !look.sheet.jobs.contains(id));
-    new.filter(|id| look.may_be_any_colour(id))
+    (ids.iter())
+        .filter(|id| look.may_be_any_colour(id))
         .cloned()
         .collect()
 }
