@@ -23,6 +23,7 @@ pub mod cutview;
 pub mod debug;
 pub mod devices;
 pub mod dialog;
+pub mod earlier;
 pub mod export_dialog;
 pub(crate) mod file_looks;
 pub mod files;
@@ -408,6 +409,8 @@ pub struct UiState {
     pub jobs: jobs::JobsState,
     /// The Journal: its table, its filters and its details.
     pub journal: journal::JournalState,
+    /// "Place next to earlier cuts": its picker and what it has read.
+    pub earlier: earlier::EarlierUi,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
     /// The Materials workspace.
@@ -503,6 +506,8 @@ pub enum Action {
     /// window pastes what it found when the answer comes
     /// ([`FlatCraftApp::pump_clipboard`]).
     PasteFromClipboard(sysclip::PasteRequest),
+    /// What the box under Material asks for ([`earlier::rows`]).
+    Earlier(earlier::Ask),
     /// Write by hand what the Handwriting section asks for, on the worker.
     WriteByHand {
         doc_id: u64,
@@ -3154,6 +3159,10 @@ impl FlatCraftApp {
             }
             _ => None,
         };
+        let input = input.map(|input| flatcraft_engine::job::JobInput {
+            earlier: snap.earlier.found().map(|f| (*f).clone()),
+            ..input
+        });
         self.ui.prepare.object_hints.ask(ctx, snap, input);
     }
 
@@ -3372,6 +3381,7 @@ impl FlatCraftApp {
         match command {
             // The text the person started typing exists now.
             "object.text" => text_edit::made(p, doc_id, result),
+            flatcraft_engine::earlier::around::PLACE => self.placed_next(doc_id, result),
             "object.import" if result.get("imported").is_some() => {
                 // Several files: their report, and one toast that names
                 // the files that could not be imported.
@@ -3913,6 +3923,7 @@ impl FlatCraftApp {
             } => {
                 self.run_on(doc_id, command, params);
             }
+            Action::Earlier(ask) => self.earlier_ask(ctx, ask),
             Action::AddStep { doc_id, after } => {
                 let added = self.run_on(doc_id, "steps.add", json!({ "after": after }));
                 if let Some(id) = added.and_then(|v| v["id"].as_u64()) {
@@ -6101,6 +6112,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_together(&ctx);
     app.take_job_pictures(&ctx);
     app.pump_held_design();
+    app.pump_earlier(&ctx);
     // A cut's "How did it go?" waits until no other dialog is open;
     // held-back questions come one after another.
     if !app.ui.outcome_next.is_empty() && !modal_open(app) {
@@ -6527,6 +6539,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         rated_step::find_logged(&lock(&session), &d.entry, d.loaded.as_deref(), index).err()
     };
     outcome::show(&ctx, &mut app.ui.outcome, &helper_why, &t, &mut actions);
+    app.earlier_picker(&ctx);
     app.stop_question(&ctx);
     app.mirror_question(&ctx);
     app.start_check_cards(&ctx);
@@ -6810,6 +6823,7 @@ fn modal_dialog_open(ui: &UiState) -> bool {
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
         || ui.jobs.together.asking()
+        || ui.earlier.picking()
         || ui.manage.remove.is_some()
         || ui.manage.add_tool.is_some()
         || ui.materials.form_open()

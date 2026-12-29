@@ -144,8 +144,12 @@ pub struct Dialog {
     /// `(reason, line)`: while the primary action is blocked for `reason`,
     /// `line` says so under the footer's buttons (its card gives `reason`).
     pub blocked_line: Option<(String, String)>,
-    /// How wide the dialog is: [`WIDTH`], or less for a short form.
+    /// How wide the dialog is: [`WIDTH`], less for a short form, more for a
+    /// list with a picture beside it.
     pub width: f32,
+    /// The round badge stands at the left. A window to pick from has none: it
+    /// is no question about something that happened.
+    pub badge: bool,
 }
 
 /// The layer of the dialog `id` (see [`Dialog::id`]).
@@ -185,7 +189,14 @@ impl Dialog {
             title_marker: None,
             blocked_line: None,
             width: WIDTH,
+            badge: true,
         }
+    }
+
+    /// Leaves the badge out (see [`Dialog::badge`]).
+    pub fn without_badge(mut self) -> Self {
+        self.badge = false;
+        self
     }
 
     /// Says `line` under the buttons while the primary action is blocked
@@ -376,10 +387,14 @@ impl Dialog {
                     .inner_margin(egui::Margin::same(PAD as i8))
                     .show(ui, |ui| {
                         ui.horizontal_top(|ui| {
-                            badge(ui, self.kind, t);
-                            ui.add_space(metrics::SPACE_12);
+                            let mut room = self.width - 2.0 * PAD;
+                            if self.badge {
+                                badge(ui, self.kind, t);
+                                ui.add_space(metrics::SPACE_12);
+                                room -= BADGE + metrics::SPACE_12;
+                            }
                             ui.vertical(|ui| {
-                                ui.set_width(self.width - 2.0 * PAD - BADGE - metrics::SPACE_12);
+                                ui.set_width(room);
                                 // The title leaves room at the right for the ×.
                                 ui.scope(|ui| {
                                     ui.set_max_width(

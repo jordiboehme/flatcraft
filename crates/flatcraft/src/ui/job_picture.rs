@@ -308,6 +308,8 @@ pub(crate) struct RowPictures {
     wanted: Vec<(String, PathBuf)>,
     /// The list went away: what is still being read is let go unseen.
     gone: bool,
+    /// The larger side of a texture, in pixels.
+    max: u32,
 }
 
 impl Default for RowPictures {
@@ -318,11 +320,20 @@ impl Default for RowPictures {
             running: None,
             wanted: Vec::new(),
             gone: false,
+            max: jobs::THUMB_TEXTURE_PX as u32,
         }
     }
 }
 
 impl RowPictures {
+    /// For rows with larger pictures: textures of at most `max` pixels.
+    pub fn with_max(max: u32) -> Self {
+        Self {
+            max,
+            ..Self::default()
+        }
+    }
+
     /// The picture of the row `id`, once it is there; `file` says where it
     /// is. Call [`RowPictures::ask`] once the rows are drawn.
     pub fn get(&mut self, id: &str, file: impl FnOnce() -> Option<PathBuf>) -> Option<Picture> {
@@ -364,8 +375,8 @@ impl RowPictures {
             let rows = std::mem::take(&mut self.wanted);
             let ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
             let reader = Arc::clone(&self.reader);
+            let max = self.max;
             self.running = Work::start(ctx, move || {
-                let max = jobs::THUMB_TEXTURE_PX as u32;
                 rows.into_iter()
                     .map(|(id, file)| (id, read(Source::File(file), Shows::Design, max, &reader)))
                     .collect()

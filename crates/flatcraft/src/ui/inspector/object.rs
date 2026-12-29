@@ -1463,8 +1463,9 @@ fn source(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec
 // ---------------------------------------------------------------- hints
 
 /// What the hints are checked for: the document, its revision, the
-/// profiles' revision, the selection, where the job goes and the materials'
-/// revision (it covers the offset of the blade).
+/// profiles' revision, the selection, where the job goes, the materials'
+/// revision (it covers the offset of the blade) and what lies on an earlier
+/// cut.
 type HintKey = (
     u64,
     u64,
@@ -1472,6 +1473,7 @@ type HintKey = (
     Vec<u64>,
     flatcraft_engine::destination::Goes,
     u64,
+    Option<std::sync::Arc<flatcraft_engine::earlier::around::Found>>,
 );
 
 /// Checks objects of a job input: `report::check_selection_until`, which
@@ -1612,6 +1614,7 @@ impl Hints {
             snap.selection.iter().copied().collect(),
             snap.goes.clone(),
             snap.materials_rev,
+            snap.earlier.found(),
         )
     }
 

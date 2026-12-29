@@ -280,6 +280,24 @@ pub fn key(s: &Session) -> Result<SheetKey, String> {
     Ok(OnMat::of(to, &doc.job)?.key(doc, step))
 }
 
+/// The sheets the active design is cut from: that of the active step first
+/// ([`key`]), then those of the other steps that hold something. The error is
+/// that of [`key`].
+pub fn sheets(s: &Session) -> Result<Vec<SheetKey>, String> {
+    let doc = &s.doc().document;
+    let to = s.destination(s.doc().id()).map_err(reason)?;
+    let on = OnMat::of(to, &doc.job)?;
+    let active = doc.job.step(doc.active_step()).unwrap_or(doc.job.primary());
+    let mut keys = vec![on.key(doc, active)];
+    for step in around::needed(doc) {
+        let key = on.key(doc, step);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
 /// The mat of a job on a plotter: what all its sheets have in common.
 struct OnMat {
     machine: MachineId,
@@ -770,6 +788,11 @@ impl Look {
             config_dir: s.config_dir.clone(),
             log: s.cut_log(),
         }
+    }
+
+    /// The cut log's entry `id` ([`Offer::entry`]), for its picture.
+    pub fn entry(&self, id: &str) -> Option<&CutEntry> {
+        self.log.get(id)
     }
 
     /// The jobs `ids` ([`Offer::id`]) for [`set_jobs`]. Which of them were cut

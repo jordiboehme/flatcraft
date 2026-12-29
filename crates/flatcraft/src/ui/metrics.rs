@@ -242,6 +242,10 @@ pub const WINDOW_BAR: f32 = 48.0;
 pub const BUTTON_MIN_W: f32 = 64.0;
 /// The width of a small dialog with one field (Save as, Delete).
 pub const SMALL_DIALOG_W: f32 = 360.0;
+/// The width of the picker of earlier cuts, and the pitch of its rows: a
+/// picture beside three lines.
+pub const PICKER_W: f32 = 880.0;
+pub const PICKER_ROW: f32 = 72.0;
 /// The slot of a marker dot before a line of text (a severity, a grade).
 pub const MARKER_W: f32 = SPACE_8;
 /// The swatch of a legend row: a line sample on the mat colour.

@@ -489,6 +489,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                     select: Some(current.clone()),
                 });
             }
+            super::super::earlier::rows(ui, snap, t, actions);
             material_lines(ui, snap, t, actions);
         },
         None,

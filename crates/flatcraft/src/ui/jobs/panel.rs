@@ -311,6 +311,7 @@ pub fn job_card(row: &JobRow, tz: &jiff::tz::TimeZone) -> String {
     }
     lines.extend(row.warnings.iter().cloned());
     lines.extend(row.design_not_kept.clone());
+    lines.extend(row.not_ticked.clone());
     if row.live.is_none()
         && row.at > 0
         && let Ok(ts) = jiff::Timestamp::from_second(row.at)

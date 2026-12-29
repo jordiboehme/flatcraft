@@ -1907,6 +1907,8 @@ pub struct Snapshot {
     pub nothing_cut: HashMap<u64, String>,
     /// Who follows whom: the linked outlines and their sources.
     pub links: OutlineLinks,
+    /// The earlier cuts on the sheet of the design.
+    pub earlier: super::earlier::View,
     /// The object the person is inside, when it is in this document.
     pub inside: Option<InsideView>,
     /// The group the person is in (`canvas::entered`), when the
@@ -3038,6 +3040,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             });
         }
         let tree = st.document.tree();
+        let earlier = app.ui.earlier.view(&s, st);
         // An Auto-arrange group keeps clear of them while its frame is drawn.
         let around = match frame_live.is_some() || copy_live.is_some() {
             true => flatcraft_engine::earlier::around::Around::of(&s, st),
@@ -3532,6 +3535,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             cut: None,
             nothing_cut: HashMap::new(),
             links,
+            earlier,
             inside,
             entered: None,
             whole: None,
@@ -3853,8 +3857,7 @@ pub fn canvas_view(
                 ui,
                 rect,
                 snap,
-                &mut app.ui.prepare,
-                &mut app.ui.cut,
+                (&mut app.ui.prepare, &mut app.ui.cut, &mut app.ui.earlier),
                 &t,
                 actions,
             );

@@ -629,6 +629,7 @@ fn shape(jobs: &[JobView]) -> u64 {
         j.cut_log_entry.hash(&mut h);
         j.not_stored.hash(&mut h);
         j.design_not_kept.hash(&mut h);
+        j.not_ticked.hash(&mut h);
         j.files.hash(&mut h);
         j.thumbnail.len().hash(&mut h);
         j.name.hash(&mut h);

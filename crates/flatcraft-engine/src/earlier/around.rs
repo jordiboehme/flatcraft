@@ -209,7 +209,7 @@ fn on_mat(to: Destination, doc: &Document) -> Option<OnMat> {
 
 /// The steps of `doc` that hold something, and the active one, which gets
 /// what is new.
-fn needed(doc: &Document) -> impl Iterator<Item = &flatcraft_core::document::Step> {
+pub(super) fn needed(doc: &Document) -> impl Iterator<Item = &flatcraft_core::document::Step> {
     let used: BTreeSet<StepId> = doc.objects.iter().map(|o| o.step).collect();
     let active = doc.active_step();
     (doc.job.steps.iter()).filter(move |s| s.id == active || used.contains(&s.id))
@@ -794,7 +794,7 @@ pub(crate) fn flips_as_one(s: &Session, doc: &Document) -> bool {
 
 /// What is to say of the design `st`: `None` while it is off or nothing is
 /// ticked.
-pub(crate) fn found(s: &Session, st: &DocState) -> Option<Found> {
+pub fn found(s: &Session, st: &DocState) -> Option<Found> {
     let around = Around::of(s, st);
     if around.is_idle() {
         return None;
@@ -840,7 +840,7 @@ impl Found {
 
     /// All there is to say before the cut, in sentences; `name` knows the
     /// objects.
-    pub(crate) fn said<'a>(&self, name: impl Fn(ObjectId) -> Option<&'a str>) -> Vec<String> {
+    pub fn said<'a>(&self, name: impl Fn(ObjectId) -> Option<&'a str>) -> Vec<String> {
         let names: Vec<&str> = self.too_near.iter().filter_map(|id| name(*id)).collect();
         let near = (!self.too_near.is_empty()).then(|| self.of_objects(&names));
         let near = near.into_iter().chain(self.of_weeding());

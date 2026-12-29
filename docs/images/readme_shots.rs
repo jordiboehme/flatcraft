@@ -2116,6 +2116,7 @@ fn rows_in(s: &SharedSession, g: u64, frame: kurbo::Rect) -> (usize, bool) {
         flatcraft_core::document::ObjectId(g),
         frame,
         knife,
+        &Default::default(),
     );
     let mut tops: Vec<f64> = a.places.iter().map(|p| p.at.y0).collect();
     tops.sort_by(f64::total_cmp);
@@ -2290,6 +2291,7 @@ fn auto_groups(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
         )
     };
     let mut rows: Vec<(f64, f64, f64)> = Vec::new();
@@ -2506,6 +2508,7 @@ fn auto_copy(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
         )
     };
     assert!(placed.overflow.is_empty(), "{:?} wait", placed.overflow);

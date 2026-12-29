@@ -1525,8 +1525,11 @@ pub fn show(
     ui: &mut Ui,
     rect: Rect,
     snap: &Snapshot,
-    st: &mut PrepareState,
-    cut: &mut super::cut::CutState,
+    (st, cut, earlier): (
+        &mut PrepareState,
+        &mut super::cut::CutState,
+        &mut super::earlier::EarlierUi,
+    ),
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
@@ -1823,6 +1826,8 @@ pub fn show(
     {
         draw_note(&painter, rect, super::kept::NO_PLAN, t);
     }
+    // Under the design and everything that is picked or snapped to.
+    earlier.paint(&painter, &view, mat_rgb, &snap.earlier);
     let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
         super::offset_preview::greyed(snap, p, &st.offset_preview)
     });
@@ -2000,6 +2005,10 @@ pub fn show(
     // Over the selection box, which would hide the outline otherwise.
     draw_did_not_fit(&painter, snap, &view, t.danger, &did_not_fit);
     auto_group::draw_overflow(&painter, snap, &view, t.warn);
+    // The boxes are those of before a drag.
+    if st.drag.is_none() {
+        super::earlier::mark_too_near(&painter, snap, &view, t.warn, |_| None);
+    }
     if let Some(tool) = &st.frame_tool {
         auto_group::draw_tool(&painter, rect, &view, tool, t);
     } else if st.text_tool {
@@ -2024,6 +2033,8 @@ pub fn show(
             }
             super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
+    } else if snap.inside.is_none() && super::earlier::lies_elsewhere(snap) {
+        draw_note(&painter, rect, super::earlier::MIRRORED, t);
     }
     // The first line of a new handwriting takes the place of its marker.
     if writing.is_none() || !st.handwriting.writes_new(snap.doc_id) {
@@ -2177,6 +2188,15 @@ pub(crate) fn draw_mat(
     t: &Tokens,
 ) -> ([u8; 3], Color32) {
     let m = MediaDraw {
+        roll,
+        ..media_of(snap)
+    };
+    draw_media(painter, rect, view, m, show_grid, t)
+}
+
+/// The media of `snap`.
+pub(crate) fn media_of(snap: &Snapshot) -> MediaDraw {
+    MediaDraw {
         mat_rect: snap
             .mat
             .as_ref()
@@ -2189,11 +2209,10 @@ pub(crate) fn draw_mat(
             .mat
             .as_ref()
             .map(|m| (m.grid.width_mm, m.grid.height_mm)),
-        roll,
+        roll: snap.roll,
         guide: snap.roll_is_guide(),
         mat_rgb: mat_rgb(snap),
-    };
-    draw_media(painter, rect, view, m, show_grid, t)
+    }
 }
 
 /// What [`draw_media`] draws: a mat (its rect, the cutting area and the
@@ -3469,11 +3488,16 @@ pub(crate) fn draw_did_not_fit(
 ) {
     for id in ids {
         if let Some(b) = unit_arrange_box(snap, *id) {
-            let r = view.rect_to_screen(b);
-            painter.rect_filled(r, 0.0, danger.gamma_multiply(0.12));
-            painter.rect_stroke(r, 0.0, Stroke::new(2.0, danger), egui::StrokeKind::Outside);
+            mark_box(painter, view.rect_to_screen(b), danger);
         }
     }
+}
+
+/// Marks the box `r` on screen as a problem in `colour`: a faint fill and an
+/// outline.
+pub(crate) fn mark_box(painter: &egui::Painter, r: Rect, colour: Color32) {
+    painter.rect_filled(r, 0.0, colour.gamma_multiply(0.12));
+    painter.rect_stroke(r, 0.0, Stroke::new(2.0, colour), egui::StrokeKind::Outside);
 }
 
 /// Draws the would-be outlines of the Offset card: each ring a closed

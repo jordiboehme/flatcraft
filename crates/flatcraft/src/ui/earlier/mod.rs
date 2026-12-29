@@ -1,0 +1,958 @@
+//! "Place next to earlier cuts": the box under Material ([`rows`]), the
+//! picker of the jobs on the sheet ([`pick`]) and the grey cuts on the mat
+//! ([`paint`]).
+//!
+//! What it means is said by the engine ([`flatcraft_engine::earlier`]). The
+//! window reads the files with the outlines on a thread and hands them in
+//! ([`FlatCraftApp::pump_earlier`]), so a click never waits for a disk.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Instant;
+
+use egui::{Align, Color32, Layout, Pos2, RichText, Stroke, Ui, vec2};
+use flatcraft_core::colour;
+use flatcraft_core::document::{Mirror, ObjectId};
+use flatcraft_core::geometry::FillRule;
+use flatcraft_core::numexpr::Field;
+use flatcraft_engine::cut_list::sheet::GAP_MM;
+use flatcraft_engine::cutlog::CutLog;
+use flatcraft_engine::earlier::around::{self, Found, PLACE};
+use flatcraft_engine::earlier::{self as engine, Ghosts, Known, Reading, Sheet, SheetKey};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::session::{DocState, Session};
+use kurbo::{Point, Rect};
+use serde_json::{Value, json};
+
+use super::canvas::{self, CanvasView, FillBudget, MaterialFill, PaintedFills};
+use super::groups::card;
+use super::inspector::blocks;
+use super::metrics;
+use super::prepare::Snapshot;
+use super::settings::set_name;
+use super::theme::Tokens;
+use super::toasts::{Toast, ToastAction};
+use super::{Action, FlatCraftApp, calc, lock};
+
+pub mod pick;
+
+pub const TICK: &str = "Place next to earlier cuts";
+pub const TICK_CARD: &str = "Put a used sheet back on the mat and cut the rest of it. You tick the jobs that are already cut on the sheet. They show in grey on the mat, and what FlatCraft places keeps clear of them. FlatCraft can't see the mat, it only knows what you tick. While this is on, a job you cut is ticked for the next one. It stays on for this machine until you switch it off.";
+pub const PICK: &str = "Pick...";
+pub const PICK_CARD: &str = "Shows the jobs that were cut on this machine, mat and material. Tick the ones that are on the sheet you put on the mat.";
+pub const DISTANCE: &str = "Distance";
+pub const DISTANCE_CARD: &str = "How far a new job stays away from the earlier cuts, 0 to 100 mm. A sheet never goes back on the mat exactly, so leave a few millimetres. It counts for every sheet of this machine.";
+pub const NEW_SHEET: &str = "New sheet";
+pub const NEW_SHEET_CARD: &str = "You put a fresh sheet on the mat: unticks all jobs of this sheet. Nothing else is deleted, Pick... still has them all.";
+pub const NEW_SHEET_WHY: &str = "Nothing is ticked, so this counts as a new sheet already.";
+pub const MOVE_CLEAR: &str = "Move the design clear";
+pub const MOVE_CLEAR_CARD: &str = "Moves the whole design as one block, never turned, to the nearest spot that is clear of the earlier cuts. One step to undo.";
+pub const READING: &str = "Reading earlier cuts...";
+pub const LOOKING: &str = "Looking for earlier jobs...";
+pub const NOT_READ: &str = "I can't read the earlier cuts right now. Pick... tries again.";
+pub const NO_JOBS: &str = "No job ticked yet";
+/// While the job is mirrored as a whole, the grey cuts are not where Layout
+/// has the design.
+pub const MIRRORED: &str = "The whole design is mirrored when it is cut. The grey cuts are where they are on the sheet, so look at them in Prepare.";
+/// Over the canvas of Prepare.
+pub const ON_ONE: &str = "Part of the design lies on an earlier cut or too near to one.";
+pub const MOVED: &str = "I moved the design next to the earlier cuts.";
+pub const NO_ROOM: &str = "The design has no room next to the earlier cuts. Nothing was moved.";
+pub const NO_ROOM_TRY: &str =
+    "Try a smaller distance, move or turn parts of the design yourself, or take a new sheet.";
+pub const UNDO_CARD: &str =
+    "Puts the design back where it was. The ticked jobs stay ticked: they belong to the machine.";
+
+/// How many lines of warnings the box has at most.
+const MOST_LINES: usize = 3;
+
+/// "3 jobs on this sheet"
+pub fn on_this_sheet(n: usize) -> String {
+    match n {
+        0 => NO_JOBS.into(),
+        1 => "1 job on this sheet".into(),
+        n => format!("{n} jobs on this sheet"),
+    }
+}
+
+// ---------------------------------------------------------------- threads
+
+/// What a thread does.
+pub type Job = Box<dyn FnOnce() + Send>;
+
+/// Gives each reading its thread. Tests put their own in.
+pub struct Worker(pub Arc<dyn Fn(Job) -> io::Result<()> + Send + Sync>);
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Worker")
+    }
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        Self(Arc::new(|job| {
+            let name = "flatcraft-earlier-cuts".to_string();
+            std::thread::Builder::new().name(name).spawn(job).map(drop)
+        }))
+    }
+}
+
+/// Something a thread works out.
+#[derive(Debug)]
+struct Task<T> {
+    answer: Receiver<T>,
+    /// A frame waited for it: no other one does.
+    waited: bool,
+}
+
+impl<T: Send + 'static> Task<T> {
+    /// `None` when no thread starts.
+    fn start(
+        worker: &Worker,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<Self> {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let job = move || {
+            if tx.send(work()).is_ok() {
+                ctx.request_repaint();
+            }
+        };
+        (worker.0)(Box::new(job)).ok().map(|()| Self {
+            answer: rx,
+            waited: false,
+        })
+    }
+
+    /// Takes what came out of `task`: `None` while it runs, and `Err` when it
+    /// ended without an answer. The first call waits for it until `until`, so
+    /// a quick one is there in the frame that asked.
+    fn take(task: &mut Option<Self>, until: Instant) -> Option<Result<T, ()>> {
+        let now = task.as_mut()?;
+        let left = match std::mem::replace(&mut now.waited, true) {
+            true => std::time::Duration::ZERO,
+            false => until.saturating_duration_since(Instant::now()),
+        };
+        let answer = match now.answer.recv_timeout(left) {
+            Ok(answer) => Ok(answer),
+            Err(RecvTimeoutError::Timeout) => return None,
+            Err(RecvTimeoutError::Disconnected) => Err(()),
+        };
+        *task = None;
+        Some(answer)
+    }
+}
+
+// ---------------------------------------------------------------- state
+
+/// What the person asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    Switch(Box<Place>, bool),
+    Pick(Box<Place>),
+    Distance(SheetKey, f64),
+    NewSheet(SheetKey),
+}
+
+/// A sheet as the texts name it, with the mat it lies on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub key: SheetKey,
+    pub machine: String,
+    pub mat: String,
+    pub material: String,
+    media: canvas::MediaDraw,
+}
+
+impl Place {
+    fn of(snap: &Snapshot, sheet: &SheetView) -> Self {
+        let mat = snap.mat.as_ref();
+        Self {
+            key: sheet.key.clone(),
+            machine: sheet.machine.clone(),
+            mat: mat.map_or_else(String::new, |m| m.name.clone()),
+            material: (snap.material.as_ref())
+                .map_or_else(|| sheet.key.material_id.clone(), |m| m.name.clone()),
+            media: canvas::media_of(snap),
+        }
+    }
+
+    /// "Adhesive vinyl, red"
+    pub fn sheet(&self) -> String {
+        match self.key.colour {
+            Some(c) => {
+                format!("{}, {}", self.material, colour::name(c).to_lowercase())
+            }
+            None => self.material.clone(),
+        }
+    }
+
+    /// "Cameo 2 on Mat 12x12, Adhesive vinyl, red"
+    fn all(&self) -> String {
+        format!("{} on {}, {}", self.machine, self.mat, self.sheet())
+    }
+
+    /// Why there is nothing to pick.
+    pub fn nothing(&self) -> String {
+        format!(
+            "Nothing to pick: no job was cut with {} yet. {}",
+            self.all(),
+            engine::SINCE
+        )
+    }
+}
+
+/// The ticks that "Use" sets, once a thread has read what they need.
+#[derive(Debug)]
+struct Using {
+    ticks: pick::Ticks,
+    key: SheetKey,
+    doc_id: u64,
+    task: Option<Task<engine::Picked>>,
+}
+
+#[derive(Debug, Default)]
+pub struct EarlierUi {
+    pub worker: Worker,
+    /// The open picker, and the one that still looks for jobs to show.
+    pub picker: Option<pick::Picker>,
+    reading: Option<Task<Vec<Known>>>,
+    /// Reads those again that lacked a job, once.
+    again: bool,
+    /// The last reading ended without an answer.
+    failed: bool,
+    using: Option<Using>,
+    /// The document to place once everything that is ticked was read.
+    place: Option<u64>,
+    /// The sheet that had no job to pick, with the cut log it was asked for.
+    nothing: Option<(SheetKey, Arc<CutLog>)>,
+    found: Option<(FoundKey, Arc<Found>)>,
+    drawn: Option<(Arc<Known>, Arc<Drawn>)>,
+    painted: PaintedFills,
+    /// The jobs whose missing tick was told, and the runner's revision then.
+    told: (Vec<JobId>, Option<u64>),
+}
+
+/// What [`Found`] was worked out for: the document, its revision, those of
+/// the presets and the materials, the distance and what was read.
+type FoundKey = ((u64, u64, u64, u64, u64), Vec<Option<Arc<Known>>>);
+
+fn same_found(a: &FoundKey, b: &FoundKey) -> bool {
+    let same = |(a, b): (&Option<Arc<Known>>, &Option<Arc<Known>>)| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(same)
+}
+
+impl EarlierUi {
+    /// The picker shows.
+    pub fn picking(&self) -> bool {
+        self.picker.as_ref().is_some_and(pick::Picker::shows)
+    }
+
+    /// A thread reads, or was not asked for its answer yet.
+    pub fn busy(&self) -> bool {
+        self.reading.is_some()
+            || self.using.is_some()
+            || self.place.is_some()
+            || self.picker.as_ref().is_some_and(pick::Picker::busy)
+    }
+
+    /// What the window shows for the active design `st` of `s`. Quick: it
+    /// reads no outline.
+    pub(in crate::ui) fn view(&mut self, s: &Session, st: &DocState) -> View {
+        let keys = match engine::sheets(s) {
+            Ok(keys) => keys,
+            Err(why) => return View { sheet: Err(why) },
+        };
+        let key = keys[0].clone();
+        let now = engine::sheet(s, &key);
+        let machine = s.machines.get(&key.machine);
+        let mut view = SheetView {
+            machine: machine.map_or_else(String::new, |m| m.name.clone()),
+            several: keys.len() > 1,
+            known: None,
+            drawn: None,
+            found: None,
+            unread: false,
+            failed: self.failed,
+            looking: self.picker.as_ref().is_some_and(|p| !p.shows()),
+            nothing: false,
+            now,
+            key,
+        };
+        if !view.now.on {
+            return View { sheet: Ok(view) };
+        }
+        let log = s.cut_log();
+        let none = |(key, at): &(SheetKey, Arc<CutLog>)| *key == view.key && Arc::ptr_eq(at, &log);
+        view.nothing = self.nothing.as_ref().is_some_and(none);
+        let known: Vec<_> = keys.iter().map(|key| engine::known(s, key)).collect();
+        view.known = known[0].clone();
+        let revisions = (
+            st.id(),
+            st.revision(),
+            s.profiles.revision(),
+            s.materials_revision(),
+            view.now.distance_mm.to_bits(),
+        );
+        let at = (revisions, known);
+        if !self.found.as_ref().is_some_and(|(k, _)| same_found(k, &at)) {
+            self.found = around::found(s, st).map(|found| (at, Arc::new(found)));
+        }
+        view.found = self.found.as_ref().map(|(_, found)| Arc::clone(found));
+        view.unread = view.found.as_ref().is_some_and(|f| f.unread);
+        if let Some(known) = &view.known {
+            let same = |(of, _): &(Arc<Known>, Arc<Drawn>)| Arc::ptr_eq(of, known);
+            if !self.drawn.as_ref().is_some_and(same) {
+                let drawn = Arc::new(Drawn::of(&known.ghosts));
+                self.drawn = Some((Arc::clone(known), drawn));
+            }
+            view.drawn = self.drawn.as_ref().map(|(_, drawn)| Arc::clone(drawn));
+        }
+        View { sheet: Ok(view) }
+    }
+
+    /// Paints the earlier cuts of `view` on a mat of the colour `mat`.
+    pub(in crate::ui) fn paint(
+        &mut self,
+        painter: &egui::Painter,
+        at: &CanvasView,
+        mat: [u8; 3],
+        view: &View,
+    ) {
+        if let Some(drawn) = view.drawn() {
+            paint(painter, at, mat, drawn, &mut self.painted);
+        }
+    }
+}
+
+/// What the window shows of the earlier cuts of a design.
+#[derive(Debug, Clone)]
+pub struct View {
+    /// The sheet of the active step, or why there is none.
+    pub sheet: Result<SheetView, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SheetView {
+    pub key: SheetKey,
+    pub now: Sheet,
+    pub machine: String,
+    /// The design is cut from other sheets too.
+    pub several: bool,
+    /// The earlier cuts, once they are read.
+    pub known: Option<Arc<Known>>,
+    drawn: Option<Arc<Drawn>>,
+    /// How the design lies to those of all its sheets.
+    pub found: Option<Arc<Found>>,
+    /// Something ticked is not read yet, on any of its sheets.
+    pub unread: bool,
+    failed: bool,
+    looking: bool,
+    /// There is no job to pick.
+    nothing: bool,
+}
+
+impl View {
+    fn drawn(&self) -> Option<&Drawn> {
+        self.sheet.as_ref().ok()?.drawn.as_deref()
+    }
+
+    /// The objects that lie on an earlier cut or too near to one.
+    pub fn too_near(&self) -> &[ObjectId] {
+        let found = self.sheet.as_ref().ok().and_then(|s| s.found.as_deref());
+        found.map_or(&[], |f| &f.too_near)
+    }
+
+    /// How the design lies to the earlier cuts.
+    pub fn found(&self) -> Option<Arc<Found>> {
+        self.sheet.as_ref().ok()?.found.clone()
+    }
+}
+
+// ---------------------------------------------------------------- the mat
+
+/// Earlier cuts ready to be drawn.
+#[derive(Debug)]
+pub(in crate::ui) struct Drawn {
+    lines: Vec<(Rect, Vec<Point>)>,
+    fill: Option<MaterialFill>,
+}
+
+impl Drawn {
+    pub fn of(ghosts: &Ghosts) -> Self {
+        // As much as a frame can take. What is too much has its lines only.
+        let mut budget = FillBudget {
+            points: 400_000,
+            looks: 10_000_000,
+            quads: 200_000,
+        };
+        let closed = |r: &&Vec<Point>| r.len() > 3 && r.first() == r.last();
+        let rings: Vec<&[Point]> = (ghosts.rings.iter())
+            .filter(closed)
+            .map(|r| &r[..r.len() - 1])
+            .collect();
+        let mesh = canvas::mm_fill_mesh(&(FillRule::EvenOdd, rings), &mut budget);
+        let bounds = |ring: &Vec<Point>| {
+            let first = ring.first().map(|p| Rect::from_points(*p, *p))?;
+            let all = ring.iter().fold(first, |b, p| b.union_pt(*p));
+            Some((all, ring.clone()))
+        };
+        Self {
+            lines: ghosts.rings.iter().filter_map(bounds).collect(),
+            fill: mesh
+                .filter(|m| !m.vertices.is_empty())
+                .map(|mesh| MaterialFill {
+                    rgb: [0; 3],
+                    alpha: FILL_ALPHA,
+                    bounds: canvas::mesh_bounds(&mesh),
+                    mesh: Arc::new(mesh),
+                    place: kurbo::Affine::IDENTITY,
+                }),
+        }
+    }
+}
+
+/// How strong the inside of an earlier cut is.
+const FILL_ALPHA: f32 = 0.12;
+/// A point nearer to the last one than this is not drawn, in points.
+const SKIP: f32 = 0.4;
+
+/// The grey of an earlier cut on a mat of the colour `mat`: that of what is
+/// written on the mat, a bit fainter where it stays readable.
+pub fn ghost_ink(mat: [u8; 3]) -> Color32 {
+    let ink = canvas::mat_dim(mat);
+    let ink = [ink.r(), ink.g(), ink.b()];
+    let mix = |i: usize| (f32::from(ink[i]) * 0.8 + f32::from(mat[i]) * 0.2).round() as u8;
+    let fainter = [mix(0), mix(1), mix(2)];
+    canvas::rgb(match colour::contrast_ratio(fainter, mat) >= 3.0 {
+        true => fainter,
+        false => ink,
+    })
+}
+
+/// Paints `drawn` in grey: nothing to pick, only to see. It takes no pointer.
+pub(in crate::ui) fn paint(
+    painter: &egui::Painter,
+    at: &CanvasView,
+    mat: [u8; 3],
+    drawn: &Drawn,
+    painted: &mut PaintedFills,
+) {
+    let ink = ghost_ink(mat);
+    if let Some(fill) = &drawn.fill {
+        let fill = MaterialFill {
+            rgb: [ink.r(), ink.g(), ink.b()],
+            ..fill.clone()
+        };
+        canvas::draw_material_fills(painter, at, &[fill], painted);
+    }
+    let stroke = Stroke::new(1.25, ink);
+    for (bounds, ring) in &drawn.lines {
+        let on_screen = at.rect_to_screen(*bounds).expand(stroke.width);
+        if !painter.clip_rect().intersects(on_screen) {
+            continue;
+        }
+        let mut points: Vec<Pos2> = Vec::new();
+        for (i, p) in ring.iter().enumerate() {
+            let p = at.mm_to_screen(*p);
+            let far = points.last().is_none_or(|l| l.distance(p) >= SKIP);
+            if far || i + 1 == ring.len() {
+                points.push(p);
+            }
+        }
+        let closed = ring.len() > 2 && ring.first() == ring.last();
+        painter.add(super::lines::line(points, closed, stroke));
+    }
+}
+
+/// Marks what is too near to an earlier cut, where `place` has it.
+pub(in crate::ui) fn mark_too_near(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    at: &CanvasView,
+    warn: Color32,
+    place: impl Fn(u64) -> Option<kurbo::Affine>,
+) {
+    for id in snap.earlier.too_near() {
+        let object = snap.object(id.0);
+        let Some(b) = object.and_then(super::prepare::ObjView::arrange_bounds) else {
+            continue;
+        };
+        let b = place(id.0).map_or(b, |place| place.transform_rect_bbox(b));
+        canvas::mark_box(painter, at.rect_to_screen(b), warn);
+    }
+}
+
+/// Whether the earlier cuts lie elsewhere to the design than Layout shows it:
+/// the job is mirrored as a whole. The canvas says so ([`MIRRORED`]).
+pub(in crate::ui) fn lies_elsewhere(snap: &Snapshot) -> bool {
+    snap.earlier.drawn().is_some_and(|d| !d.lines.is_empty())
+        && snap.mirror.choice == Some(Mirror::Layout)
+        && !snap.mirror.mirrored().is_empty()
+}
+
+// ---------------------------------------------------------------- the box
+
+/// The box under Material: the tick, and while it is on the ticked jobs, the
+/// distance and what is to say.
+pub(in crate::ui) fn rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let ask = |actions: &mut Vec<Action>, ask| actions.push(Action::Earlier(ask));
+    let sheet = match &snap.earlier.sheet {
+        Ok(sheet) => sheet,
+        Err(why) => {
+            blocks::switch_row(ui, TICK, TICK_CARD, false, Some(why));
+            return;
+        }
+    };
+    let place = || Box::new(Place::of(snap, sheet));
+    let on = sheet.now.on;
+    if !on {
+        if blocks::switch_row(ui, TICK, TICK_CARD, false, None).clicked() {
+            ask(actions, Ask::Switch(place(), true));
+        }
+        return;
+    }
+    ui.add_space(metrics::SPACE_4);
+    egui::Frame::new()
+        .fill(t.accent_layout.gamma_multiply(0.08))
+        .stroke(Stroke::new(metrics::HAIRLINE, t.accent_layout))
+        .corner_radius(t.radius)
+        .inner_margin(egui::Margin::symmetric(
+            metrics::SPACE_4 as i8,
+            metrics::SPACE_4 as i8,
+        ))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if blocks::switch_row(ui, TICK, TICK_CARD, true, None).clicked() {
+                ask(actions, Ask::Switch(place(), false));
+            }
+            // Under the words of the tick.
+            let indent = metrics::CONTROL + metrics::SPACE_4;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(indent);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width() - metrics::SPACE_4);
+                    if sheet.several {
+                        which_sheet(ui, t, &place());
+                    }
+                    settings(ui, sheet, &place, t, actions);
+                    warnings(ui, snap, sheet, t, actions);
+                });
+            });
+        });
+    ui.add_space(metrics::SPACE_4);
+}
+
+/// Which of the sheets of the design the box speaks about.
+fn which_sheet(ui: &mut Ui, t: &Tokens, place: &Place) {
+    let what = format!("Sheet: {}", place.sheet());
+    let hint = "This design is cut from more than one sheet. Each has its own ticks. This is the sheet of the step you work on: pick another step to see its sheet.";
+    line(ui, |ui| {
+        if let Some(c) = place.key.colour {
+            let size = egui::Vec2::splat(metrics::MARKER_W);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            super::jobs::panel::paint_square(ui, t, c, rect);
+            ui.add_space(metrics::SPACE_4);
+        }
+        let text = RichText::new(&what).color(t.text_dim);
+        let r = ui.add(egui::Label::new(text).selectable(false).truncate());
+        card(&r, &what, hint, None, false);
+    });
+}
+
+/// A row as high as the others of the panel.
+fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), metrics::ROW);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(size);
+        add(ui)
+    })
+    .inner
+}
+
+/// A row with `text` at the left and what `end` adds at its right end.
+fn row<R>(ui: &mut Ui, text: &str, ink: Color32, end: impl FnOnce(&mut Ui) -> R) -> R {
+    line(ui, |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let r = end(ui);
+            ui.add_space(metrics::SPACE_4);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = RichText::new(text).color(ink);
+                ui.add(egui::Label::new(text).selectable(false).truncate());
+            });
+            r
+        })
+        .inner
+    })
+}
+
+fn settings(
+    ui: &mut Ui,
+    sheet: &SheetView,
+    place: &impl Fn() -> Box<Place>,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let mut ask = |ask| actions.push(Action::Earlier(ask));
+    let says = match () {
+        () if sheet.looking => LOOKING.to_string(),
+        () if sheet.unread && !sheet.failed => READING.to_string(),
+        () => on_this_sheet(sheet.now.jobs.len()),
+    };
+    let why = (sheet.nothing && sheet.now.jobs.is_empty()).then(|| place().nothing());
+    let picked = row(ui, &says, t.text, |ui| {
+        let r = ui.add_enabled(why.is_none(), egui::Button::new(PICK));
+        card(&r, PICK, PICK_CARD, why.as_deref(), false);
+        r.clicked()
+    });
+    if picked {
+        ask(Ask::Pick(place()));
+    }
+    if let Some(why) = &why {
+        blocks::note(ui, why, t.text_dim);
+    }
+    if sheet.unread && sheet.failed {
+        blocks::note(ui, NOT_READ, t.warn_text);
+    }
+    let mut mm = sheet.now.distance_mm;
+    let mut changed = false;
+    line(ui, |ui| {
+        let field = Field::length().range(*GAP_MM.start(), *GAP_MM.end());
+        let spec = calc::Number::new(field).unit("mm");
+        let row = ui.max_rect();
+        // Painted: the field has its name for a screen reader.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let (p, at) = (ui.painter(), row.left_center());
+        blocks::one_line(
+            p,
+            DISTANCE,
+            font.clone(),
+            t.text,
+            at,
+            row.width(),
+            Align::Min,
+        );
+        let unit = p.layout_no_wrap(spec.unit.into(), font, t.text).size().x;
+        let used = spec.width + metrics::SPACE_4 + unit;
+        ui.add_space((ui.available_width() - used).max(0.0));
+        let (r, typed) = calc::number(ui, "flatcraft-earlier-gap", true, &mut mm, &spec);
+        set_name(ui, &r, DISTANCE);
+        card(&r, DISTANCE, DISTANCE_CARD, None, false);
+        changed = typed;
+    });
+    if changed {
+        ask(Ask::Distance(sheet.key.clone(), mm));
+    }
+    let nothing = sheet.now.jobs.is_empty().then_some(NEW_SHEET_WHY);
+    let fresh = line(ui, |ui| {
+        let r = ui.add_enabled(nothing.is_none(), egui::Button::new(NEW_SHEET));
+        let what = match sheet.several {
+            true => format!("{NEW_SHEET_CARD} Only this one: {}.", place().sheet()),
+            false => NEW_SHEET_CARD.to_string(),
+        };
+        card(&r, NEW_SHEET, &what, nothing, false);
+        r.clicked()
+    });
+    if fresh {
+        ask(Ask::NewSheet(sheet.key.clone()));
+    }
+}
+
+/// What lies on an earlier cut, and which ticked job has no outline.
+fn warnings(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    sheet: &SheetView,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let Some(found) = sheet.found.as_ref().filter(|f| !f.unread) else {
+        return;
+    };
+    let name = |id: ObjectId| snap.object(id.0).map(|o| o.name.as_str());
+    let said = found.said(name);
+    for text in said.iter().take(MOST_LINES) {
+        blocks::note(ui, text, t.warn_text);
+        ui.add_space(metrics::SPACE_4);
+    }
+    if said.len() > MOST_LINES {
+        let more = format!("And {} more.", said.len() - MOST_LINES);
+        let r = blocks::note(ui, &more, t.warn_text);
+        card(&r, &more, &said[MOST_LINES..].join("\n"), None, false);
+        ui.add_space(metrics::SPACE_4);
+    }
+    if !found.too_near.is_empty() || !found.weeding.is_empty() {
+        line(ui, |ui| {
+            let r = ui.button(MOVE_CLEAR);
+            card(&r, MOVE_CLEAR, MOVE_CLEAR_CARD, None, false);
+            if r.clicked() {
+                actions.push(Action::run(snap.doc_id, PLACE, json!({})));
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------- the app
+
+impl FlatCraftApp {
+    /// In every frame, before anything asks how the design lies to the
+    /// earlier cuts: takes what the threads read, and has them read what is
+    /// ticked now.
+    pub(crate) fn pump_earlier(&mut self, ctx: &egui::Context) {
+        self.tell_not_ticked();
+        self.set_used_ticks(ctx);
+        let until = self.frame_deadline();
+        let e = &mut self.ui.earlier;
+        if ctx.input(|i| {
+            let back = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(true));
+            i.raw.events.iter().any(back)
+        }) {
+            e.again = true;
+        }
+        // What was read may be old by now: then the next round reads again.
+        for _ in 0..2 {
+            if e.reading.is_none() {
+                if std::mem::take(&mut e.again) {
+                    e.failed = false;
+                    let reading = Reading::of(&lock(&self.session), true);
+                    e.read(ctx, reading);
+                } else if !e.failed {
+                    let reading = Reading::of(&lock(&self.session), false);
+                    e.read(ctx, reading);
+                }
+            }
+            match Task::take(&mut e.reading, until) {
+                Some(Ok(read)) => around::hand_in(&mut lock(&self.session), read),
+                Some(Err(())) => e.failed = true,
+                None => break,
+            }
+        }
+        if let Some(picker) = &mut e.picker {
+            let mut s = lock(&self.session);
+            s.follow_tools();
+            picker.follow(&s, &e.worker, ctx, until);
+            if picker.finds_nothing() {
+                e.nothing = Some((picker.place.key.clone(), s.cut_log()));
+                e.picker = None;
+            }
+        }
+        // The design moves once it is known what it moves away from.
+        if let Some(doc_id) = e.place
+            && e.reading.is_none()
+        {
+            let (active, unread) = {
+                let s = lock(&self.session);
+                (s.doc().id() == doc_id, !Reading::of(&s, false).is_empty())
+            };
+            if !active || e.failed || !unread {
+                e.place = None;
+            }
+            if active && !unread {
+                self.run_on(doc_id, PLACE, json!({}));
+            } else if active && !e.failed {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Ticks what "Use" asked for, as soon as a thread read what it needs.
+    fn set_used_ticks(&mut self, ctx: &egui::Context) {
+        let until = self.frame_deadline();
+        let Some(mut using) = self.ui.earlier.using.take() else {
+            return;
+        };
+        for _ in 0..2 {
+            let mut s = lock(&self.session);
+            s.follow_tools();
+            // A job that ended since is ticked too.
+            let live = engine::sheet(&s, &using.key).jobs;
+            if using.task.is_none() || live != using.ticks.live {
+                using.ticks.live = live;
+                let look = engine::Look::at(&s, using.key.clone());
+                let ids = using.ticks.ids();
+                let worker = &self.ui.earlier.worker;
+                using.task = Task::start(worker, ctx, move || look.pick(&ids));
+            }
+            drop(s);
+            let Some(picked) = Task::take(&mut using.task, until) else {
+                if using.task.is_some() {
+                    self.ui.earlier.using = Some(using);
+                    return;
+                }
+                break;
+            };
+            let Ok(picked) = picked else { break };
+            let mut s = lock(&self.session);
+            s.follow_tools();
+            if engine::sheet(&s, &using.key).jobs != using.ticks.live {
+                continue;
+            }
+            let set = engine::set_jobs(&mut s, picked);
+            drop(s);
+            match set {
+                Ok(()) => self.ui.earlier.place = Some(using.doc_id),
+                Err(why) => self.toast(Toast::error(why)),
+            }
+            return;
+        }
+        self.toast(Toast::error(
+            "The jobs could not be ticked. Nothing changed. Try again in a moment.",
+        ));
+    }
+
+    pub(in crate::ui) fn earlier_ask(&mut self, ctx: &egui::Context, ask: Ask) {
+        let mut s = lock(&self.session);
+        let done = match &ask {
+            Ask::Switch(place, on) => engine::set(&mut s, &place.key, *on),
+            Ask::Distance(key, mm) => engine::set_distance(&mut s, key, *mm),
+            Ask::NewSheet(key) => engine::new_sheet(&mut s, key),
+            Ask::Pick(_) => Ok(()),
+        };
+        let place = match ask {
+            Ask::Switch(place, true) if engine::sheet(&s, &place.key).jobs.is_empty() => {
+                Some(place)
+            }
+            Ask::Pick(place) => Some(place),
+            _ => None,
+        };
+        let doc_id = s.doc().id();
+        drop(s);
+        match (done, place) {
+            (Err(why), _) => self.toast(Toast::error(why)),
+            (Ok(()), Some(place)) => {
+                let e = &mut self.ui.earlier;
+                e.again = true;
+                e.picker = Some(pick::Picker::new(*place, doc_id));
+            }
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    /// The picker, over the window.
+    pub(in crate::ui) fn earlier_picker(&mut self, ctx: &egui::Context) {
+        let tz = jiff::tz::TimeZone::system();
+        let now = jiff::Timestamp::try_from((self.wall_clock)()).unwrap_or_default();
+        let e = &mut self.ui.earlier;
+        let Some(picker) = &mut e.picker else {
+            return;
+        };
+        match picker.show(ctx, &self.tokens, &self.config_dir, (now, &tz)) {
+            Some(pick::Answer::Cancel) => e.picker = None,
+            Some(pick::Answer::Use) => {
+                e.using = Some(Using {
+                    ticks: picker.ticks.clone(),
+                    key: picker.place.key.clone(),
+                    doc_id: picker.doc_id,
+                    task: None,
+                });
+                e.picker = None;
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+    }
+
+    /// Says how [`PLACE`] ended.
+    pub(in crate::ui) fn placed_next(&mut self, doc_id: u64, reply: &Value) {
+        let missing: Vec<&str> = (reply["earlier_cuts"]["missing"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let missing = (!missing.is_empty()).then(|| {
+            let these = missing.join(" ");
+            format!("I do not know where a ticked job was cut, so look at the mat. {these}")
+        });
+        let toast = match reply["placed"].as_str() {
+            Some("moved") => {
+                let s = lock(&self.session);
+                let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+                drop(s);
+                let toast = match missing {
+                    Some(why) => Toast::warning(MOVED).with_detail(why),
+                    None => Toast::info(MOVED),
+                };
+                match revision {
+                    Some(revision) => toast.with_action(ToastAction::Undo {
+                        doc_id,
+                        revision,
+                        card: UNDO_CARD,
+                    }),
+                    None => toast,
+                }
+            }
+            Some("no_room") => {
+                let try_this = match missing {
+                    Some(why) => format!("{NO_ROOM_TRY} {why}"),
+                    None => NO_ROOM_TRY.to_string(),
+                };
+                Toast::warning(NO_ROOM).with_detail(try_this)
+            }
+            // The box says what is missing.
+            _ => return,
+        };
+        self.toast(toast);
+    }
+
+    /// Says once that a job that ended could not be ticked.
+    fn tell_not_ticked(&mut self) {
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let at = Some(runner.revision());
+        let told = &mut self.ui.earlier.told;
+        if told.1 == at {
+            return;
+        }
+        told.1 = at;
+        let mut toasts = Vec::new();
+        for job in runner.jobs() {
+            if let Some(why) = job.not_ticked
+                && !told.0.contains(&job.id)
+            {
+                told.0.push(job.id);
+                toasts.push(Toast::warning(job.name).with_detail(why).sticky());
+            }
+        }
+        for toast in toasts {
+            self.toast(toast);
+        }
+    }
+}
+
+impl EarlierUi {
+    fn read(&mut self, ctx: &egui::Context, reading: Reading) {
+        if reading.is_empty() {
+            return;
+        }
+        self.reading = Task::start(&self.worker, ctx, move || reading.read());
+        self.failed = self.reading.is_none();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grey reads on every mat colour: 3 to 1, as a line has to.
+    #[test]
+    fn the_grey_reads_on_every_mat() {
+        let steps = [0u8, 51, 102, 128, 153, 204, 255];
+        for r in steps {
+            for g in steps {
+                for b in steps {
+                    let ink = ghost_ink([r, g, b]);
+                    let ink = [ink.r(), ink.g(), ink.b()];
+                    let ratio = colour::contrast_ratio(ink, [r, g, b]);
+                    assert!(ratio >= 3.0, "{r} {g} {b}: {ratio}");
+                }
+            }
+        }
+    }
+}

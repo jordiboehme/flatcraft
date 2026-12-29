@@ -1216,7 +1216,7 @@ pub fn main_view(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: 
                 ui,
                 rect,
                 snap,
-                &mut app.ui.cut,
+                (&mut app.ui.cut, &mut app.ui.earlier),
                 &t,
                 (
                     app.ui.prepare.show_grid,
@@ -4309,7 +4309,7 @@ fn cut_canvas(
     ui: &mut Ui,
     rect: Rect,
     snap: &Snapshot,
-    st: &mut CutState,
+    (st, earlier): (&mut CutState, &mut super::earlier::EarlierUi),
     t: &Tokens,
     (show_grid, show_material_colours, roll): (bool, bool, Option<&Roll>),
     actions: &mut Vec<Action>,
@@ -4390,6 +4390,8 @@ fn cut_canvas(
     } = HeldRoll::of(snap, &view, st.start_drag.as_ref());
     let (mat_rgb, contrast) =
         canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);
+    // What is on the sheet already, under everything else.
+    earlier.paint(&painter, &view, mat_rgb, &snap.earlier);
     let sim_view = st.sim_view;
     // Kept material and waste, under everything the plan draws, unless
     // the Show group hides it (the simulation always shows it). A pen cuts
@@ -4527,6 +4529,11 @@ fn cut_canvas(
         }
     }
     canvas::draw_area(&painter, snap, area, &roll_view, t, contrast);
+    if !sim_view && !snap.earlier.too_near().is_empty() {
+        let place = |id| placed_at(snap, id);
+        super::earlier::mark_too_near(&painter, snap, &view, t.warn, place);
+        note = note.or(Some(super::earlier::ON_ONE));
+    }
     if let Some(text) = note {
         // Over the objects, which may lie at the top left too.
         canvas::draw_note(&painter, rect, text, t);
