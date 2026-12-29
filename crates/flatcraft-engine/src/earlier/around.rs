@@ -804,6 +804,51 @@ pub fn found(s: &Session, st: &DocState) -> Option<Found> {
     Some(around.found(doc, &MirrorFacts::from_session(doc, s), knife))
 }
 
+/// [`found`] for each sheet the design `st` is cut from, by what is ticked
+/// there; empty while it is off.
+pub fn found_on_each(s: &Session, st: &DocState) -> Vec<(SheetKey, Found)> {
+    let Some(at) = switched_on(s, st) else {
+        return Vec::new();
+    };
+    let doc = &st.document;
+    let mut steps: Vec<(SheetKey, Vec<StepId>)> = Vec::new();
+    for step in needed(doc) {
+        let key = at.key(doc, step);
+        match steps.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, own)) => own.push(step.id),
+            None => steps.push((key, vec![step.id])),
+        }
+    }
+    let knife = crate::commands::knife_for(&s.profiles, &doc.job.plotter_id);
+    let facts = MirrorFacts::from_session(doc, s);
+    let lies = as_cut(doc, cut_flip(doc, &facts, knife).as_ref(), knife);
+    let zones = weeding(doc, &lies);
+    let name = |id| doc.job.step(id).map(|s| s.name.clone());
+    let one = |(key, steps): (SheetKey, Vec<StepId>)| {
+        let own = steps.into_iter().map(|step| (step, key.clone()));
+        let known = |key: &SheetKey, ticks: &super::Sheet| current(s, key, ticks);
+        let around = Around::over(own, |key| sheet(s, key), known);
+        let found = around.found_of(&lies, &zones, name, 0.0);
+        (key, found)
+    };
+    steps.into_iter().map(one).collect()
+}
+
+/// How the job of the design `st` is mirrored, when that cuts one of its
+/// objects at another place than the design has it. One that flips on the spot
+/// is none.
+pub fn cut_elsewhere(s: &Session, st: &DocState) -> Option<Mirror> {
+    let doc = &st.document;
+    let knife = crate::commands::knife_for(&s.profiles, &doc.job.plotter_id);
+    let flip = cut_flip(doc, &MirrorFacts::from_session(doc, s), knife)?;
+    let (here, there) = (as_cut(doc, None, knife), as_cut(doc, Some(&flip), knife));
+    let moved = here.iter().zip(&there);
+    // Less than that nobody sees.
+    (moved.into_iter())
+        .any(|((.., a), (.., b))| (a.x0 - b.x0).abs() > 0.1)
+        .then_some(flip.mirror)
+}
+
 impl Found {
     /// What was not looked at, in sentences.
     pub fn not_known(&self) -> Vec<String> {

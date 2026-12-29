@@ -94,6 +94,77 @@ impl Window {
     }
 }
 
+impl Window {
+    /// The canvas has a note with `text`.
+    fn paints(&self, text: &str) -> bool {
+        let all = crate::common::painted_texts(&self.h);
+        all.iter().any(|t| t.contains(text))
+    }
+
+    /// Gives every reading to `f` from now on.
+    fn work(&mut self, f: impl Fn(ui::Job) + Send + Sync + 'static) {
+        app_mut(&mut self.h).ui.earlier.worker = ui::Worker(std::sync::Arc::new(move |job| {
+            f(job);
+            Ok(())
+        }));
+    }
+
+    /// Every reading waits until what this gives is dropped.
+    fn hold(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        self.work(move |job| {
+            let wait = std::sync::Arc::clone(&wait);
+            std::thread::spawn(move || {
+                let _ = wait.lock().unwrap().recv();
+                job();
+            });
+        });
+        go
+    }
+
+    /// Lets the held readings go.
+    fn release(&mut self, go: std::sync::mpsc::Sender<()>) {
+        drop(go);
+        crate::common::wait_until(&mut self.h, |a| a.ui.earlier.busy());
+    }
+
+    fn frames(&mut self) {
+        for _ in 0..3 {
+            self.h.step();
+        }
+    }
+
+    /// What is marked as too near, in whole mm as the canvas shows it.
+    fn marks(&self) -> Vec<[i64; 4]> {
+        let (rect, view) = match app(&self.h).ui.workspace {
+            Workspace::Layout => {
+                let st = &app(&self.h).ui.prepare;
+                (st.canvas_rect, st.view)
+            }
+            _ => (app(&self.h).ui.cut.canvas_rect, app(&self.h).ui.cut.view),
+        };
+        let warn = app(&self.h).tokens.warn;
+        let mark = |s: &egui::Shape| match s {
+            egui::Shape::Rect(r) if r.stroke.width == 2.0 && r.stroke.color == warn => {
+                let (a, b) = (
+                    view.screen_to_mm(r.rect.left_top()),
+                    view.screen_to_mm(r.rect.right_bottom()),
+                );
+                Some([a.x, a.y, b.x, b.y].map(|v| v.round() as i64))
+            }
+            _ => None,
+        };
+        let all = painted_in(&self.h, rect);
+        all.iter().filter_map(mark).collect()
+    }
+
+    fn prepare(&mut self) {
+        app_mut(&mut self.h).ui.workspace = Workspace::Prepare;
+        self.h.run_plan();
+    }
+}
+
 fn is_on(n: &Node<'_>) -> bool {
     n.accesskit_node().toggled() == Some(Toggled::True)
 }
@@ -141,7 +212,11 @@ fn ghost_lines(h: &AppHarness) -> usize {
 
 #[test]
 fn the_tick_is_off_and_explains_itself() {
-    let (mut w, _) = window(|s, _| job(s, "Rocket", FOX));
+    let (mut w, _) = window(|s, _| {
+        let id = job(s, "Rocket", FOX);
+        tick(s, &[&id]);
+    });
+    assert_eq!(ticked(&w.s).len(), 1);
     assert!(!is_on(&w.h.get_by_role_and_label(Role::CheckBox, ui::TICK)));
     for gone in [ui::PICK, ui::DISTANCE, ui::NEW_SHEET] {
         assert!(w.h.query_by_label(gone).is_none(), "{gone}");
@@ -400,9 +475,41 @@ fn ghosts_cannot_be_selected() {
     w.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     w.h.run_plan();
     assert_eq!(selection(&w.s).len(), 1);
-    // Nothing of it goes into the design or its picture.
-    let s = w.s.lock().unwrap();
-    assert_eq!(s.doc().document.objects.len(), 1);
+}
+
+/// The design, its picture, its file and its export are the same with and
+/// without the grey cuts.
+#[test]
+fn ghosts_go_nowhere() {
+    let (mut w, _) = window(|s, _| {
+        let id = job(s, "Rocket", FOX);
+        tick(s, &[&id]);
+        switch(s, true);
+        rect(s, "a", [150.0, 150.0, 30.0, 30.0]);
+    });
+    let mut all = Vec::new();
+    for (on, name) in [(true, "with"), (false, "without")] {
+        switch(&w.s, on);
+        w.h.run_plan();
+        assert_eq!(ghost_lines(&w.h), usize::from(on));
+        let file = |end: &str| w.dir.path().join(format!("{name}.{end}"));
+        run(
+            &w.s,
+            "document.export",
+            json!({ "path": file("svg"), "format": "svg" }),
+        );
+        run(&w.s, "project.save", json!({ "path": file("flatcraft") }));
+        let saved = flatcraft_core::project::load(&file("flatcraft")).unwrap();
+        let picture = flatcraft_core::project::read_thumbnail(&file("flatcraft")).unwrap();
+        all.push((
+            std::fs::read(file("svg")).unwrap(),
+            picture.unwrap(),
+            format!("{:?}", saved.objects),
+        ));
+    }
+    assert!(all[0].0 == all[1].0, "the export");
+    assert!(all[0].1 == all[1].1, "the picture");
+    assert_eq!(all[0].2, all[1].2);
 }
 
 /// Mirrored as a whole, the design is cut elsewhere than Layout has it: the
@@ -414,13 +521,9 @@ fn a_mirrored_layout_says_where_to_look() {
         tick(s, &[&id]);
         switch(s, true);
         rect(s, "fox", [150.0, 50.0, 30.0, 30.0]);
+        rect(s, "den", [220.0, 50.0, 60.0, 30.0]);
     });
-    let says = |w: &Window| {
-        let start = &ui::MIRRORED[..30];
-        crate::common::painted_texts(&w.h)
-            .iter()
-            .any(|t| t.starts_with(start))
-    };
+    let says = |w: &Window| w.paints(ui::MIRRORED);
     assert!(!says(&w));
     run(&w.s, "job.set_mirror", json!({ "mirror": "layout" }));
     w.h.run_plan();
@@ -571,8 +674,8 @@ fn use_keeps_what_the_list_does_not_show() {
     assert!(left.contains(&ids[1]));
 }
 
-/// A job on two sheets leaves only its last one ticked, and the picker says
-/// that it changed the ticks.
+/// A job on two sheets leaves only its last one ticked. The picker says what
+/// to look at, and claims nothing.
 #[test]
 fn a_job_on_several_sheets_is_explained() {
     let (mut w, id) = window(|s, _| {
@@ -599,9 +702,12 @@ fn a_job_on_several_sheets_is_explained() {
         w.names(),
         ["Badge, sheet 1 of 2", "Badge, sheet 2 of 2", "Rocket"]
     );
-    assert!(w.says(pick::SEVERAL_SHEETS));
+    assert!(
+        w.says("This job was cut on several sheets. Tick only the one that is on the mat now.")
+    );
+    assert!(!w.says("unticked"));
     w.answer(pick::NONE);
-    assert!(!w.says(pick::SEVERAL_SHEETS));
+    assert!(!w.says("several sheets"));
 }
 
 /// Two colours are two sheets: the box and the picker name the one they mean.
@@ -665,24 +771,14 @@ fn it_says_that_it_reads() {
         tick(s, &[&id]);
         rect(s, "a", [150.0, 150.0, 30.0, 30.0]);
     });
-    let (go, wait) = std::sync::mpsc::channel::<()>();
-    let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
-    app_mut(&mut w.h).ui.earlier.worker = ui::Worker(std::sync::Arc::new(move |job| {
-        let wait = std::sync::Arc::clone(&wait);
-        std::thread::spawn(move || {
-            let _ = wait.lock().unwrap().recv();
-            job();
-        });
-        Ok(())
-    }));
+    let go = w.hold();
     switch(&w.s, true);
     for _ in 0..3 {
         w.h.step();
     }
     assert!(w.says(ui::READING));
     assert_eq!(ghost_lines(&w.h), 0);
-    go.send(()).unwrap();
-    crate::common::wait_until(&mut w.h, |a| a.ui.earlier.busy());
+    w.release(go);
     assert!(!w.says(ui::READING));
     assert_eq!(ghost_lines(&w.h), 1);
 }
@@ -727,4 +823,404 @@ fn the_distance_is_a_number_field() {
     assert_eq!(sheet(&w.s).distance_mm, 20.0);
     assert!(w.says("lies on an earlier cut or is nearer to one than 20 mm"));
     assert!(w.dir.path().join("machines.toml").exists());
+}
+
+// ------------------------------------------------- readings that are slow or fail
+
+fn one_ticked(s: &SharedSession, _: &std::path::Path) -> String {
+    let id = job(s, "Rocket", FOX);
+    tick(s, &[&id]);
+    id
+}
+
+fn new_sheet(s: &SharedSession) {
+    let key = key(s);
+    flatcraft_engine::earlier::new_sheet(&mut s.lock().unwrap(), &key).unwrap();
+}
+
+/// A new sheet while the files are read: there is nothing to read any more.
+#[test]
+fn a_new_sheet_ends_the_reading() {
+    let (mut w, _) = window(one_ticked);
+    let go = w.hold();
+    switch(&w.s, true);
+    w.frames();
+    assert!(w.says(ui::READING));
+    new_sheet(&w.s);
+    w.frames();
+    assert!(!w.says(ui::READING) && w.says(ui::NO_JOBS));
+    w.release(go);
+    assert!(!w.says(ui::READING) && w.says(ui::NO_JOBS));
+    assert_eq!(ghost_lines(&w.h), 0);
+}
+
+#[test]
+fn a_new_sheet_ends_a_failed_reading() {
+    let (mut w, _) = window(one_ticked);
+    w.work(drop);
+    switch(&w.s, true);
+    w.frames();
+    assert!(w.says(ui::NOT_READ));
+    new_sheet(&w.s);
+    w.frames();
+    assert!(!w.says(ui::NOT_READ) && w.says(ui::NO_JOBS));
+}
+
+/// A red and a blue sheet, with what lies on each and the blue step active.
+/// The jobs "Red fox" and "Blue fox" cut at [`FOX`]; only the red one is
+/// ticked. The ids of the red and the blue step, and of the jobs.
+fn two_sheets(s: &SharedSession) -> ([u32; 2], [String; 2]) {
+    let colours = [("red", "#D62828"), ("blue", "#1D4ED8")];
+    let jobs = [("Red fox", colours[0].1), ("Blue fox", colours[1].1)].map(|(name, colour)| {
+        material(s, jobs::VINYL, Some(colour));
+        rect(s, name, FOX);
+        let id = cut(s, name);
+        empty(s);
+        id
+    });
+    material(s, jobs::VINYL, Some(colours[0].1));
+    tick(s, &[&jobs[0]]);
+    rect(s, "front", [40.0, 50.0, 30.0, 30.0]);
+    let id = run(s, "steps.add", json!({}))["id"].clone();
+    run(s, "steps.show", json!({ "id": id, "active": true }));
+    material(s, jobs::VINYL, Some(colours[1].1));
+    rect(s, "back", [150.0, 140.0, 30.0, 30.0]);
+    switch(s, true);
+    let s = s.lock().unwrap();
+    let steps = &s.doc().document.job.steps;
+    ([steps[0].id.0, steps[1].id.0], jobs)
+}
+
+const FRONT: &str = "'front' lies on an earlier cut";
+
+/// What is known of one sheet is said while the other one is read.
+#[test]
+fn a_slow_sheet_hides_no_warning_of_the_other() {
+    let (mut w, (_, ids)) = window(|s, _| two_sheets(s));
+    assert!(w.says(FRONT));
+    let go = w.hold();
+    tick(&w.s, &[&ids[1]]);
+    w.frames();
+    assert!(w.says(ui::READING));
+    assert!(w.says(FRONT));
+    w.release(go);
+    assert!(!w.says(ui::READING) && w.says(FRONT));
+}
+
+/// A warning about another sheet than the one of the box names it, and what
+/// it is about is drawn: only its lines.
+#[test]
+fn a_warning_about_another_sheet_names_it() {
+    let (mut w, ([red, _], _)) = window(|s, _| two_sheets(s));
+    let fills = |w: &Window| {
+        let all = painted_in(&w.h, app(&w.h).ui.prepare.canvas_rect);
+        let mesh = |s: &&egui::Shape| matches!(s, egui::Shape::Mesh(_));
+        all.iter().filter(mesh).count()
+    };
+    let (name, no_fill) = ("Adhesive vinyl (permanent), red", fills(&w));
+    assert!(w.says(ui::NO_JOBS));
+    assert!(w.says(&ui::on_the_sheet(name, FRONT)));
+    assert_eq!(w.marks().len(), 1);
+    assert_eq!(ghost_lines(&w.h), 1);
+    run(&w.s, "steps.show", json!({ "id": red, "active": true }));
+    w.h.run_plan();
+    assert!(w.says(FRONT) && !w.says("On the sheet"));
+    assert_eq!(ghost_lines(&w.h), 1);
+    assert_eq!(fills(&w), no_fill + 1);
+}
+
+/// "I could not look" is not "there is none".
+#[test]
+fn a_failed_look_says_so() {
+    let (mut w, id) = window(|s, _| job(s, "Rocket", FOX));
+    w.work(drop);
+    w.press(ui::TICK);
+    assert!(!w.picking());
+    assert!(w.says(ui::NOT_LOOKED));
+    assert!(!w.says("Nothing to pick"));
+    assert!(!prepare::disabled(&w.h, ui::PICK));
+    app_mut(&mut w.h).ui.earlier.worker = ui::Worker::default();
+    w.press(ui::PICK);
+    assert_eq!(w.names(), ["Rocket"]);
+    w.answer("Cancel");
+    assert!(!w.says(ui::NOT_LOOKED));
+    // Nor were the ticked ones removed.
+    tick(&w.s, &[&id]);
+    w.h.run_plan();
+    w.work(drop);
+    w.press(ui::PICK);
+    assert!(!w.picking());
+    assert!(!w.says("removed from the journal"));
+    assert!(w.says(ui::NOT_LOOKED));
+}
+
+/// The open list keeps its rows and says that it may lack one.
+#[test]
+fn a_failed_second_look_keeps_the_rows() {
+    let (mut w, _) = window(one_ticked);
+    switch(&w.s, true);
+    w.h.run_plan();
+    w.press(ui::PICK);
+    w.work(drop);
+    w.click_row("Rocket");
+    w.click_row("Rocket");
+    job(&w.s, "Moon", [30.0, 120.0, 40.0, 40.0]);
+    w.h.run_plan();
+    assert_eq!(w.names(), ["Rocket"]);
+    assert!(w.says(pick::LOOK_FAILED));
+    assert!(!w.says("removed from the journal"));
+    assert!(w.says(pick::NOT_DRAWN));
+}
+
+/// Nothing waits for a thread that needs the session.
+#[test]
+fn no_reading_starts_under_the_session_lock() {
+    let (mut w, _) = window(|s, _| {
+        one_ticked(s, std::path::Path::new(""));
+        job(s, "Star", [120.0, 40.0, 40.0, 40.0]);
+    });
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (count, s) = (std::sync::Arc::clone(&held), w.s.clone());
+    w.work(move |job| {
+        let locked = s.try_lock().is_err();
+        count.fetch_add(usize::from(locked), std::sync::atomic::Ordering::SeqCst);
+        job();
+    });
+    w.press(ui::TICK);
+    w.press(ui::PICK);
+    w.click_row("Star");
+    w.answer(&pick::use_label(2));
+    assert_eq!(ticked(&w.s).len(), 2);
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// An agent's command read the files, not the window: the window still
+/// prepares the picture of the cuts on its thread.
+#[test]
+fn the_window_draws_no_outline_itself() {
+    let (mut w, _) = window(one_ticked);
+    let go = w.hold();
+    switch(&w.s, true);
+    flatcraft_engine::earlier::around::catch_up(&w.s, false);
+    assert!(w.known());
+    w.frames();
+    assert_eq!(ghost_lines(&w.h), 0);
+    assert!(w.says(ui::READING));
+    w.release(go);
+    assert_eq!(ghost_lines(&w.h), 1);
+    assert!(!w.says(ui::READING));
+}
+
+/// The same when that thread crashes: it says so and does not try for ever.
+#[test]
+fn a_failed_drawing_says_so() {
+    let (mut w, _) = window(one_ticked);
+    let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&runs);
+    w.work(move |job| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(job);
+    });
+    switch(&w.s, true);
+    flatcraft_engine::earlier::around::catch_up(&w.s, false);
+    for _ in 0..3 {
+        w.frames();
+    }
+    assert!(w.says(ui::NOT_READ) && !w.says(ui::READING));
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    w.prepare();
+    assert!(w.paints(ui::NOT_READ_NOTE));
+    app_mut(&mut w.h).ui.earlier.worker = ui::Worker::default();
+    prepare::focus_window(&mut w.h);
+    assert!(!w.paints(ui::NOT_READ_NOTE));
+    assert_eq!(ghost_lines(&w.h), 1);
+}
+
+// ------------------------------------------------------------- the two canvases
+
+/// Each group flips in its own place: what of it is cut elsewhere than
+/// Layout has it is said. A single object flips on the spot.
+#[test]
+fn a_group_mirrored_in_place_says_where_to_look() {
+    let (mut w, ids) = window(|s, _| {
+        one_ticked(s, std::path::Path::new(""));
+        switch(s, true);
+        [
+            rect(s, "small", [40.0, 45.0, 20.0, 20.0]),
+            rect(s, "wide", [200.0, 45.0, 60.0, 20.0]),
+        ]
+    });
+    run(&w.s, "job.set_mirror", json!({ "mirror": "each_group" }));
+    w.h.run_plan();
+    assert!(!w.paints(ui::MIRRORED_GROUPS));
+    run(&w.s, "object.group", json!({ "ids": ids }));
+    crate::common::select_none(&w.s);
+    w.h.run_plan();
+    assert!(w.paints(ui::MIRRORED_GROUPS));
+    assert!(!w.paints(ui::MIRRORED));
+    // The wide one lies on it when it is cut: marked where each canvas has it.
+    assert_eq!(w.marks(), [[200, 45, 260, 65]]);
+    w.prepare();
+    assert_eq!(w.marks(), [[40, 45, 100, 65]]);
+    assert!(!w.paints(ui::MIRRORED_GROUPS));
+}
+
+/// Prepare says what the box in Layout says.
+#[test]
+fn prepare_says_what_is_not_known() {
+    let (mut w, _) = window(|s, dir| {
+        let id = one_ticked(s, dir);
+        rect(s, "a", [150.0, 150.0, 30.0, 30.0]);
+        lose_outline(dir, &id);
+    });
+    w.prepare();
+    let go = w.hold();
+    switch(&w.s, true);
+    w.frames();
+    assert!(w.paints(ui::READING));
+    w.release(go);
+    assert!(!w.paints(ui::READING));
+    assert!(w.paints(&ui::missing_note(1)));
+}
+
+#[test]
+fn prepare_names_weeding_on_an_earlier_cut() {
+    let (mut w, _) = window(|s, dir| {
+        one_ticked(s, dir);
+        switch(s, true);
+        rect(s, "a", [10.0, 10.0, 10.0, 10.0]);
+        rect(s, "b", [150.0, 150.0, 30.0, 30.0]);
+        run(
+            s,
+            "job.set_weeding",
+            json!({ "box": true, "margin_mm": 5.0, "lines": "horizontal" }),
+        );
+    });
+    assert!(w.says("The weeding lines of"));
+    w.prepare();
+    assert!(w.paints("The weeding lines of"));
+    assert!(!w.paints(ui::ON_ONE));
+}
+
+// ------------------------------------------------------------------ what is said
+
+/// An outline that comes back is found when the person comes back.
+#[test]
+fn coming_back_to_the_window_looks_again() {
+    let (mut w, (path, kept)) = window(|s, dir| {
+        let id = one_ticked(s, dir);
+        let path = flatcraft_engine::outlines::path(dir, &id).unwrap();
+        let kept = std::fs::read(&path).unwrap();
+        lose_outline(dir, &id);
+        switch(s, true);
+        (path, kept)
+    });
+    let missing = "I do not know where one of the ticked jobs was cut";
+    assert!(w.says(missing));
+    std::fs::write(&path, kept).unwrap();
+    w.h.run_plan();
+    assert!(w.says(missing));
+    prepare::focus_window(&mut w.h);
+    assert!(!w.says(missing));
+    assert_eq!(ghost_lines(&w.h), 1);
+}
+
+/// It says once that a job that ended is not ticked.
+#[test]
+fn a_job_that_is_not_ticked_is_told() {
+    let (mut w, _) = window(|s, _| switch(s, true));
+    let file = w.dir.path().join("machines.toml");
+    let breaking = jobs::Ends::breaking(file);
+    w.s.lock().unwrap().use_transports(Box::new(breaking));
+    rect(&w.s, "a", FOX);
+    cut(&w.s, "Rocket");
+    let told = |w: &Window| {
+        let all = &app(&w.h).ui.toasts;
+        let ours = |t: &&flatcraft::ui::toasts::Toast| {
+            let detail = t.detail.as_deref().unwrap_or_default();
+            detail.contains("could not be ticked as an earlier cut")
+        };
+        all.iter().filter(ours).count()
+    };
+    for _ in 0..3 {
+        w.h.run_plan();
+        assert_eq!(told(&w), 1);
+    }
+}
+
+/// A job that ended while "Use" read is ticked too.
+#[test]
+fn use_keeps_a_job_that_ended_meanwhile() {
+    let (mut w, ids) = window(|s, _| {
+        [
+            job(s, "Moon", [30.0, 120.0, 40.0, 40.0]),
+            job(s, "Rocket", FOX),
+        ]
+    });
+    w.press(ui::TICK);
+    w.click_row("Rocket");
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let (s, moon) = (w.s.clone(), ids[0].clone());
+    w.work(move |work| {
+        let ended = first.swap(false, std::sync::atomic::Ordering::SeqCst);
+        let (s, moon) = (s.clone(), moon.clone());
+        std::thread::spawn(move || {
+            if ended {
+                tick(&s, &[&moon]);
+            }
+            work();
+        });
+    });
+    w.answer(&pick::use_label(1));
+    assert_eq!(ticked(&w.s), ids);
+}
+
+/// The notice after "Use" does not hide that a ticked job has no outline.
+#[test]
+fn the_notice_names_a_missing_job() {
+    let (mut w, _) = window(|s, dir| {
+        let lost = one_ticked(s, dir);
+        lose_outline(dir, &lost);
+        job(s, "Star", [30.0, 40.0, 60.0, 50.0]);
+        switch(s, true);
+        rect(s, "a", [40.0, 50.0, 30.0, 30.0]);
+    });
+    w.press(ui::PICK);
+    w.click_row("Star");
+    w.answer(&pick::use_label(2));
+    assert!(w.says(ui::MOVED));
+    assert!(w.says("I do not know where a ticked job was cut, so look at the mat."));
+}
+
+/// No room for the warm-up cut: its card blames the earlier cuts only when
+/// they are in the way.
+#[test]
+fn the_warm_up_card_names_the_earlier_cuts() {
+    use flatcraft::ui::cut::{NO_WARM_UP, NO_WARM_UP_EARLIER_CARD, WARM_UP};
+    let (mut w, _) = window(|s, dir| {
+        let plotters = dir.join("plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        std::fs::write(
+            plotters.join("usb-host.toml"),
+            "id = \"usb-host\"\nname = \"usb-host\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.3\n",
+        )
+        .unwrap();
+        s.lock().unwrap().profiles = flatcraft_device::ProfileStore::load(dir).unwrap();
+        jobs::bench_with(s, "usb-host");
+        for at in [
+            [60.0, 60.0, 120.0, 34.0],
+            [60.0, 146.0, 120.0, 34.0],
+            [60.0, 60.0, 34.0, 120.0],
+            [146.0, 60.0, 34.0, 120.0],
+        ] {
+            rect(s, "frame", at);
+        }
+        switch(s, true);
+        cut(s, "Frame");
+        jobs::empty_for(s, "usb-host");
+        rect(s, "a", [100.0, 100.0, 40.0, 40.0]);
+    });
+    w.prepare();
+    assert!(w.says(NO_WARM_UP));
+    assert!(card_says(&mut w.h, WARM_UP, NO_WARM_UP_EARLIER_CARD));
 }

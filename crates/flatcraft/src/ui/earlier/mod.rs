@@ -51,10 +51,17 @@ pub const MOVE_CLEAR_CARD: &str = "Moves the whole design as one block, never tu
 pub const READING: &str = "Reading earlier cuts...";
 pub const LOOKING: &str = "Looking for earlier jobs...";
 pub const NOT_READ: &str = "I can't read the earlier cuts right now. Pick... tries again.";
+/// The same in Prepare, which has no Pick...
+pub const NOT_READ_NOTE: &str =
+    "I can't read the earlier cuts right now, so the design may lie on one.";
 pub const NO_JOBS: &str = "No job ticked yet";
 /// While the job is mirrored as a whole, the grey cuts are not where Layout
 /// has the design.
 pub const MIRRORED: &str = "The whole design is mirrored when it is cut. The grey cuts are where they are on the sheet, so look at them in Prepare.";
+/// While each group is mirrored in place.
+pub const MIRRORED_GROUPS: &str = "Each group is mirrored in place when it is cut, so parts of it are cut elsewhere than you see here. The grey cuts are where they are on the sheet, so look at them in Prepare.";
+/// The look for earlier jobs ended without an answer.
+pub const NOT_LOOKED: &str = "I could not look for earlier jobs. Pick... tries again.";
 /// Over the canvas of Prepare.
 pub const ON_ONE: &str = "Part of the design lies on an earlier cut or too near to one.";
 pub const MOVED: &str = "I moved the design next to the earlier cuts.";
@@ -73,6 +80,22 @@ pub fn on_this_sheet(n: usize) -> String {
         0 => NO_JOBS.into(),
         1 => "1 job on this sheet".into(),
         n => format!("{n} jobs on this sheet"),
+    }
+}
+
+/// `said` about the sheet `name`, which is not the one the box is about.
+pub fn on_the_sheet(name: &str, said: &str) -> String {
+    format!("On the sheet {name}: {said}")
+}
+
+/// Over the canvas of Prepare: `n` ticked jobs without a known place.
+pub fn missing_note(n: usize) -> String {
+    match n {
+        1 => "I do not know where one of the ticked jobs was cut, so the design may lie on it."
+            .into(),
+        n => format!(
+            "I do not know where {n} of the ticked jobs were cut, so the design may lie on them."
+        ),
     }
 }
 
@@ -180,14 +203,8 @@ impl Place {
         }
     }
 
-    /// "Adhesive vinyl, red"
     pub fn sheet(&self) -> String {
-        match self.key.colour {
-            Some(c) => {
-                format!("{}, {}", self.material, colour::name(c).to_lowercase())
-            }
-            None => self.material.clone(),
-        }
+        sheet_name(&self.material, &self.key)
     }
 
     /// "Cameo 2 on Mat 12x12, Adhesive vinyl, red"
@@ -202,6 +219,14 @@ impl Place {
             self.all(),
             engine::SINCE
         )
+    }
+}
+
+/// "Adhesive vinyl, red"
+fn sheet_name(material: &str, key: &SheetKey) -> String {
+    match key.colour {
+        Some(c) => format!("{material}, {}", colour::name(c).to_lowercase()),
+        None => material.to_string(),
     }
 }
 
@@ -220,32 +245,57 @@ pub struct EarlierUi {
     /// The open picker, and the one that still looks for jobs to show.
     pub picker: Option<pick::Picker>,
     reading: Option<Task<Vec<Known>>>,
+    /// Prepares the drawings that are not in `drawn`.
+    drawing: Option<Task<Vec<Ready>>>,
     /// Reads those again that lacked a job, once.
     again: bool,
-    /// The last reading ended without an answer.
+    /// The last reading or drawing ended without an answer.
     failed: bool,
     using: Option<Using>,
     /// The document to place once everything that is ticked was read.
     place: Option<u64>,
     /// The sheet that had no job to pick, with the cut log it was asked for.
     nothing: Option<(SheetKey, Arc<CutLog>)>,
-    found: Option<(FoundKey, Arc<Found>)>,
-    drawn: Option<(Arc<Known>, Arc<Drawn>)>,
+    /// The sheet whose jobs could not be looked for.
+    not_looked: Option<SheetKey>,
+    lies: Option<(LiesKey, Arc<Lies>)>,
+    drawn: Vec<Ready>,
     painted: PaintedFills,
     /// The jobs whose missing tick was told, and the runner's revision then.
     told: (Vec<JobId>, Option<u64>),
 }
 
-/// What [`Found`] was worked out for: the document, its revision, those of
-/// the presets and the materials, the distance and what was read.
-type FoundKey = ((u64, u64, u64, u64, u64), Vec<Option<Arc<Known>>>);
+/// The cuts of one sheet as they were read, ready to be drawn.
+type Ready = (Arc<Known>, Arc<Drawn>);
 
-fn same_found(a: &FoundKey, b: &FoundKey) -> bool {
-    let same = |(a, b): (&Option<Arc<Known>>, &Option<Arc<Known>>)| match (a, b) {
+/// How the design lies to the earlier cuts of all its sheets.
+#[derive(Debug)]
+struct Lies {
+    all: Arc<Found>,
+    /// By sheet, the one of the active step first, with its name.
+    each: Vec<(SheetKey, String, Found)>,
+    /// Layout has something at another place than the cut.
+    elsewhere: Option<Mirror>,
+}
+
+/// What [`Lies`] was worked out for: the document, its revision, those of
+/// the presets and the materials, the distance, and of each sheet what is
+/// ticked and what was read. A sheet that is not read is as good as another
+/// one that is not: its ticks tell them apart.
+type LiesKey = (
+    (u64, u64, u64, u64, u64),
+    Vec<(SheetKey, Vec<String>, Option<Arc<Known>>)>,
+);
+
+fn same_lies(a: &LiesKey, b: &LiesKey) -> bool {
+    let read = |a: &Option<Arc<Known>>, b: &Option<Arc<Known>>| match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (a, b) => a.is_none() && b.is_none(),
     };
-    a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(same)
+    let mut both = a.1.iter().zip(&b.1);
+    a.0 == b.0
+        && a.1.len() == b.1.len()
+        && both.all(|(a, b)| a.0 == b.0 && a.1 == b.1 && read(&a.2, &b.2))
 }
 
 impl EarlierUi {
@@ -257,6 +307,7 @@ impl EarlierUi {
     /// A thread reads, or was not asked for its answer yet.
     pub fn busy(&self) -> bool {
         self.reading.is_some()
+            || self.drawing.is_some()
             || self.using.is_some()
             || self.place.is_some()
             || self.picker.as_ref().is_some_and(pick::Picker::busy)
@@ -275,13 +326,13 @@ impl EarlierUi {
         let mut view = SheetView {
             machine: machine.map_or_else(String::new, |m| m.name.clone()),
             several: keys.len() > 1,
-            known: None,
-            drawn: None,
-            found: None,
+            drawn: Vec::new(),
+            lies: None,
             unread: false,
             failed: self.failed,
             looking: self.picker.as_ref().is_some_and(|p| !p.shows()),
             nothing: false,
+            not_looked: self.not_looked.as_ref() == Some(&key),
             now,
             key,
         };
@@ -291,8 +342,12 @@ impl EarlierUi {
         let log = s.cut_log();
         let none = |(key, at): &(SheetKey, Arc<CutLog>)| *key == view.key && Arc::ptr_eq(at, &log);
         view.nothing = self.nothing.as_ref().is_some_and(none);
-        let known: Vec<_> = keys.iter().map(|key| engine::known(s, key)).collect();
-        view.known = known[0].clone();
+        let read = |key: &SheetKey| {
+            let ticks = engine::sheet(s, key).jobs;
+            (key.clone(), ticks, engine::known(s, key))
+        };
+        let read: Vec<_> = keys.iter().map(read).collect();
+        let known: Vec<_> = read.iter().map(|(.., known)| known.clone()).collect();
         let revisions = (
             st.id(),
             st.revision(),
@@ -300,19 +355,24 @@ impl EarlierUi {
             s.materials_revision(),
             view.now.distance_mm.to_bits(),
         );
-        let at = (revisions, known);
-        if !self.found.as_ref().is_some_and(|(k, _)| same_found(k, &at)) {
-            self.found = around::found(s, st).map(|found| (at, Arc::new(found)));
+        let at = (revisions, read);
+        if !self.lies.as_ref().is_some_and(|(k, _)| same_lies(k, &at)) {
+            self.lies = around::found(s, st).map(|all| (at, Arc::new(Lies::of(s, st, &keys, all))));
         }
-        view.found = self.found.as_ref().map(|(_, found)| Arc::clone(found));
-        view.unread = view.found.as_ref().is_some_and(|f| f.unread);
-        if let Some(known) = &view.known {
-            let same = |(of, _): &(Arc<Known>, Arc<Drawn>)| Arc::ptr_eq(of, known);
-            if !self.drawn.as_ref().is_some_and(same) {
-                let drawn = Arc::new(Drawn::of(&known.ghosts));
-                self.drawn = Some((Arc::clone(known), drawn));
+        view.lies = self.lies.as_ref().map(|(_, lies)| Arc::clone(lies));
+        view.unread = view.lies.as_ref().is_some_and(|l| l.all.unread);
+        for (i, known) in known.iter().enumerate() {
+            let Some(known) = known else { continue };
+            let Some((_, drawn)) = self.drawn.iter().find(|(of, _)| Arc::ptr_eq(of, known)) else {
+                view.unread = true;
+                continue;
+            };
+            // Of another sheet only what a warning is about.
+            let own = i == 0;
+            let lies = view.lies.as_ref().and_then(|l| l.each.get(i));
+            if own || lies.is_some_and(|(.., f)| !f.too_near.is_empty() || !f.weeding.is_empty()) {
+                view.drawn.push((Arc::clone(drawn), own));
             }
-            view.drawn = self.drawn.as_ref().map(|(_, drawn)| Arc::clone(drawn));
         }
         View { sheet: Ok(view) }
     }
@@ -325,9 +385,57 @@ impl EarlierUi {
         mat: [u8; 3],
         view: &View,
     ) {
-        if let Some(drawn) = view.drawn() {
-            paint(painter, at, mat, drawn, &mut self.painted);
+        for (drawn, own) in view.drawn() {
+            let fill = own.then_some(&mut self.painted);
+            paint(painter, at, mat, drawn, fill);
         }
+    }
+}
+
+impl Lies {
+    /// `keys` as [`engine::sheets`] has them, `all` as [`around::found`].
+    fn of(s: &Session, st: &DocState, keys: &[SheetKey], all: Found) -> Self {
+        let mut each = around::found_on_each(s, st);
+        let name = |key: &SheetKey| {
+            let mut steps = st.document.job.steps.iter();
+            let step = steps.find(|step| step.material_id == key.material_id);
+            let material = step.and_then(|step| s.step_material(step));
+            let material = material.map_or_else(|| key.material_id.clone(), |m| m.name.clone());
+            sheet_name(&material, key)
+        };
+        let one = |key: &SheetKey| {
+            let i = each.iter().position(|(k, _)| k == key)?;
+            let (key, found) = each.swap_remove(i);
+            let name = name(&key);
+            Some((key, name, found))
+        };
+        Self {
+            each: keys.iter().filter_map(one).collect(),
+            all: Arc::new(all),
+            elsewhere: around::cut_elsewhere(s, st),
+        }
+    }
+
+    /// What there is to say of what is read, each once. What is about another
+    /// sheet than that of the active step names it.
+    fn said<'a>(&self, name: impl Fn(ObjectId) -> Option<&'a str>) -> Vec<String> {
+        let mut told: Vec<&String> = Vec::new();
+        let mut all = Vec::new();
+        for (i, (_, sheet, found)) in self.each.iter().enumerate() {
+            let new = found.missing.iter().filter(|why| !told.contains(why));
+            let new: Vec<&String> = new.collect();
+            let found = Found {
+                unread: false,
+                missing: new.iter().map(|why| why.to_string()).collect(),
+                ..found.clone()
+            };
+            told.extend(new);
+            all.extend(found.said(&name).into_iter().map(|said| match i {
+                0 => said,
+                _ => on_the_sheet(sheet, &said),
+            }));
+        }
+        all
     }
 }
 
@@ -345,33 +453,58 @@ pub struct SheetView {
     pub machine: String,
     /// The design is cut from other sheets too.
     pub several: bool,
-    /// The earlier cuts, once they are read.
-    pub known: Option<Arc<Known>>,
-    drawn: Option<Arc<Drawn>>,
+    /// The earlier cuts of its own (`true`) and those of another sheet that
+    /// something of the design is too near to.
+    drawn: Vec<(Arc<Drawn>, bool)>,
     /// How the design lies to those of all its sheets.
-    pub found: Option<Arc<Found>>,
-    /// Something ticked is not read yet, on any of its sheets.
+    lies: Option<Arc<Lies>>,
+    /// Something ticked is not read or ready to be drawn yet, on any of its
+    /// sheets.
     pub unread: bool,
     failed: bool,
     looking: bool,
     /// There is no job to pick.
     nothing: bool,
+    /// Nobody knows whether there is one.
+    not_looked: bool,
 }
 
 impl View {
-    fn drawn(&self) -> Option<&Drawn> {
-        self.sheet.as_ref().ok()?.drawn.as_deref()
+    fn drawn(&self) -> &[(Arc<Drawn>, bool)] {
+        self.sheet.as_ref().map_or(&[], |s| &s.drawn)
+    }
+
+    fn lies(&self) -> Option<&Lies> {
+        self.sheet.as_ref().ok()?.lies.as_deref()
     }
 
     /// The objects that lie on an earlier cut or too near to one.
     pub fn too_near(&self) -> &[ObjectId] {
-        let found = self.sheet.as_ref().ok().and_then(|s| s.found.as_deref());
-        found.map_or(&[], |f| &f.too_near)
+        self.lies().map_or(&[], |l| &l.all.too_near)
     }
 
     /// How the design lies to the earlier cuts.
     pub fn found(&self) -> Option<Arc<Found>> {
-        self.sheet.as_ref().ok()?.found.clone()
+        self.lies().map(|l| Arc::clone(&l.all))
+    }
+
+    /// What Prepare says over its canvas, a line each.
+    pub fn note(&self) -> Option<String> {
+        let sheet = self.sheet.as_ref().ok()?;
+        let mut lines = Vec::new();
+        if let Some(lies) = &sheet.lies {
+            if !lies.all.too_near.is_empty() {
+                lines.push(ON_ONE.to_string());
+            }
+            lines.extend(lies.all.of_weeding());
+            if !lies.all.missing.is_empty() {
+                lines.push(missing_note(lies.all.missing.len()));
+            }
+        }
+        if sheet.unread {
+            lines.push(if sheet.failed { NOT_READ_NOTE } else { READING }.to_string());
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
@@ -437,15 +570,16 @@ pub fn ghost_ink(mat: [u8; 3]) -> Color32 {
 }
 
 /// Paints `drawn` in grey: nothing to pick, only to see. It takes no pointer.
+/// Without `painted` only its lines, for what is on another sheet.
 pub(in crate::ui) fn paint(
     painter: &egui::Painter,
     at: &CanvasView,
     mat: [u8; 3],
     drawn: &Drawn,
-    painted: &mut PaintedFills,
+    painted: Option<&mut PaintedFills>,
 ) {
     let ink = ghost_ink(mat);
-    if let Some(fill) = &drawn.fill {
+    if let (Some(fill), Some(painted)) = (&drawn.fill, painted) {
         let fill = MaterialFill {
             rgb: [ink.r(), ink.g(), ink.b()],
             ..fill.clone()
@@ -489,12 +623,19 @@ pub(in crate::ui) fn mark_too_near(
     }
 }
 
-/// Whether the earlier cuts lie elsewhere to the design than Layout shows it:
-/// the job is mirrored as a whole. The canvas says so ([`MIRRORED`]).
-pub(in crate::ui) fn lies_elsewhere(snap: &Snapshot) -> bool {
-    snap.earlier.drawn().is_some_and(|d| !d.lines.is_empty())
-        && snap.mirror.choice == Some(Mirror::Layout)
-        && !snap.mirror.mirrored().is_empty()
+/// What the canvas of Layout says while the job cuts something elsewhere than
+/// Layout has it, since the earlier cuts are where they are on the sheet.
+pub(in crate::ui) fn lies_elsewhere(snap: &Snapshot) -> Option<&'static str> {
+    let ghosts = snap
+        .earlier
+        .drawn()
+        .iter()
+        .any(|(d, _)| !d.lines.is_empty());
+    match snap.earlier.lies().filter(|_| ghosts)?.elsewhere? {
+        Mirror::Layout => Some(MIRRORED),
+        Mirror::EachGroup => Some(MIRRORED_GROUPS),
+        Mirror::Off => None,
+    }
 }
 
 // ---------------------------------------------------------------- the box
@@ -618,6 +759,9 @@ fn settings(
     if let Some(why) = &why {
         blocks::note(ui, why, t.text_dim);
     }
+    if sheet.not_looked {
+        blocks::note(ui, NOT_LOOKED, t.warn_text);
+    }
     if sheet.unread && sheet.failed {
         blocks::note(ui, NOT_READ, t.warn_text);
     }
@@ -673,11 +817,11 @@ fn warnings(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    let Some(found) = sheet.found.as_ref().filter(|f| !f.unread) else {
+    let Some(lies) = &sheet.lies else {
         return;
     };
     let name = |id: ObjectId| snap.object(id.0).map(|o| o.name.as_str());
-    let said = found.said(name);
+    let (found, said) = (&lies.all, lies.said(name));
     for text in said.iter().take(MOST_LINES) {
         blocks::note(ui, text, t.warn_text);
         ui.add_space(metrics::SPACE_4);
@@ -734,12 +878,20 @@ impl FlatCraftApp {
                 None => break,
             }
         }
+        e.prepare_drawings(ctx, &self.session, until);
         if let Some(picker) = &mut e.picker {
-            let mut s = lock(&self.session);
-            s.follow_tools();
-            picker.follow(&s, &e.worker, ctx, until);
-            if picker.finds_nothing() {
-                e.nothing = Some((picker.place.key.clone(), s.cut_log()));
+            // Nothing waits for a thread while it holds the session.
+            let (look, log) = {
+                let mut s = lock(&self.session);
+                s.follow_tools();
+                (engine::Look::at(&s, picker.place.key.clone()), s.cut_log())
+            };
+            picker.follow(look, &log, &e.worker, ctx, until);
+            if picker.could_not_look() {
+                e.not_looked = Some(picker.place.key.clone());
+                e.picker = None;
+            } else if picker.finds_nothing() {
+                e.nothing = Some((picker.place.key.clone(), log));
                 e.picker = None;
             }
         }
@@ -769,18 +921,18 @@ impl FlatCraftApp {
             return;
         };
         for _ in 0..2 {
-            let mut s = lock(&self.session);
-            s.follow_tools();
+            let look = {
+                let mut s = lock(&self.session);
+                s.follow_tools();
+                engine::Look::at(&s, using.key.clone())
+            };
             // A job that ended since is ticked too.
-            let live = engine::sheet(&s, &using.key).jobs;
-            if using.task.is_none() || live != using.ticks.live {
-                using.ticks.live = live;
-                let look = engine::Look::at(&s, using.key.clone());
+            if using.task.is_none() || look.sheet.jobs != using.ticks.live {
+                using.ticks.live.clone_from(&look.sheet.jobs);
                 let ids = using.ticks.ids();
                 let worker = &self.ui.earlier.worker;
                 using.task = Task::start(worker, ctx, move || look.pick(&ids));
             }
-            drop(s);
             let Some(picked) = Task::take(&mut using.task, until) else {
                 if using.task.is_some() {
                     self.ui.earlier.using = Some(using);
@@ -829,6 +981,7 @@ impl FlatCraftApp {
             (Ok(()), Some(place)) => {
                 let e = &mut self.ui.earlier;
                 e.again = true;
+                e.not_looked = None;
                 e.picker = Some(pick::Picker::new(*place, doc_id));
             }
             _ => {}
@@ -933,6 +1086,51 @@ impl EarlierUi {
         }
         self.reading = Task::start(&self.worker, ctx, move || reading.read());
         self.failed = self.reading.is_none();
+    }
+
+    /// Has a thread prepare what was read of the sheets of the active design
+    /// and is not ready to be drawn, whoever read it.
+    fn prepare_drawings(
+        &mut self,
+        ctx: &egui::Context,
+        session: &crate::ui::SharedSession,
+        until: Instant,
+    ) {
+        let (known, all_read) = {
+            let s = lock(session);
+            let keys = engine::sheets(&s).unwrap_or_default();
+            let keys = keys.iter().filter(|key| engine::sheet(&s, key).on);
+            let known: Vec<_> = keys.filter_map(|key| engine::known(&s, key)).collect();
+            (known, Reading::of(&s, false).is_empty())
+        };
+        for _ in 0..2 {
+            match Task::take(&mut self.drawing, until) {
+                Some(Ok(ready)) => self.drawn.extend(ready),
+                Some(Err(())) => self.failed = true,
+                None => {}
+            }
+            (self.drawn).retain(|(of, _)| known.iter().any(|k| Arc::ptr_eq(of, k)));
+            let ready = |k: &&Arc<Known>| self.drawn.iter().any(|(of, _)| Arc::ptr_eq(of, k));
+            let new: Vec<_> = known.iter().filter(|k| !ready(k)).cloned().collect();
+            if new.is_empty() {
+                // Nothing that failed is needed any more.
+                self.failed &= !all_read;
+                return;
+            }
+            if self.failed || self.drawing.is_some() {
+                return;
+            }
+            let draw = move || {
+                let one = |k: Arc<Known>| (Arc::clone(&k), Arc::new(Drawn::of(&k.ghosts)));
+                new.into_iter().map(one).collect()
+            };
+            self.drawing = Task::start(&self.worker, ctx, draw);
+            self.failed = self.drawing.is_none();
+        }
+        // Quick work is ready in the frame that asked.
+        if let Some(Ok(ready)) = Task::take(&mut self.drawing, until) {
+            self.drawn.extend(ready);
+        }
     }
 }
 

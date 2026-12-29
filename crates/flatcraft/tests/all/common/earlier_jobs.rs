@@ -1,7 +1,7 @@
 //! Jobs that are already cut on a sheet: a Cameo 2 whose transport takes
 //! every job and drops it, so nothing reaches a plotter.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,11 +26,16 @@ type End = Result<(), TransportError>;
 
 /// Ends each job as told, in order, and well when nothing is told.
 #[derive(Clone, Default)]
-pub struct Ends(Arc<Mutex<Vec<End>>>);
+pub struct Ends(Arc<Mutex<Vec<End>>>, Option<PathBuf>);
 
 impl Ends {
     pub fn next(&self, end: End) {
         self.0.lock().unwrap().push(end);
+    }
+
+    /// Breaks the file `path` while it cuts.
+    pub fn breaking(path: PathBuf) -> Self {
+        Self(Arc::default(), Some(path))
     }
 }
 
@@ -42,6 +47,9 @@ impl Transport for Ends {
         _log: &mut ByteLog,
         _ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError> {
+        if let Some(path) = &self.1 {
+            std::fs::write(path, "machine = 3").unwrap();
+        }
         let mut ends = self.0.lock().unwrap();
         if !ends.is_empty() {
             ends.remove(0)?;
@@ -83,12 +91,17 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 
 /// Puts a Cameo 2 first in the list of `s` and an empty design on it.
 pub fn bench(s: &SharedSession) -> Ends {
+    bench_with(s, CAMEO)
+}
+
+/// [`bench`] with the plotter preset `id`.
+pub fn bench_with(s: &SharedSession, id: &str) -> Ends {
     let ends = Ends::default();
     {
         let mut g = s.lock().unwrap();
         g.use_transports(Box::new(ends.clone()));
         let info = PresetInfo {
-            id: CAMEO.into(),
+            id: id.into(),
             name: "Cameo 2".into(),
             system: true,
             inherits: None,
@@ -103,18 +116,23 @@ pub fn bench(s: &SharedSession) -> Ends {
         written.unwrap();
         g.take_machines(fresh);
     }
-    empty(s);
+    empty_for(s, id);
     ends
 }
 
 /// A new design for the sheet, without a file.
 pub fn empty(s: &SharedSession) {
+    empty_for(s, CAMEO);
+}
+
+/// [`empty`] for the plotter preset `id`.
+pub fn empty_for(s: &SharedSession, id: &str) {
     {
         let mut g = s.lock().unwrap();
         let fresh = g.new_doc_state();
         *g.doc_mut() = fresh;
     }
-    run(s, "job.set_plotter", json!({ "id": CAMEO }));
+    run(s, "job.set_plotter", json!({ "id": id }));
     run(s, "job.set_media", json!({ "id": MAT }));
     material(s, VINYL, None);
 }

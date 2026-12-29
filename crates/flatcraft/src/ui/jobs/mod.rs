@@ -955,6 +955,15 @@ mod tests {
         tiny_skia::Pixmap::new(w, h).unwrap().encode_png().unwrap()
     }
 
+    /// The rows are built again when it is known that a job is not ticked.
+    #[test]
+    fn a_job_that_is_not_ticked_changes_the_rows() {
+        let mut jobs = vec![tree::tests::one(1, flatcraft_engine::jobs::JobState::Done)];
+        let before = shape(&jobs);
+        jobs[0].not_ticked = Some("It could not be ticked.".into());
+        assert_ne!(shape(&jobs), before);
+    }
+
     #[test]
     fn a_row_picture_is_uploaded_small() {
         let ctx = egui::Context::default();

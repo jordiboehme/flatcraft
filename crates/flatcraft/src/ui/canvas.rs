@@ -2033,8 +2033,10 @@ pub fn show(
             }
             super::shape_tool::draw_hint(&painter, rect, d.kind, t);
         }
-    } else if snap.inside.is_none() && super::earlier::lies_elsewhere(snap) {
-        draw_note(&painter, rect, super::earlier::MIRRORED, t);
+    } else if snap.inside.is_none()
+        && let Some(text) = super::earlier::lies_elsewhere(snap)
+    {
+        draw_note(&painter, rect, text, t);
     }
     // The first line of a new handwriting takes the place of its marker.
     if writing.is_none() || !st.handwriting.writes_new(snap.doc_id) {

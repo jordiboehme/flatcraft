@@ -11,7 +11,6 @@ use flatcraft_core::document::Tool;
 use flatcraft_engine::cutlog::{self, CutLog, JobEnd};
 use flatcraft_engine::earlier::{Look, Offer};
 use flatcraft_engine::journal;
-use flatcraft_engine::session::Session;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -44,7 +43,11 @@ pub const DRAWN: &str = "Drawn";
 pub const NO_DATE: &str = "I don't know when";
 pub const DRAWING: &str = "Drawing the ticked jobs...";
 /// Some ticks are of a job that was cut on more than one sheet.
-pub const SEVERAL_SHEETS: &str = "A job here was cut on several sheets. When the mat came out for the next sheet, I unticked what was on the one before. Check that the ticks fit the sheet on the mat now.";
+pub const SEVERAL_SHEETS: &str =
+    "This job was cut on several sheets. Tick only the one that is on the mat now.";
+/// The rows are those of before.
+pub const LOOK_FAILED: &str = "I could not look for jobs again, so the list may lack one. Close it and press Pick... to try again.";
+pub const NOT_DRAWN: &str = "I can't draw the ticked jobs right now. They count all the same.";
 /// The accessible name of the sheet beside the list.
 pub const PREVIEW: &str = "The sheet with the ticked jobs";
 
@@ -156,9 +159,12 @@ pub struct Picker {
     looking: Option<Task<Vec<Offer>>>,
     /// What `offers` were looked for: the ticks and the cut log.
     looked_for: Option<(Vec<String>, Arc<CutLog>)>,
+    /// The last look ended without an answer.
+    look_failed: bool,
     look: Option<Look>,
-    /// What the preview shows, for which ticks.
-    drawn: Option<(Vec<String>, Arc<Drawn>)>,
+    /// What the preview shows, for which ticks; `None`: it could not be
+    /// prepared.
+    drawn: Option<(Vec<String>, Option<Drawn>)>,
     drawing: Option<(Vec<String>, Task<Drawn>)>,
     painted: PaintedFills,
     pictures: RowPictures,
@@ -182,6 +188,7 @@ impl Picker {
             offers: None,
             looking: None,
             looked_for: None,
+            look_failed: false,
             look: None,
             drawn: None,
             drawing: None,
@@ -197,37 +204,46 @@ impl Picker {
 
     /// There is nothing to pick and nothing to untick.
     pub(super) fn finds_nothing(&self) -> bool {
-        self.offers.as_ref().is_some_and(Vec::is_empty) && self.ticks.live.is_empty()
+        !self.look_failed
+            && self.offers.as_ref().is_some_and(Vec::is_empty)
+            && self.ticks.live.is_empty()
+    }
+
+    /// Nobody knows whether there is something to pick.
+    pub(super) fn could_not_look(&self) -> bool {
+        self.look_failed && self.rows().is_empty()
     }
 
     pub fn busy(&self) -> bool {
         self.looking.is_some() || self.drawing.is_some() || self.pictures.busy()
     }
 
-    /// Once a frame: takes what came in, and asks for what changed since.
+    /// Once a frame: takes what came in, and asks for what changed since;
+    /// `look` and `log` are of now. It may wait until `until`.
     pub(super) fn follow(
         &mut self,
-        s: &Session,
+        look: Look,
+        log: &Arc<CutLog>,
         worker: &Worker,
         ctx: &egui::Context,
         until: Instant,
     ) {
         self.pictures.take(ctx);
-        let look = Look::at(s, self.place.key.clone());
         self.ticks.live = look.sheet.jobs.clone();
-        let log = s.cut_log();
         let same = |(jobs, at): &(Vec<String>, Arc<CutLog>)| {
-            *jobs == self.ticks.live && Arc::ptr_eq(at, &log)
+            *jobs == self.ticks.live && Arc::ptr_eq(at, log)
         };
         if self.looking.is_none() && !self.looked_for.as_ref().is_some_and(same) {
-            self.looked_for = Some((self.ticks.live.clone(), log));
+            self.looked_for = Some((self.ticks.live.clone(), Arc::clone(log)));
             let look = look.clone();
             self.looking = Task::start(worker, ctx, move || look.offers());
+            self.look_failed = self.looking.is_none();
         }
         self.look = Some(look);
         if let Some(found) = Task::take(&mut self.looking, until) {
             // After a crash the rows of before stay.
             let before = self.offers.take().unwrap_or_default();
+            self.look_failed = found.is_err();
             self.offers = Some(found.unwrap_or(before));
         } else if self.looking.is_none() && self.offers.is_none() {
             self.offers = Some(Vec::new());
@@ -236,8 +252,7 @@ impl Picker {
         if let Some((of, task)) = self.drawing.take() {
             let mut task = Some(task);
             match Task::take(&mut task, until) {
-                Some(Ok(drawn)) => self.drawn = Some((of, Arc::new(drawn))),
-                Some(Err(())) => self.drawn = Some((of, Arc::new(Drawn::of(&Default::default())))),
+                Some(drawn) => self.drawn = Some((of, drawn.ok())),
                 None => self.drawing = task.map(|task| (of, task)),
             }
         }
@@ -253,7 +268,7 @@ impl Picker {
     /// The ticked jobs without a row.
     fn not_listed(&self) -> usize {
         // The rows may be of before the last tick.
-        if self.looking.is_some() {
+        if self.looking.is_some() || self.look_failed {
             return 0;
         }
         let rows: HashSet<&str> = self.rows().iter().map(|o| o.id.as_str()).collect();
@@ -511,6 +526,12 @@ impl Picker {
         if self.ticks.ids().iter().any(|id| id.contains('#')) {
             notes.push(SEVERAL_SHEETS.to_string());
         }
+        if self.look_failed {
+            notes.push(LOOK_FAILED.to_string());
+        }
+        if let Some((_, None)) = &self.drawn {
+            notes.push(NOT_DRAWN.to_string());
+        }
         let hidden = self.not_listed();
         if hidden > 0 {
             notes.push(not_listed(hidden));
@@ -532,8 +553,8 @@ impl Picker {
         let media = self.place.media;
         let view = CanvasView::fit(media.mat_rect, rect.shrink(metrics::SPACE_2));
         let (mat, contrast) = canvas::draw_media(&painter, rect, &view, media, true, t);
-        if let Some((_, drawn)) = &self.drawn {
-            super::paint(&painter, &view, mat, drawn, &mut self.painted);
+        if let Some((_, Some(drawn))) = &self.drawn {
+            super::paint(&painter, &view, mat, drawn, Some(&mut self.painted));
         }
         if let Some(area) = media.area {
             let edge = egui::Stroke::new(metrics::HAIRLINE, contrast);
@@ -573,7 +594,8 @@ impl Picker {
     /// How many lines the sheet beside the list shows (tests).
     #[doc(hidden)]
     pub fn drawn_lines(&self) -> usize {
-        self.drawn.as_ref().map_or(0, |(_, d)| d.lines.len())
+        let drawn = self.drawn.as_ref().and_then(|(_, d)| d.as_ref());
+        drawn.map_or(0, |d| d.lines.len())
     }
 }
 

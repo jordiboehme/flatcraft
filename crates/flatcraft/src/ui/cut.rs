@@ -4529,12 +4529,13 @@ fn cut_canvas(
         }
     }
     canvas::draw_area(&painter, snap, area, &roll_view, t, contrast);
-    if !sim_view && !snap.earlier.too_near().is_empty() {
+    let mut earlier_note = None;
+    if !sim_view {
         let place = |id| placed_at(snap, id);
         super::earlier::mark_too_near(&painter, snap, &view, t.warn, place);
-        note = note.or(Some(super::earlier::ON_ONE));
+        earlier_note = snap.earlier.note();
     }
-    if let Some(text) = note {
+    if let Some(text) = note.or(earlier_note.as_deref()) {
         // Over the objects, which may lie at the top left too.
         canvas::draw_note(&painter, rect, text, t);
     }

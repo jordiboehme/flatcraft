@@ -651,7 +651,7 @@ fn seconds(when: Option<&str>) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::Arc;
@@ -709,7 +709,7 @@ mod tests {
         }
     }
 
-    fn one(id: u64, state: JobState) -> JobView {
+    pub fn one(id: u64, state: JobState) -> JobView {
         view(id, state, &[("Step 1", StepState::Pending)])
     }
 
