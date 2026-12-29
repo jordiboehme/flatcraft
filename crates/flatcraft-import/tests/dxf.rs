@@ -1087,7 +1087,7 @@ fn larger_than_the_limits_is_refused() {
     let line = |x: &str| format!("0 LINE, 8 0, 10 0, 20 0, 11 {x}, 21 5");
     assert_eq!(
         error(&file(MM, "", "", &line("100001"))),
-        "The file could not be parsed: the drawing is more than 100 m wide or high."
+        "The drawing is too large to import (100.1 x 0.1 m, at most 100 m per side). Check its size in the app you made it with, then try again."
     );
     read(&file(MM, "", "", &line("99999")));
     error(&file("9 $INSUNITS, 70 6", "", "", &line("101")));

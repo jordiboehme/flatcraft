@@ -18,6 +18,10 @@ pub enum ImportError {
     /// is. `size` is its width and height in that unit.
     #[error("{}", no_unit_text(*size))]
     DxfWithoutUnit { size: [f64; 2] },
+    /// A DXF drawing wider or higher than [`dxf::MAX_SIZE_MM`], with its
+    /// size in mm.
+    #[error("{}", drawing_too_large_text(*size_mm))]
+    DxfTooLarge { size_mm: [f64; 2] },
     #[error("The file is larger than 50 MB.")]
     TooLarge,
     /// A compressed file (.svgz) that is small itself but unpacks to more.
@@ -128,6 +132,7 @@ impl ImportError {
             ImportError::ImageTooLarge { .. }
             | ImportError::NoSuchPage { .. }
             | ImportError::DxfWithoutUnit { .. }
+            | ImportError::DxfTooLarge { .. }
             | ImportError::PdfImageTooLarge
             | ImportError::PdfUnpacksTooLarge { .. }
             | ImportError::PdfPicturesTooLarge { .. }
@@ -203,6 +208,15 @@ fn no_unit_text(size: [f64; 2]) -> String {
         "The file does not say whether it is drawn in mm or inches: it is {} or {}.",
         both(size, LengthUnit::Mm),
         both(size, LengthUnit::In)
+    )
+}
+
+fn drawing_too_large_text(size_mm: [f64; 2]) -> String {
+    // In metres, rounded up: "100 m" would not be over the limit.
+    let [wide, high] = size_mm.map(|mm| (mm / 100.0).ceil() / 10.0);
+    let max = dxf::MAX_SIZE_MM / 1000.0;
+    format!(
+        "The drawing is too large to import ({wide} x {high} m, at most {max} m per side). Check its size in the app you made it with, then try again."
     )
 }
 

@@ -20,6 +20,7 @@ mod lines;
 mod pairs;
 mod shapes;
 
+pub use colours::closest_number;
 use colours::{BLACK, Colour, Rgb};
 use entities::{
     Contents, Entity, Insert, Kind, LAYER_0, LINE_OF_BLOCK, LINE_OF_LAYER, Layer, Parts, WHOLE_LINE,
@@ -109,7 +110,8 @@ pub fn read(bytes: &[u8]) -> Result<Drawing, ImportError> {
         let all = measure.extent.all.unwrap_or_default();
         let size = [all.width(), all.height()];
         if size.iter().any(|side| side * units[0] > MAX_SIZE_MM) {
-            return Err(damaged("the drawing is more than 100 m wide or high"));
+            let size_mm = size.map(|side| side * units[0]);
+            return Err(ImportError::DxfTooLarge { size_mm });
         }
         let drawing = Drawing {
             unit: contents.unit,

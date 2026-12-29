@@ -70,7 +70,40 @@ fn write_with(doc: &ExportDoc, origin: Option<kurbo::Point>) -> String {
     out
 }
 
-/// The SVG text of `layers` on a page of `page_mm`: one `<g id>` per layer,
+/// The SVG text of `layers` on a page of `page_mm`, each stroked in its
+/// colour. `inkscape:groupmode` and `inkscape:label` make each group a layer
+/// with a name in Inkscape
+/// (<https://wiki.inkscape.org/wiki/Inkscape_SVG_vs._plain_SVG>); every other
+/// reader passes them by. The id is a plain one, because an XML id takes
+/// neither a digit in front nor a space.
+pub fn write_coloured(page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
+    let (w, h) = (num(page_mm.0), num(page_mm.1));
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" version=\"1.1\" width=\"{w}mm\" height=\"{h}mm\" viewBox=\"0 0 {w} {h}\">"
+    );
+    out.push_str("<title>FlatCraft cut paths</title>\n");
+    for (i, layer) in layers.iter().enumerate() {
+        let name = escape(&layer.name);
+        let _ = writeln!(
+            out,
+            "<g id=\"layer-{}\" data-name=\"{name}\" inkscape:groupmode=\"layer\" inkscape:label=\"{name}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\">",
+            i + 1,
+            hex(layer.colour),
+            num(STROKE_MM)
+        );
+        for shape in &layer.shapes {
+            let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
+        }
+        out.push_str("</g>\n");
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+/// The SVG text of `layers` on a page of `page_mm`, for an export machine: one `<g id>` per layer,
 /// stroked in the layer colour. With `FilledShapes` the closed shapes are
 /// also filled in that colour (`evenodd`); open shapes never are.
 pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[ExportLayer]) -> String {

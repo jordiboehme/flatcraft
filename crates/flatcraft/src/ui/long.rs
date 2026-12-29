@@ -23,6 +23,8 @@ use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::Value;
 
+use super::import_ask::is_project;
+
 /// How long a frame waits for a long command it just started.
 pub const LONG_WAIT: Duration = Duration::from_millis(50);
 
@@ -141,7 +143,9 @@ pub enum Then {
     /// The same, then Layout (a drop of files), unless the person went
     /// somewhere else since: `from` is the workspace it was asked for in.
     /// `failed` are files that were looked at and cannot be read, and why.
-    /// `again` asks about the files once more when one of them changed.
+    /// `again` asks about the files once more when one of them changed. It
+    /// also holds what was dropped behind the files, until the import is
+    /// answered, and names the project an import from Home has made.
     ImportToPrepare {
         failed: Vec<(PathBuf, String)>,
         from: super::Workspace,
@@ -249,10 +253,39 @@ pub type Done = (LongJob, Result<Value, CommandError>);
 /// What runs a long command's work on the worker.
 type Runner = Arc<dyn Fn(&SharedSession, Work) -> Result<Value, CommandError> + Send + Sync>;
 
+impl LongJob {
+    /// What was dropped behind the files of this import, now that it is
+    /// answered. Not while its window asks again: a project that opens
+    /// could replace the document the window imports into.
+    pub(super) fn take_rest(&mut self, result: &Result<Value, CommandError>) -> Vec<PathBuf> {
+        let asks_again =
+            result.as_ref().err() == Some(&flatcraft_engine::unlocked::files_changed());
+        match &mut self.then {
+            Then::ImportToPrepare {
+                again: Some(again), ..
+            } if !asks_again => std::mem::take(&mut again.rest),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many projects open behind it, dropped with its files.
+    fn opens_behind(&self) -> usize {
+        match &self.then {
+            Then::ImportToPrepare {
+                again: Some(again), ..
+            } => again.rest.iter().filter(|p| is_project(p)).count(),
+            _ => 0,
+        }
+    }
+}
+
 /// The queue of long commands and the one that runs.
 pub struct LongJobs {
     queue: VecDeque<LongJob>,
     running: Option<(LongJob, Receiver<Result<Value, CommandError>>)>,
+    /// What waits while something else is queued ahead of it
+    /// ([`LongJobs::hold`]).
+    held: VecDeque<LongJob>,
     repaint: egui::Context,
     runner: Runner,
 }
@@ -262,6 +295,7 @@ impl LongJobs {
         Self {
             queue: VecDeque::new(),
             running: None,
+            held: VecDeque::new(),
             repaint: ctx.clone(),
             runner: Arc::new(run),
         }
@@ -285,16 +319,20 @@ impl LongJobs {
     /// what waits behind it ("Importing... (opening next)"), so a second
     /// request (an Open by Cmd+O) shows that it was taken.
     pub fn note(&self) -> Option<String> {
-        let mut jobs = self.running.iter().map(|(j, _)| j).chain(self.queue.iter());
-        let first = jobs.next()?;
-        let waiting: Vec<&LongJob> = jobs.collect();
+        let jobs = || self.running.iter().map(|(j, _)| j).chain(self.queue.iter());
+        let first = jobs().next()?;
+        // The project dropped behind an import is queued when that is done.
+        let texts = jobs().flat_map(|j| {
+            let behind = std::iter::repeat_n(next_text("project.open"), j.opens_behind());
+            std::iter::once(j.next_text()).chain(behind)
+        });
+        let waiting: Vec<&str> = texts.skip(1).collect();
         Some(match waiting.as_slice() {
             [] => first.note().to_string(),
-            [next] => format!("{} ({} next)", first.note(), next.next_text()),
+            [next] => format!("{} ({next} next)", first.note()),
             [next, rest @ ..] => format!(
-                "{} ({} next, {} more waiting)",
+                "{} ({next} next, {} more waiting)",
                 first.note(),
-                next.next_text(),
                 rest.len()
             ),
         })
@@ -311,6 +349,7 @@ impl LongJobs {
             .iter()
             .map(|(j, _)| j)
             .chain(self.queue.iter())
+            .chain(self.held.iter())
             .any(|j| j.command() == id)
     }
 
@@ -366,6 +405,18 @@ impl LongJobs {
     /// Queues `job`.
     pub fn push(&mut self, job: LongJob) {
         self.queue.push_back(job);
+    }
+
+    /// Sets the waiting jobs aside, so what is queued next runs before
+    /// them, until [`LongJobs::release`]. [`LongJobs::has`] still counts
+    /// them: a file dropped meanwhile knows that their project will open.
+    pub(super) fn hold(&mut self) {
+        self.held = std::mem::take(&mut self.queue);
+    }
+
+    /// Puts what [`LongJobs::hold`] set aside behind what was queued since.
+    pub(super) fn release(&mut self) {
+        self.queue.append(&mut self.held);
     }
 
     /// Starts the next command when none runs, and gives back the one that

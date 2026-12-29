@@ -1,5 +1,5 @@
 //! The Export dialog (the shared [`super::dialog`]): the format, which
-//! objects, and whether skipped objects come along. Export asks where to
+//! objects, whether skipped objects come along, and what the layers are. Export asks where to
 //! save with the native dialog and then runs `document.export` as the
 //! person. What is exported is what will be cut: the shapes as placed on
 //! the mat, without overcut, passes or blade moves.
@@ -10,7 +10,7 @@
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_engine::export::{ExportFormat, ExportScope};
+use flatcraft_engine::export::{ExportFormat, ExportLayers, ExportScope};
 
 use super::Action;
 use super::dialog::{Answer, Dialog, Kind};
@@ -28,6 +28,10 @@ pub const INCLUDE_SKIPPED: &str = "Include objects that are not cut";
 /// The scope choices.
 pub const SELECTED: &str = "Selected objects";
 pub const ALL: &str = "All objects";
+
+/// The choices of what the layers are.
+pub const PER_STEP: &str = "One per step, in colour";
+pub const PER_OBJECT: &str = "One per object, in black";
 
 /// What the dialog says under its title.
 pub const BODY: &str = "Saves the shapes the blade will cut, placed as on the mat, in millimetres. No overcut, passes or blade moves, just the shapes.";
@@ -85,10 +89,10 @@ pub fn format_hint(f: ExportFormat) -> &'static str {
             "A vector drawing for Inkscape, Illustrator, Affinity, the web and FlatCraft itself. Sizes are in mm, so it imports at the right size."
         }
         ExportFormat::Dxf => {
-            "A CAD drawing. DXF opens in Silhouette Studio's free edition, laser and CAD tools. Each object gets its own layer."
+            "A CAD drawing. DXF opens in Silhouette Studio's free edition, laser and CAD tools. DXF has a fixed list of colours, so a layer in colour gets the closest one."
         }
         ExportFormat::Pdf => {
-            "One page the size of the mat at 1:1, to print or to look at. Print at 100% (not \"fit to page\") and a ruler agrees with the cut."
+            "One page the size of the mat at 1:1, to print or to look at. Print at 100% (not \"fit to page\") and a ruler agrees with the cut. With one layer per step, apps that know PDF layers, like Acrobat, can switch each step on and off."
         }
     }
 }
@@ -98,6 +102,26 @@ pub fn scope_hint(s: ExportScope) -> &'static str {
     match s {
         ExportScope::Selected => "Only the objects you selected on the mat.",
         ExportScope::All => "Every object on the mat that will be cut.",
+    }
+}
+
+/// The label of a choice of layers.
+pub fn layers_label(l: ExportLayers) -> &'static str {
+    match l {
+        ExportLayers::Steps => PER_STEP,
+        ExportLayers::Objects => PER_OBJECT,
+    }
+}
+
+/// The hover card of a choice of layers.
+pub fn layers_hint(l: ExportLayers) -> &'static str {
+    match l {
+        ExportLayers::Steps => {
+            "Layers are like clear sheets in the file that other apps can show, hide or pick one by one. Each step gets one, in cut order, with its number, its name and its lines in the colour of the step, so you see which line belongs to which step. A weed box and weed lines get a layer of their own next to it."
+        }
+        ExportLayers::Objects => {
+            "All lines are black. In a DXF every object gets a layer of its own, in an SVG a group of its own: lines the other app picks and moves as one. A PDF has neither. Good for a design with one step, or to pick single objects in the other app."
+        }
     }
 }
 
@@ -111,6 +135,12 @@ pub struct ExportDialog {
     pub format: ExportFormat,
     pub scope: ExportScope,
     pub include_skipped: bool,
+    /// The layers the person picked while this window is open; `None`
+    /// follows the steps ([`ExportLayers::default_for`]).
+    pub picked: Option<ExportLayers>,
+    /// The layers the window shows, set on every frame: what is written,
+    /// also when the project changes before the file has a name.
+    pub layers: ExportLayers,
 }
 
 impl ExportDialog {
@@ -122,6 +152,8 @@ impl ExportDialog {
             format: ExportFormat::Svg,
             scope: ExportScope::default_for(has_selection),
             include_skipped: false,
+            picked: None,
+            layers: ExportLayers::Objects,
         }
     }
 }
@@ -157,6 +189,16 @@ impl Exportable {
     fn skipped(self) -> bool {
         self.visible && !self.cut_enabled && !self.greyed
     }
+
+    /// Whether it is exported, with the skipped ones or without.
+    fn exported(self, include_skipped: bool) -> bool {
+        flatcraft_engine::export::is_exported(
+            self.visible,
+            self.cut_enabled,
+            include_skipped,
+            self.greyed || self.overflow,
+        )
+    }
 }
 
 /// The objects of `snap` in `scope`.
@@ -168,21 +210,32 @@ fn in_scope(snap: &Snapshot, scope: ExportScope) -> Vec<Exportable> {
         .collect()
 }
 
+/// On how many steps the objects lie that an export of `scope` writes. A
+/// bridge and an object with only None lines write nothing of their own.
+fn steps_in(snap: &Snapshot, scope: ExportScope, include_skipped: bool) -> usize {
+    use flatcraft_core::line_style::LineStyle;
+    let draws = |o: &super::prepare::ObjView| {
+        let lines = o.line_styles.as_ref().map(|s| s.per_path.iter().flatten());
+        o.bridge.is_none()
+            && lines.is_none_or(|mut l| l.any(|(_, style)| *style != LineStyle::None))
+    };
+    let steps: std::collections::BTreeSet<u32> = snap
+        .objects
+        .iter()
+        .filter(|o| scope == ExportScope::All || snap.selection.contains(&o.id))
+        .filter(|o| Exportable::of(o).exported(include_skipped) && draws(o))
+        .map(|o| o.step)
+        .collect();
+    steps.len()
+}
+
 /// Why nothing of these objects would be exported, or `None` when
 /// something would.
 pub fn why_nothing(objects: &[Exportable], include_skipped: bool) -> Option<&'static str> {
-    use flatcraft_engine::export::is_exported;
     if objects.is_empty() {
         return Some(NO_OBJECTS);
     }
-    if objects.iter().any(|o| {
-        is_exported(
-            o.visible,
-            o.cut_enabled,
-            include_skipped,
-            o.greyed || o.overflow,
-        )
-    }) {
+    if objects.iter().any(|o| o.exported(include_skipped)) {
         return None;
     }
     if objects.iter().all(|o| !o.visible) {
@@ -264,7 +317,7 @@ pub fn show(
     }
 }
 
-/// The format, scope and checkbox; returns why Export cannot run, or
+/// The format, scope, checkbox and layers; returns why Export cannot run, or
 /// `None` when it can.
 fn controls(
     ui: &mut Ui,
@@ -305,6 +358,22 @@ fn controls(
     set_name(ui, &r, INCLUDE_SKIPPED);
     groups::card(&r, INCLUDE_SKIPPED, INCLUDE_HINT, why, false);
     let include = d.include_skipped && any_skipped;
+    ui.add_space(metrics::SPACE_4);
+    ui.label(RichText::new("Layers").strong());
+    d.layers = d
+        .picked
+        .unwrap_or_else(|| ExportLayers::default_for(steps_in(snap, d.scope, include)));
+    ui.horizontal(|ui| {
+        for l in [ExportLayers::Steps, ExportLayers::Objects] {
+            let label = layers_label(l);
+            let r = ui.radio(d.layers == l, label);
+            set_name(ui, &r, label);
+            if r.clicked() {
+                d.picked = Some(l);
+            }
+            groups::card(&r, label, layers_hint(l), None, false);
+        }
+    });
     let blocked = why_nothing(&objects, include);
     if let Some(why) = blocked {
         ui.add_space(metrics::SPACE_4);
@@ -419,6 +488,9 @@ mod tests {
         ];
         all.extend(ExportFormat::ALL.map(format_hint));
         all.extend([ExportScope::Selected, ExportScope::All].map(scope_hint));
+        for l in [ExportLayers::Steps, ExportLayers::Objects] {
+            all.extend([layers_label(l), layers_hint(l)]);
+        }
         for s in all {
             assert!(!s.contains('\u{2014}'), "{s}");
         }

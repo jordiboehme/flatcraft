@@ -15,6 +15,10 @@ use flatcraft_core::names::plain_letters;
 
 use super::{ExportDoc, ExportLayer, ExportShape, num};
 
+/// The colour number of a layer in black: white on a dark screen, black on
+/// paper.
+const BLACK: u8 = 7;
+
 /// Longest layer name R12 takes.
 const MAX_LAYER: usize = 31;
 
@@ -33,13 +37,34 @@ pub fn write(doc: &ExportDoc) -> String {
                 .flat_map(|l| doc.weeds.iter().map(move |s| (s, l))),
         )
         .collect();
-    let names: Vec<&String> = layers.iter().chain(&weed_layer).collect();
+    let names: Vec<(&String, u8)> = layers
+        .iter()
+        .chain(&weed_layer)
+        .map(|name| (name, BLACK))
+        .collect();
     document((doc.width_mm, doc.height_mm), &names, &shapes)
 }
 
 /// The DXF text of `layers` on a page of `page_mm`: one LAYER entry per
-/// layer (the name made safe for R12 and unique), its entities on it.
+/// layer (the name made safe for R12 and unique), its entities on it, all
+/// in black: what an export machine writes.
 pub fn write_layers(page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
+    layered(page_mm, layers, |_| BLACK)
+}
+
+/// [`write_layers`] with each layer in its colour, or the closest one that
+/// has a number: R12 knows no others.
+pub fn write_coloured(page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
+    layered(page_mm, layers, |l| {
+        flatcraft_import::dxf::closest_number(l.colour)
+    })
+}
+
+fn layered(
+    page_mm: (f64, f64),
+    layers: &[ExportLayer],
+    number: impl Fn(&ExportLayer) -> u8,
+) -> String {
     let names = safe_names(
         layers
             .iter()
@@ -51,12 +76,17 @@ pub fn write_layers(page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
         .zip(&names)
         .flat_map(|(l, n)| l.shapes.iter().map(move |s| (s, n)))
         .collect();
-    document(page_mm, &names.iter().collect::<Vec<_>>(), &shapes)
+    let table: Vec<(&String, u8)> = names.iter().zip(layers.iter().map(number)).collect();
+    document(page_mm, &table, &shapes)
 }
 
-/// The whole file: `layers` are the LAYER table entries, `shapes` the
-/// entities with their layer.
-fn document(page_mm: (f64, f64), layers: &[&String], shapes: &[(&ExportShape, &String)]) -> String {
+/// The whole file: `layers` are the LAYER table entries with their colour
+/// numbers, `shapes` the entities with their layer, whose colour they take.
+fn document(
+    page_mm: (f64, f64),
+    layers: &[(&String, u8)],
+    shapes: &[(&ExportShape, &String)],
+) -> String {
     let h = page_mm.1;
     let mut out = Dxf::default();
     out.section("HEADER");
@@ -88,11 +118,11 @@ fn document(page_mm: (f64, f64), layers: &[&String], shapes: &[(&ExportShape, &S
     out.pair(0, "TABLE");
     out.pair(2, "LAYER");
     out.pair(70, &layers.len().to_string());
-    for name in layers {
+    for (name, colour) in layers {
         out.pair(0, "LAYER");
         out.pair(2, name);
         out.pair(70, "0");
-        out.pair(62, "7");
+        out.pair(62, &colour.to_string());
         out.pair(6, "CONTINUOUS");
     }
     out.pair(0, "ENDTAB");
