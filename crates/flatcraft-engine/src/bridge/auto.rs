@@ -487,12 +487,22 @@ fn shortest(ci: usize, kept: &[Shape], edges: &Edges, w: f64) -> Vec<Cand> {
         .collect();
     let mut out = Vec::new();
     for p in samples(shape, (w / 2.0).max(0.5)) {
-        let mut best: BTreeMap<usize, (f64, P)> = BTreeMap::new();
+        // The nearest point of each component. The edges come component by
+        // component, so the one at hand is always the last.
+        let mut best: Vec<(usize, (f64, P))> = Vec::new();
         for &e in &others {
             let (k, s0, s1) = edges.segs[e];
             let (d, q) = nearest(p, s0, s1);
-            if d <= reach && best.get(&k).is_none_or(|(bd, _)| d < *bd) {
-                best.insert(k, (d, q));
+            if d > reach {
+                continue;
+            }
+            match best.last_mut() {
+                Some((last, b)) if *last == k => {
+                    if d < b.0 {
+                        *b = (d, q);
+                    }
+                }
+                _ => best.push((k, (d, q))),
             }
         }
         for (k, (d, q)) in best {
