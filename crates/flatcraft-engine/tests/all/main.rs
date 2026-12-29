@@ -110,6 +110,7 @@ mod save_offer;
 mod save_offer_prefs;
 mod send_selected;
 mod shape_edit_commands;
+mod shape_pack;
 mod shapes_apply;
 mod shapes_break_apart;
 mod shapes_commands;

@@ -652,7 +652,7 @@ fn take(free: &mut Vec<Rect>, used: Rect) {
 const SNAP_MM: f64 = 1e-6;
 
 /// `v` on the [`SNAP_MM`] grid, as a whole number to compare.
-fn snapped(v: f64) -> i64 {
+pub(crate) fn snapped(v: f64) -> i64 {
     (v / SNAP_MM).round() as i64
 }
 
@@ -709,7 +709,7 @@ pub const PACK_ORDERS: [PackOrder; 4] = [
 
 impl PackOrder {
     /// The sort key of an unturned box, largest first.
-    fn key(self, b: Rect) -> i64 {
+    pub(crate) fn key(self, b: Rect) -> i64 {
         match self {
             PackOrder::Tallest => snapped(b.height()),
             PackOrder::Widest => snapped(b.width()),

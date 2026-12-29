@@ -62,6 +62,7 @@ pub mod roll;
 pub mod save_file;
 pub mod save_offer;
 pub mod session;
+pub mod shape_pack;
 pub mod shapes;
 pub mod sheet;
 pub mod simulate;

@@ -1,0 +1,789 @@
+//! The packer by shape, checked by a slow measure of its own: all pairs of
+//! segments, and whether one piece lies inside another.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+
+use flatcraft_engine::placement::{FRAME_FIT_MM, PackItem, pack, rotate_about};
+use flatcraft_engine::shape_pack::{
+    Obstacle, Outline, Quarter, ShapeItem, ShapePacking, Spacing, Work, pack_shapes,
+};
+use kurbo::{Point, Rect, Vec2};
+
+const NO_LIMIT: Work = Work(u64::MAX);
+const OFF: &[Quarter] = &[Quarter::Deg0];
+/// What the packer promises: never nearer than the distance by more.
+const EXACT: f64 = 1e-6;
+
+// Shapes.
+
+fn closed(points: &[(f64, f64)]) -> Outline {
+    let points = points.iter().map(|p| Point::from(*p)).collect();
+    Outline {
+        loops: vec![(points, true)],
+    }
+}
+
+fn open(points: &[(f64, f64)]) -> Outline {
+    let mut o = closed(points);
+    o.loops[0].1 = false;
+    o
+}
+
+fn rect(w: f64, h: f64) -> Outline {
+    closed(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+}
+
+fn elle(a: f64, b: f64, t: f64) -> Outline {
+    closed(&[
+        (0.0, 0.0),
+        (t, 0.0),
+        (t, b - t),
+        (a, b - t),
+        (a, b),
+        (0.0, b),
+    ])
+}
+
+fn regular(n: usize, r: f64) -> Outline {
+    let at = |i: usize| {
+        let a = i as f64 / n as f64 * std::f64::consts::TAU;
+        (r + r * a.cos(), r + r * a.sin())
+    };
+    closed(&(0..n).map(at).collect::<Vec<_>>())
+}
+
+fn star(points: usize, r: f64) -> Outline {
+    let at = |i: usize| {
+        let a = i as f64 / points as f64 * std::f64::consts::PI;
+        let r = if i.is_multiple_of(2) { r } else { 0.42 * r };
+        (r * a.sin(), -r * a.cos())
+    };
+    closed(&(0..2 * points).map(at).collect::<Vec<_>>())
+}
+
+fn both(a: Outline, b: Outline) -> Outline {
+    Outline {
+        loops: [a.loops, b.loops].concat(),
+    }
+}
+
+fn moved(o: &Outline, by: (f64, f64)) -> Outline {
+    let by = Vec2::from(by);
+    let loops = o.loops.iter();
+    Outline {
+        loops: loops
+            .map(|(l, c)| (l.iter().map(|p| *p + by).collect(), *c))
+            .collect(),
+    }
+}
+
+/// A ring of straight sides with a square hole.
+fn ring(outer: f64, hole: f64) -> Outline {
+    let in_from = (outer - hole) / 2.0;
+    both(
+        rect(outer, outer),
+        moved(&rect(hole, hole), (in_from, in_from)),
+    )
+}
+
+// The measure.
+
+type Seg = (Point, Point);
+
+fn segments(o: &Outline) -> Vec<Seg> {
+    let mut out = Vec::new();
+    for (l, closed) in &o.loops {
+        out.push((l[0], l[0]));
+        out.extend(l.windows(2).map(|w| (w[0], w[1])));
+        if *closed {
+            out.push((l[l.len() - 1], l[0]));
+        }
+    }
+    out
+}
+
+fn to_segment(p: Point, (a, b): Seg) -> f64 {
+    let (u, v) = (b - a, p - a);
+    let along = u.dot(v);
+    if along <= 0.0 {
+        p.distance(a)
+    } else if along >= u.dot(u) {
+        p.distance(b)
+    } else {
+        u.cross(v).abs() / u.hypot()
+    }
+}
+
+fn between(a: Seg, b: Seg) -> f64 {
+    let (u, v, w) = (a.1 - a.0, b.1 - b.0, b.0 - a.0);
+    let d = u.cross(v);
+    if d != 0.0 {
+        let (s, t) = (w.cross(v) / d, w.cross(u) / d);
+        if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+            return 0.0;
+        }
+    }
+    let ends = [
+        to_segment(a.0, b),
+        to_segment(a.1, b),
+        to_segment(b.0, a),
+        to_segment(b.1, a),
+    ];
+    ends.into_iter().fold(f64::MAX, f64::min)
+}
+
+/// Whether `p` lies in a closed loop, by the angles it sees the sides at.
+fn inside(p: Point, o: &Outline) -> bool {
+    o.loops.iter().filter(|l| l.1).any(|(l, _)| {
+        let angle: f64 = (0..l.len())
+            .map(|i| {
+                let (a, b) = (l[i] - p, l[(i + 1) % l.len()] - p);
+                a.cross(b).atan2(a.dot(b))
+            })
+            .sum();
+        angle.abs() > 1.0
+    })
+}
+
+fn distance(a: &Outline, b: &Outline) -> f64 {
+    let holds = |o: &Outline, i: &Outline| i.loops.iter().any(|(l, _)| inside(l[0], o));
+    let b_segments = segments(b);
+    let near = segments(a)
+        .into_iter()
+        .flat_map(|s| b_segments.iter().map(move |t| between(s, *t)))
+        .fold(f64::MAX, f64::min);
+    // On the other's line, the inside test means nothing.
+    if near > 0.0 && (holds(a, b) || holds(b, a)) {
+        return 0.0;
+    }
+    near
+}
+
+// A packing and its check.
+
+struct Case<'a> {
+    pieces: Vec<Outline>,
+    turns: &'a [Quarter],
+    lists: Vec<Vec<(Outline, f64)>>,
+    /// Which list a piece keeps clear of.
+    of: fn(usize) -> usize,
+    area: Rect,
+    spacing: f64,
+    tolerance: f64,
+}
+
+impl Case<'_> {
+    fn new(pieces: Vec<Outline>, w: f64, h: f64, spacing: f64) -> Self {
+        Case {
+            pieces,
+            turns: &Quarter::ALL,
+            lists: vec![Vec::new()],
+            of: |_| 0,
+            area: Rect::new(0.0, 0.0, w, h),
+            spacing,
+            tolerance: 0.0,
+        }
+    }
+
+    fn around(mut self, obstacles: Vec<(Outline, f64)>) -> Self {
+        self.lists = vec![obstacles];
+        self
+    }
+
+    fn turning(mut self, turns: &'static [Quarter]) -> Self {
+        self.turns = turns;
+        self
+    }
+
+    fn run(&self, work: Work, stop: &dyn Fn() -> bool) -> Option<ShapePacking<usize>> {
+        let items: Vec<ShapeItem<usize>> = (self.pieces.iter().enumerate())
+            .map(|(key, outline)| ShapeItem {
+                key,
+                outline,
+                turns: self.turns,
+            })
+            .collect();
+        self.run_items(&items, work, stop)
+    }
+
+    fn run_items(
+        &self,
+        items: &[ShapeItem<usize>],
+        work: Work,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<ShapePacking<usize>> {
+        let lists: Vec<Vec<Obstacle>> = (self.lists.iter())
+            .map(|l| {
+                l.iter()
+                    .map(|(outline, distance_mm)| Obstacle {
+                        outline,
+                        distance_mm: *distance_mm,
+                    })
+                    .collect()
+            })
+            .collect();
+        let spacing = Spacing {
+            mm: self.spacing,
+            tolerance_mm: self.tolerance,
+        };
+        let of = |k: &usize| (self.of)(*k);
+        pack_shapes(items, &lists, of, self.area, spacing, work, stop)
+    }
+
+    /// Packs without a limit and checks the result.
+    fn packed(&self) -> ShapePacking<usize> {
+        let p = self.run(NO_LIMIT, &|| false).expect("nobody stops it");
+        assert!(p.passes > 0);
+        self.check(&p);
+        p
+    }
+
+    /// The pieces that `p` places, where it puts them.
+    fn places(&self, p: &ShapePacking<usize>) -> Vec<(usize, Outline)> {
+        let place = |s: &flatcraft_engine::shape_pack::PlacedShape<usize>| {
+            let o = &self.pieces[s.key];
+            let c = o.bounds().expect("a placed piece has a box").center();
+            let to = |q: &Point| rotate_about(*q, c, s.turn.degrees()) + s.delta;
+            let loops = o.loops.iter();
+            let loops = loops.map(|(l, c)| (l.iter().map(to).collect(), *c));
+            (
+                s.key,
+                Outline {
+                    loops: loops.collect(),
+                },
+            )
+        };
+        p.placed.iter().map(place).collect()
+    }
+
+    fn check(&self, p: &ShapePacking<usize>) {
+        let placed = self.places(p);
+        let keys: BTreeSet<usize> = (placed.iter().map(|p| p.0))
+            .chain(p.did_not_fit.iter().copied())
+            .collect();
+        assert_eq!(keys.len(), self.pieces.len(), "every piece is told of");
+        assert_eq!(placed.len() + p.did_not_fit.len(), self.pieces.len());
+        assert!(p.placed.iter().all(|s| self.turns.contains(&s.turn)));
+        let error = 2.0 * self.tolerance;
+        let over = FRAME_FIT_MM - self.tolerance + 1e-9;
+        let (mut bottom, mut right) = (self.area.y0, self.area.x0);
+        for (n, (key, o)) in placed.iter().enumerate() {
+            let b = o.bounds().expect("a box");
+            assert!(
+                b.x0 >= self.area.x0 - over
+                    && b.y0 >= self.area.y0 - over
+                    && b.x1 <= self.area.x1 + over
+                    && b.y1 <= self.area.y1 + over,
+                "{key} at {b:?} leaves {:?}",
+                self.area
+            );
+            (bottom, right) = (bottom.max(b.y1), right.max(b.x1));
+            for (other, q) in &placed[..n] {
+                let d = distance(o, q);
+                assert!(
+                    d > 0.0 && d >= self.spacing + error - EXACT,
+                    "{key} is {d} from {other}, not {}",
+                    self.spacing + error
+                );
+            }
+            for (i, (q, least)) in self.lists[(self.of)(*key)].iter().enumerate() {
+                let d = distance(o, q);
+                assert!(
+                    d > 0.0 && d >= least + error - EXACT,
+                    "{key} is {d} from obstacle {i}, not {}",
+                    least + error
+                );
+            }
+        }
+        assert!((p.bottom - bottom).abs() < 1e-9 && (p.right - right).abs() < 1e-9);
+    }
+}
+
+fn left(p: &ShapePacking<usize>) -> Vec<usize> {
+    let mut left = p.did_not_fit.clone();
+    left.sort_unstable();
+    left
+}
+
+// One thing at a time.
+
+#[test]
+fn two_l_shapes_interlock_closer_than_their_boxes() {
+    let c = Case::new(vec![elle(40.0, 60.0, 10.0); 2], 60.0, 300.0, 2.0);
+    let p = c.packed();
+    let boxes: Vec<Rect> = c.places(&p).iter().filter_map(|o| o.1.bounds()).collect();
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0].intersect(boxes[1]).area() > 100.0, "{boxes:?}");
+    let item = |key| PackItem {
+        key,
+        bounds: Rect::new(0.0, 0.0, 40.0, 60.0),
+        turned: Some(Vec2::new(60.0, 40.0)),
+    };
+    let by_boxes = pack(&[item(0), item(1)], &[], c.area, 2.0);
+    assert!(
+        p.bottom < by_boxes.bottom - 5.0,
+        "{} {}",
+        p.bottom,
+        by_boxes.bottom
+    );
+}
+
+#[test]
+fn pieces_are_pushed_together_until_the_distance_is_exact() {
+    for tolerance in [0.0, 0.01] {
+        let mut c = Case::new(vec![rect(10.0, 10.0); 4], 31.3, 100.0, 2.3);
+        c.tolerance = tolerance;
+        let at: Vec<Rect> = (c.places(&c.packed()).iter())
+            .filter_map(|o| o.1.bounds())
+            .collect();
+        assert_eq!(at.len(), 4);
+        let step = 12.3 + 2.0 * tolerance;
+        for (b, (x, y)) in at.iter().zip([(0.0, 0.0), (step, 0.0), (0.0, step)]) {
+            let off = (b.x0 - x - tolerance).abs() + (b.y0 - y - tolerance).abs();
+            assert!(off < 2.0 * EXACT, "{b:?} is not at {x} {y}");
+        }
+    }
+}
+
+#[test]
+fn an_obstacle_has_a_distance_of_its_own() {
+    // Nearer and farther than the pieces are to each other.
+    for d in [0.0, 1.0, 3.0, 7.7] {
+        let bar = moved(&rect(10.0, 100.0), (0.0, 0.0));
+        let c = Case::new(vec![rect(20.0, 20.0); 2], 60.0, 100.0, 3.0);
+        let c = c.turning(OFF).around(vec![(bar, d)]);
+        let p = c.packed();
+        assert!(left(&p).is_empty());
+        let x = c.places(&p)[0].1.bounds().expect("a box").x0;
+        assert!((x - 10.0 - d).abs() < 2.0 * EXACT, "{x} at distance {d}");
+    }
+}
+
+#[test]
+fn a_piece_keeps_clear_of_its_own_list_and_of_every_other_piece() {
+    let mut c = Case::new(vec![rect(20.0, 20.0); 4], 42.6, 20.0, 2.0).turning(OFF);
+    let (l, r) = (rect(20.0, 20.0), moved(&rect(20.0, 20.0), (22.6, 0.0)));
+    c.lists = vec![vec![(l, 2.0)], vec![(r, 2.0)]];
+    c.of = |k| k % 2;
+    let p = c.packed();
+    let x = |k: usize| {
+        let at = c.places(&p).into_iter().find(|o| o.0 == k)?;
+        Some(at.1.bounds()?.x0)
+    };
+    // The even one goes where only the odd ones are kept away, and back.
+    assert!(x(0).is_some_and(|x| (x - 22.0).abs() < 1e-5), "{p:?}");
+    assert!(x(1).is_some_and(|x| x.abs() < 1e-5), "{p:?}");
+    assert_eq!(left(&p), [2, 3]);
+}
+
+#[test]
+fn nothing_goes_into_a_hole() {
+    // Room for the ring alone, and a hole that would hold the small ones.
+    let c = Case::new(vec![ring(100.0, 80.0), rect(10.0, 10.0)], 104.0, 104.0, 2.0);
+    assert_eq!(left(&c.packed()), [1]);
+    // A ring that stays.
+    let c = Case::new(vec![rect(10.0, 10.0), star(5, 6.0)], 100.0, 100.0, 1.0);
+    let c = c.around(vec![(ring(100.0, 80.0), 1.0)]);
+    assert_eq!(left(&c.packed()), [0, 1]);
+    // And a ring that would go around what stays.
+    let c = Case::new(vec![ring(100.0, 80.0)], 104.0, 104.0, 2.0);
+    let c = c.around(vec![(moved(&rect(4.0, 4.0), (50.0, 50.0)), 2.0)]);
+    assert_eq!(left(&c.packed()), [0]);
+}
+
+#[test]
+fn an_open_line_is_only_its_line() {
+    // The same corners as a frame with one side open.
+    let c = [(90.0, 0.0), (0.0, 0.0), (0.0, 100.0), (90.0, 100.0)];
+    let case = |o: Outline| Case::new(vec![o, rect(50.0, 50.0)], 90.0, 100.0, 2.0);
+    assert!(left(&case(open(&c)).packed()).is_empty());
+    assert_eq!(left(&case(closed(&c)).packed()), [1]);
+}
+
+#[test]
+fn a_piece_fits_between_the_loose_parts_of_another() {
+    let two = both(rect(20.0, 40.0), moved(&rect(20.0, 40.0), (80.0, 0.0)));
+    let c = Case::new(vec![two, rect(50.0, 40.0)], 100.0, 40.0, 2.0);
+    let p = c.packed();
+    assert!(left(&p).is_empty(), "{p:?}");
+}
+
+#[test]
+fn lines_and_dots_keep_their_distance() {
+    let pieces = vec![
+        open(&[(5.0, 5.0)]),
+        closed(&[(5.0, 5.0)]),
+        closed(&[(5.0, 5.0), (5.0, 5.0)]),
+        open(&[(0.0, 0.0), (30.0, 0.0)]),
+        closed(&[(0.0, 0.0), (0.0, 30.0)]),
+        open(&[(0.0, 0.0), (20.0, 20.0)]),
+        open(&[(0.0, 0.0), (5.0, 9.0), (10.0, 0.0), (15.0, 9.0)]),
+    ];
+    for spacing in [0.0, 2.0] {
+        let c = Case::new(pieces.clone(), 40.0, 60.0, spacing);
+        assert!(left(&c.packed()).is_empty());
+    }
+}
+
+#[test]
+fn what_cannot_be_placed_is_left_over() {
+    let pieces = vec![
+        rect(60.0, 60.0),
+        rect(10.0, 10.0),
+        rect(10.0, 200.0),
+        Outline::default(),
+        closed(&[(0.0, 0.0), (f64::NAN, 1.0), (4.0, 4.0)]),
+        Outline {
+            loops: vec![(Vec::new(), true)],
+        },
+    ];
+    let c = Case::new(pieces, 50.0, 50.0, 2.0);
+    let p = c.packed();
+    assert_eq!(left(&p), [0, 2, 3, 4, 5]);
+    // One loop without points does no harm to the others.
+    let mut half = rect(10.0, 10.0);
+    half.loops.push((Vec::new(), false));
+    let c = Case::new(vec![half], 50.0, 50.0, 2.0);
+    let p = c.run(NO_LIMIT, &|| false).expect("nobody stops it");
+    assert_eq!(p.placed.len(), 1);
+    // No turn allowed at all, no area, nothing to do.
+    let none = Case::new(vec![rect(5.0, 5.0)], 50.0, 50.0, 2.0).turning(&[]);
+    assert_eq!(left(&none.packed()), [0]);
+    let none = Case::new(vec![rect(5.0, 5.0)], 0.0, 0.0, 2.0);
+    assert_eq!(left(&none.packed()), [0]);
+    let p = Case::new(Vec::new(), 50.0, 50.0, 2.0).packed();
+    assert!(p.placed.is_empty() && p.did_not_fit.is_empty());
+}
+
+#[test]
+fn a_piece_as_large_as_the_area_fits_like_a_box_does() {
+    let hair = FRAME_FIT_MM * 0.9;
+    let fits = |w: f64, h: f64| {
+        let c = Case::new(vec![rect(w, h)], 50.0, 30.0, 2.0);
+        left(&c.packed()).is_empty()
+    };
+    assert!(fits(50.0, 30.0) && fits(30.0, 50.0) && fits(50.0 + hair, 30.0 + hair));
+    assert!(!fits(50.0 + 3.0 * hair, 30.0) && !fits(50.0, 30.0 + 3.0 * hair));
+}
+
+#[test]
+fn obstacles_over_the_edge_count_and_far_ones_do_not() {
+    let square = || rect(20.0, 20.0);
+    // Room for four, and up to a cell more that the search may lose.
+    let with = |o: Vec<(Outline, f64)>| {
+        let c = Case::new(vec![square(); 4], 42.6, 42.6, 2.0).around(o);
+        left(&c.packed()).len()
+    };
+    assert_eq!(with(Vec::new()), 0);
+    assert_eq!(with(vec![(moved(&square(), (-15.0, -15.0)), 2.0)]), 1);
+    assert_eq!(with(vec![(moved(&square(), (37.0, 30.0)), 2.0)]), 1);
+    assert_eq!(
+        with(vec![(moved(&rect(400.0, 400.0), (-100.0, -100.0)), 2.0)]),
+        4
+    );
+    // Outside, but its distance reaches in: from the left and from below.
+    assert_eq!(with(vec![(moved(&rect(5.0, 90.0), (-9.0, 0.0)), 10.0)]), 2);
+    assert_eq!(with(vec![(moved(&rect(90.0, 5.0), (0.0, 46.0)), 10.0)]), 2);
+    let far = |x, y| (moved(&rect(1e6, 1e6), (x, y)), 2.0);
+    let around = vec![far(-2e6, 0.0), far(0.0, -2e6), far(1e6, 0.0), far(0.0, 1e9)];
+    assert_eq!(with(around), 0);
+}
+
+#[test]
+fn distance_0_and_distance_100() {
+    let c = Case::new(vec![rect(10.0, 10.0); 9], 31.0, 31.0, 0.0);
+    assert!(left(&c.packed()).is_empty());
+    let c = Case::new(vec![rect(10.0, 10.0); 5], 121.0, 11.0, 100.0);
+    assert_eq!(left(&c.packed()).len(), 3);
+    // A distance no second piece can keep, however large it is.
+    let c = Case::new(vec![rect(10.0, 10.0); 3], 120.0, 120.0, 1e12);
+    assert_eq!(left(&c.packed()).len(), 2);
+}
+
+#[test]
+fn only_the_turns_that_are_allowed_are_taken() {
+    let bar = || vec![rect(80.0, 10.0)];
+    let room = |turns| left(&Case::new(bar(), 20.0, 100.0, 2.0).turning(turns).packed()).len();
+    assert_eq!(room(OFF), 1);
+    assert_eq!(room(&[Quarter::Deg0, Quarter::Deg180]), 1);
+    assert_eq!(room(&[Quarter::Deg0, Quarter::Deg90]), 0);
+    // Triangles gain from half turns, and one that need not turn does not.
+    let bunting = |turns| {
+        let t = closed(&[(0.0, 0.0), (40.0, 0.0), (20.0, 50.0)]);
+        Case::new(vec![t; 6], 100.0, 500.0, 2.0)
+            .turning(turns)
+            .packed()
+    };
+    let (off, half) = (bunting(OFF), bunting(&[Quarter::Deg180, Quarter::Deg0]));
+    assert!(half.bottom < off.bottom - 10.0);
+    let one = Case::new(vec![elle(20.0, 20.0, 5.0)], 100.0, 100.0, 2.0).packed();
+    assert_eq!(one.placed[0].turn, Quarter::Deg0);
+}
+
+#[test]
+fn copies_may_have_turns_of_their_own() {
+    // A bar looks the same after a half turn, but only one may stay as it is.
+    let c = Case::new(vec![rect(30.0, 10.0); 2], 100.0, 100.0, 2.0);
+    let turns: [&[Quarter]; 2] = [&Quarter::ALL, &[Quarter::Deg180]];
+    let item = |key: usize| ShapeItem {
+        key,
+        outline: &c.pieces[key],
+        turns: turns[key],
+    };
+    let p = c.run_items(&[item(0), item(1)], NO_LIMIT, &|| false);
+    let p = p.expect("nobody stops it");
+    c.check(&p);
+    let turn = |k| p.placed.iter().find(|s| s.key == k).map(|s| s.turn);
+    assert_eq!(turn(0), Some(Quarter::Deg0));
+    assert_eq!(turn(1), Some(Quarter::Deg180));
+}
+
+#[test]
+fn long_bars_on_a_wide_area_do_not_slip_through() {
+    // Longer than one look at the cells can cover.
+    let bars = (0..6).map(|i| rect(2500.0 - f64::from(i), 7.0)).collect();
+    let dot = moved(&rect(1.0, 1.0), (1301.0, 3.0));
+    let c = Case::new(bars, 2600.0, 70.0, 2.0)
+        .turning(OFF)
+        .around(vec![(dot, 2.0)]);
+    let p = c.packed();
+    assert!(left(&p).is_empty(), "{p:?}");
+}
+
+#[test]
+fn a_loop_that_crosses_itself_is_filled() {
+    // The five corners of a star drawn in one line: its middle is wound
+    // around twice.
+    let at = |i: usize| {
+        let a = (i * 2) as f64 / 5.0 * std::f64::consts::TAU;
+        (50.0 * a.sin(), -50.0 * a.cos())
+    };
+    let pentagram = closed(&(0..5).map(at).collect::<Vec<_>>());
+    let c = Case::new(vec![rect(8.0, 8.0)], 9.0, 9.0, 0.5);
+    let c = c.around(vec![(moved(&pentagram, (4.5, 4.5)), 0.5)]);
+    assert_eq!(left(&c.packed()), [0]);
+}
+
+// Same input, same result.
+
+fn mixed(n: usize) -> Vec<Outline> {
+    (0..n)
+        .map(|i| {
+            let k = 1.0 + (i % 7) as f64 * 0.17;
+            match i % 4 {
+                0 => star(5, 9.0 * k),
+                1 => elle(14.0 * k, 20.0 * k, 5.0 * k),
+                2 => regular(24, 7.0 * k),
+                _ => rect(18.0 * k, 5.0 * k),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_order_of_the_pieces_changes_nothing() {
+    let c = Case::new(mixed(24), 90.0, 200.0, 2.0);
+    let items: Vec<ShapeItem<usize>> = (c.pieces.iter().enumerate())
+        .map(|(key, outline)| ShapeItem {
+            key,
+            outline,
+            turns: &Quarter::ALL,
+        })
+        .collect();
+    let first = c.packed();
+    assert_eq!(c.packed(), first, "twice the same, the work too");
+    for by in [1, 5, 13] {
+        let mut other = items.clone();
+        other.rotate_left(by);
+        other.reverse();
+        let p = c.run_items(&other, NO_LIMIT, &|| false);
+        assert_eq!(p.as_ref(), Some(&first));
+    }
+}
+
+#[test]
+fn copies_that_lie_elsewhere_are_still_copies() {
+    let here = Case::new(vec![star(5, 12.0); 20], 90.0, 200.0, 2.0);
+    let mut there = Case::new(Vec::new(), 90.0, 200.0, 2.0);
+    there.pieces = (0..20)
+        .map(|i| moved(&here.pieces[0], (f64::from(i) * 13.7, f64::from(i) * 3.3)))
+        .collect();
+    let (a, b) = (here.packed(), there.packed());
+    assert!((a.bottom - b.bottom).abs() < 1e-5);
+    let turns = |p: &ShapePacking<usize>| p.placed.iter().map(|s| s.turn).collect::<Vec<_>>();
+    assert_eq!(turns(&a), turns(&b));
+    // Prepared once for all, so no more is looked at than for one shape.
+    let (a, b) = (a.work_done.0 as f64, b.work_done.0 as f64);
+    assert!((a / b - 1.0).abs() < 0.05, "{a} {b}");
+}
+
+#[test]
+fn stop_ends_it_at_any_time() {
+    let c = Case::new(mixed(24), 90.0, 200.0, 2.0);
+    let asked = Cell::new(0);
+    let done = c.run(NO_LIMIT, &|| {
+        asked.set(asked.get() + 1);
+        false
+    });
+    assert!(done.is_some());
+    let times = asked.get();
+    assert!(times > 10, "it asked only {times} times");
+    for at in [1, 2, times / 2, times] {
+        asked.set(0);
+        let p = c.run(NO_LIMIT, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() >= at
+        });
+        assert!(p.is_none(), "stopped at {at}");
+        assert_eq!(asked.get(), at, "it goes on after a stop");
+    }
+}
+
+#[test]
+fn a_work_limit_gives_whole_passes_only() {
+    let c = Case::new(mixed(16), 70.0, 200.0, 2.0);
+    let all = c.packed();
+    assert!(all.passes > 2);
+    let mut seen = BTreeSet::new();
+    let mut last = f64::MAX;
+    for share in 0..=20 {
+        let work = Work(all.work_done.0 * share / 20);
+        let p = c.run(work, &|| false).expect("nobody stops it");
+        assert_eq!(p.work_done, c.run(work, &|| false).unwrap().work_done);
+        c.check(&p);
+        if p.passes == 0 {
+            assert!(p.placed.is_empty(), "not a part of a pass");
+        } else {
+            assert!(p.bottom <= last, "more work is never worse");
+            last = p.bottom;
+        }
+        seen.insert(p.passes);
+    }
+    assert!(seen.contains(&0) && seen.contains(&1) && seen.contains(&all.passes));
+    // The last whole pass costs exactly what is counted.
+    let less = c.run(Work(all.work_done.0 - 1), &|| false).expect("a run");
+    assert_eq!(less.passes, all.passes - 1);
+    assert_eq!(c.run(all.work_done, &|| false), Some(all));
+}
+
+#[test]
+fn many_points_do_not_cost_all_against_all() {
+    let work = |points: usize, spacing: f64| {
+        let pieces = vec![
+            regular(points, 30.0),
+            regular(points, 25.0),
+            regular(points, 20.0),
+        ];
+        let c = Case::new(pieces, 400.0, 130.0, spacing);
+        let p = c.run(NO_LIMIT, &|| false).expect("nobody stops it");
+        assert!(p.did_not_fit.is_empty());
+        p.work_done.0 as f64
+    };
+    // 8 times the points: all against all would be 64 times the work.
+    for spacing in [2.0, 80.0] {
+        let (few, many) = (work(1000, spacing), work(8000, spacing));
+        assert!(many < 12.0 * few, "{spacing}: {few} {many}");
+    }
+}
+
+// Anything.
+
+/// Random numbers from a fixed seed (splitmix64).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn range(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+}
+
+fn random_shape(r: &mut Rng) -> Outline {
+    let k = r.range(4.0, 22.0);
+    let scribble = |r: &mut Rng| {
+        let n = 3 + r.below(6);
+        (0..n)
+            .map(|_| (r.range(0.0, k), r.range(0.0, k)))
+            .collect::<Vec<_>>()
+    };
+    let o = match r.below(10) {
+        0 => rect(k, r.range(1.0, 20.0)),
+        1 => elle(k, r.range(k, 2.0 * k), k * 0.25),
+        2 => star(5, k),
+        3 => ring(2.0 * k, k * r.range(0.4, 1.8)),
+        4 => regular(7 + r.below(20), k),
+        5 => closed(&scribble(r)),
+        6 => open(&scribble(r)),
+        7 => both(
+            star(4, k * 0.5),
+            moved(&rect(k * 0.4, k), (r.range(0.0, 40.0), 0.0)),
+        ),
+        8 => open(&[(0.0, 0.0), (k, r.range(-k, k))]),
+        _ => open(&[(0.0, 0.0)]),
+    };
+    moved(&o, (r.range(-50.0, 300.0), r.range(-50.0, 300.0)))
+}
+
+#[test]
+fn random_pieces_never_stand_too_near() {
+    const TURNS: [&[Quarter]; 3] = [
+        &Quarter::ALL,
+        OFF,
+        &[Quarter::Deg90, Quarter::Deg0, Quarter::Deg270],
+    ];
+    let (mut placed, mut left, mut close) = (0, 0, 0);
+    for seed in 0..400 {
+        let r = &mut Rng(seed);
+        let corner = Point::new(r.range(-20.0, 20.0), r.range(-20.0, 20.0));
+        let (w, h) = (r.range(20.0, 140.0), r.range(20.0, 140.0));
+        let shapes: Vec<Outline> = (0..1 + r.below(12)).map(|_| random_shape(r)).collect();
+        let pieces = (0..shapes.len()).map(|_| shapes[r.below(shapes.len())].clone());
+        let mut c = Case::new(pieces.collect(), w, h, r.pick(&[0.0, 0.3, 2.0, 5.0, 100.0]));
+        c.area = Rect::from_origin_size(corner, (w, h));
+        c.turns = r.pick(&TURNS);
+        c.tolerance = r.pick(&[0.0, 0.0, 0.01, 0.1]);
+        let list = |r: &mut Rng| -> Vec<(Outline, f64)> {
+            (0..r.below(4))
+                .map(|_| {
+                    let o = random_shape(r);
+                    let b = o.bounds().expect("a box");
+                    let to = Vec2::new(r.range(-10.0, w), r.range(-10.0, h));
+                    let by = corner + to - b.origin();
+                    (moved(&o, (by.x, by.y)), r.pick(&[0.0, 1.0, 2.0, 8.0]))
+                })
+                .collect()
+        };
+        c.lists = vec![list(r), list(r)];
+        c.of = |k| k % 2;
+        let p = c.packed();
+        placed += p.placed.len();
+        left += p.did_not_fit.len();
+        let at = c.places(&p);
+        for n in 1..at.len() {
+            let gap = c.spacing + 2.0 * c.tolerance;
+            let near = (at[..n].iter()).any(|o| distance(&o.1, &at[n].1) < gap + 1e-5);
+            close += usize::from(near);
+        }
+    }
+    // The check means something: many are placed, and many touch.
+    assert!(
+        placed > 1000 && left > 100 && close > 300,
+        "{placed} {left} {close}"
+    );
+}
