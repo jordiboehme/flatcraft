@@ -602,7 +602,7 @@ fn each_colour_is_a_sheet_of_its_own() {
     // Before any colour was set.
     let plain = cut(&mut shop.s);
     colour(&mut shop, 1, Some(RED));
-    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    assert_eq!(offered(&shop.s), std::slice::from_ref(&plain));
     on(&mut shop.s);
     next_sheet(&mut shop, VINYL, 80.0);
     colour(&mut shop, 2, Some(BLUE));
@@ -613,17 +613,18 @@ fn each_colour_is_a_sheet_of_its_own() {
     let (left, right) = ([30.0, 40.0, 50.0, 50.0], [80.0, 40.0, 90.0, 50.0]);
     for (step, place) in [(1, left), (2, right)] {
         active(&mut shop, step);
-        assert_eq!(offered(&shop.s), std::slice::from_ref(&both));
+        assert_eq!(offered(&shop.s), [both.clone(), plain.clone()]);
         assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&both));
         assert_eq!(boxes(&ghosts(&shop.s)), [place]);
     }
     let blue = (now(&shop.s), ghosts(&shop.s));
-    // No colour is a value of its own.
+    // No colour has its own switch and ticks, and may be any colour.
     colour(&mut shop, 2, None);
     assert!(!now(&shop.s).on);
-    assert_eq!(offered(&shop.s), [plain]);
+    let each = [format!("{both}#1"), format!("{both}#2"), plain.clone()];
+    assert_eq!(offered(&shop.s), each);
     colour(&mut shop, 2, Some("#FFD400"));
-    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    assert_eq!(offered(&shop.s), [plain]);
     // One that nobody would tell from the blue one.
     colour(&mut shop, 2, Some("#1D4FD8"));
     assert_eq!((now(&shop.s), ghosts(&shop.s)), blue);
@@ -701,11 +702,11 @@ fn an_added_step_is_on_the_sheet_of_the_first() {
         let of_it = of_it.ghosts_of(std::slice::from_ref(&both));
         assert_eq!(boxes(&of_it), places, "{step}");
     }
-    // No sheet without a colour was ever there.
+    // Without a colour the design may be for any of them.
     active(&mut shop, 1);
     colour(&mut shop, 1, None);
     colour(&mut shop, blue, None);
-    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    assert_eq!(offered(&shop.s), [both.clone(), id]);
     // Without its outline nobody knows which steps shared a sheet.
     std::fs::remove_file(outlines::path(shop.d.config.path(), &both).unwrap()).unwrap();
     for c in [None, Some(RED), Some(BLUE)] {
@@ -748,6 +749,96 @@ fn a_pen_alone_may_have_drawn_on_any_colour() {
     // Of the material it is known.
     set_material(&mut shop, PAPER);
     assert_eq!(offered(&shop.s), [] as [String; 0]);
+}
+
+/// "Send selected only" of an added step: the job does not say that the sheet
+/// was red.
+#[test]
+fn a_step_without_a_colour_sent_alone_is_on_the_red_sheet() {
+    let (mut shop, _) = shop();
+    let fox = shop.s.doc().document.objects[0].id.0;
+    colour(&mut shop, 1, Some(RED));
+    let added = same_sheet(&mut shop, 80.0);
+    active(&mut shop, added);
+    on(&mut shop.s);
+    show(&mut shop, fox, false);
+    let id = cut(&mut shop.s);
+    show(&mut shop, fox, true);
+    assert_eq!(key(&shop.s).colour, Some([0xD6, 0x28, 0x28]));
+    assert_eq!(now(&shop.s).jobs, [id.as_str()]);
+    assert_eq!(offered(&shop.s), [id.as_str()]);
+    assert_eq!(boxes(&ghosts(&shop.s)), [[80.0, 40.0, 90.0, 50.0]]);
+}
+
+#[test]
+fn a_design_with_only_a_pen_sees_the_red_sheet() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    on(&mut shop.s);
+    let red = cut(&mut shop.s);
+    shop.run("steps.set", json!({ "id": 1, "tool": "pen" }));
+    colour(&mut shop, 1, Some("#000000"));
+    assert_eq!(key(&shop.s).colour, None);
+    assert_eq!(offered(&shop.s), [red.as_str()]);
+    on(&mut shop.s);
+    tick(&mut shop.s, &[&red]);
+    assert_eq!(boxes(&ghosts(&shop.s)), [[30.0, 40.0, 50.0, 50.0]]);
+    let drawn = cut(&mut shop.s);
+    let both = [red, drawn];
+    assert_eq!(now(&shop.s).jobs, both);
+    shop.run("steps.set", json!({ "id": 1, "tool": "blade" }));
+    colour(&mut shop, 1, Some(RED));
+    assert_eq!(now(&shop.s).jobs, both);
+}
+
+/// The clearing goes by the loads of the job there too: only two that may be
+/// told to be of one colour are a new sheet.
+#[test]
+fn a_design_without_a_colour_sees_every_colour() {
+    let of = |colours: &[Option<&str>]| {
+        let (mut shop, _) = shop();
+        on(&mut shop.s);
+        let before = cut(&mut shop.s);
+        colour(&mut shop, 1, colours[0]);
+        for (i, c) in colours.iter().enumerate().skip(1) {
+            next_sheet(&mut shop, VINYL, 60.0 + 20.0 * i as f64);
+            colour(&mut shop, i as u32 + 1, *c);
+        }
+        let id = cut(&mut shop.s);
+        active(&mut shop, 1);
+        colour(&mut shop, 1, None);
+        assert!(now(&shop.s).on);
+        let jobs = now(&shop.s).jobs;
+        assert!(jobs.iter().all(|j| offered(&shop.s).contains(j)));
+        // The first sheet of the job is cut where the job before was.
+        let places = jobs.len() - usize::from(jobs.contains(&before));
+        assert_eq!(ghosts(&shop.s).boxes.len(), places);
+        let short = |j: String| j.replace(&before, "before").replace(&id, "job");
+        jobs.into_iter().map(short).collect::<Vec<_>>()
+    };
+    let (red, blue) = (Some(RED), Some(BLUE));
+    assert_eq!(of(&[red]).len(), 2);
+    assert_eq!(of(&[None, None]), ["job#2"]);
+    assert_eq!(of(&[red, red]), ["job#2"]);
+    let all = ["before", "job#1", "job#2", "job#3"];
+    assert_eq!(of(&[red, blue, red]), all);
+    assert_eq!(of(&[red, None, red]), all);
+}
+
+/// Two sheets without a colour may both be the red one, and need not be.
+#[test]
+fn sheets_without_a_colour_take_no_tick_from_the_red_one() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    on(&mut shop.s);
+    let before = cut(&mut shop.s);
+    colour(&mut shop, 1, None);
+    next_sheet(&mut shop, VINYL, 80.0);
+    active(&mut shop, 1);
+    let id = cut(&mut shop.s);
+    colour(&mut shop, 1, Some(RED));
+    let (one, two) = (format!("{id}#1"), format!("{id}#2"));
+    assert_eq!(now(&shop.s).jobs, [before, one, two]);
 }
 
 /// The job leaves out a step whose objects are all hidden, and takes its mat

@@ -70,8 +70,9 @@ pub struct SheetKey {
     pub machine: MachineId,
     pub mat_id: String,
     pub material_id: String,
-    /// The colour of the sheet the step is cut from; `None` (no step on this
-    /// load of the mat says one) is a value of its own.
+    /// The colour of the sheet the step is cut from; `None`: no step on this
+    /// load of the mat says one. That has a switch and ticks of its own, and
+    /// the jobs of every colour ([`may_be`]).
     pub colour: Option<[u8; 3]>,
 }
 
@@ -148,6 +149,13 @@ fn find(
 
 fn find_key(sheets: &[Sheet], key: &SheetKey) -> Option<usize> {
     find(sheets, &key.mat_id, &key.material_id, key.colour)
+}
+
+/// Whether two sheets of one material may be the same one: they look the
+/// same, or nobody said the colour of one of them. That is the question for
+/// jobs; which sheet is remembered goes by [`same_colour`].
+fn may_be(a: Option<[u8; 3]>, b: Option<[u8; 3]>) -> bool {
+    a.is_none() || b.is_none() || same_colour(a, b)
 }
 
 fn same_colour(a: Option<[u8; 3]>, b: Option<[u8; 3]>) -> bool {
@@ -356,7 +364,7 @@ struct Part {
 
 impl Part {
     fn is_on(&self, material_id: &str, colour: Option<[u8; 3]>) -> bool {
-        let fits = |all: &Vec<_>| all.iter().any(|c| same_colour(*c, colour));
+        let fits = |all: &Vec<_>| all.iter().any(|c| may_be(*c, colour));
         self.material_id == material_id && self.colours.as_ref().is_none_or(fits)
     }
 }
@@ -387,8 +395,9 @@ struct Begun {
     which: String,
     /// Its place among all the sheets the job began.
     at: usize,
-    /// It surely has the colour that was asked for.
-    sure: bool,
+    /// Its colours that are surely the one that was asked for; every one
+    /// when that was no colour. Empty when nobody knows it.
+    sure: Vec<Option<[u8; 3]>>,
 }
 
 /// The sheets of this material and colour that the job `entry` began.
@@ -400,14 +409,16 @@ fn sheets_of(
 ) -> Vec<Begun> {
     let all = parts.last().map_or(0, |last| last.sheet + 1);
     let begun: BTreeSet<usize> = parts.iter().filter(|p| p.begun).map(|p| p.sheet).collect();
-    let mut own: BTreeMap<usize, bool> = BTreeMap::new();
+    let mut own: BTreeMap<usize, Vec<Option<[u8; 3]>>> = BTreeMap::new();
     for p in parts.iter().filter(|p| p.is_on(material_id, colour)) {
-        *own.entry(p.sheet).or_default() |= p.colours.is_some();
+        let colours = p.colours.iter().flatten().copied();
+        let sure = colours.filter(|c| colour.is_none() || same_colour(*c, colour));
+        own.entry(p.sheet).or_default().extend(sure);
     }
     let several = own.len() > 1;
     let begun = begun.iter().enumerate();
     let sheet = |(at, sheet): (usize, &usize)| {
-        let (sure, n) = (*own.get(sheet)?, sheet + 1);
+        let (sure, n) = (own.get(sheet)?.clone(), sheet + 1);
         let (id, which) = match several {
             true => (format!("{entry}#{n}"), format!(", sheet {n} of {all}")),
             false => (entry.to_string(), String::new()),
@@ -477,10 +488,11 @@ fn try_tick(
 }
 
 /// Ticks every sheet of a remembered one that the job began; whether that
-/// changed something. Two of them right after one another are two sheets: the
-/// mat came out for a new one, so what was ticked until then is off the mat.
-/// With another sheet between them the first one was put back, and all ticks
-/// stay. A sheet nobody knows the colour of takes no tick away.
+/// changed something. Two of them of one colour right after one another are
+/// two sheets: the mat came out for a new one, so what was ticked until then
+/// is off the mat. With another sheet between them the first one was put
+/// back, and all ticks stay. A sheet that only may be the remembered one takes
+/// no tick away.
 fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) -> bool {
     let Some(m) = all.list.iter_mut().find(|m| m.id == job.machine) else {
         return false;
@@ -489,15 +501,17 @@ fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) 
     let sheets = m.remembered.earlier.iter_mut();
     for sheet in sheets.filter(|e| e.on && e.mat_id == job.mat_id) {
         let was = sheet.jobs.clone();
-        let mut last = None;
+        let mut last: Option<Begun> = None;
         for b in sheets_of(entry_id, parts, &sheet.material_id, sheet.colour) {
-            if b.sure && last.is_some_and(|last| last + 1 == b.at) {
+            let one_colour =
+                |a: &Begun| (a.sure.iter()).any(|x| b.sure.iter().any(|y| same_colour(*x, *y)));
+            if last.is_some_and(|a| a.at + 1 == b.at && one_colour(&a)) {
                 sheet.jobs.clear();
             }
-            last = b.sure.then_some(b.at);
             if !sheet.jobs.contains(&b.id) {
-                sheet.jobs.push(b.id);
+                sheet.jobs.push(b.id.clone());
             }
+            last = Some(b);
         }
         any |= sheet.jobs != was;
     }
@@ -647,15 +661,13 @@ impl Look {
                 .into_iter()
                 .map(|b| offer(b.id, &b.which, Ok(())))
                 .collect(),
-            // Only the outline knows which steps shared a sheet: here all may
-            // have, or none, and a pen may have drawn on any.
+            // Only the outline knows which steps shared a sheet: here a pen
+            // may have drawn on any.
             Err(why) => {
-                let steps = e.steps.iter().map(|s| (from(s), true, s.state));
-                let begun = (parts_of(steps).iter().zip(&e.steps)).any(|(p, s)| {
-                    let alone = s.tool == Tool::Pen || same_colour(s.material_colour, colour);
+                let begun = e.steps.iter().any(|s| {
                     s.state != StepState::Pending
                         && s.material_id == *material
-                        && (alone || p.is_on(material, colour))
+                        && (s.tool == Tool::Pen || may_be(s.material_colour, colour))
                 });
                 let offer = begun.then(|| offer(e.id.clone(), "", Err(why.into())));
                 offer.into_iter().collect()
