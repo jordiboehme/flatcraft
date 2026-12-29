@@ -78,7 +78,8 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, method=Image.Q
   the machines show as connected. Every shot sets the Machines panel to folded (a slim rail), so the
   crops keep their framing.
 - Every shot has a hand that is ready but writes nothing (`idle_hand`), so Handwriting in the ribbon
-  is not dimmed, as in a release.
+  is not dimmed, as in a release. It has the name of the shipped model, so the row Hand says
+  Built-in.
 - `handwriting.png` opens `handwriting-card.flatcraft`, whose strokes were written once with the real
   model: they differ a little from computer to computer. To write the card again, for other words
   or another take (`CARD_WORDS`, `CARD_TAKES`), run
