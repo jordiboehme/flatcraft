@@ -153,7 +153,7 @@ pub fn path(config_dir: &Path, entry_id: &str) -> Option<PathBuf> {
 }
 
 /// Whether a job like `job` cuts or draws on a sheet: it is for a plotter.
-fn takes_room(job: &FrozenJob) -> bool {
+pub(crate) fn takes_room(job: &FrozenJob) -> bool {
     machines::kind(&job.profile) == MachineKind::Usb
         && (job.steps.iter()).all(|s| matches!(s.payload, Payload::Commands(_)))
 }

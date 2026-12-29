@@ -343,7 +343,7 @@ fn an_import_goes_beside_earlier_cuts() {
 // ------------------------------------- a plotter that FlatCraft turns the blade for
 
 /// A new design on a Cameo 2 with host compensation, where a job cut `boxes`.
-fn steered(boxes: &[[f64; 4]]) -> Shop {
+pub(crate) fn steered(boxes: &[[f64; 4]]) -> Shop {
     let d = dirs();
     host_plotter(d.config.path(), "usb-host", "silhouette-cameo-2", 0.3, 0.3);
     let s = session(&d);

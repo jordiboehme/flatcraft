@@ -1630,6 +1630,11 @@ impl Ends {
     pub(crate) fn next(&self, ends: impl IntoIterator<Item = Result<(), TransportError>>) {
         *self.0.lock().unwrap() = ends.into_iter().collect();
     }
+
+    /// The preset the machine has now, for a job that is run again.
+    pub(crate) fn has(&self, profile: PlotterProfile) {
+        *self.1.lock().unwrap() = Some(profile);
+    }
 }
 
 impl Transport for Ends {

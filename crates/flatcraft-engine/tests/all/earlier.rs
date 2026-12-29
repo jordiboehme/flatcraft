@@ -98,7 +98,13 @@ pub(crate) fn on(s: &mut Session) {
 pub(crate) fn tick(s: &mut Session, ids: &[&String]) {
     let key = key(s);
     let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
-    earlier::set_jobs(s, &key, &ids).unwrap();
+    pick(s, &key, &ids);
+}
+
+/// Ticks the jobs `ids` on the sheet `at`.
+pub(crate) fn pick(s: &mut Session, at: &SheetKey, ids: &[String]) {
+    let picked = Look::at(s, at.clone()).pick(ids);
+    earlier::set_jobs(s, picked).unwrap();
 }
 
 /// Another window on the same computer, with an empty design for `like`.
@@ -1248,7 +1254,7 @@ fn a_job_without_a_colour_stays_for_colours_to_come() {
         colour: Some([0xD6, 0x28, 0x28]),
         ..none.clone()
     };
-    earlier::set_jobs(&mut shop.s, &none, &[]).unwrap();
+    pick(&mut shop.s, &none, &[]);
     assert_eq!(earlier::sheet(&shop.s, &none).jobs, [] as [String; 0]);
     assert_eq!(earlier::sheet(&shop.s, &red).jobs, [plain.as_str()]);
     // A new sheet, with nothing ticked on the old one any more.
@@ -1278,11 +1284,11 @@ fn a_job_without_a_colour_can_be_ticked_by_hand() {
         second.clone(),
         third.clone(),
     ];
-    earlier::set_jobs(&mut shop.s, &none, &all).unwrap();
+    pick(&mut shop.s, &none, &all);
     let there = |s: &Session| earlier::sheet(s, &blue).jobs;
     assert_eq!(there(&shop.s), [plain.as_str(), second.as_str()]);
     // Unticked by hand it is gone there too.
-    earlier::set_jobs(&mut shop.s, &none, &all[1..]).unwrap();
+    pick(&mut shop.s, &none, &all[1..]);
     assert_eq!(there(&shop.s), [second.as_str()]);
 }
 
@@ -1345,7 +1351,7 @@ fn what_changes_nothing_is_not_written() {
     let mine = machines_text(&shop.d) + "# mine\n";
     std::fs::write(&file, &mine).unwrap();
     earlier::set(&mut shop.s, &key, true).unwrap();
-    earlier::set_jobs(&mut shop.s, &key, &[id]).unwrap();
+    pick(&mut shop.s, &key, &[id]);
     earlier::set_distance(&mut shop.s, &key, 5.0).unwrap();
     assert_eq!(machines_text(&shop.d), mine);
     earlier::new_sheet(&mut shop.s, &key).unwrap();

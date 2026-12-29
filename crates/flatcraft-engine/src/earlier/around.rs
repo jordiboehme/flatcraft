@@ -17,6 +17,7 @@ use flatcraft_core::nodes::Tree;
 use kurbo::{Point, Rect, Vec2};
 use serde_json::{Value, json};
 
+use super::ahead::JobSheets;
 use super::{Ghosts, Look, OnMat, SheetKey, sheet};
 use crate::cut_list::sheet::Pick;
 use crate::cutgeom::Knife;
@@ -117,14 +118,21 @@ impl Reading {
     /// Reads the files. Slow: never on the UI thread or under the session
     /// lock.
     pub fn read(self) -> Vec<Known> {
-        let one = |(look, log): (Look, CutLogKey)| Known {
+        let one = |(look, log)| Known::read(look, log);
+        self.0.into_iter().map(one).collect()
+    }
+}
+
+impl Known {
+    /// Reads the files of `look`, whose cut log was read at `log`. Slow.
+    pub(super) fn read(look: Look, log: CutLogKey) -> Self {
+        Self {
             ghosts: look.ghosts(),
             jobs: look.sheet.jobs,
             colour: look.sheet.colour,
             key: look.key,
             log,
-        };
-        self.0.into_iter().map(one).collect()
+        }
     }
 }
 
@@ -144,7 +152,7 @@ pub fn known(s: &Session, key: &SheetKey) -> Option<Arc<Known>> {
     current(s, key, &sheet(s, key))
 }
 
-fn current(s: &Session, key: &SheetKey, ticks: &super::Sheet) -> Option<Arc<Known>> {
+pub(super) fn current(s: &Session, key: &SheetKey, ticks: &super::Sheet) -> Option<Arc<Known>> {
     let of_key = s.earlier_known.iter().find(|k| k.key == *key)?;
     let same = of_key.jobs == ticks.jobs
         && of_key.colour == ticks.colour
@@ -264,10 +272,24 @@ impl Around {
         at: &OnMat,
         known: impl Fn(&SheetKey, &super::Sheet) -> Option<Arc<Known>>,
     ) -> Self {
+        let sheets = needed(doc).map(|step| (step.id, at.key(doc, step)));
+        Self::over(sheets, |key| sheet(s, key), known)
+    }
+
+    /// Around what `known` has for each of `sheets`, with what is ticked
+    /// there.
+    pub(super) fn over(
+        sheets: impl IntoIterator<Item = (StepId, SheetKey)>,
+        ticks: impl Fn(&SheetKey) -> super::Sheet,
+        known: impl Fn(&SheetKey, &super::Sheet) -> Option<Arc<Known>>,
+    ) -> Self {
         let mut around = Self::default();
-        for step in needed(doc) {
-            let key = at.key(doc, step);
-            let ticks = sheet(s, &key);
+        for (step, key) in sheets {
+            if let Some(i) = around.sheets.iter().position(|k| k.key == key) {
+                around.of.insert(step, i);
+                continue;
+            }
+            let ticks = ticks(&key);
             around.distance_mm = ticks.distance_mm;
             if ticks.jobs.is_empty() {
                 continue;
@@ -276,17 +298,13 @@ impl Around {
                 around.unread = true;
                 continue;
             };
-            let there = around.sheets.iter().position(|k| k.key == key);
-            let i = there.unwrap_or_else(|| {
-                for why in &known.ghosts.missing {
-                    if !around.missing.contains(why) {
-                        around.missing.push(why.clone());
-                    }
+            for why in &known.ghosts.missing {
+                if !around.missing.contains(why) {
+                    around.missing.push(why.clone());
                 }
-                around.sheets.push(known);
-                around.sheets.len() - 1
-            });
-            around.of.insert(step.id, i);
+            }
+            around.of.insert(step, around.sheets.len());
+            around.sheets.push(known);
         }
         around
     }
@@ -416,28 +434,41 @@ impl Around {
     /// What of the design is too near to an earlier cut as it is cut, and
     /// whose weeding is.
     pub(crate) fn found(&self, doc: &Document, facts: &MirrorFacts, knife: Knife) -> Found {
+        if self.sheets.is_empty() {
+            return self.found_of(&[], &[], |_| None, 0.0);
+        }
+        let lies = as_cut(doc, cut_flip(doc, facts, knife).as_ref(), knife);
+        let name = |id| doc.job.step(id).map(|s| s.name.clone());
+        self.found_of(&lies, &weeding(doc, &lies), name, 0.0)
+    }
+
+    /// [`Around::found`] for what is cut at `lies` with the weeding `zones`,
+    /// in steps called `name`. The boxes may reach `beyond_mm` further than
+    /// what they stand for.
+    pub(super) fn found_of(
+        &self,
+        lies: &[(ObjectId, StepId, Rect)],
+        zones: &[Weeding],
+        name: impl Fn(StepId) -> Option<String>,
+        beyond_mm: f64,
+    ) -> Found {
         let mut found = Found {
             distance_mm: self.distance_mm,
             missing: self.missing.clone(),
             unread: self.unread,
             ..Default::default()
         };
-        if self.sheets.is_empty() {
-            return found;
-        }
-        let lies = as_cut(doc, cut_flip(doc, facts, knife).as_ref(), knife);
-        for (id, step, b) in &lies {
-            if self.is_near(*step, *b) {
+        for (id, step, b) in lies {
+            if self.is_near(*step, *b, beyond_mm) {
                 found.too_near.push(*id);
             }
         }
-        for zone in weeding(doc, &lies) {
-            let step = doc.job.step(zone.step);
-            let Some(step) = step.filter(|_| self.is_crossed(&zone)) else {
+        for zone in zones.iter().filter(|zone| self.is_crossed(zone)) {
+            let Some(name) = name(zone.step) else {
                 continue;
             };
-            if !found.weeding.contains(&step.name) {
-                found.weeding.push(step.name.clone());
+            if !found.weeding.contains(&name) {
+                found.weeding.push(name);
             }
         }
         found
@@ -448,8 +479,8 @@ impl Around {
         sheet.map_or(&[], |known| known.ghosts.boxes.as_slice())
     }
 
-    fn is_near(&self, step: StepId, b: Rect) -> bool {
-        let distance = self.distance_mm - NEAR_SLACK_MM;
+    fn is_near(&self, step: StepId, b: Rect, beyond_mm: f64) -> bool {
+        let distance = self.distance_mm - NEAR_SLACK_MM - beyond_mm;
         self.ghosts(step).iter().any(|g| nearer(b, *g, distance))
     }
 
@@ -533,23 +564,9 @@ pub struct NoGo {
 }
 
 impl NoGo {
-    /// For a job of the design `st` that goes to `to`. What was not handed in
-    /// is read here: call it without the session lock.
-    pub(crate) fn of_job(s: &Session, st: &DocState, to: Destination) -> Self {
-        let doc = &st.document;
-        let Some(at) = on_mat(to, doc) else {
-            return Self::default();
-        };
-        let mut reading = Reading::default();
-        for key in needed(doc).map(|step| at.key(doc, step)) {
-            reading.add(s, key, |s, key, ticks| current(s, key, ticks).is_none());
-        }
-        let read: Vec<Arc<Known>> = reading.read().into_iter().map(Arc::new).collect();
-        let known = |key: &SheetKey, ticks: &super::Sheet| {
-            let new = read.iter().find(|k| k.key == *key).cloned();
-            new.or_else(|| current(s, key, ticks))
-        };
-        Around::on(s, doc, &at, known).no_go()
+    /// Whether earlier cuts take room on the sheet of `step`, or may.
+    pub(crate) fn takes_room(&self, step: StepId) -> bool {
+        self.unread || self.steps.get(&step).is_some_and(|b| !b.is_empty())
     }
 
     /// What lies there for the search of a step on the sheet `area`.
@@ -565,6 +582,37 @@ impl NoGo {
         };
         Some(OtherStep::outlines(boxes.iter().map(ring).collect(), area))
     }
+}
+
+/// The sheets of a job of the design `st` that goes to `to`. What was not
+/// handed in is read here: call it without the session lock.
+pub(crate) fn sheets_of_job(s: &Session, st: &DocState, to: Destination) -> JobSheets {
+    let doc = &st.document;
+    let Some(at) = on_mat(to, doc) else {
+        return JobSheets::new(BTreeMap::new(), Vec::new());
+    };
+    JobSheets::new(
+        needed(doc)
+            .map(|step| (step.id, at.key(doc, step)))
+            .collect(),
+        unread(s, doc, &at).read(),
+    )
+}
+
+/// What a job of `doc` on `at` lacks of what is ticked for it.
+fn unread(s: &Session, doc: &Document, at: &OnMat) -> Reading {
+    let mut reading = Reading::default();
+    for key in needed(doc).map(|step| at.key(doc, step)) {
+        reading.add(s, key, |s, key, ticks| current(s, key, ticks).is_none());
+    }
+    reading
+}
+
+/// Whether a job of the design `st` that goes to `to` can be planned without
+/// reading a file: all that is ticked for it was handed in.
+pub(crate) fn is_read(s: &Session, st: &DocState, to: Destination) -> bool {
+    let doc = &st.document;
+    on_mat(to, doc).is_none_or(|at| unread(s, doc, &at).is_empty())
 }
 
 /// The steps an object is cut in: its own, and those of what moves with it,
@@ -610,7 +658,11 @@ impl Kin {
 }
 
 /// The box of each object of `doc` that is cut, where `flip` cuts it.
-fn as_cut(doc: &Document, flip: Option<&CutFlip>, knife: Knife) -> Vec<(ObjectId, StepId, Rect)> {
+pub(super) fn as_cut(
+    doc: &Document,
+    flip: Option<&CutFlip>,
+    knife: Knife,
+) -> Vec<(ObjectId, StepId, Rect)> {
     let left = left_out(doc);
     let cut = (doc.objects.iter()).filter(|o| o.bridge.is_none() && is_cut(o, &left));
     let boxes = cut.filter_map(|o| Some((o.id, o.step, drawn_bounds(doc, o, knife)?)));
@@ -667,7 +719,8 @@ fn bridges_beside(doc: &Document, knife: Knife) -> f64 {
 }
 
 /// Where a step cuts its weeding.
-struct Weeding {
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Weeding {
     step: StepId,
     /// The box of the objects that are cut, without their bridges.
     cut: Rect,
@@ -680,7 +733,7 @@ struct Weeding {
 /// The weeding of `doc`, whose objects are cut at `lies`, around what
 /// [`flatcraft_path::weed::generate`] puts it around: all of a step, or each
 /// object or whole group, where boxes that would touch are one.
-fn weeding(doc: &Document, lies: &[(ObjectId, StepId, Rect)]) -> Vec<Weeding> {
+pub(super) fn weeding(doc: &Document, lies: &[(ObjectId, StepId, Rect)]) -> Vec<Weeding> {
     let steps: Vec<_> = (doc.job.steps.iter())
         .filter(|s| s.tool == Tool::Blade && s.weed.any())
         .collect();
@@ -773,6 +826,27 @@ impl Found {
         })
     }
 
+    /// The objects called `names` that are too near, in a sentence; without a
+    /// name it is the job.
+    pub(crate) fn of_objects(&self, names: &[&str]) -> String {
+        let (what, lie, are) = match names.len() {
+            0 => ("This job".to_string(), "lies", "is"),
+            1 => (crate::report::names(names), "lies", "is"),
+            _ => (crate::report::names(names), "lie", "are"),
+        };
+        let mm = crate::report::mm(self.distance_mm);
+        format!("{what} {lie} on an earlier cut or {are} nearer to one than {mm}.")
+    }
+
+    /// All there is to say before the cut, in sentences; `name` knows the
+    /// objects.
+    pub(crate) fn said<'a>(&self, name: impl Fn(ObjectId) -> Option<&'a str>) -> Vec<String> {
+        let names: Vec<&str> = self.too_near.iter().filter_map(|id| name(*id)).collect();
+        let near = (!self.too_near.is_empty()).then(|| self.of_objects(&names));
+        let near = near.into_iter().chain(self.of_weeding());
+        near.chain(self.not_known()).collect()
+    }
+
     /// The `earlier_cuts` of a command's answer.
     fn answer(&self) -> Value {
         let mut warnings = self.not_known();
@@ -791,6 +865,12 @@ impl Found {
             "warnings": warnings,
         })
     }
+}
+
+/// All there is to say of the design `st` before it is cut where it goes.
+pub(crate) fn said(s: &Session, st: &DocState) -> Vec<String> {
+    let name = |id| st.document.get(id).map(|o| o.name.as_str());
+    found(s, st).map_or_else(Vec::new, |found| found.said(name))
 }
 
 /// The sentence for a ticked job whose place is not known; `why` is its name

@@ -41,6 +41,7 @@ use crate::outlines::{self, Outline, OutlineMedia, OutlinePath, OutlineStep};
 use crate::session::Session;
 use crate::steps::{CutFrom, surely_another_sheet};
 
+pub mod ahead;
 pub mod around;
 
 pub use around::{Known, Placed, PlacedNext, Reading, catch_up, hand_in, known, may_read, place};
@@ -304,11 +305,15 @@ impl OnMat {
 
     /// The sheet of `step` of `doc`.
     fn key(&self, doc: &Document, step: &Step) -> SheetKey {
+        self.sheet(step, sheet_colour(doc, step))
+    }
+
+    fn sheet(&self, step: &Step, colour: Option<[u8; 3]>) -> SheetKey {
         SheetKey {
             machine: self.machine.clone(),
             mat_id: self.mat_id.clone(),
             material_id: step.material_id.clone(),
-            colour: sheet_colour(doc, step),
+            colour,
         }
     }
 }
@@ -328,6 +333,14 @@ fn sheet_colour(doc: &Document, step: &Step) -> Option<[u8; 3]> {
         s.id == step.id || doc.objects.iter().any(own)
     };
     let steps: Vec<&Step> = doc.job.steps.iter().filter(|s| cuts(s)).collect();
+    sheet_colour_among(&steps, step)
+}
+
+/// [`sheet_colour`] for a job with these `steps`.
+fn sheet_colour_among(steps: &[&Step], step: &Step) -> Option<[u8; 3]> {
+    if step.tool == Tool::Blade && step.material_colour.is_some() {
+        return step.material_colour;
+    }
     let numbers = sheet_numbers(steps.iter().map(|s| s.mat_stays_loaded));
     let at = steps.iter().position(|s| s.id == step.id)?;
     let on_it = |range: std::ops::Range<usize>| {
@@ -349,8 +362,13 @@ fn sheet_colour(doc: &Document, step: &Step) -> Option<[u8; 3]> {
 /// What is remembered of the sheet `key` and its machine.
 pub fn sheet(s: &Session, key: &SheetKey) -> Sheet {
     let machine = s.machines.get(&key.machine);
-    let earlier = machine.map(|m| m.remembered.earlier.clone());
-    let earlier = earlier.unwrap_or_default();
+    machine.map_or_else(
+        || sheet_of(&Earlier::default(), key),
+        |m| sheet_of(&m.remembered.earlier, key),
+    )
+}
+
+fn sheet_of(earlier: &Earlier, key: &SheetKey) -> Sheet {
     let ticks = earlier.ticks(key);
     Sheet {
         mat_id: ticks.mat_id,
@@ -368,44 +386,38 @@ pub fn set(s: &mut Session, key: &SheetKey, on: bool) -> Result<(), String> {
     change(s, key, |earlier| earlier.on = on)
 }
 
-/// Ticks the jobs `ids` ([`Offer::id`]) on the sheet `key` and no others.
-pub fn set_jobs(s: &mut Session, key: &SheetKey, ids: &[String]) -> Result<(), String> {
-    let new = without_a_colour(s, key, ids);
-    change(s, key, |earlier| {
+/// Jobs to tick on a sheet, with what only their files say ([`Look::pick`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picked {
+    key: SheetKey,
+    ids: Vec<String>,
+    /// Those that were cut without a colour; none for a sheet with a colour.
+    any_colour: Vec<String>,
+}
+
+/// Ticks the jobs of `picked` on its sheet and no others. Quick: it reads no
+/// outline.
+pub fn set_jobs(s: &mut Session, picked: Picked) -> Result<(), String> {
+    let Picked {
+        key,
+        ids,
+        any_colour,
+    } = picked;
+    change(s, &key, |earlier| {
         let mut seen = HashSet::new();
-        let mut ticks = earlier.ticks(key);
+        let mut ticks = earlier.ticks(&key);
         let was = std::mem::take(&mut ticks.jobs);
         ticks.jobs = ids.iter().filter(|id| seen.insert(*id)).cloned().collect();
         // What was not ticked here is not unticked now.
         let unticked = |id: &String| was.contains(id) && !ids.contains(id);
         ticks.any_colour.retain(|id| !unticked(id));
-        for id in new {
+        for id in any_colour {
             if !was.contains(&id) && !ticks.any_colour.contains(&id) {
                 ticks.any_colour.push(id);
             }
         }
-        earlier.set_ticks(key, ticks);
+        earlier.set_ticks(&key, ticks);
     })
-}
-
-/// Those of `ids` that were cut without a colour; none for a sheet with a
-/// colour. Which of them are new only the file knows: another window may have
-/// changed it. It reads the outline only of a job that has steps with and
-/// without one.
-fn without_a_colour(s: &Session, key: &SheetKey, ids: &[String]) -> Vec<String> {
-    if key.colour.is_some() {
-        return Vec::new();
-    }
-    let look = Look {
-        key: key.clone(),
-        sheet: sheet(s, key),
-        config_dir: s.config_dir.clone(),
-        log: s.cut_log(),
-    };
-    (ids.iter())
-        .filter(|id| look.may_be_any_colour(id))
-        .cloned()
-        .collect()
 }
 
 /// How far a new job stays away from the ticked ones, on every sheet of the
@@ -747,13 +759,30 @@ impl Look {
     /// the file in every frame, others call [`Session::follow_tools`] first to
     /// see the tick of a job that just ended.
     pub fn of(s: &Session) -> Result<Self, String> {
-        let key = key(s)?;
-        Ok(Self {
+        Ok(Self::at(s, key(s)?))
+    }
+
+    /// For the sheet `key`, as [`Self::of`].
+    pub fn at(s: &Session, key: SheetKey) -> Self {
+        Self {
             sheet: sheet(s, &key),
             key,
             config_dir: s.config_dir.clone(),
             log: s.cut_log(),
-        })
+        }
+    }
+
+    /// The jobs `ids` ([`Offer::id`]) for [`set_jobs`]. Which of them were cut
+    /// without a colour only the sheet without one asks, and reads the outline
+    /// of a job that has steps with and without one: call it without the
+    /// session lock.
+    pub fn pick(&self, ids: &[String]) -> Picked {
+        let any = |id: &&String| self.key.colour.is_none() && self.may_be_any_colour(id);
+        Picked {
+            key: self.key.clone(),
+            ids: ids.to_vec(),
+            any_colour: ids.iter().filter(any).cloned().collect(),
+        }
     }
 
     /// What a job may have to be on this sheet: the colour it is remembered
@@ -1017,14 +1046,20 @@ fn whole(ring: &[Point]) -> Vec<(i64, i64)> {
 /// The boxes of one job: what each object cuts together. A weeding line and
 /// the warm-up cut belong to none and have their own.
 fn boxes_of(paths: &[&OutlinePath]) -> Vec<Rect> {
+    boxes_of_lines(paths.iter().map(|p| (&p.points_mm[..], p.kind, p.object)))
+}
+
+/// [`boxes_of`] for lines with their kind and the id of their object. Each has
+/// a point.
+fn boxes_of_lines<'a>(lines: impl Iterator<Item = (&'a [Point], ToolpathKind, u64)>) -> Vec<Rect> {
     let mut objects: HashMap<u64, Rect> = HashMap::new();
     let mut boxes = Vec::new();
-    for p in paths {
-        let first = Rect::from_points(p.points_mm[0], p.points_mm[0]);
-        let own = p.points_mm.iter().fold(first, |b, p| b.union_pt(*p));
-        match p.kind {
+    for (points, kind, object) in lines {
+        let first = Rect::from_points(points[0], points[0]);
+        let own = points.iter().fold(first, |b, p| b.union_pt(*p));
+        match kind {
             ToolpathKind::Cut => {
-                let all = objects.entry(p.object).or_insert(own);
+                let all = objects.entry(object).or_insert(own);
                 *all = all.union(own);
             }
             ToolpathKind::Weed | ToolpathKind::Alignment => boxes.push(own),

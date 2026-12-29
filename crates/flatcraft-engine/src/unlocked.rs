@@ -724,7 +724,7 @@ pub fn queue_window_send(
     let (click, planned) = {
         let mut s = lock(session);
         let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, false)?;
-        let planned = still_planned(&s, planned)?;
+        let planned = still_planned(&s, planned, &click)?;
         (click, planned)
     };
     match planned {
@@ -747,12 +747,25 @@ pub fn window_file_click(
 ) -> Result<(crate::jobs::send::Click, Option<Planned>), CommandError> {
     let mut s = lock(session);
     let click = window_click(&mut s, doc_id, plotter_id, machine_id, None, true)?;
-    let planned = still_planned(&s, planned)?;
+    let planned = still_planned(&s, planned, &click)?;
     Ok((click, planned))
 }
 
 /// `planned`, while it is the plan of the active document as the cut lies.
-fn still_planned(s: &Session, planned: Option<Planned>) -> Result<Option<Planned>, CommandError> {
+/// Never while an outline of an earlier cut on its sheets is not read: that
+/// plan could not keep off it, and the click would have to read the file.
+fn still_planned(
+    s: &Session,
+    planned: Option<Planned>,
+    click: &crate::jobs::send::Click,
+) -> Result<Option<Planned>, CommandError> {
+    let to = crate::destination::Destination {
+        machine: Some(click.machine().clone()),
+        plotter: click.profile().clone(),
+    };
+    if !crate::earlier::around::is_read(s, s.doc(), to) {
+        return Ok(None);
+    }
     let doc = &s.doc().document;
     let facts = crate::mirror::MirrorFacts::from_session(doc, s);
     let (placing, gap) = (s.placing_plotter()?, s.prefs.roll_start_gap());

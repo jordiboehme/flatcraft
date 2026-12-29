@@ -20,7 +20,8 @@ use crate::commands::{effective_media, profile_error};
 use crate::cut_list::take;
 use crate::cutgeom::Knife;
 use crate::destination::Destination;
-use crate::earlier::around::NoGo;
+use crate::earlier::ahead::Ahead;
+use crate::earlier::around::sheets_of_job;
 use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
 use crate::job::{self, JobInput, JobResult};
 use crate::machines::{Machine, SaveTo};
@@ -262,7 +263,10 @@ pub fn freeze(
         machine: Some(machine.clone()),
         plotter: profile.clone(),
     };
-    let no_go = NoGo::of_job(s, st, to);
+    let sheets = sheets_of_job(s, st, to.clone());
+    let no_go = sheets.no_go(s);
+    let as_cut = (&doc, place.flip.as_ref(), knife);
+    let earlier = Ahead::of_design(s, st, to, &sheets, as_cut);
     let mut steps = Vec::with_capacity(run.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -537,6 +541,7 @@ pub fn freeze(
         part_of_a_job: part && place.start.is_some(),
         without_a_test: place.start.is_some_and(|s| s.without_a_test),
         goes_back: same_place_again && !part,
+        earlier,
         designs: Vec::new(),
         design: DesignSlot::new(Design::Frozen {
             document: Arc::new(take::as_saved(s, &st.document)),
@@ -1054,6 +1059,7 @@ pub fn freeze_built(
         part_of_a_job: false,
         without_a_test,
         goes_back,
+        earlier: Ahead::default(),
         designs: Vec::new(),
         design: design.map_or_else(DesignSlot::default, |document| {
             DesignSlot::new(Design::Frozen {

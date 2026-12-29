@@ -181,11 +181,13 @@ pub struct Check {
     pub hidden: bool,
     /// Lines that ask nothing of the person: a hidden step that is still
     /// cut, a step left out because it has nothing to cut, objects
-    /// mirrored by hand in a cut that mirrors them again.
+    /// mirrored by hand in a cut that mirrors them again, and first how the
+    /// job lies to the earlier cuts on its sheets.
     pub info: Vec<String>,
-    /// How many lines of `info`, from the first on, are about the tool of a
-    /// step: values set for another blade, another tool than the project's.
-    /// The window makes them easy to notice.
+    /// How many lines of `info`, from the first on, the window makes easy to
+    /// notice: that the job lies on an earlier cut, and what is about the tool
+    /// of a step (values set for another blade, another tool than the
+    /// project's).
     #[serde(skip)]
     pub tool_notes: usize,
     /// How the step is cut mirrored: layout or each_group; `None` (null)
@@ -690,6 +692,9 @@ pub struct FrozenJob {
     /// back at the origin after it: the same job again cuts over it. Not
     /// stored either.
     pub goes_back: bool,
+    /// Where it cuts on a mat, to see before the start check whether that is on
+    /// an earlier cut. Not stored either: a job run again goes by its lines.
+    pub earlier: crate::earlier::ahead::Ahead,
     /// The designs of the cut list that were packed together for this job;
     /// empty for any other job. A joined job belongs to no open document
     /// ([`Self::at_click`]) and to no file ([`Self::path`]).
@@ -765,10 +770,23 @@ impl FrozenJob {
     }
 
     /// What the plan of every step has to say, and in a joined job first
-    /// what opening its designs said.
+    /// what opening its designs said. How it lies to the earlier cuts is in
+    /// [`Self::earlier`].
     pub fn warnings(&self) -> Vec<String> {
         let all = self.steps.iter().flat_map(|s| &s.summary.warnings);
         all.cloned().collect()
+    }
+
+    /// [`Self::warnings`] with `earlier`, what there is to say of the earlier
+    /// cuts. The sheet of a joined job may have said some of it.
+    pub(super) fn warnings_with(&self, earlier: &[String]) -> Vec<String> {
+        let mut all = self.warnings();
+        for said in earlier {
+            if !all.contains(said) {
+                all.push(said.clone());
+            }
+        }
+        all
     }
 
     /// Whether designs of the cut list were packed together for this job.
@@ -824,9 +842,10 @@ pub struct JobView {
     /// other job.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub designs: Vec<CutDesign>,
-    /// The warnings of a joined job ([`FrozenJob::warnings`]), to show
-    /// before the knife moves; until it is planned only those of its
-    /// designs. Empty for any other job.
+    /// What to show before the knife moves: how the job lies to the earlier
+    /// cuts on its sheets ([`crate::earlier::ahead`]), and for a joined job
+    /// all its warnings ([`FrozenJob::warnings`]); until that one is planned
+    /// only those of its designs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// The id of the job's cut log entry, once a job that ran ended.

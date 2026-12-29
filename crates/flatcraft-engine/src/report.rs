@@ -1242,15 +1242,7 @@ fn on_earlier_cuts(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
         .collect();
     if !near.is_empty() {
         let list: Vec<&str> = near.iter().map(|o| o.name.as_str()).collect();
-        let (lie, are) = match near.len() {
-            1 => ("lies", "is"),
-            _ => ("lie", "are"),
-        };
-        let message = format!(
-            "{} {lie} on an earlier cut or {are} nearer to one than {}.",
-            names(&list),
-            mm(found.distance_mm)
-        );
+        let message = found.of_objects(&list);
         let hint = "Move the design to a free spot, or untick the earlier job when another sheet is on the mat.";
         out.push(place(issue(
             near.iter().map(|o| o.id.0).collect(),

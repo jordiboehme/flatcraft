@@ -255,7 +255,13 @@ pub(crate) fn dropped_short_warning(n: usize) -> String {
 /// rounding to plotter steps left
 /// ([`rounding_warnings`]). The job build and the offset series both use
 /// it.
-pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -> Vec<String> {
+/// `earlier`: only earlier cuts leave no room for the alignment cut.
+pub(crate) fn plan_warnings(
+    plan: &CutPlan,
+    per_object: bool,
+    at_origin: bool,
+    earlier: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if plan.dropped_short > 0 {
         out.push(dropped_short_warning(plan.dropped_short));
@@ -274,7 +280,11 @@ pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -
         out.push(freed_early_warning(plan.freed_early));
     }
     if plan.alignment == Alignment::NoRoom {
-        out.push(NO_ROOM_TO_ALIGN.to_string());
+        let why = match earlier {
+            true => NO_ROOM_BESIDE_EARLIER,
+            false => NO_ROOM_TO_ALIGN,
+        };
+        out.push(why.to_string());
     }
     out.extend(rounding_warnings(&plan.rounding));
     out
@@ -283,6 +293,10 @@ pub(crate) fn plan_warnings(plan: &CutPlan, per_object: bool, at_origin: bool) -
 /// The note when no free spot was found for the alignment cut. The blade
 /// then turns at the first shape, as in every job before 0.4.0.
 pub const NO_ROOM_TO_ALIGN: &str = "No free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit of free space beside it helps.";
+
+/// [`NO_ROOM_TO_ALIGN`] when there would be a spot without the earlier cuts on
+/// the sheet.
+pub const NO_ROOM_BESIDE_EARLIER: &str = "The earlier cuts on this sheet leave no free spot for a warm-up cut near the first shape, so its first corner may get a tiny tail. A bit more distance to them helps.";
 
 /// The warning that `n` holes or inner pieces of a visible outline are cut
 /// after their piece comes free: without a mat the sheet only feeds
@@ -1935,7 +1949,13 @@ impl JobResult {
     pub fn is_quiet(&self, index: usize) -> bool {
         self.warnings
             .get(index)
-            .is_some_and(|w| w == NO_ROOM_TO_ALIGN)
+            .is_some_and(|w| w == NO_ROOM_TO_ALIGN || w == NO_ROOM_BESIDE_EARLIER)
+    }
+
+    /// Whether only the earlier cuts on the sheet leave no room for the
+    /// alignment cut.
+    pub fn earlier_cuts_in_the_way(&self) -> bool {
+        self.warnings.iter().any(|w| w == NO_ROOM_BESIDE_EARLIER)
     }
 
     /// The warnings that are real problems, not the person's own choices and
@@ -2516,10 +2536,20 @@ pub(crate) fn build_planned_with(
             CommandError::Refused(other.to_string()).into()
         }
     })?;
+    // Rare, so it may take a second plan to say why.
+    let earlier =
+        cut_plan.alignment == Alignment::NoRoom && input.no_go.takes_room(job.primary().id) && {
+            let mut without = input.clone();
+            without.no_go = Default::default();
+            pipeline.other_steps = sheet::others(&without, area, true).into();
+            plan_with_regions(&placed, &pipeline, &regions)
+                .is_ok_and(|p| p.alignment == Alignment::Cut)
+        };
     warnings.extend(plan_warnings(
         &cut_plan,
         job.primary().weed.per_object,
         input.start.is_some(),
+        earlier,
     ));
 
     let settings = cut_settings(input);
@@ -3198,11 +3228,11 @@ mod tests {
             kurbo::Point::ZERO,
         );
         let mut p = plan(&input, &s).unwrap();
-        assert!(plan_warnings(&p, false, false).is_empty());
+        assert!(plan_warnings(&p, false, false, false).is_empty());
         p.rounding.kept_left = 1;
         p.rounding.pushes_kept = 2;
         p.dropped_short = 1;
-        let w = plan_warnings(&p, false, false);
+        let w = plan_warnings(&p, false, false, false);
         assert_eq!(w.len(), 3, "{w:?}");
         assert_eq!(w[0], dropped_short_warning(1));
         assert!(

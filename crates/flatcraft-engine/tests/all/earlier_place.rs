@@ -24,8 +24,8 @@ use crate::calibrate::host_plotter;
 use crate::common::{dirs, import_svg, run, session};
 use crate::cut_list_sheet::{PLAIN, Shop};
 use crate::earlier::{
-    BLUE, MAT, RED, ROLL, active, colour, cut, frozen, key, next_sheet, now, on, set_material,
-    tick, values, window,
+    BLUE, MAT, RED, ROLL, active, colour, cut, frozen, key, next_sheet, now, on, pick,
+    set_material, tick, values, window,
 };
 
 /// How much nearer than asked for a packed box may be, mm.
@@ -621,7 +621,7 @@ fn what_is_not_read_is_never_taken_for_free() {
     // Other ticks have to be read again.
     let sheet = key(&shop.s);
     let id = now(&shop.s).jobs[0].clone();
-    earlier::set_jobs(&mut shop.s, &sheet, &[format!("{id}#1")]).unwrap();
+    pick(&mut shop.s, &sheet, &[format!("{id}#1")]);
     refused(&mut shop.s);
     // Without a tick there is nothing to read.
     earlier::new_sheet(&mut shop.s, &sheet).unwrap();
@@ -841,7 +841,7 @@ fn cut_together_goes_around_them() {
     assert_eq!(shop.s.jobs.jobs().len(), before);
     shop.s.unlocked_hook = None;
 
-    earlier::set_jobs(&mut shop.s, &sheet, &ticked).unwrap();
+    pick(&mut shop.s, &sheet, &ticked);
     let made = agent(&mut shop, "cut_list.cut_together", cut);
     assert_eq!(made["placed"][0]["count"], 3, "{made}");
     assert_eq!(made["left"][0]["count"], 6, "{made}");

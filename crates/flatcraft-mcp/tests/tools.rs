@@ -1106,7 +1106,9 @@ async fn an_agent_goes_around_earlier_cuts() {
         outlines::write(f._dir.path(), &job, "then-0", &JobEnd::Done).unwrap();
         let key = earlier::key(&s).unwrap();
         earlier::set(&mut s, &key, true).unwrap();
-        earlier::set_jobs(&mut s, &key, &["then-0".into(), "gone-0".into()]).unwrap();
+        let picked = earlier::Look::of(&s).unwrap();
+        let picked = picked.pick(&["then-0".into(), "gone-0".into()]);
+        earlier::set_jobs(&mut s, picked).unwrap();
         s.doc().document.objects[0].id.0
     };
     let execute = async |command: &str, params: Value| -> Value {

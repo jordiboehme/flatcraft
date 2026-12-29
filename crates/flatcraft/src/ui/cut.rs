@@ -1595,6 +1595,8 @@ pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw awa
 pub const NO_WARM_UP: &str = "no free spot";
 /// What its card adds then.
 pub const NO_WARM_UP_CARD: &str = "This time there is no free spot near the first shape. The job is fine without it, only the first corner may get a tiny tail. To get one, leave some free space beside the first shape. Objects that are hidden, skipped or in another step take up space too, because they may be cut already.";
+/// The same when only the earlier cuts on the sheet are in the way.
+pub const NO_WARM_UP_EARLIER_CARD: &str = "This time the earlier cuts on the sheet leave no free spot near the first shape. The job is fine without it, only the first corner may get a tiny tail. To get one, place the design a bit farther away from them.";
 /// The same in one line, for the simulation.
 pub const NO_WARM_UP_LINE: &str = "No free spot for a warm-up cut.";
 
@@ -1611,7 +1613,7 @@ fn warm_up_row(ui: &mut Ui, job: Option<&JobResult>, snap: &Snapshot) {
     match job.plan.alignment {
         Alignment::NotAsked => {}
         Alignment::NoRoom => {
-            blocks::data_row(ui, WARM_UP, &no_warm_up_card(), NO_WARM_UP, None);
+            blocks::data_row(ui, WARM_UP, &no_warm_up_card(job), NO_WARM_UP, None);
         }
         Alignment::Cut => {
             let cut = job
@@ -1628,8 +1630,12 @@ fn warm_up_row(ui: &mut Ui, job: Option<&JobResult>, snap: &Snapshot) {
     }
 }
 
-fn no_warm_up_card() -> String {
-    format!("{WARM_UP_CARD} {NO_WARM_UP_CARD}")
+fn no_warm_up_card(job: &JobResult) -> String {
+    let why = match job.earlier_cuts_in_the_way() {
+        true => NO_WARM_UP_EARLIER_CARD,
+        false => NO_WARM_UP_CARD,
+    };
+    format!("{WARM_UP_CARD} {why}")
 }
 
 /// The simulation's line when there was no room for the alignment cut.
@@ -1639,7 +1645,7 @@ pub(super) fn no_warm_up_line(ui: &mut Ui, job: &JobResult, t: &Tokens) -> bool 
         return false;
     }
     let r = blocks::status_line(ui, NO_WARM_UP_LINE, t.text_dim);
-    super::groups::card(&r, WARM_UP, &no_warm_up_card(), None, false);
+    super::groups::card(&r, WARM_UP, &no_warm_up_card(job), None, false);
     true
 }
 

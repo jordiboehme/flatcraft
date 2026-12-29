@@ -715,6 +715,7 @@ pub fn rebuild(
         part_of_a_job: false,
         without_a_test: false,
         goes_back: false,
+        earlier: Default::default(),
         // One step alone was cut for every design, too.
         designs: was.designs.clone(),
         design: was.design.clone(),

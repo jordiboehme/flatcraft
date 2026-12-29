@@ -564,7 +564,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         &merged, &objects, &cut, &emit_for, &media.id, &settings, end,
     )?;
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
-    warnings.extend(job::plan_warnings(&merged, false, false));
+    warnings.extend(job::plan_warnings(&merged, false, false, false));
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));

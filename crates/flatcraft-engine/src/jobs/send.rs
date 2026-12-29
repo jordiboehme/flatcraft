@@ -812,7 +812,7 @@ pub(crate) fn numbers(job: &FrozenJob) -> Value {
         "toolpaths": toolpaths,
         "cut_mm": cut_mm,
         "travel_mm": travel_mm,
-        "warnings": job.warnings(),
+        "warnings": job.warnings_with(&job.earlier.said),
     })
 }
 

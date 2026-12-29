@@ -32,7 +32,7 @@ use super::state::{
 };
 use super::stored;
 use crate::cutlog::{self, JobEnd, Target};
-use crate::earlier;
+use crate::earlier::{self, ahead::Ahead};
 use crate::machine_tools::{ToolIn, setup_is_in};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::outlines;
@@ -311,6 +311,8 @@ struct Entry {
     cut_log_entry: Option<String>,
     cut_log_error: Option<String>,
     not_ticked: Option<String>,
+    /// What the start check said of the earlier cuts, once it came.
+    earlier: Option<Vec<String>>,
     /// Why its data is not on disk ([`JobView::not_stored`]).
     not_stored: Option<String>,
     design_not_kept: Option<String>,
@@ -369,8 +371,13 @@ impl Entry {
                 None => self.joined.designs.clone(),
             },
             warnings: match &self.job {
-                Some(job) if job.is_joined() => job.warnings(),
-                Some(_) => Vec::new(),
+                Some(job) => {
+                    let earlier = self.earlier.as_ref().unwrap_or(&job.earlier.said);
+                    match job.is_joined() {
+                        true => job.warnings_with(earlier),
+                        false => earlier.clone(),
+                    }
+                }
                 None => self.joined.warnings.clone(),
             },
             cut_log_entry: self.cut_log_entry.clone(),
@@ -744,6 +751,7 @@ impl JobRunner {
             cut_log_entry: None,
             cut_log_error: None,
             not_ticked: None,
+            earlier: None,
             not_stored: None,
             design_not_kept: None,
             ended_at: None,
@@ -1966,6 +1974,10 @@ impl JobRunner {
         let named = self.as_said(job);
         let before = self.is_in(&named, i);
         let asked = check::hand_actions(&before, &named, i);
+        // The job before it may have been ticked since it was planned.
+        let earlier = (self.config_dir.as_deref())
+            .filter(|_| i == 0 && !folder)
+            .and_then(|dir| Ahead::now(job, dir));
         let unconfirmed;
         let failure;
         {
@@ -2003,6 +2015,14 @@ impl JobRunner {
             );
             if i > 0 {
                 c.hand_actions.clone_from(&asked);
+            }
+            if earlier.is_some() {
+                e.earlier = earlier;
+            }
+            if i == 0 {
+                let said = e.earlier.as_ref().unwrap_or(&job.earlier.said);
+                c.info.splice(0..0, said.iter().cloned());
+                c.tool_notes += said.len();
             }
             c.blocked = plotter.blocked.clone();
             c.changed_since = lines.to_vec();

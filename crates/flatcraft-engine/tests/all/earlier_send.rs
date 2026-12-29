@@ -1,0 +1,244 @@
+//! What a job says of the earlier cuts before it is cut (`earlier::ahead`):
+//! in the preview, in the answer of a send, in Jobs and in the start check.
+
+use std::sync::{Arc, Mutex};
+
+use flatcraft_engine::earlier;
+use flatcraft_engine::job::{self, JobInput, NO_ROOM_TO_ALIGN};
+use flatcraft_engine::jobs::{JobId, JobState};
+use flatcraft_engine::machines::{Machine, MachineId};
+use flatcraft_engine::session::{Origin, Session};
+use flatcraft_engine::{outlines, unlocked};
+use serde_json::{Value, json};
+
+use crate::cut_list_sheet::Shop;
+use crate::earlier::{cut, frozen, key, now};
+use crate::earlier_bridges::steered;
+use crate::earlier_place::{agent, beside, off_lock, read};
+use crate::stored_jobs::{Ends, finished, until};
+
+const ON_IT: &str = "'fox' lies on an earlier cut or is nearer to one than 5 mm.";
+const BOX: [f64; 4] = [30.0, 40.0, 20.0, 10.0];
+
+fn person(shop: &mut Shop, id: &str, params: Value) -> Value {
+    off_lock(shop, |s| unlocked::execute(s, id, params, Origin::User))
+        .unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+fn texts(v: &Value) -> Vec<String> {
+    let all = v.as_array().into_iter().flatten();
+    all.map(|w| w.as_str().unwrap().to_string()).collect()
+}
+
+/// The lines about earlier cuts among `all`.
+fn earlier_ones(all: &[String]) -> Vec<&str> {
+    let about = |w: &&String| w.contains("earlier cut") || w.contains("ticked jobs");
+    all.iter().filter(about).map(String::as_str).collect()
+}
+
+/// The start check of the job, once it waits.
+fn check_of(s: &Session, id: JobId) -> Vec<String> {
+    until("no start check", || {
+        matches!(s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+    });
+    match s.jobs.get(id).unwrap().state {
+        JobState::Waiting(c) => c.info,
+        _ => unreachable!(),
+    }
+}
+
+/// What the preview, the answer of the send, Jobs and the start check say.
+fn said(shop: &mut Shop, params: Value) -> [Vec<String>; 4] {
+    let preview = texts(&agent(shop, "job.preview", json!({}))["warnings"]);
+    let sent = person(shop, "job.send", params);
+    let id = JobId(sent["job_id"].as_u64().unwrap());
+    let info = check_of(&shop.s, id);
+    let row = shop.s.jobs.get(id).unwrap().warnings;
+    shop.s.jobs.cancel(id);
+    [preview, texts(&sent["warnings"]), row, info]
+        .map(|all| earlier_ones(&all).into_iter().map(String::from).collect())
+}
+
+#[test]
+fn a_job_on_an_earlier_cut_says_so_everywhere() {
+    let mut shop = beside(&[BOX]);
+    let fox = shop.rect("fox", [40.0, 45.0, 30.0, 30.0]);
+    shop.rect("free", [150.0, 150.0, 30.0, 30.0]);
+    for all in said(&mut shop, json!({})) {
+        assert_eq!(all, [ON_IT]);
+    }
+    // Clear of it, and off: not a word.
+    shop.run(
+        "object.move",
+        json!({ "ids": [fox], "x_mm": 100.0, "y_mm": 100.0 }),
+    );
+    assert!(said(&mut shop, json!({})).iter().all(Vec::is_empty));
+    shop.run(
+        "object.move",
+        json!({ "ids": [fox], "x_mm": 40.0, "y_mm": 45.0 }),
+    );
+    let sheet = key(&shop.s);
+    earlier::set(&mut shop.s, &sheet, false).unwrap();
+    assert!(said(&mut shop, json!({})).iter().all(Vec::is_empty));
+}
+
+/// A mirrored job is looked at where the plotter cuts it, and the weeding too.
+#[test]
+fn as_it_is_cut() {
+    let mut shop = beside(&[BOX]);
+    shop.rect("fox", [150.0, 45.0, 30.0, 30.0]);
+    shop.rect("free", [40.0, 150.0, 30.0, 30.0]);
+    assert!(said(&mut shop, json!({})).iter().all(Vec::is_empty));
+    shop.run("job.set_mirror", json!({ "mirror": "layout" }));
+    for all in said(&mut shop, json!({})) {
+        assert_eq!(all, [ON_IT]);
+    }
+}
+
+#[test]
+fn a_missing_outline_is_said() {
+    let mut shop = beside(&[BOX]);
+    let id = now(&shop.s).jobs[0].clone();
+    std::fs::remove_file(outlines::path(shop.d.config.path(), &id).unwrap()).unwrap();
+    shop.rect("fox", [150.0, 150.0, 30.0, 30.0]);
+    for all in said(&mut shop, json!({})) {
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert!(all[0].contains("I do not know where one of the ticked jobs was cut"));
+    }
+}
+
+/// The design goes to one plotter, the job to another one.
+#[test]
+fn the_machine_of_the_job_counts() {
+    let mut shop = beside(&[BOX]);
+    let kitchen = key(&shop.s).machine;
+    let mut all = shop.s.machines.clone();
+    let mut cellar: Machine = all.get(&kitchen).unwrap().clone();
+    cellar.id = MachineId("m-cellar".into());
+    cellar.name = "Cellar".into();
+    cellar.remembered = Default::default();
+    all.list.push(cellar.clone());
+    all.save(shop.d.config.path()).unwrap();
+    shop.s.take_machines(all);
+    shop.rect("fox", [40.0, 45.0, 30.0, 30.0]);
+    let to = |id: &MachineId| json!({ "machine_id": id.0 });
+    let [_, sent, row, info] = said(&mut shop, to(&cellar.id));
+    assert!(sent.is_empty() && row.is_empty() && info.is_empty());
+    let doc = shop.s.doc().id();
+    shop.s.pick_machine(doc, Some(cellar.id));
+    let [preview, sent, row, info] = said(&mut shop, to(&kitchen));
+    assert!(preview.is_empty());
+    assert_eq!([sent, row, info], [[ON_IT]; 3]);
+}
+
+/// The job before it is ticked when it ends, after this one was planned.
+#[test]
+fn a_job_behind_another_one_knows_it() {
+    let mut shop = beside(&[[200.0, 200.0, 10.0, 10.0]]);
+    shop.rect("fox", BOX);
+    let ids = [(); 2].map(|()| shop.s.jobs.submit(frozen(&shop.s)));
+    assert!(earlier_ones(&check_of(&shop.s, ids[0])).is_empty());
+    assert!(shop.s.jobs.get(ids[1]).unwrap().warnings.is_empty());
+    finished(&shop.s, ids[0]);
+    let info = check_of(&shop.s, ids[1]);
+    assert_eq!(earlier_ones(&info), [ON_IT]);
+    assert_eq!(shop.s.jobs.get(ids[1]).unwrap().warnings, [ON_IT]);
+    shop.s.jobs.cancel(ids[1]);
+}
+
+/// A job run again is cut where it was cut before.
+#[test]
+fn run_again_lies_on_itself() {
+    let mut shop = beside(&[[200.0, 200.0, 10.0, 10.0]]);
+    shop.rect("fox", BOX);
+    let id = cut(&mut shop.s);
+    let ends = Ends::default();
+    ends.has(frozen(&shop.s).profile);
+    shop.s.use_transports(Box::new(ends));
+    let again = |shop: &mut Shop| {
+        let job = off_lock(shop, |s| unlocked::run_again(s, &id, None)).unwrap();
+        let info = check_of(&shop.s, job);
+        shop.s.jobs.cancel(job);
+        earlier_ones(&info)
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let whole = "This job lies on an earlier cut or is nearer to one than 5 mm.";
+    assert_eq!(again(&mut shop), [whole]);
+    let sheet = key(&shop.s);
+    earlier::new_sheet(&mut shop.s, &sheet).unwrap();
+    assert_eq!(again(&mut shop), [] as [String; 0]);
+}
+
+/// The window planned before the outlines were read: that plan has no warm-up
+/// cut, since a cut may be anywhere. It is planned anew, off the click.
+#[test]
+fn a_plan_from_before_the_reading_is_not_sent() {
+    let mut shop = steered(&[[6.0, 280.0, 10.0, 10.0]]);
+    shop.rect("r", [100.0, 100.0, 40.0, 40.0]);
+    let doc = shop.s.doc().id();
+    let plotter = shop.s.doc().document.job.plotter_id.clone();
+    let plan = |s: &Session| {
+        let input = JobInput::of(s).unwrap();
+        let job = Arc::new(job::build_input(&input).unwrap());
+        (input, job)
+    };
+    // How the job is when the click queues it: not planned yet, or as shown.
+    let first = Arc::new(Mutex::new(None));
+    let (seen, jobs) = (Arc::clone(&first), Arc::downgrade(&shop.s.jobs));
+    shop.s.jobs.on_change(Box::new(move || {
+        let state = jobs
+            .upgrade()
+            .and_then(|j| Some(j.jobs().last()?.state.clone()));
+        seen.lock().unwrap().get_or_insert(state);
+    }));
+    let queued = |shop: &mut Shop, planned| {
+        first.lock().unwrap().take();
+        let id = off_lock(shop, |s: &Mutex<Session>| {
+            unlocked::queue_window_send(s, doc, &plotter, None, Some(planned)).unwrap()
+        });
+        let state = first.lock().unwrap().clone().flatten().unwrap();
+        check_of(&shop.s, id);
+        let sent = shop.s.jobs.frozen(id).unwrap().steps[0].result.clone();
+        shop.s.jobs.cancel(id);
+        (state == JobState::Preparing, sent.unwrap())
+    };
+    let old = plan(&shop.s);
+    assert!(earlier::Reading::of(&shop.s, false).read().len() == 1);
+    let (prepares, sent) = queued(&mut shop, old.clone());
+    assert!(prepares, "planned inside the click");
+    assert!(!Arc::ptr_eq(&sent, &old.1));
+    assert_ne!(sent.plan.alignment, old.1.plan.alignment);
+    // Read: what is shown is what is sent.
+    read(&mut shop.s);
+    let shown = plan(&shop.s);
+    let (prepares, sent) = queued(&mut shop, shown.clone());
+    assert!(!prepares);
+    assert!(Arc::ptr_eq(&sent, &shown.1));
+}
+
+#[test]
+fn no_room_for_the_warm_up_cut_names_the_earlier_cuts() {
+    let around = [
+        [60.0, 60.0, 120.0, 34.0],
+        [60.0, 146.0, 120.0, 34.0],
+        [60.0, 60.0, 34.0, 120.0],
+        [146.0, 60.0, 34.0, 120.0],
+    ];
+    let mut shop = steered(&around);
+    shop.rect("r", [100.0, 100.0, 40.0, 40.0]);
+    read(&mut shop.s);
+    let r = job::build(&shop.s).unwrap();
+    let text = r.warnings.iter().find(|w| w.contains("warm-up")).unwrap();
+    assert!(text.contains("earlier cuts"), "{text}");
+    assert_ne!(text, NO_ROOM_TO_ALIGN);
+    let at = r.warnings.iter().position(|w| w == text).unwrap();
+    assert!(r.is_quiet(at));
+    // Without room on an empty mat they are not to blame.
+    let mut shop = steered(&[[200.0, 200.0, 1.0, 1.0]]);
+    shop.rect("all of it", [7.0, 7.0, 290.0, 290.0]);
+    read(&mut shop.s);
+    let r = job::build(&shop.s).unwrap();
+    assert!(r.warnings.iter().any(|w| w == NO_ROOM_TO_ALIGN));
+}
