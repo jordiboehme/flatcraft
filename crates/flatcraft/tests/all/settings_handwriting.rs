@@ -491,7 +491,10 @@ fn a_refused_file_says_why_and_can_be_reported() {
         settle(h);
     })
     .urls();
-    assert_eq!(urls, [DUCTUS_URL]);
+    assert_eq!(
+        urls,
+        ["https://github.com/jordiboehme/gargot#teach-it-your-hand"]
+    );
     // A dialog that is closed changes nothing.
     d.click(ADD);
     assert!(d.has(why));
@@ -509,6 +512,7 @@ fn without_the_built_in_model_it_asks_for_two_files() {
     let mut d = desk_with(Handwriter::none(), dir, s);
     d.open();
     assert!(d.has(NO_BUILT_IN) && d.has(BUILT_IN_BROKEN));
+    assert!(NO_BUILT_IN.contains(".fchw file from Notedown or Gargot"));
     assert!(!d.has(SAMPLE_WAITS));
     d.pick("writer.pth", "pretrained_model.pth");
     d.checked();

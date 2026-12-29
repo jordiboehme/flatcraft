@@ -137,6 +137,8 @@ fn the_page_lists_every_hand() {
         assert!(d.card_says(name, card), "{name}");
     }
     assert!(RENAME_CARD.contains("project holds the name"));
+    assert!(RENAME_CARD.contains("keep the old name until you save them again"));
+    assert!(HOW_TO_CARD.starts_with("Opens the page of Gargot"));
     // Each program a model can come from is named, and what FlatCraft does not do.
     for text in [ADD_CARD, ADD_NOTE, HOW_TO_CARD] {
         for from in ["Notedown", "Gargot", "Ductus"] {

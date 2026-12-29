@@ -59,7 +59,7 @@ pub const OWN_LOST_CARD: &str = "FlatCraft's copy of this model is gone or damag
 pub const OWN_LOST_FULL_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. The list is full, so remove a hand first: this one or another one. Then add the same file again. Handwriting you already have keeps its look.";
 
 pub const RENAME: &str = "Rename";
-pub const RENAME_CARD: &str = "Changes what this hand is called, for example \"Grandma\". A project holds the name of each hand it uses, so everybody you give the project to can read that name. The model itself never goes into a project. Apply or OK stores it.";
+pub const RENAME_CARD: &str = "Changes what this hand is called, for example \"Grandma\". A project holds the name of each hand it uses, so everybody you give the project to can read that name. The model itself never goes into a project. Apply or OK stores the new name. Projects you saved before keep the old name until you save them again.";
 pub const RENAME_FIELD: &str = "New name";
 pub const RENAME_DONE: &str = "Done";
 pub const RENAME_DONE_CARD: &str =
@@ -106,8 +106,8 @@ pub const NO_ROOM: &str = "The list is full now, so the other files were not add
 /// Why OK is dimmed: it would throw the check away.
 pub const OK_WAITS: &str = "FlatCraft is still checking your file for handwriting. Wait until it is done, or press Stop on the Handwriting page.";
 pub const HOW_TO: &str = "How to make your own";
-pub const HOW_TO_CARD: &str = "Opens the page of Ductus in your browser. Ductus is a free program by Daniel Yordanov: it records your writing and trains a model on it, a .pth file. A .fchw file comes from Notedown, which learns your handwriting too, or from Gargot on the command line. FlatCraft itself does not make a model from a photo or a scan.";
-pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";
+pub const HOW_TO_CARD: &str = "Opens the page of Gargot in your browser. Gargot is a free program for the command line: it learns your handwriting from lines you wrote with a digital pen and makes a .fchw file. If you have a Supernote and a Mac, Notedown does it for you. A .pth file you trained with Ductus works, too. FlatCraft itself does not make a model from a photo or a scan.";
+pub const HOW_TO_URL: &str = "https://github.com/jordiboehme/gargot#teach-it-your-hand";
 pub const REPORT: &str = "Report this file";
 pub const REPORT_CARD: &str = "Opens the form for a bug report in your browser, with the message filled in. The file itself and its name are not sent, and nothing is sent before you press the button there.";
 pub const PROGRESS: &str = "Progress of the check";
@@ -115,7 +115,7 @@ pub const STOP: &str = "Stop";
 pub const STOP_CARD: &str =
     "Stops the check, also of the files that wait. Hands that are in the list already stay there.";
 pub const STOPPED: &str = "Stopped. The list stays as it is.";
-pub const NO_BUILT_IN: &str = "The built-in hand is not here. A file from Notedown works without it. From Ductus, FlatCraft needs two files then: first the one that writes (pretrained_model.pth), then the one that reads (recognizer.pth).";
+pub const NO_BUILT_IN: &str = "The built-in hand is not here. A .fchw file from Notedown or Gargot works without it. From Ductus, FlatCraft needs two files then: first the one that writes (pretrained_model.pth), then the one that reads (recognizer.pth).";
 pub const SAMPLE: &str = "Sample";
 pub const SAMPLE_CARD: &str = "One line written with this hand, so you see what it looks like. It is only a picture and goes into no project.";
 pub const SAMPLE_WRITES: &str = "Writing the sample...";
@@ -522,7 +522,7 @@ pub(super) fn page(
         let r = link(ui, "flatcraft-hands-how-to", HOW_TO);
         groups::card(&r, HOW_TO, HOW_TO_CARD, None, false);
         if r.clicked() {
-            actions.push(Action::OpenUrl(DUCTUS_URL.into()));
+            actions.push(Action::OpenUrl(HOW_TO_URL.into()));
         }
     });
     // Room for the frame of the list, and a bit under the link.

@@ -463,8 +463,10 @@ fn the_cards_are_true_for_every_case() {
     d.type_in(WORDS, "ab");
     assert!(d.card_says(APPLY, APPLY_NEW_CARD));
     assert!(d.card_says(HAND, HAND_NEW_CARD) && !d.card_says(HAND, "Undo brings"));
+    assert!(d.card_says(HAND, "a small network learned from one person"));
     d.select(&[card]);
     assert!(d.card_says(HAND, HAND_CARD));
+    assert!(d.card_says(HAND, "a small network learned from one person"));
 }
 
 // ------------------------------------------------- several

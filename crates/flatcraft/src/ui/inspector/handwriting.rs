@@ -85,9 +85,9 @@ pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and har
 
 /// The label of the row with the hand.
 pub const HAND: &str = "Hand";
-pub const HAND_CARD: &str = "A hand is a way of writing that FlatCraft learned from one person. Pick one like a font. Nothing changes before you press Apply, then the hand writes all lines anew, and one Undo brings the old ones back.";
+pub const HAND_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font. Nothing changes before you press Apply, then the hand writes all lines anew, and one Undo brings the old ones back.";
 /// The same for a new handwriting, which has no old lines.
-pub const HAND_NEW_CARD: &str = "A hand is a way of writing that FlatCraft learned from one person. Pick one like a font. Nothing is written before you press Apply. The hand you wrote with last is picked at the start.";
+pub const HAND_NEW_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font. Nothing is written before you press Apply. The hand you wrote with last is picked at the start.";
 /// What the row says when the hand is not in the list.
 pub const NOT_ON_THIS_COMPUTER: &str = "{name} (not on this computer)";
 pub const NOT_KNOWN_NAME: &str = "Not known";
