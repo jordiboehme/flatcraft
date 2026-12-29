@@ -588,10 +588,11 @@ impl ImportAsk {
                         if let State::Failed(why) = &self.files[file].state {
                             // Room for the mark of the keyboard.
                             ui.add_space(metrics::SPACE_4);
+                            ui.set_max_width(ROW_W);
                             let text = RichText::new(why).color(t.text_dim);
                             let mut on = ui.add(egui::Label::new(text).wrap()).rect;
                             if marked == Some(At { file, page: 0 }) {
-                                on.max.x = ui.max_rect().right() - list::BAR_ROOM;
+                                on.max.x = on.min.x + ROW_W;
                                 let line = egui::Stroke::new(metrics::SPACE_2, t.accent_layout);
                                 let ring = on.expand(metrics::SPACE_4);
                                 let kind = egui::StrokeKind::Inside;
@@ -620,7 +621,8 @@ impl ImportAsk {
 
     fn heading(&mut self, ui: &mut Ui, file: usize, t: &Tokens) {
         let row =
-            egui::Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), metrics::ROW));
+            // As wide as the pages under it, also when no bar takes room.
+            egui::Rect::from_min_size(ui.max_rect().min, vec2(ROW_W, metrics::ROW));
         let mut ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("heading")

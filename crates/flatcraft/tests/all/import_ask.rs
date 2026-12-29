@@ -2328,3 +2328,19 @@ fn what_stays_out_is_said_last() {
         "side by side on your mat. After that I ask how big 1 drawing is. 1 file cannot be read and stays out.",
     );
 }
+
+/// The fields of the files end where the pages and the buttons above them do,
+/// whether the list scrolls or not.
+#[test]
+fn the_fields_end_where_the_pages_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for pages in [2, 40] {
+        let files = [pdf(&dir, "a.pdf", pages), pdf(&dir, "b.pdf", 2)];
+        let h = dropped(&dir, &s, &files);
+        let field = h.get_by_role_and_label(Role::TextInput, "Pages of a.pdf");
+        let none = dialog_button(&h, TITLE, "None");
+        let [field, none] = [field, none].map(|n| n.rect().right());
+        assert!((field - none).abs() < 0.5, "{pages}: {field} {none}");
+    }
+}
