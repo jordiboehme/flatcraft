@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::command;
 use super::project::{CheckedTarget, write_target};
-use crate::export::{self, ExportFormat, ExportScope};
+use crate::export::{self, ExportFormat, ExportLayers, ExportScope};
 use crate::job::JobInput;
 use crate::session::{CommandError, Origin, Session};
 
@@ -24,6 +24,14 @@ pub struct ExportParams {
     /// Also export objects that are switched off for cutting (skipped). Hidden objects are never exported. Default false.
     #[serde(default)]
     pub include_skipped: bool,
+    /// "steps" (one layer per step in the colour of the step, named "<n> <step name>") or "objects" (one layer per object, all in black). Default: "steps" when the exported objects lie on more than one step, else "objects".
+    pub layers: Option<ExportLayers>,
+    /// What "selected" means instead of the selection as it is now. The
+    /// window gives what was selected at the click. It is left out of the
+    /// schema, so agents are not offered it; the error for a wrong parameter
+    /// still names it.
+    #[schemars(skip)]
+    pub selected: Option<Vec<u64>>,
 }
 
 /// The warning of an exported object that reaches past the mat grid.
@@ -85,7 +93,10 @@ pub(crate) fn prepare_export(
     p: ExportParams,
     origin: Origin,
 ) -> Result<PreparedExport, CommandError> {
-    let selection: Vec<ObjectId> = s.doc().selection.iter().copied().collect();
+    let selection: Vec<ObjectId> = match &p.selected {
+        Some(ids) => ids.iter().copied().map(ObjectId).collect(),
+        None => s.doc().selection.iter().copied().collect(),
+    };
     let scope = p
         .scope
         .unwrap_or_else(|| ExportScope::default_for(!selection.is_empty()));
@@ -98,13 +109,25 @@ pub(crate) fn prepare_export(
         }
         ExportScope::Selected => Some(selection.as_slice()),
     };
-    let doc = export::collect_steps(&step_inputs(s)?, ids, p.include_skipped)?;
+    let parts = export::collect_steps(&step_inputs(s)?, ids, p.include_skipped)?;
+    let layers = p
+        .layers
+        .unwrap_or_else(|| ExportLayers::default_for(parts.steps.len()));
+    let coloured = match layers {
+        ExportLayers::Steps => Some(parts.layers(&s.doc().document.job.steps)),
+        ExportLayers::Objects => None,
+    };
+    let doc = parts.joined();
     let target = write_target(&p.path, &s.config_dir, origin)?;
-    let bytes = export::write(&doc, p.format);
+    let bytes = match &coloured {
+        Some(layers) => export::write_coloured((doc.width_mm, doc.height_mm), layers, p.format),
+        None => export::write(&doc, p.format),
+    };
     let warnings: Vec<String> = doc.off_page().into_iter().map(off_page_warning).collect();
     let out = json!({
         "path": p.path,
         "format": p.format.extension(),
+        "layers": layers.id(),
         "objects": doc.objects.len(),
         "shapes": doc.shape_count(),
         "width_mm": doc.width_mm,
@@ -137,5 +160,5 @@ command!(
     mutates: false,
     params: ExportParams,
     run: run_export,
-    description: "Writes what will be cut as an SVG, DXF or PDF file: the cut shapes of the objects as placed on the mat (after tracing, scale, rotation and mirror), as closed and open polylines in mm, flattened with the plotter's flatten tolerance. Each object is exported as its own step cuts it (a pen step draws every line). The weed box and weed lines of each step (job.set_weeding) are cut, so they are exported too, made for the exported objects of that step (SVG group id \"weed\", DXF layer WEED). Overcut, passes, knife compensation and travel are not included. Coordinates: the mat grid's 0,0 is 0,0 and the page is the size of the grid. SVG keeps y down (width and height in mm, one group per object); DXF is ASCII R12 in mm with one layer per object and y up (flipped, so the layout reads the right way round); PDF is one page at 1:1. Hidden objects are never exported; skipped objects only with include_skipped. This is not a project save: the document keeps its path and unsaved state. Agents may not write inside the FlatCraft config directory. Returns {path, format, objects, shapes (weed shapes included), width_mm, height_mm, warnings: [text] (an object that reaches past the grid is still exported, but that part is off the page)}.",
+    description: "Writes what will be cut as an SVG, DXF or PDF file: the cut shapes of the objects as placed on the mat (after tracing, scale, rotation and mirror), as closed and open polylines in mm, flattened with the plotter's flatten tolerance. Each object is exported as its own step cuts it (a pen step draws every line). The weed box and weed lines of each step (job.set_weeding) are cut, so they are exported too, made for the exported objects of that step on a layer of their own. layers: \"steps\" gives one layer per step in cut order, named \"<n> <step name>\" with the step's number in the job, its lines in the colour of the step, and right after it the layer \"<n> Weed box and weed lines\" when the step has them; \"objects\" gives one layer per object, all in black (weed lines in SVG group id \"weed\", DXF layer WEED; the PDF has no layers). Left out, it is \"steps\" when the exported objects lie on more than one step, else \"objects\". SVG layers are groups that Inkscape shows as layers; DXF layer names are upper case, at most 31 characters, in the closest of the numbered DXF colours; PDF layers can be switched on and off in viewers that know layers. Overcut, passes, knife compensation and travel are not included. Coordinates: the mat grid's 0,0 is 0,0 and the page is the size of the grid. SVG keeps y down (width and height in mm); DXF is ASCII R12 in mm with y up (flipped, so the layout reads the right way round); PDF is one page at 1:1. Hidden objects are never exported; skipped objects only with include_skipped. This is not a project save: the document keeps its path and unsaved state. Agents may not write inside the FlatCraft config directory. Returns {path, format, layers (steps or objects, the one that was used), objects, shapes (weed shapes included), width_mm, height_mm, warnings: [text] (an object that reaches past the grid is still exported, but that part is off the page)}.",
 );

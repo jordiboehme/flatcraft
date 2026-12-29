@@ -820,7 +820,12 @@ fn each_step_exports_with_its_own_weeding() {
         json!({ "box": true, "margin_mm": 2.0, "step": two }),
     );
     let path = d.out.path().join("steps.svg");
-    let r = export_to(&mut s, &path, "svg", json!({ "scope": "all" }));
+    let r = export_to(
+        &mut s,
+        &path,
+        "svg",
+        json!({ "scope": "all", "layers": "objects" }),
+    );
     assert_eq!(r["objects"], 2, "{r}");
     let svg = std::fs::read_to_string(&path).unwrap();
     let mut boxes = weed_boxes(&svg);

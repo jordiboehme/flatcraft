@@ -53,7 +53,7 @@ flatcraft/src/ui/rails.rs | let skipped = snap.objects.iter().filter(|o| !o.cut_
 flatcraft/src/ui/app_bar.rs | cut_enabled: o.cut_enabled, | 1 | Export's dimming reads the person's switch (the box overrides it), greyed apart.
 flatcraft/src/ui/export_dialog.rs | pub cut_enabled: bool, | 1 | Exportable holds the person's switch, which "Include objects that are not cut" overrides.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: o.cut_enabled, | 1 | Exportable::of copies the person's switch; greyed comes on its own.
-flatcraft/src/ui/export_dialog.rs | o.cut_enabled, | 1 | why_nothing calls the engine's is_exported with the switch and greyed or overflow apart, as export collects.
+flatcraft/src/ui/export_dialog.rs | self.cut_enabled, | 1 | Exportable::exported calls the engine's is_exported with the switch and greyed or overflow apart, as export collects.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: true, | 1 | Unit test of why_nothing builds an Exportable that does not fit its Auto-arrange group.
 flatcraft/src/ui/export_dialog.rs | self.visible && !self.cut_enabled && !self.greyed | 1 | Set to Skip cutting by the person, not greyed: the box would export it.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: c, | 1 | Unit test of why_nothing builds an Exportable.
