@@ -110,9 +110,11 @@ pub struct Ticks {
     pub colour: Option<[u8; 3]>,
     /// As [`Offer::id`] names them.
     pub jobs: Vec<String>,
-    /// Only on the sheet without a colour: those of `jobs` that were cut
-    /// without one, so a sheet of any colour begins with them
-    /// ([`Earlier::begins`]).
+    /// Only on the sheet without a colour: the jobs that were ticked here and
+    /// cut without one, so a sheet of any colour begins with them
+    /// ([`Earlier::begins`]). Only the person takes one out: when the mat came
+    /// out for a new sheet it leaves `jobs` and stays here, since the sheet of
+    /// a colour to come may still be the old one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub any_colour: Vec<String>,
 }
@@ -189,7 +191,8 @@ impl Earlier {
             self.sheets.remove(i);
         }
         let begins = self.begins(&key.mat_id, &key.material_id, key.colour);
-        if !ticks.jobs.is_empty() || !begins.jobs.is_empty() {
+        let says = !ticks.jobs.is_empty() || !ticks.any_colour.is_empty();
+        if says || !begins.jobs.is_empty() {
             self.sheets
                 .insert(known.unwrap_or(self.sheets.len()), ticks);
         }
@@ -285,7 +288,8 @@ pub fn key(s: &Session) -> Result<SheetKey, String> {
 
 /// The colour of the sheet `step` of the design works on: its own, else that
 /// of the next step on the same sheet that says one ([`sheet_colours`]), else
-/// of the last one before.
+/// of the last one before. `None` when the steps there say more than one: then
+/// it may be any of them.
 fn sheet_colour(doc: &Document, step: &Step) -> Option<[u8; 3]> {
     if step.tool == Tool::Blade && step.material_colour.is_some() {
         return step.material_colour;
@@ -303,6 +307,11 @@ fn sheet_colour(doc: &Document, step: &Step) -> Option<[u8; 3]> {
         let on_it = range.filter(|i| numbers[*i] == numbers[at]);
         on_it.map(|i| CutFrom::from(steps[i])).collect::<Vec<_>>()
     };
+    let all = sheet_colours(step.into(), &on_it(0..steps.len()))?;
+    let another = |x: &Option<_>| all.iter().any(|y| !same_colour(*x, *y));
+    if all.iter().any(another) {
+        return None;
+    }
     let known = |on_it: &[CutFrom]| sheet_colours(step.into(), on_it)?.into_iter().next()?;
     let mut before = on_it(0..at);
     before.reverse();
@@ -333,13 +342,41 @@ pub fn set(s: &mut Session, key: &SheetKey, on: bool) -> Result<(), String> {
 
 /// Ticks the jobs `ids` ([`Offer::id`]) on the sheet `key` and no others.
 pub fn set_jobs(s: &mut Session, key: &SheetKey, ids: &[String]) -> Result<(), String> {
+    let new = without_a_colour(s, key, ids);
     change(s, key, |earlier| {
         let mut seen = HashSet::new();
         let mut ticks = earlier.ticks(key);
+        let was = std::mem::take(&mut ticks.jobs);
         ticks.jobs = ids.iter().filter(|id| seen.insert(*id)).cloned().collect();
-        ticks.any_colour.retain(|id| ids.contains(id));
+        // What was not ticked here is not unticked now.
+        let unticked = |id: &String| was.contains(id) && !ids.contains(id);
+        ticks.any_colour.retain(|id| !unticked(id));
+        for id in new {
+            if !was.contains(&id) && !ticks.any_colour.contains(&id) {
+                ticks.any_colour.push(id);
+            }
+        }
         earlier.set_ticks(key, ticks);
     })
+}
+
+/// Those of `ids` that the person ticks on the sheet `key` now and that were
+/// cut without a colour; none for a sheet with a colour. It reads the outline
+/// only of a job that has steps with and without one.
+fn without_a_colour(s: &Session, key: &SheetKey, ids: &[String]) -> Vec<String> {
+    if key.colour.is_some() {
+        return Vec::new();
+    }
+    let look = Look {
+        key: key.clone(),
+        sheet: sheet(s, key),
+        config_dir: s.config_dir.clone(),
+        log: s.cut_log(),
+    };
+    let new = ids.iter().filter(|id| !look.sheet.jobs.contains(id));
+    new.filter(|id| look.may_be_any_colour(id))
+        .cloned()
+        .collect()
 }
 
 /// How far a new job stays away from the ticked ones, on every sheet of the
@@ -353,7 +390,12 @@ pub fn set_distance(s: &mut Session, key: &SheetKey, mm: f64) -> Result<(), Stri
 
 /// A new sheet `key` lies on the mat: nothing is ticked on it.
 pub fn new_sheet(s: &mut Session, key: &SheetKey) -> Result<(), String> {
-    set_jobs(s, key, &[])
+    change(s, key, |earlier| {
+        let mut ticks = earlier.ticks(key);
+        ticks.jobs.clear();
+        ticks.any_colour.clear();
+        earlier.set_ticks(key, ticks);
+    })
 }
 
 /// Changes what is remembered of the machine of `key` as the file has it now,
@@ -435,8 +477,9 @@ struct Part {
 }
 
 impl Part {
-    fn is_on(&self, material_id: &str, colour: Option<[u8; 3]>) -> bool {
-        let fits = |all: &Vec<_>| all.iter().any(|c| may_be(*c, colour));
+    /// Whether it may be on a sheet of one of `colours`.
+    fn is_on(&self, material_id: &str, colours: &[Option<[u8; 3]>]) -> bool {
+        let fits = |all: &Vec<_>| (all.iter()).any(|c| colours.iter().any(|k| may_be(*c, *k)));
         self.material_id == material_id && self.colours.as_ref().is_none_or(fits)
     }
 }
@@ -467,25 +510,28 @@ struct Begun {
     which: String,
     /// Its place among all the sheets the job began.
     at: usize,
-    /// Its colours that are surely the one that was asked for; every one
-    /// when that was no colour. Empty when nobody knows it.
+    /// Its colours that surely are one that was asked for; every one when no
+    /// colour was among them. Empty when nobody knows it.
     sure: Vec<Option<[u8; 3]>>,
 }
 
-/// The sheets of this material and colour that the job `entry` began. A sheet
-/// has the same id whatever colour is asked for.
+/// The sheets of this material and of one of `colours` that the job `entry`
+/// began. A sheet has the same id whatever colour is asked for.
 fn sheets_of(
     entry: &str,
     parts: &[Part],
     material_id: &str,
-    colour: Option<[u8; 3]>,
+    colours: &[Option<[u8; 3]>],
 ) -> Vec<Begun> {
     let all = parts.last().map_or(0, |last| last.sheet + 1);
     let begun: BTreeSet<usize> = parts.iter().filter(|p| p.begun).map(|p| p.sheet).collect();
     let mut own: BTreeMap<usize, Vec<Option<[u8; 3]>>> = BTreeMap::new();
-    for p in parts.iter().filter(|p| p.is_on(material_id, colour)) {
-        let colours = p.colours.iter().flatten().copied();
-        let sure = colours.filter(|c| colour.is_none() || same_colour(*c, colour));
+    for p in parts.iter().filter(|p| p.is_on(material_id, colours)) {
+        let asked = |c: &Option<_>| {
+            let mut colours = colours.iter();
+            colours.any(|k| k.is_none() || same_colour(*c, *k))
+        };
+        let sure = p.colours.iter().flatten().copied().filter(asked);
         own.entry(p.sheet).or_default().extend(sure);
     }
     let of_material = parts.iter().filter(|p| p.material_id == material_id);
@@ -524,15 +570,24 @@ pub(crate) fn tick(
     entry_id: &str,
     states: &[StepState],
 ) -> Result<bool, String> {
-    let mut ticked = Err(String::new());
-    outlines::guarded(|| ticked = try_tick(config_dir, job, entry_id, states));
-    ticked.map_err(|why| {
-        say_on_stderr!("warning: the job is not ticked as an earlier cut: {why}");
-        format!(
-            "This job could not be ticked as an earlier cut of its sheet, since {} could not be read or written. Tick it yourself before you cut beside it.",
-            machines::FILE_NAME
-        )
-    })
+    let mut ticked = None;
+    outlines::guarded(|| ticked = Some(try_tick(config_dir, job, entry_id, states)));
+    said(ticked)
+}
+
+/// What became of the tick, for the person; `None`: it crashed.
+fn said(ticked: Option<Result<bool, String>>) -> Result<bool, String> {
+    let why = match ticked {
+        Some(Ok(changed)) => return Ok(changed),
+        Some(Err(why)) => {
+            say_on_stderr!("warning: the job is not ticked as an earlier cut: {why}");
+            format!("since {} could not be read or written", machines::FILE_NAME)
+        }
+        None => "because of a mistake in FlatCraft".to_string(),
+    };
+    Err(format!(
+        "This job could not be ticked as an earlier cut of its sheet, {why}. Tick it yourself before you cut beside it."
+    ))
 }
 
 fn try_tick(
@@ -541,15 +596,15 @@ fn try_tick(
     entry_id: &str,
     states: &[StepState],
 ) -> Result<bool, String> {
+    if outlines::on_a_roll(job) {
+        return Ok(false);
+    }
     let all = match Machines::read_checked(config_dir) {
         Ok(all) => all,
         // It is off.
         Err(ReadError::Missing(_)) => return Ok(false),
         Err(e) => return Err(e.message(&config_dir.join(machines::FILE_NAME))),
     };
-    if outlines::on_a_roll(job) {
-        return Ok(false);
-    }
     let parts = parts_of(job.steps.iter().enumerate().map(|(i, s)| {
         let state = states.get(i).copied().unwrap_or(StepState::Done);
         ((&s.step).into(), s.step.mat_stays_loaded, state)
@@ -592,12 +647,11 @@ fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) 
     let sheets = earlier.sheets.iter_mut();
     for sheet in sheets.filter(|e| e.mat_id == job.mat_id) {
         let mut last: Option<Begun> = None;
-        for b in sheets_of(entry_id, parts, &sheet.material_id, sheet.colour) {
+        for b in sheets_of(entry_id, parts, &sheet.material_id, &[sheet.colour]) {
             let one_colour =
                 |a: &Begun| (a.sure.iter()).any(|x| b.sure.iter().any(|y| same_colour(*x, *y)));
             if last.is_some_and(|a| a.at + 1 == b.at && one_colour(&a)) {
                 sheet.jobs.clear();
-                sheet.any_colour.clear();
             }
             let add = |to: &mut Vec<String>| {
                 if !to.contains(&b.id) {
@@ -614,7 +668,8 @@ fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) 
     *earlier != was
 }
 
-/// The entry ids of all jobs that are ticked on any sheet of any machine, as
+/// The entry ids of all jobs that are ticked on any sheet of any machine, or
+/// will be on one to come ([`Ticks::any_colour`]), as
 /// the file has them now; `None` when it cannot be read.
 pub(crate) fn ticked(config_dir: &Path) -> Option<Vec<String>> {
     let all = match Machines::read_checked(config_dir) {
@@ -623,7 +678,7 @@ pub(crate) fn ticked(config_dir: &Path) -> Option<Vec<String>> {
         Err(_) => return None,
     };
     let sheets = (all.list.iter()).flat_map(|m| &m.remembered.earlier.sheets);
-    let jobs = sheets.flat_map(|sheet| &sheet.jobs);
+    let jobs = sheets.flat_map(|sheet| sheet.jobs.iter().chain(&sheet.any_colour));
     Some(jobs.map(|id| entry_of(id).to_string()).collect())
 }
 
@@ -672,6 +727,33 @@ impl Look {
         })
     }
 
+    /// What a job may have to be on this sheet: the colour it is remembered
+    /// with, or that of the design. They look the same, but a third one may
+    /// look like only one of them.
+    fn colours(&self) -> [Option<[u8; 3]>; 2] {
+        [self.sheet.colour, self.key.colour]
+    }
+
+    /// Whether the sheet `id` of a job may have any colour: no step says one,
+    /// or nobody knows.
+    fn may_be_any_colour(&self, id: &str) -> bool {
+        let (entry, material) = (entry_of(id), &self.key.material_id);
+        let Some(e) = self.log.get(entry) else {
+            return true;
+        };
+        let says = |s: &&LoggedStep| s.tool == Tool::Blade && s.material_colour.is_some();
+        let steps = || e.steps.iter().filter(|s| s.material_id == *material);
+        match steps().filter(says).count() {
+            0 => true,
+            all if all == steps().count() => false,
+            _ => self.outline(entry).map_or(true, |o| {
+                let sheets = sheets_of(entry, &self.parts(entry, &o), material, &[None]);
+                let own = sheets.iter().find(|b| b.id == id);
+                own.is_none_or(|b| b.sure.iter().all(Option::is_none))
+            }),
+        }
+    }
+
     /// See [`offers`]. Those without a usable outline are left out when they
     /// are older than [`NEWEST_WITHOUT_OUTLINE`] cuts and not ticked. A ticked
     /// job that is not among them (its entry is in an archive or lost) follows
@@ -694,6 +776,14 @@ impl Look {
                 offers.filter(move |o| also_dimmed || o.usable.is_ok())
             })
             .collect();
+        // Without an outline a job has one row for all its sheets: not beside
+        // those that are ticked.
+        let jobs = &self.sheet.jobs;
+        let numbered = |o: &Offer| {
+            jobs.iter()
+                .any(|id| *id != o.entry && entry_of(id) == o.entry)
+        };
+        offers.retain(|o| o.usable.is_ok() || jobs.contains(&o.id) || !numbered(o));
         let listed: HashSet<String> = offers.iter().map(|o| o.id.clone()).collect();
         let all = self.with_archives(&self.sheet.jobs);
         let missed = self
@@ -751,19 +841,20 @@ impl Look {
             end: e.end.clone().unwrap_or(JobEnd::Done),
             usable,
         };
-        let (material, colour) = (&self.key.material_id, self.sheet.colour);
+        let (material, colours) = (&self.key.material_id, &self.colours());
         match self.outline(&e.id) {
-            Ok(o) => sheets_of(&e.id, &self.parts(&e.id, &o), material, colour)
+            Ok(o) => sheets_of(&e.id, &self.parts(&e.id, &o), material, colours)
                 .into_iter()
                 .map(|b| offer(b.id, &b.which, Ok(())))
                 .collect(),
             // Only the outline knows which steps shared a sheet: here a pen
             // may have drawn on any.
             Err(why) => {
+                let fits = |c| colours.iter().any(|k| may_be(c, *k));
                 let begun = e.steps.iter().any(|s| {
                     s.state != StepState::Pending
                         && s.material_id == *material
-                        && (s.tool == Tool::Pen || may_be(s.material_colour, colour))
+                        && (s.tool == Tool::Pen || fits(s.material_colour))
                 });
                 let offer = begun.then(|| offer(e.id.clone(), "", Err(why.into())));
                 offer.into_iter().collect()
@@ -857,7 +948,7 @@ impl Look {
         let on_it: Vec<bool> = (self.parts(entry_of(id), o).iter())
             .map(|p| {
                 p.begun
-                    && p.is_on(&self.key.material_id, self.sheet.colour)
+                    && p.is_on(&self.key.material_id, &self.colours())
                     && only.is_none_or(|n| p.sheet + 1 == n)
             })
             .collect();
@@ -933,4 +1024,19 @@ fn outer(mut boxes: Vec<Rect>) -> Vec<Rect> {
         first.unwrap_or(std::cmp::Ordering::Equal)
     });
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crash_does_not_blame_the_file() {
+        assert_eq!(said(Some(Ok(true))), Ok(true));
+        let file = said(Some(Err("cannot read /home/x".into()))).unwrap_err();
+        assert!(file.contains(machines::FILE_NAME) && !file.contains("home"));
+        let crash = said(None).unwrap_err();
+        assert!(!crash.contains(machines::FILE_NAME), "{crash}");
+        assert!(crash.contains("Tick it yourself"), "{crash}");
+    }
 }

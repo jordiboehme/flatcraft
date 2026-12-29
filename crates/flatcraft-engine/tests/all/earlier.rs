@@ -1040,10 +1040,9 @@ fn a_ticked_job_from_an_archive_is_offered() {
     assert_eq!(offered(&shop.s), [new]);
 }
 
-/// Ticks, offers and ghosts go by the colour the sheet was remembered with.
-#[test]
-fn a_shade_away_is_still_the_remembered_sheet() {
-    let hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+/// Three shades of red: the first looks like the second and the second like
+/// the third, but the first not like the third.
+fn shades() -> [String; 3] {
     let shade = |g: u8| [0xD6, g, 0x28];
     let a = shade(0x28);
     let b = (0x28..=255).map(shade).rfind(|c| colour::same(a, *c));
@@ -1051,19 +1050,262 @@ fn a_shade_away_is_still_the_remembered_sheet() {
     let c = (b[1]..=255).map(shade).find(|c| !colour::same(a, *c));
     let c = c.unwrap();
     assert!(colour::same(b, c));
+    [a, b, c].map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]))
+}
 
+/// The ticks are those of the remembered sheet, and a job that looks like the
+/// design's own colour can be ticked too.
+#[test]
+fn a_shade_away_is_still_the_remembered_sheet() {
+    let [a, b, c] = shades();
     let (mut shop, _) = shop();
-    self::colour(&mut shop, 1, Some(&hex(a)));
+    colour(&mut shop, 1, Some(&a));
     on(&mut shop.s);
     let own = cut(&mut shop.s);
-    self::colour(&mut shop, 1, Some(&hex(c)));
+    colour(&mut shop, 1, Some(&c));
     let other = cut(&mut shop.s);
-    self::colour(&mut shop, 1, Some(&hex(b)));
+    colour(&mut shop, 1, Some(&b));
     assert_eq!(now(&shop.s).jobs, [own.as_str()]);
-    assert_eq!(offered(&shop.s), [own.as_str()]);
-    let look = Look::of(&shop.s).unwrap();
-    assert_eq!(look.ghosts_of(&[own]).missing.len(), 0);
-    assert_eq!(look.ghosts_of(&[other]).missing.len(), 1);
+    assert_eq!(offered(&shop.s), [other.as_str(), own.as_str()]);
+    tick(&mut shop.s, &[&own, &other]);
+    assert_eq!(ghosts(&shop.s).missing, [] as [String; 0]);
+}
+
+/// Makes a new design in a window of its own. `what` has the steps by colour,
+/// with a `|` where the mat comes out and a `*` after the active step.
+fn design(shop: &mut Shop, what: &str) {
+    shop.s = window(shop);
+    let [a, b, c] = shades();
+    let loads: Vec<&str> = what.split('|').collect();
+    let mut last = 0;
+    let mut open = 1;
+    for load in &loads {
+        let steps: Vec<&str> = load.split_whitespace().collect();
+        for (i, step) in steps.iter().enumerate() {
+            let name = step.trim_end_matches('*');
+            let id = match last {
+                0 => 1,
+                _ => shop.run("steps.add", json!({ "after": last }))["id"]
+                    .as_u64()
+                    .unwrap(),
+            };
+            last = id;
+            let stays = i + 1 < steps.len();
+            let tool = if name == "pen" { "pen" } else { "blade" };
+            let set = json!({ "id": id, "tool": tool, "mat_stays_loaded": stays });
+            shop.run("steps.set", set);
+            shop.run("steps.set", json!({ "id": id, "material_id": VINYL }));
+            if name != "pen" {
+                values(shop, id);
+            }
+            let is = match name {
+                "red" => Some(RED),
+                "blue" => Some(BLUE),
+                "a" => Some(a.as_str()),
+                "b" => Some(b.as_str()),
+                "c" => Some(c.as_str()),
+                "none" | "pen" => None,
+                other => panic!("{other}"),
+            };
+            colour(shop, id as u32, is);
+            let r = shop.rect(name, [15.0 * id as f64, 40.0, 10.0, 10.0]);
+            shop.run("object.set_step", json!({ "ids": [r], "step": id }));
+            if step.ends_with('*') {
+                open = id as u32;
+            }
+        }
+    }
+    active(shop, open);
+}
+
+/// Which sheet a cut is on, in one place. The jobs are cut one after another
+/// while it is on, then a design is opened and its active step looked at.
+/// `1#2` is the second sheet of the first job. Every sheet of every job is in
+/// one of the last three columns, so none is left out without a word: `away`
+/// is only for what surely is on another sheet.
+#[test]
+fn which_sheet_a_cut_is_on() {
+    #[rustfmt::skip]
+    let table: &[(&[&str], &str, &str, &str, &str)] = &[
+        // jobs, design, ticked, offered only, away
+        (&["red"], "red", "1", "", ""),
+        (&["red"], "blue", "", "", "1"),
+        (&["red"], "none", "1", "", ""),
+        (&["red"], "pen", "1", "", ""),
+        // Without a colour it may be any.
+        (&["none"], "none", "1", "", ""),
+        (&["none"], "red", "1", "", ""),
+        (&["pen"], "red", "1", "", ""),
+        (&["red", "none"], "red", "1 2", "", ""),
+        (&["red", "none"], "blue", "2", "", "1"),
+        // What shares a load shares the colour.
+        (&["red none"], "red", "1", "", ""),
+        (&["red none"], "blue", "", "", "1"),
+        (&["red pen"], "blue", "", "", "1"),
+        (&["red none blue"], "red", "1", "", ""),
+        (&["red none blue"], "blue", "1", "", ""),
+        (&["red"], "red none*", "1", "", ""),
+        (&["blue"], "red none*", "", "", "1"),
+        // Between two colours it may be either.
+        (&["red"], "red none* blue", "1", "", ""),
+        (&["blue"], "red none* blue", "1", "", ""),
+        (&["red", "blue"], "red pen* blue", "1 2", "", ""),
+        (&["red"], "blue none* red", "1", "", ""),
+        (&["red"], "red none blue*", "", "", "1"),
+        // Several loads: the same sheet back, or a new one.
+        (&["red|blue"], "red", "1#1", "", "1#2"),
+        (&["red|blue"], "none", "1#1 1#2", "", ""),
+        (&["red|blue|red"], "red", "1#1 1#3", "", "1#2"),
+        (&["red", "red|red"], "red", "2#2", "1 2#1", ""),
+        (&["red", "red|red|blue|red"], "red", "2#2 2#4", "1 2#1", "2#3"),
+        (&["red", "none|none"], "red", "1 2#1 2#2", "", ""),
+        (&["red", "none|none"], "none", "2#2", "1 2#1", ""),
+        (&["red|none"], "blue", "1#2", "", "1#1"),
+        // A mat that came out elsewhere takes nothing from colours to come.
+        (&["none", "blue|blue"], "red", "1", "", "2#1 2#2"),
+        (&["none", "blue|blue"], "blue", "2#2", "1 2#1", ""),
+        (&["none", "blue|blue"], "none", "2#2", "1 2#1", ""),
+        (&["none|none"], "red", "1#1 1#2", "", ""),
+        // Shades: `b` looks like both others.
+        (&["a", "c"], "b", "1", "2", ""),
+        (&["c", "a"], "b", "1", "2", ""),
+        (&["a", "c"], "a", "1", "", "2"),
+        (&["a", "c"], "a none* c", "1 2", "", ""),
+    ];
+    let mut wrong = Vec::new();
+    for (jobs, look, ticked, offers, away) in table {
+        let (mut shop, _) = shop();
+        on(&mut shop.s);
+        let mut ids = Vec::new();
+        let mut every = Vec::new();
+        for (i, job) in jobs.iter().enumerate() {
+            design(&mut shop, job);
+            ids.push(cut(&mut shop.s));
+            let n = i + 1;
+            match job.split('|').count() {
+                1 => every.push(format!("{n}")),
+                all => every.extend((1..=all).map(|sheet| format!("{n}#{sheet}"))),
+            }
+        }
+        design(&mut shop, look);
+        let short = |list: Vec<String>| {
+            let one = |mut id: String| {
+                for (i, entry) in ids.iter().enumerate() {
+                    id = id.replace(entry, &format!("{}", i + 1));
+                }
+                id
+            };
+            let mut list: Vec<String> = list.into_iter().map(one).collect();
+            list.sort();
+            list
+        };
+        let is_ticked = short(now(&shop.s).jobs);
+        let mut is_offered = short(offered(&shop.s));
+        let missing = ghosts(&shop.s).missing;
+        // What is ticked can be unticked.
+        let open = is_ticked.iter().all(|id| is_offered.contains(id));
+        is_offered.retain(|id| !is_ticked.contains(id));
+        let is_away: Vec<String> = (every.into_iter())
+            .filter(|id| !is_ticked.contains(id) && !is_offered.contains(id))
+            .collect();
+        let is = [is_ticked.join(" "), is_offered.join(" "), is_away.join(" ")];
+        if is != [*ticked, *offers, *away] || !open || !missing.is_empty() {
+            wrong.push(format!("{jobs:?} from {look:?}: {is:?} {open} {missing:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the person takes a job without a colour off the sheets to come.
+#[test]
+fn a_job_without_a_colour_stays_for_colours_to_come() {
+    let (mut shop, _) = shop();
+    let not = cut(&mut shop.s);
+    on(&mut shop.s);
+    let plain = cut(&mut shop.s);
+    let none = key(&shop.s);
+    design(&mut shop, "blue|blue");
+    let blue = cut(&mut shop.s);
+    let second = format!("{blue}#2");
+    design(&mut shop, "none");
+    assert_eq!(now(&shop.s).jobs, [second.as_str()]);
+    // Its outline stays too, though it is ticked on no sheet.
+    crowd(&shop.d, &not);
+    crowd(&shop.d, &plain);
+    set_material(&mut shop, PAPER);
+    cut(&mut shop.s);
+    let there = |id: &str| outlines::path(shop.d.config.path(), id).unwrap().exists();
+    until("the oldest one stays", || !there(&not));
+    assert!(there(&plain));
+    // The person unticks the last one: they said nothing about the first.
+    let red = SheetKey {
+        colour: Some([0xD6, 0x28, 0x28]),
+        ..none.clone()
+    };
+    earlier::set_jobs(&mut shop.s, &none, &[]).unwrap();
+    assert_eq!(earlier::sheet(&shop.s, &none).jobs, [] as [String; 0]);
+    assert_eq!(earlier::sheet(&shop.s, &red).jobs, [plain.as_str()]);
+    // A new sheet, with nothing ticked on the old one any more.
+    earlier::new_sheet(&mut shop.s, &none).unwrap();
+    assert_eq!(earlier::sheet(&shop.s, &red).jobs, [] as [String; 0]);
+}
+
+#[test]
+fn a_job_without_a_colour_can_be_ticked_by_hand() {
+    let (mut shop, _) = shop();
+    let plain = cut(&mut shop.s);
+    let none = key(&shop.s);
+    let blue = SheetKey {
+        colour: Some([0x1D, 0x4E, 0xD8]),
+        ..none.clone()
+    };
+    design(&mut shop, "red");
+    let red = cut(&mut shop.s);
+    design(&mut shop, "red none|none|red");
+    let mixed = cut(&mut shop.s);
+    let sheets = [1, 2, 3].map(|n| format!("{mixed}#{n}"));
+    let [first, second, third] = &sheets;
+    let all = [
+        plain.clone(),
+        red,
+        first.clone(),
+        second.clone(),
+        third.clone(),
+    ];
+    earlier::set_jobs(&mut shop.s, &none, &all).unwrap();
+    let there = |s: &Session| earlier::sheet(s, &blue).jobs;
+    assert_eq!(there(&shop.s), [plain.as_str(), second.as_str()]);
+    // Unticked by hand it is gone there too.
+    earlier::set_jobs(&mut shop.s, &none, &all[1..]).unwrap();
+    assert_eq!(there(&shop.s), [second.as_str()]);
+}
+
+/// Nobody can tick a job on a roll.
+#[test]
+fn a_roll_never_asks_for_a_tick() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    shop.run("job.set_media", json!({ "id": ROLL }));
+    let file = shop.d.config.path().join(machines::FILE_NAME);
+    shop.s.use_transports(Box::new(Breaks(file)));
+    let view = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
+    assert_eq!(view.state, JobState::Done);
+    assert_eq!(view.not_ticked, None);
+}
+
+/// Without its outline a job has one row, unless its sheets are ticked.
+#[test]
+fn a_ticked_sheet_without_an_outline_has_one_row() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    design(&mut shop, "red|blue|red");
+    let id = cut(&mut shop.s);
+    let sheets = [3, 1].map(|n| format!("{id}#{n}"));
+    std::fs::remove_file(outlines::path(shop.d.config.path(), &id).unwrap()).unwrap();
+    assert_eq!(offered(&shop.s), sheets);
+    assert!(offers(&shop.s).iter().all(|o| o.usable.is_err()));
+    tick(&mut shop.s, &[]);
+    assert_eq!(offered(&shop.s), [id]);
 }
 
 #[test]
@@ -1185,8 +1427,10 @@ fn a_sheet_that_was_never_begun_is_not_there() {
     std::fs::remove_file(outlines::path(shop.d.config.path(), &id).unwrap()).unwrap();
     assert_eq!(offered(&shop.s), [] as [String; 0]);
     active(&mut shop, 1);
-    assert_eq!(offers(&shop.s)[0].id, id);
-    assert!(offers(&shop.s)[0].usable.is_err());
+    let ticked = offers(&shop.s).pop().unwrap();
+    assert_eq!(ticked.id, format!("{id}#1"));
+    assert!(ticked.usable.is_err());
+    assert!(!offered(&shop.s).contains(&id), "one row is enough");
 }
 
 #[test]
