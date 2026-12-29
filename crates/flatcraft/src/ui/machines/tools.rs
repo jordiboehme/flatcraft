@@ -11,7 +11,8 @@ use flatcraft_core::numexpr::{Field, Kind as NumKind};
 use flatcraft_device::{KnifeCompensation, PlotterProfile};
 use flatcraft_engine::commands::steps::{PEN_FORCE, PEN_SPEED};
 use flatcraft_engine::machine_tools::{
-    MACHINE_GONE, MachineTool, NewTool, RemovedTool, ToolChange, ToolField, blade_name,
+    BladeQuestion, MACHINE_GONE, MachineTool, NewTool, RemovedTool, ToolChange, ToolField,
+    blade_name,
 };
 use flatcraft_engine::machines::{Machine, MachineId};
 use flatcraft_engine::session::Session;
@@ -24,7 +25,7 @@ use crate::ui::manage_machines::{self as manage, Do};
 use crate::ui::settings::set_name;
 use crate::ui::theme::Tokens;
 use crate::ui::toasts::ToastAction;
-use crate::ui::{FlatCraftApp, Toast, lock, metrics, settings_window};
+use crate::ui::{FlatCraftApp, Toast, blade_question, lock, metrics, settings_window};
 
 // ---------------------------------------------------------------- texts
 
@@ -118,6 +119,8 @@ pub(crate) struct ToolsRow {
     pub(crate) one: Option<BladeRow>,
     /// Blades first, then pens, then what FlatCraft cannot use.
     pub(crate) list: Vec<Line>,
+    /// "Which blade is in your ...?", while it is open.
+    question: Option<BladeQuestion>,
     /// The plotter steers the knife itself.
     firmware: bool,
     /// The plotter sets the depth of the blade itself.
@@ -225,6 +228,7 @@ pub(crate) fn read(
         why,
         one,
         list,
+        question: s.blade_question(&m.id),
         firmware: matches!(
             preset.knife_compensation,
             KnifeCompensation::Firmware { .. }
@@ -283,7 +287,7 @@ fn field_id(field: ToolField) -> egui::Id {
 }
 
 /// Offsets and angles as the fields show them.
-fn millimetres(v: f64) -> String {
+pub(crate) fn millimetres(v: f64) -> String {
     calc::Number::new(Field::new(NumKind::Length))
         .decimals(0, 3)
         .show(v)
@@ -360,9 +364,29 @@ pub(crate) fn ui(
     out: &mut Vec<Do>,
 ) {
     match &row.one {
-        Some(one) => blade_ui(ui, t, machine, one, row.why, out),
+        Some(one) => {
+            blade_ui(ui, t, machine, one, row.why, out);
+            question_ui(ui, t, row, out);
+        }
         None => list_ui(ui, t, st, machine, row, out),
     }
+}
+
+/// The card "Which blade is in your ...?" under the blade or the list.
+fn question_ui(ui: &mut Ui, t: &Tokens, row: &ToolsRow, out: &mut Vec<Do>) {
+    let Some(q) = &row.question else {
+        return;
+    };
+    ui.add_space(metrics::SPACE_4);
+    ui.horizontal_top(|ui| {
+        manage::label(ui, t, "");
+        ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width().min(metrics::SMALL_DIALOG_W));
+            if let Some(answer) = blade_question::show(ui, t, q, row.why) {
+                out.push(Do::Blade(q.machine.clone(), answer));
+            }
+        });
+    });
 }
 
 /// The button "Add tool...".
@@ -467,6 +491,7 @@ fn list_ui(
             add_button(ui, machine, row.why, out);
         });
     });
+    question_ui(ui, t, row, out);
     if let Some(line) = picked {
         details(ui, t, &mut st.edit, machine, row, line, out);
     }
@@ -564,6 +589,8 @@ fn value_row(
     (label, name, hint): (&str, &str, &str),
     why: Option<&str>,
     stored: &str,
+    // Enter stores the value that is shown too: it is not the tool's own yet.
+    confirms: bool,
     send: impl FnOnce(String, bool),
 ) {
     ui.horizontal_top(|ui| {
@@ -595,6 +622,7 @@ fn value_row(
                     edit.typed = Some((field, stored.to_string()));
                 }
                 if r.lost_focus() {
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
                     let text = edit.text(field);
                     if ui.input(|i| i.key_pressed(Key::Escape)) {
                         // Escape puts the stored value back.
@@ -602,8 +630,8 @@ fn value_row(
                         text.push_str(stored);
                         edit.error = None;
                         edit.typed = None;
-                    } else if text != stored {
-                        send(text.clone(), ui.input(|i| i.key_pressed(Key::Enter)));
+                    } else if text != stored || confirms && enter {
+                        send(text.clone(), enter);
                     } else {
                         edit.error = None;
                         edit.typed = None;
@@ -643,15 +671,26 @@ fn details(
                      texts: (&str, &str, &str),
                      stored: String,
                      out: &mut Vec<Do>| {
-        value_row(ui, t, edit, field, texts, why, &stored, |text, enter| {
-            out.push(Do::ChangeTool(
-                machine.clone(),
-                line.id.clone(),
-                field,
-                text,
-                enter,
-            ));
-        });
+        let confirms = field == ToolField::Offset && !line.own_offset && row.question.is_some();
+        value_row(
+            ui,
+            t,
+            edit,
+            field,
+            texts,
+            why,
+            &stored,
+            confirms,
+            |text, enter| {
+                out.push(Do::ChangeTool(
+                    machine.clone(),
+                    line.id.clone(),
+                    field,
+                    text,
+                    enter,
+                ));
+            },
+        );
     };
     let name = (NAME, TOOL_NAME, NAME_HINT);
     field(ui, ToolField::Name, name, line.name.clone(), out);
@@ -1225,6 +1264,22 @@ impl FlatCraftApp {
         if !cuts {
             self.change_tool(&machine, &tool, field, &text, false);
         }
+    }
+
+    /// Goes to the blade `tool` of `machine` in Machines, its offset ready
+    /// to type.
+    pub(crate) fn show_blade(&mut self, machine: &MachineId, tool: String) {
+        self.show_machines();
+        self.pick_machine_row(machine.clone());
+        let m = &mut self.ui.manage;
+        m.tab = super::Tab::Machine;
+        m.scroll_to_pick = true;
+        m.tool = Some((machine.clone(), tool.clone()));
+        m.edit = Edit {
+            of: Some((machine.clone(), tool)),
+            refocus: Some(ToolField::Offset),
+            ..Edit::default()
+        };
     }
 
     /// Takes `tool` off the list of `machine`, with a notice that has an

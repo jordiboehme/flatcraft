@@ -2205,6 +2205,15 @@ fn recall_card(
 fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     mirror_cards(ui, snap, &t, actions);
+    if let Some((q, why)) = &snap.blade_question {
+        if let Some(answer) = super::blade_question::show(ui, &t, q, *why) {
+            actions.push(Action::Blade {
+                machine: q.machine.clone(),
+                answer,
+            });
+        }
+        ui.add_space(metrics::SPACE_8);
+    }
     if snap.tool.has_lines() {
         super::step_tool::lines(ui, snap, &t, actions);
         ui.add_space(metrics::SPACE_8);

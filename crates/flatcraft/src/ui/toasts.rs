@@ -226,6 +226,17 @@ pub enum ToastAction {
         was: Box<flatcraft_engine::machine_tools::RemovedTool>,
         card: String,
     },
+    /// Undoes an answer to "Which blade is in your ...?"
+    /// ([`super::FlatCraftApp::take_blade_back`]).
+    BladeBack {
+        machine: flatcraft_engine::machines::MachineId,
+        set: Box<flatcraft_engine::machine_tools::BladeSet>,
+    },
+    /// The Undo of the note after that question was put away: asks about
+    /// `machine` again. Keeps a lifetime.
+    AskBlade {
+        machine: flatcraft_engine::machines::MachineId,
+    },
     /// Puts the values `before` of an own preset back while it is still
     /// `after` ([`super::FlatCraftApp::change_preset_of`]).
     ValuesBack {
@@ -299,6 +310,8 @@ impl ToastAction {
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
             | Self::ToolBack { .. }
+            | Self::BladeBack { .. }
+            | Self::AskBlade { .. }
             | Self::RestoreEntries { .. }
             | Self::ShowTip { .. }
             | Self::ShowHint { .. }
@@ -320,6 +333,8 @@ impl ToastAction {
             Self::PresetBack { card, .. }
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,
+            Self::BladeBack { .. } => super::blade_question::BACK_CARD,
+            Self::AskBlade { .. } => super::blade_question::ASK_AGAIN_CARD,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
             Self::UndoRemove { .. } => super::jobs::cut_list::UNDO_CARD,
@@ -447,6 +462,7 @@ impl Toast {
             self.action,
             Some(
                 ToastAction::ShowTip { .. }
+                    | ToastAction::AskBlade { .. }
                     | ToastAction::ShowHint { .. }
                     | ToastAction::UndoRemove { .. }
                     | ToastAction::OpenJobs

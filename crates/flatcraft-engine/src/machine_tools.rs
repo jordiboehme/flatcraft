@@ -15,6 +15,10 @@ use crate::machines::{self, GoneTool, Machine, MachineId, MachineKind, Machines}
 use crate::materials::material_machine_of;
 use crate::session::Session;
 
+mod blade_question;
+
+pub use blade_question::{ANSWERED, BLADE_TIP, BladeOfJob, BladeQuestion, BladeSet};
+
 /// The id of the blade that is there on a plotter without a material
 /// machine file, where cuts have no blade id.
 pub const FIRST_BLADE: &str = "first-blade";
@@ -244,6 +248,14 @@ impl Machine {
         (self.tools.iter().filter(|t| t.is_blade()))
             .all(|t| t.angle_deg.is_none() && !is_added_blade(&t.id))
     }
+
+    /// Takes `tools` as the list. FlatCraft 0.4.0 drops the list and keeps
+    /// `blade`: one that names no tool says nothing about the tools of now.
+    fn take_list(&mut self, tools: Vec<MachineTool>) {
+        self.tools = tools;
+        self.blade = self.blade.take().filter(|id| self.tool(id).is_some());
+        self.pen_in = self.pen_in.take().filter(|id| self.tool(id).is_some());
+    }
 }
 
 /// An offset a manual names, and the line that says which one.
@@ -307,7 +319,8 @@ fn checked_angle(deg: f64) -> Result<f64, String> {
     }
 }
 
-fn checked_offset(mm: f64) -> Result<f64, String> {
+/// The offset `mm` of a blade when it can be one, else why not.
+pub fn checked_offset(mm: f64) -> Result<f64, String> {
     if mm > 0.0 && mm <= MAX_HOST_OFFSET_MM {
         Ok(mm)
     } else {
@@ -677,11 +690,7 @@ impl Session {
                 tool.set_new_at(cutlog::now());
             }
             let id = tool.id.clone();
-            m.tools = tools;
-            // FlatCraft 0.4.0 drops the list and keeps `blade`: one that
-            // names no tool says nothing about the tools of now.
-            m.blade = m.blade.take().filter(|id| m.tool(id).is_some());
-            m.pen_in = m.pen_in.take().filter(|id| m.tool(id).is_some());
+            m.take_list(tools);
             m.tools.push(tool);
             if first {
                 // From now on each blade has its own.

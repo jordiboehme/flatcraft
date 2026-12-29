@@ -7,6 +7,7 @@ pub mod arrange;
 pub mod attention;
 pub mod auto_group;
 pub mod autosave;
+pub mod blade_question;
 pub mod bridge_preview;
 pub mod bridge_tool;
 pub mod calc;
@@ -536,6 +537,12 @@ pub enum Action {
     KeepForPen {
         doc_id: u64,
         step: u32,
+    },
+    /// What the person answered to "Which blade is in your ...?"
+    /// ([`blade_question::Answer`]).
+    Blade {
+        machine: flatcraft_engine::machines::MachineId,
+        answer: blade_question::Answer,
     },
     /// "Add step" in the Objects panel: `steps.add` after the step `after`,
     /// then `steps.show` makes the new step active, so new objects go
@@ -4558,6 +4565,7 @@ impl FlatCraftApp {
                     self.toast(Toast::warning(why));
                 }
             }
+            Action::Blade { machine, answer } => self.answer_blade(&machine, answer),
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
@@ -6820,6 +6828,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
                 app.put_tool_back(id, &machine, *was);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::BladeBack { machine, set }) => {
+                app.take_blade_back(id, &machine, &set);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::AskBlade { machine }) => {
+                app.ask_blade_again(id, &machine);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {

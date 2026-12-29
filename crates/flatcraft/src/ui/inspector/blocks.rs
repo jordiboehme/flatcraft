@@ -1384,7 +1384,7 @@ pub fn hide_tip_button(ui: &mut Ui, t: &Tokens) -> bool {
 
 /// The X of a hint card: its `name`, its hover card and why it is dimmed.
 /// Its frame shows under the pointer and on the keyboard's focus.
-fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
+pub(crate) fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
     let size = metrics::ICON_SMALL;
     let tex = icons::texture(ui.ctx(), Icon::Close, size);
     let image =

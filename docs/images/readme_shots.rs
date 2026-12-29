@@ -445,6 +445,10 @@ fn usb_session(
         });
         written.unwrap();
         g.machines = fresh;
+        // The question which blade is in was answered long ago.
+        for id in &added {
+            g.leave_blade_question(id).unwrap();
+        }
     }
     (s, added)
 }

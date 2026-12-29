@@ -1,0 +1,395 @@
+//! The card "Which blade is in your ...?", in the Plan panel of Prepare and
+//! on the Machine tab of Machines. The engine decides whether it shows
+//! ([`flatcraft_engine::session::Session::blade_question`]); it asks once,
+//! and nothing changes without a click. No registry command leads here.
+
+use egui::{Align, Layout, RichText, Ui, vec2};
+use flatcraft_core::numexpr::{Field, Kind as NumKind};
+use flatcraft_engine::machine_tools::{
+    ANSWERED, BladeOfJob, BladeQuestion, BladeSet, checked_offset,
+};
+use flatcraft_engine::machines::MachineId;
+
+use super::inspector::blocks::{self, HIDE_TIP_TARGET};
+use super::settings::set_name;
+use super::theme::Tokens;
+use super::toasts::ToastAction;
+use super::{FlatCraftApp, Toast, groups, lock, metrics};
+
+// ---------------------------------------------------------------- texts
+
+/// The text of the card.
+pub const WHY_IT_MATTERS: &str = "The tip of a blade trails a little behind its middle, and how far depends on the blade. FlatCraft steers around that. With the wrong value small circles do not close and corners get little tails.";
+pub const ANOTHER: &str = "Another one...";
+pub const ANOTHER_CARD: &str = "For a blade with another angle, or when you know its offset. Opens the blade in Machines, where you type the offset.";
+pub const UNKNOWN: &str = "I don't know";
+pub const UNKNOWN_CARD: &str = "Puts this question away and changes nothing. The angle stands on the packet of the blade. A small circle as a test cut shows it too: when its start and its end meet, the offset fits.";
+/// The X of the card.
+pub const PUT_AWAY: &str = "Put this question away";
+pub const PUT_AWAY_CARD: &str = "Puts this question away and changes nothing. FlatCraft does not ask about this machine again, unless you press \"Show all hints\" in Settings.";
+/// The notice after both.
+pub const PUT_AWAY_NOTE: &str =
+    "Nothing changed. \"Show all hints\" in Settings brings the question back.";
+pub const ASK_AGAIN_CARD: &str = "Shows the question about the blade again.";
+/// The card of the Undo after an answer.
+pub const BACK_CARD: &str =
+    "Gives the blade back the offset it had before, and shows the question again.";
+
+/// The field for an offset no blade file names.
+pub const OFFSET: &str = "Offset (mm)";
+pub const OFFSET_CARD: &str = "How far the tip of the blade trails behind its middle, in millimetres. The maker calls it offset or blade offset.";
+pub const SET: &str = "Set";
+pub const SET_CARD: &str =
+    "Gives the blade in this machine its angle and the offset you typed. The notice has an Undo.";
+pub const BACK: &str = "Back";
+pub const BACK_BUTTON_CARD: &str = "Goes back to the question. Nothing is stored.";
+pub const TYPE_FIRST: &str = "Type the offset first.";
+
+/// The row in Settings that turns the question off.
+pub const HINT_LABEL: &str = "Which blade is in the machine";
+pub const HINT_CARD: &str = "Asks once per machine which blade is in it, when FlatCraft steers the blade itself and nobody said which one it is. Off: FlatCraft asks about no machine, also not about one you add later.";
+
+pub fn title(machine: &str) -> String {
+    format!("Which blade is in your {machine}?")
+}
+
+/// "45°"
+pub fn angle_label(angle_deg: f64) -> String {
+    format!("{angle_deg}°")
+}
+
+/// The card of the button of an angle.
+pub fn angle_card(q: &BladeQuestion, angle_deg: f64) -> String {
+    match q.named(angle_deg) {
+        Some(n) => format!(
+            "Sets the offset of the blade in this machine to {} mm. {} The notice has an Undo.",
+            mm(n.offset_mm),
+            n.source
+        ),
+        None => format!(
+            "FlatCraft knows no offset for a {angle_deg}° blade on this plotter. It asks you for the value next."
+        ),
+    }
+}
+
+/// The text of the card when no blade file names an offset.
+pub fn where_to_find(angle_deg: f64) -> String {
+    format!(
+        "FlatCraft knows no offset for a {angle_deg}° blade on this plotter. You find it on the packet of the blade or on the page of its maker."
+    )
+}
+
+/// The notice after an answer.
+pub fn set_note(set: &BladeSet) -> String {
+    format!(
+        "Set to {} mm for a {}° blade.",
+        mm(set.offset_mm),
+        set.angle_deg
+    )
+}
+
+/// The line of a start check about the blade of its job.
+pub fn job_line(blade: &BladeOfJob) -> String {
+    match blade {
+        BladeOfJob::NotKnown { name } => format!(
+            "FlatCraft does not know which blade is in your {name}. With the wrong offset small circles do not close and corners get little tails. To set it, cancel this job, pick your blade in Machines and send it again. If you start it as it is, FlatCraft does not ask again."
+        ),
+        BladeOfJob::Older { was_mm, now_mm } => format!(
+            "This job was made with a blade offset of {} mm. Your blade has {} mm now. Cancel this job and send it again to cut with the new value.",
+            mm(*was_mm),
+            mm(*now_mm)
+        ),
+    }
+}
+
+fn mm(v: f64) -> String {
+    super::machines::tools::millimetres(v)
+}
+
+// ---------------------------------------------------------------- the card
+
+/// What the person clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// The blade has this angle, and the offset typed for it, if any.
+    Angle(f64, Option<f64>),
+    /// "Another one..."
+    Another,
+    /// "I don't know", or the X.
+    Leave,
+}
+
+/// The offset being typed, in egui's memory: the card is the same in
+/// Prepare and in Machines.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Typing {
+    machine: String,
+    angle_deg: f64,
+    text: String,
+    error: Option<String>,
+    /// Give the field the keys in the next frame.
+    focus: bool,
+}
+
+fn typing_id() -> egui::Id {
+    egui::Id::unique("flatcraft-blade-question")
+}
+
+fn typing(ctx: &egui::Context, q: &BladeQuestion) -> Option<Typing> {
+    ctx.data(|d| d.get_temp::<Typing>(typing_id()))
+        .filter(|t| t.machine == q.machine.0)
+}
+
+fn keep(ctx: &egui::Context, typing: Option<Typing>) {
+    ctx.data_mut(|d| match typing {
+        Some(t) => {
+            d.insert_temp(typing_id(), t);
+        }
+        None => {
+            d.remove::<Typing>(typing_id());
+        }
+    });
+    ctx.request_repaint();
+}
+
+/// Draws the card. `why` dims what changes the blade: a job is being cut.
+pub(crate) fn show(
+    ui: &mut Ui,
+    t: &Tokens,
+    q: &BladeQuestion,
+    why: Option<&str>,
+) -> Option<Answer> {
+    let mut answer = None;
+    egui::Frame::new()
+        .fill(t.surface)
+        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+        .corner_radius(t.radius)
+        .inner_margin(egui::Margin::same(metrics::CARD_PAD as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+            if head(ui, t, &q.name) {
+                answer = Some(Answer::Leave);
+            }
+            let asked = match typing(ui.ctx(), q) {
+                Some(typed) => type_offset(ui, t, typed, why),
+                None => pick(ui, t, q, why),
+            };
+            answer = answer.take().or(asked);
+        });
+    if answer.is_some() {
+        keep(ui.ctx(), None);
+    }
+    answer
+}
+
+/// The title, over several lines when the machine has a long name, and the
+/// X level with its first line.
+fn head(ui: &mut Ui, t: &Tokens, machine: &str) -> bool {
+    let width = ui.available_width();
+    let x_and_gap = HIDE_TIP_TARGET + metrics::SPACE_4;
+    ui.allocate_ui_with_layout(
+        vec2(width, HIDE_TIP_TARGET),
+        Layout::right_to_left(Align::Min),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
+            let left = blocks::x_button(ui, t, PUT_AWAY, PUT_AWAY_CARD, None);
+            let line = metrics::line_height(ui, &metrics::section_title());
+            ui.allocate_ui_with_layout(
+                vec2(width - x_and_gap, HIDE_TIP_TARGET),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.add_space(((HIDE_TIP_TARGET - line) / 2.0).max(0.0));
+                    let text = RichText::new(title(machine))
+                        .font(metrics::section_title())
+                        .color(t.text);
+                    ui.add(egui::Label::new(text).wrap());
+                },
+            );
+            left
+        },
+    )
+    .inner
+}
+
+fn text(ui: &mut Ui, t: &Tokens, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap());
+}
+
+/// The buttons and the field of the card, in as many lines as they need.
+fn controls(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        // The row is as tall as its controls from the start, so the label
+        // stands on the middle of the field.
+        ui.spacing_mut().interact_size.y = metrics::CONTROL;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(metrics::SPACE_4, metrics::SPACE_4);
+            add(ui);
+        });
+    });
+}
+
+fn button(ui: &mut Ui, label: &str, card: &str, why: Option<&str>) -> bool {
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    groups::card(&r, label, card, why, false);
+    r.clicked()
+}
+
+/// The question with its four answers.
+fn pick(ui: &mut Ui, t: &Tokens, q: &BladeQuestion, why: Option<&str>) -> Option<Answer> {
+    text(ui, t, WHY_IT_MATTERS);
+    let mut answer = None;
+    controls(ui, |ui| {
+        for angle in [45.0, 60.0] {
+            if button(ui, &angle_label(angle), &angle_card(q, angle), why) {
+                if q.named(angle).is_some() {
+                    answer = Some(Answer::Angle(angle, None));
+                } else {
+                    let asks = Typing {
+                        machine: q.machine.0.clone(),
+                        angle_deg: angle,
+                        focus: true,
+                        ..Typing::default()
+                    };
+                    keep(ui.ctx(), Some(asks));
+                }
+            }
+        }
+        if button(ui, ANOTHER, ANOTHER_CARD, why) {
+            answer = Some(Answer::Another);
+        }
+        if button(ui, UNKNOWN, UNKNOWN_CARD, None) {
+            answer = Some(Answer::Leave);
+        }
+    });
+    answer
+}
+
+/// The offset of a blade no file knows.
+fn type_offset(ui: &mut Ui, t: &Tokens, mut typed: Typing, why: Option<&str>) -> Option<Answer> {
+    let before = typed.clone();
+    text(ui, t, &where_to_find(typed.angle_deg));
+    let mut send = false;
+    let mut back = false;
+    controls(ui, |ui| {
+        let r = ui.label(OFFSET);
+        groups::card(&r, OFFSET, OFFSET_CARD, None, false);
+        let r = ui.add_enabled(
+            why.is_none(),
+            egui::TextEdit::singleline(&mut typed.text).desired_width(metrics::BUTTON_MIN_W),
+        );
+        set_name(ui, &r, OFFSET);
+        groups::card(&r, OFFSET, OFFSET_CARD, why, false);
+        if std::mem::take(&mut typed.focus) {
+            r.request_focus();
+        }
+        if r.changed() {
+            typed.error = None;
+        }
+        send = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let empty = typed.text.trim().is_empty().then_some(TYPE_FIRST);
+        send |= button(ui, SET, SET_CARD, why.or(empty));
+        back = button(ui, BACK, BACK_BUTTON_CARD, None);
+    });
+    if let Some(e) = &typed.error {
+        ui.add(egui::Label::new(RichText::new(e).color(t.warn_text)).wrap());
+    }
+    if back {
+        keep(ui.ctx(), None);
+        return None;
+    }
+    if send {
+        let value = Field::new(NumKind::Length)
+            .eval(&typed.text, None)
+            .map_err(|e| e.message)
+            .and_then(checked_offset);
+        match value {
+            Ok(mm) => return Some(Answer::Angle(typed.angle_deg, Some(mm))),
+            Err(e) => {
+                typed.error = Some(e);
+                typed.focus = true;
+            }
+        }
+    }
+    if typed != before {
+        keep(ui.ctx(), Some(typed));
+    }
+    None
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// Does what the person answered about `machine`. Never call it while
+    /// holding the session lock.
+    pub(crate) fn answer_blade(&mut self, machine: &MachineId, answer: Answer) {
+        match answer {
+            Answer::Angle(angle, typed) => {
+                let done = lock(&self.session).answer_blade(machine, angle, typed);
+                match done {
+                    Ok(set) => {
+                        let mut note = Toast::success(set_note(&set));
+                        if let Some(source) = &set.source {
+                            note = note.with_detail(source);
+                        }
+                        self.toast(note.with_action(ToastAction::BladeBack {
+                            machine: machine.clone(),
+                            set: Box::new(set),
+                        }));
+                    }
+                    Err(why) if why == ANSWERED => self.toast(Toast::info(why)),
+                    Err(why) => self.toast(Toast::error(why)),
+                }
+            }
+            Answer::Another => {
+                let listed = lock(&self.session).list_the_blade(machine);
+                match listed {
+                    Ok(tool) => self.show_blade(machine, tool),
+                    Err(why) => self.toast(Toast::error(why)),
+                }
+            }
+            Answer::Leave => {
+                let done = lock(&self.session).leave_blade_question(machine);
+                match done {
+                    Ok(()) => {
+                        let undo = ToastAction::AskBlade {
+                            machine: machine.clone(),
+                        };
+                        self.ui.toasts.retain(|t| t.action.as_ref() != Some(&undo));
+                        self.toast(Toast::info(PUT_AWAY_NOTE).with_action(undo));
+                    }
+                    Err(why) => self.toast(Toast::error(why)),
+                }
+            }
+        }
+    }
+
+    /// The Undo of an answer, from the notice `toast`. A refusal keeps the
+    /// answer, and the notice stays until it is closed.
+    pub(crate) fn take_blade_back(&mut self, toast: u64, machine: &MachineId, set: &BladeSet) {
+        let done = lock(&self.session).take_blade_back(machine, set);
+        self.close_or_say(toast, done);
+    }
+
+    /// The Undo of "I don't know" and of the X.
+    pub(crate) fn ask_blade_again(&mut self, toast: u64, machine: &MachineId) {
+        let done = lock(&self.session).ask_blade_again(machine);
+        self.close_or_say(toast, done);
+    }
+
+    fn close_or_say(&mut self, toast: u64, done: Result<(), String>) {
+        match done {
+            Ok(()) => self.ui.toasts.retain(|t| t.id != toast),
+            Err(why) => self.toast(Toast::error(why)),
+        }
+    }
+
+    /// A job of `machine` was started with the question open: that is an
+    /// answer too.
+    pub(crate) fn blade_passed_by(&mut self, machine: &MachineId) {
+        let done = lock(&self.session).leave_blade_question(machine);
+        if let Err(why) = done {
+            self.toast(Toast::error(why));
+        }
+    }
+}

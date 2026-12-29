@@ -1,0 +1,338 @@
+//! "Which blade is in your ...?": asked once for a machine whose blade
+//! FlatCraft steers, while nobody said which one it is. This is the one
+//! place that decides whether to ask. Only the person answers, in the
+//! window: none of this is a registry command.
+
+use flatcraft_core::document::{Step, Tool};
+use flatcraft_device::PlotterProfile;
+
+use super::{
+    MachineTool, NamedOffset, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset,
+    list_before, preset_of, usable,
+};
+use crate::jobs::FrozenJob;
+use crate::machines::{self, Machine, MachineId, MachineKind, Machines, blade_of_cuts};
+use crate::session::Session;
+use crate::step_tools::steered_mm;
+
+/// The id that switches the question off for every machine
+/// (`Preferences.hidden_tips`).
+pub const BLADE_TIP: &str = "tools.which_blade";
+
+/// Refusal of an answer when the question is not open any more.
+pub const ANSWERED: &str = "This question is answered already. The blade stays as it is.";
+const BLADE_CHANGED: &str =
+    "This blade was changed since, so it stays as it is. You find it in Machines.";
+
+/// Two offsets that are the same, mm.
+const SAME_MM: f64 = 1e-6;
+
+/// The open question about a machine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BladeQuestion {
+    pub machine: MachineId,
+    /// What the machine is called.
+    pub name: String,
+    /// The offset its cuts have until somebody answers, mm.
+    pub offset_mm: f64,
+    /// What the blade files name for 45 and for 60 degrees here.
+    pub at_45: Option<NamedOffset>,
+    pub at_60: Option<NamedOffset>,
+}
+
+impl BladeQuestion {
+    pub fn named(&self, angle_deg: f64) -> Option<&NamedOffset> {
+        if angle_deg == 45.0 {
+            self.at_45.as_ref()
+        } else if angle_deg == 60.0 {
+            self.at_60.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
+/// An answer that was stored, for its notice and its Undo
+/// ([`Session::take_blade_back`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BladeSet {
+    pub angle_deg: f64,
+    pub offset_mm: f64,
+    /// Where a value that was not typed comes from.
+    pub source: Option<String>,
+    /// The offset of before.
+    pub was_mm: f64,
+    /// The blade before the answer.
+    before: MachineTool,
+    /// The blade was not on a list; and `Machine.blade` then.
+    unlisted: Option<Option<String>>,
+}
+
+/// What the start check of a job says about the blade.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BladeOfJob {
+    /// The question is open for the machine called `name`, and the job cuts
+    /// with that blade.
+    NotKnown { name: String },
+    /// The job was made with `was_mm`; its blade has `now_mm` since.
+    Older { was_mm: f64, now_mm: f64 },
+}
+
+impl Session {
+    /// Whether somebody said which blade the machine `m` cuts with: its
+    /// angle, or an offset, of the blade or in the preset. `None` where it
+    /// makes no difference: FlatCraft steers no blade there, or it is no
+    /// plotter on USB.
+    pub fn blade_known(&self, m: &Machine) -> Option<bool> {
+        let preset = self.profiles.plotter(&m.profile_id).ok()?;
+        if preset.id != m.profile_id || machines::kind(&preset) != MachineKind::Usb {
+            return None;
+        }
+        let steered = steered_mm(&preset)?;
+        let blade = m.blade_tool();
+        let said = blade.is_some_and(|t| t.angle_deg.is_some() || t.offset_mm.is_some());
+        Some(said || self.offset_is_typed(&preset, steered))
+    }
+
+    /// Whether the offset `mm` of `preset` is the person's: not the one of
+    /// the built-in preset it comes from.
+    fn offset_is_typed(&self, preset: &PlotterProfile, mm: f64) -> bool {
+        let infos = self.profiles.plotters();
+        let Some(root) = machines::built_in_root(&infos, &preset.id) else {
+            // A preset without a parent: all its values are typed.
+            return true;
+        };
+        self.profiles.plotter(root).is_ok_and(|root| {
+            let shipped = steered_mm(&root).unwrap_or(root.blade_offset_mm);
+            (mm - shipped).abs() > SAME_MM
+        })
+    }
+
+    /// Whether the question about `m` is open.
+    fn asks_blade(&self, m: &Machine) -> bool {
+        !m.remembered.blade_answered
+            && !self.prefs.hidden_tips.contains(BLADE_TIP)
+            && self.blade_known(m) == Some(false)
+    }
+
+    fn question(&self, m: &Machine) -> Option<BladeQuestion> {
+        if !self.asks_blade(m) {
+            return None;
+        }
+        let preset = self.profiles.plotter(&m.profile_id).ok()?;
+        Some(BladeQuestion {
+            machine: m.id.clone(),
+            name: m.name.clone(),
+            offset_mm: steered_mm(&preset)?,
+            at_45: self.named_offset(&m.profile_id, 45.0),
+            at_60: self.named_offset(&m.profile_id, 60.0),
+        })
+    }
+
+    /// The question on the page of `machine`, while it is open and no pen is
+    /// in the machine.
+    pub fn blade_question(&self, machine: &MachineId) -> Option<BladeQuestion> {
+        let m = self.machines.get(machine)?;
+        if m.holds().is_some_and(|t| t.tool == Tool::Pen) {
+            return None;
+        }
+        self.question(m)
+    }
+
+    /// The question at the tool of `step` in a job on `plotter`, while it is
+    /// open and the step cuts with that blade.
+    pub fn blade_question_of_step(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<BladeQuestion> {
+        // The Simulator plays as the plotter would cut, and moves no blade.
+        if step.tool != Tool::Blade || machines::kind(plotter) != MachineKind::Usb {
+            return None;
+        }
+        let m = self.machine_for_step(plotter, machine)?;
+        let used = self.tool_of(step, plotter, machine).id;
+        (used.as_ref() == m.blade_tool().map(|t| &t.id))
+            .then(|| self.question(m))
+            .flatten()
+    }
+
+    /// What the start check of `job` says about its blade.
+    pub fn blade_of_job(&self, job: &FrozenJob) -> Option<BladeOfJob> {
+        let frozen = steered_mm(&job.profile)?;
+        if machines::kind(&job.profile) != MachineKind::Usb {
+            return None;
+        }
+        let m = self.machines.get(&job.machine)?;
+        let steps = || job.steps.iter().filter(|s| s.step.tool == Tool::Blade);
+        let blade = |id: Option<&str>| blade_of_cuts(m, id);
+        if self.asks_blade(m) {
+            let asked = m.blade_tool().map(|t| &t.id);
+            return steps()
+                .any(|s| blade(s.tool_id.as_deref()).map(|t| &t.id) == asked)
+                .then(|| BladeOfJob::NotKnown {
+                    name: m.name.clone(),
+                });
+        }
+        // A job run again keeps its bytes, and says itself what changed.
+        if job.again.is_some() {
+            return None;
+        }
+        steps().find_map(|s| {
+            let was_mm = s.offset_mm.unwrap_or(frozen);
+            let now_mm = blade(s.tool_id.as_deref())?.offset_mm?;
+            ((was_mm - now_mm).abs() > SAME_MM).then_some(BladeOfJob::Older { was_mm, now_mm })
+        })
+    }
+
+    /// The person's answer: the blade in `machine` has `angle_deg`, and the
+    /// offset `typed_mm`, else the one its blade file names. Refused when no
+    /// file names one, and when the question was answered meanwhile, in
+    /// another window for example.
+    pub fn answer_blade(
+        &mut self,
+        machine: &MachineId,
+        angle_deg: f64,
+        typed_mm: Option<f64>,
+    ) -> Result<BladeSet, String> {
+        let angle_deg = checked_angle(angle_deg)?;
+        let typed = typed_mm.map(checked_offset).transpose()?;
+        self.update_machine(machine, |s, m| {
+            if m.remembered.blade_answered || s.blade_known(m) != Some(false) {
+                return Err(ANSWERED.into());
+            }
+            s.no_job_cuts(machine)?;
+            let named = s.named_offset(&m.profile_id, angle_deg);
+            let (offset_mm, source) = match (typed, named) {
+                (Some(mm), _) => (mm, None),
+                (None, Some(n)) => (n.offset_mm, Some(n.source)),
+                (None, None) => return Err("Type the offset of the blade, in millimetres.".into()),
+            };
+            let preset = preset_of(s, m)?;
+            let was_mm = steered_mm(&preset).unwrap_or(preset.blade_offset_mm);
+            let (id, unlisted) = on_the_list(s, m)?;
+            let before = m.tool(&id).ok_or(TOOL_GONE)?.clone();
+            let name = blade_name(angle_deg);
+            let renamed = before.has_given_name(&s.materials.data)
+                && checked_name(&m.tools, &name, Some(&id)).is_ok();
+            let blade = usable(&mut m.tools, &id)?;
+            blade.rest.remove("angle_deg");
+            blade.angle_deg = Some(angle_deg);
+            blade.set_offset(offset_mm);
+            if renamed {
+                blade.name = name;
+            }
+            m.remembered.blade_answered = true;
+            Ok(BladeSet {
+                angle_deg,
+                offset_mm,
+                source,
+                was_mm,
+                before,
+                unlisted,
+            })
+        })
+    }
+
+    /// Undoes [`Session::answer_blade`]: the blade is as it was, and the
+    /// question is open again. Refused when the blade was changed since.
+    pub fn take_blade_back(&mut self, machine: &MachineId, was: &BladeSet) -> Result<(), String> {
+        self.update_machine(machine, |s, m| {
+            s.no_job_cuts(machine)?;
+            let only = m.tools.len() == 1;
+            let blade = usable(&mut m.tools, &was.before.id)?;
+            if blade.angle_deg != Some(was.angle_deg) || blade.offset_mm != Some(was.offset_mm) {
+                return Err(BLADE_CHANGED.into());
+            }
+            let set_name = blade.name == blade_name(was.angle_deg);
+            blade.angle_deg = was.before.angle_deg;
+            blade.offset_mm = was.before.offset_mm;
+            for (key, value) in &was.before.rest {
+                (blade.rest.entry(key.clone())).or_insert_with(|| value.clone());
+            }
+            if set_name {
+                blade.name.clone_from(&was.before.name);
+            }
+            let as_before = *blade == was.before;
+            if let Some(last_in) = was.unlisted.as_ref().filter(|_| only && as_before) {
+                m.new_blade_at = m.tools.remove(0).new_blade_at;
+                m.blade.clone_from(last_in);
+            }
+            m.remembered.blade_answered = false;
+            Ok(())
+        })
+    }
+
+    /// "I don't know", the X, and a job that was started with the question
+    /// open: the machine is not asked about again. Nothing else changes.
+    pub fn leave_blade_question(&mut self, machine: &MachineId) -> Result<(), String> {
+        self.mark_blade_question(machine, true)
+    }
+
+    /// The Undo of the X.
+    pub fn ask_blade_again(&mut self, machine: &MachineId) -> Result<(), String> {
+        self.mark_blade_question(machine, false)
+    }
+
+    fn mark_blade_question(&mut self, machine: &MachineId, answered: bool) -> Result<(), String> {
+        self.update_machine(machine, |_, m| {
+            m.remembered.blade_answered = answered;
+            Ok(())
+        })
+    }
+
+    /// "Another one...": puts the blade that is in `machine` on its list as
+    /// it is, so its offset can be typed there, and returns its id. No cut
+    /// changes, and the question stays open until one is typed.
+    pub fn list_the_blade(&mut self, machine: &MachineId) -> Result<String, String> {
+        let m = self.machines.get(machine);
+        if let Some(blade) = m.and_then(Machine::blade_tool) {
+            return Ok(blade.id.clone());
+        }
+        self.update_machine(machine, |s, m| {
+            s.no_job_cuts(machine)?;
+            Ok(on_the_list(s, m)?.0)
+        })
+    }
+
+    /// Whether [`Session::ask_blades_again`] brings a question back.
+    pub fn blade_questions_left(&self) -> bool {
+        let mut all = self.machines.list.iter();
+        all.any(|m| m.remembered.blade_answered && self.blade_known(m) == Some(false))
+    }
+
+    /// "Show all hints" in Settings: asks again about every machine whose
+    /// blade is still not known.
+    pub fn ask_blades_again(&mut self) -> std::io::Result<()> {
+        let left: Vec<MachineId> = (self.machines.list.iter())
+            .filter(|m| m.remembered.blade_answered && self.blade_known(m) == Some(false))
+            .map(|m| m.id.clone())
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |all| {
+            for m in all.list.iter_mut().filter(|m| left.contains(&m.id)) {
+                m.remembered.blade_answered = false;
+            }
+        });
+        self.take_machines(fresh);
+        written
+    }
+}
+
+/// The id of the blade that is in `m`, on its list from now on. The second
+/// value is set when it was not on one: `Machine.blade` of before.
+fn on_the_list(s: &Session, m: &mut Machine) -> Result<(String, Option<Option<String>>), String> {
+    if let Some(blade) = m.blade_tool() {
+        return Ok((blade.id.clone(), None));
+    }
+    let last_in = m.blade.clone();
+    let tools = list_before(s, m, None, true);
+    m.take_list(tools);
+    // From now on each blade has its own.
+    m.new_blade_at = None;
+    let blade = m.blade_tool().ok_or(TOOL_GONE)?;
+    Ok((blade.id.clone(), Some(last_in)))
+}

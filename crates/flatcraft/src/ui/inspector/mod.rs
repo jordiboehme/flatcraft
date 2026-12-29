@@ -52,6 +52,7 @@ pub const KNOWN_TIPS: &[&str] = &[
     super::materials::TEST_CUT_TIP,
     super::recall::LAST_GOOD_TIP,
     super::machines::tools::ANGLE_TIP,
+    flatcraft_engine::machine_tools::BLADE_TIP,
 ];
 
 /// Whether the Job panel shows over a selection (the job line is "open").
