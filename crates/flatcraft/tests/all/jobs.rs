@@ -36,6 +36,7 @@ fn view(id: u64, state: JobState) -> JobView {
         warnings: Vec::new(),
         cut_log_entry: None,
         cut_log_error: None,
+        not_ticked: None,
         not_stored: None,
         design_not_kept: None,
         pause_refused: None,

@@ -3,13 +3,19 @@
 
 use std::sync::Mutex;
 
+use flatcraft_core::colour;
 use flatcraft_core::document::StepId;
-use flatcraft_device::{ProfileStore, TransportError};
+use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_device::{
+    PlotterProfile, ProfileStore, RunControl, SendReport, Transport, TransportError,
+};
 use flatcraft_engine::cut_list::{CutDesign, send, ticks::Row};
 use flatcraft_engine::cutlog::{self, JobEnd};
 use flatcraft_engine::earlier::{self, Ghosts, Look, Offer, Sheet, SheetKey};
-use flatcraft_engine::jobs::{FrozenJob, freeze};
-use flatcraft_engine::machines::{self, MachineId, Machines};
+use flatcraft_engine::jobs::runner::OutputFolder;
+use flatcraft_engine::jobs::{FrozenJob, JobState, TransportFactory, freeze};
+use flatcraft_engine::machines::{self, Machine, MachineId, Machines};
 use flatcraft_engine::outlines;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::save_file::{self, Taken};
@@ -648,6 +654,339 @@ fn a_pen_draws_on_the_sheet_of_the_blade() {
     }
 }
 
+/// Adds a step after the last one on the same sheet, as "Add step" does, with
+/// one rectangle at `x`; the id of the step.
+fn same_sheet(shop: &mut Shop, x: f64) -> u32 {
+    let steps = &shop.s.doc().document.job.steps;
+    let last = u64::from(steps.last().unwrap().id.0);
+    let id = shop.run("steps.add", json!({ "after": last }))["id"].as_u64();
+    let id = id.unwrap();
+    values(shop, id);
+    let r = shop.rect("r", [x, 40.0, 10.0, 10.0]);
+    shop.run("object.set_step", json!({ "ids": [r], "step": id }));
+    let step = shop.s.doc().document.job.step(StepId(id as u32)).unwrap();
+    assert!(step.mat_stays_loaded && step.material_colour.is_none());
+    id as u32
+}
+
+/// "Add step" copies the material without its colour.
+#[test]
+fn an_added_step_is_on_the_sheet_of_the_first() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    let added = same_sheet(&mut shop, 80.0);
+    active(&mut shop, 1);
+    on(&mut shop.s);
+    let id = cut(&mut shop.s);
+    let place = |x: f64, w: f64| [x, 40.0, x + w, 50.0];
+    let (first, second, third) = (place(30.0, 20.0), place(80.0, 10.0), place(120.0, 10.0));
+    for step in [1, added] {
+        active(&mut shop, step);
+        assert_eq!(key(&shop.s).colour, Some([0xD6, 0x28, 0x28]), "{step}");
+        assert!(now(&shop.s).on);
+        assert_eq!(now(&shop.s).jobs, [id.as_str()]);
+        assert_eq!(offered(&shop.s), [id.as_str()]);
+        assert_eq!(boxes(&ghosts(&shop.s)), [first, second]);
+    }
+    // Between two colours it may be on either.
+    let blue = same_sheet(&mut shop, 120.0);
+    colour(&mut shop, blue, Some(BLUE));
+    active(&mut shop, blue);
+    on(&mut shop.s);
+    let both = cut(&mut shop.s);
+    for (step, places) in [(1, [first, second]), (blue, [second, third])] {
+        active(&mut shop, step);
+        assert!(now(&shop.s).jobs.contains(&both), "{step}");
+        let of_it = Look::of(&shop.s).unwrap();
+        let of_it = of_it.ghosts_of(std::slice::from_ref(&both));
+        assert_eq!(boxes(&of_it), places, "{step}");
+    }
+    // No sheet without a colour was ever there.
+    active(&mut shop, 1);
+    colour(&mut shop, 1, None);
+    colour(&mut shop, blue, None);
+    assert_eq!(offered(&shop.s), [] as [String; 0]);
+    // Without its outline nobody knows which steps shared a sheet.
+    std::fs::remove_file(outlines::path(shop.d.config.path(), &both).unwrap()).unwrap();
+    for c in [None, Some(RED), Some(BLUE)] {
+        colour(&mut shop, 1, c);
+        assert!(offered(&shop.s).contains(&both), "{c:?}");
+    }
+}
+
+fn show(shop: &mut Shop, object: u64, visible: bool) {
+    let what = json!({ "ids": [object], "visible": visible });
+    shop.run("object.set_visible", what);
+}
+
+/// A pen drew on a sheet, and the job does not say on which.
+#[test]
+fn a_pen_alone_may_have_drawn_on_any_colour() {
+    let (mut shop, _) = shop();
+    let fox = shop.s.doc().document.objects[0].id.0;
+    let what = json!({ "tool": "pen", "after": 1 });
+    let pen = shop.run("steps.add", what)["id"].as_u64().unwrap();
+    let r = shop.rect("drawn", [80.0, 40.0, 10.0, 10.0]);
+    shop.run("object.set_step", json!({ "ids": [r], "step": pen }));
+    shop.run("steps.set", json!({ "id": pen, "material_id": VINYL }));
+    active(&mut shop, 1);
+    let colours = [None, Some(RED), Some(BLUE)];
+    for c in colours {
+        colour(&mut shop, 1, c);
+        on(&mut shop.s);
+    }
+    show(&mut shop, fox, false);
+    let id = cut(&mut shop.s);
+    assert_eq!(shop.s.cut_log().get(&id).unwrap().steps.len(), 1);
+    show(&mut shop, fox, true);
+    for c in colours {
+        colour(&mut shop, 1, c);
+        assert_eq!(now(&shop.s).jobs, [id.as_str()], "{c:?}");
+        assert_eq!(offered(&shop.s), [id.as_str()], "{c:?}");
+        assert_eq!(boxes(&ghosts(&shop.s)), [[80.0, 40.0, 90.0, 50.0]]);
+    }
+    // Of the material it is known.
+    set_material(&mut shop, PAPER);
+    assert_eq!(offered(&shop.s), [] as [String; 0]);
+}
+
+/// The job leaves out a step whose objects are all hidden, and takes its mat
+/// out with it.
+#[test]
+fn a_hidden_step_takes_no_mat_out() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, None);
+    let hidden = same_sheet(&mut shop, 80.0);
+    let object = shop.s.doc().document.objects.last().unwrap().id.0;
+    let red = same_sheet(&mut shop, 120.0);
+    colour(&mut shop, red, Some(RED));
+    let what = json!({ "id": hidden, "mat_stays_loaded": false });
+    shop.run("steps.set", what);
+    active(&mut shop, 1);
+    assert_eq!(key(&shop.s).colour, None);
+    show(&mut shop, object, false);
+    assert_eq!(key(&shop.s).colour, Some([0xD6, 0x28, 0x28]));
+}
+
+/// Cuts red, then a sheet of vinyl in each of `colours`, with red switched on
+/// and one job ticked before: that one, the job, and what is ticked.
+fn sheets_after_red(colours: &[&str]) -> (String, String, Vec<String>) {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    active(&mut shop, 1);
+    on(&mut shop.s);
+    let before = cut(&mut shop.s);
+    for (i, c) in colours.iter().enumerate() {
+        next_sheet(&mut shop, VINYL, 60.0 + 20.0 * i as f64);
+        colour(&mut shop, i as u32 + 2, Some(c));
+    }
+    active(&mut shop, 1);
+    let id = cut(&mut shop.s);
+    assert_eq!(ghosts(&shop.s).boxes.len(), now(&shop.s).jobs.len());
+    let jobs = now(&shop.s).jobs;
+    (before, id, jobs)
+}
+
+/// The same colour twice in a row is a new sheet; with another one between
+/// them the first sheet came back.
+#[test]
+fn a_sheet_that_comes_back_keeps_its_ticks() {
+    let (_, id, jobs) = sheets_after_red(&[RED]);
+    assert_eq!(jobs, [format!("{id}#2")]);
+    let (_, id, jobs) = sheets_after_red(&[RED, BLUE, RED]);
+    assert_eq!(jobs, [format!("{id}#2"), format!("{id}#4")]);
+    let (_, id, jobs) = sheets_after_red(&[BLUE, RED, RED]);
+    assert_eq!(jobs, [format!("{id}#4")]);
+}
+
+#[test]
+fn red_blue_red_is_one_red_sheet() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    on(&mut shop.s);
+    shop.run("steps.set", json!({ "id": 1, "mat_stays_loaded": true }));
+    let before = cut(&mut shop.s);
+    // An added step has the colour of its sheet here too.
+    let added = same_sheet(&mut shop, 60.0);
+    next_sheet(&mut shop, VINYL, 80.0);
+    colour(&mut shop, added + 1, Some(BLUE));
+    next_sheet(&mut shop, VINYL, 100.0);
+    colour(&mut shop, added + 2, Some(RED));
+    active(&mut shop, 1);
+    let id = cut(&mut shop.s);
+    let (one, three) = (format!("{id}#1"), format!("{id}#3"));
+    assert_eq!(now(&shop.s).jobs, [before, one.clone(), three.clone()]);
+    assert_eq!(offered(&shop.s)[..2], [one, three]);
+    let first = [30.0, 40.0, 50.0, 50.0];
+    let (added, last) = ([60.0, 40.0, 70.0, 50.0], [100.0, 40.0, 110.0, 50.0]);
+    assert_eq!(boxes(&ghosts(&shop.s)), [first, added, last]);
+}
+
+/// A sheet nobody knows the colour of takes no tick away.
+#[test]
+fn a_pen_alone_is_no_new_sheet() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    active(&mut shop, 1);
+    on(&mut shop.s);
+    let before = cut(&mut shop.s);
+    next_sheet(&mut shop, VINYL, 80.0);
+    let what = json!({ "id": 2, "tool": "pen" });
+    shop.run("steps.set", what);
+    active(&mut shop, 1);
+    let id = cut(&mut shop.s);
+    let (one, two) = (format!("{id}#1"), format!("{id}#2"));
+    assert_eq!(now(&shop.s).jobs, [before, one, two]);
+}
+
+#[test]
+fn a_ticked_job_from_an_archive_is_offered() {
+    let (mut shop, _) = shop();
+    colour(&mut shop, 1, Some(RED));
+    on(&mut shop.s);
+    let old = cut(&mut shop.s);
+    let entry = shop.s.cut_log().get(&old).unwrap().clone();
+    let config = shop.d.config.path().to_path_buf();
+    let archive = cutlog::archive_path(&config, 2026);
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    std::fs::rename(config.join(cutlog::FILE), &archive).unwrap();
+    let new = cut(&mut shop.s);
+    let all = offers(&shop.s);
+    let ids: Vec<&String> = all.iter().map(|o| &o.id).collect();
+    assert_eq!(ids, [&new, &old]);
+    assert_eq!((&all[1].name, &all[1].date), (&entry.document, &entry.date));
+    assert_eq!(all[1].usable, Ok(()));
+    // Nobody knows it any more, but where it cut.
+    std::fs::remove_file(&archive).unwrap();
+    let gone = offers(&shop.s).pop().unwrap();
+    assert_eq!((&gone.id, &gone.usable), (&old, &Ok(())));
+    assert_eq!((&*gone.name, &*gone.date), ("An earlier job", ""));
+    std::fs::remove_file(outlines::path(&config, &old).unwrap()).unwrap();
+    assert!(offers(&shop.s).pop().unwrap().usable.is_err());
+    tick(&mut shop.s, &[&new]);
+    assert_eq!(offered(&shop.s), [new]);
+}
+
+/// Ticks, offers and ghosts go by the colour the sheet was remembered with.
+#[test]
+fn a_shade_away_is_still_the_remembered_sheet() {
+    let hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+    let shade = |g: u8| [0xD6, g, 0x28];
+    let a = shade(0x28);
+    let b = (0x28..=255).map(shade).rfind(|c| colour::same(a, *c));
+    let b = b.unwrap();
+    let c = (b[1]..=255).map(shade).find(|c| !colour::same(a, *c));
+    let c = c.unwrap();
+    assert!(colour::same(b, c));
+
+    let (mut shop, _) = shop();
+    self::colour(&mut shop, 1, Some(&hex(a)));
+    on(&mut shop.s);
+    let own = cut(&mut shop.s);
+    self::colour(&mut shop, 1, Some(&hex(c)));
+    let other = cut(&mut shop.s);
+    self::colour(&mut shop, 1, Some(&hex(b)));
+    assert_eq!(now(&shop.s).jobs, [own.as_str()]);
+    assert_eq!(offered(&shop.s), [own.as_str()]);
+    let look = Look::of(&shop.s).unwrap();
+    assert_eq!(look.ghosts_of(&[own]).missing.len(), 0);
+    assert_eq!(look.ghosts_of(&[other]).missing.len(), 1);
+}
+
+#[test]
+fn what_changes_nothing_is_not_written() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let id = cut(&mut shop.s);
+    let key = key(&shop.s);
+    let file = shop.d.config.path().join(machines::FILE_NAME);
+    let mine = machines_text(&shop.d) + "# mine\n";
+    std::fs::write(&file, &mine).unwrap();
+    earlier::set(&mut shop.s, &key, true).unwrap();
+    earlier::set_jobs(&mut shop.s, &key, &[id]).unwrap();
+    earlier::set_distance(&mut shop.s, &key, 5.0).unwrap();
+    assert_eq!(machines_text(&shop.d), mine);
+    earlier::new_sheet(&mut shop.s, &key).unwrap();
+    assert!(!machines_text(&shop.d).contains("# mine"));
+}
+
+// ----------------------------------------------------- when it cannot be ticked
+
+/// Sends well, and breaks a file while it does.
+#[derive(Clone)]
+struct Breaks(std::path::PathBuf);
+
+impl Transport for Breaks {
+    fn send_job(
+        &mut self,
+        job: &CheckedJob,
+        name: &str,
+        log: &mut ByteLog,
+        ctl: &mut dyn RunControl,
+    ) -> Result<SendReport, TransportError> {
+        std::fs::write(&self.0, "machine = 3").unwrap();
+        Ends::default().send_job(job, name, log, ctl)
+    }
+}
+
+impl TransportFactory for Breaks {
+    fn open(
+        &self,
+        _machine: &Machine,
+        _profile: &PlotterProfile,
+        _folder: Option<OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn Transport + Send>, TransportError> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+#[test]
+fn a_tick_that_cannot_be_written_is_said() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let fine = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
+    assert_eq!(fine.not_ticked, None);
+    let file = shop.d.config.path().join(machines::FILE_NAME);
+    shop.s.use_transports(Box::new(Breaks(file.clone())));
+    let view = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
+    assert_eq!(view.state, JobState::Done);
+    assert_eq!(view.cut_log_error, None);
+    let why = view.not_ticked.unwrap();
+    assert!(why.contains("earlier cut") && !why.contains('/'), "{why}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "machine = 3");
+}
+
+/// No outline and no tick then.
+#[test]
+fn a_job_that_is_not_in_the_log_says_that_it_is_no_earlier_cut() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    std::fs::create_dir(shop.d.config.path().join(cutlog::FILE)).unwrap();
+    let view = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
+    let why = view.cut_log_error.unwrap();
+    assert!(why.contains("the cut log could not be written"), "{why}");
+    assert!(why.contains("earlier cut"), "{why}");
+    shop.s.follow_tools();
+    assert_eq!(now(&shop.s).jobs, [] as [String; 0]);
+}
+
+/// The window calls `follow_tools` in every frame: that is all it needs.
+#[test]
+fn a_tick_of_a_job_is_seen_at_once() {
+    let (mut shop, _) = shop();
+    let grew = |s: &mut Session| {
+        let before = s.jobs.tools_put_in();
+        let id = cut(s);
+        (s.jobs.tools_put_in() - before, id)
+    };
+    let (without, _) = grew(&mut shop.s);
+    on(&mut shop.s);
+    let (with, id) = grew(&mut shop.s);
+    assert_eq!(with, without + 1);
+    assert_eq!(Look::of(&shop.s).unwrap().sheet.jobs, [id]);
+}
+
 #[test]
 fn a_sheet_that_was_never_begun_is_not_there() {
     let (mut shop, ends) = shop();
@@ -703,7 +1042,9 @@ fn each_sheet_of_a_job_is_offered_on_its_own() {
     on(&mut shop.s);
     let before = cut(&mut shop.s);
     assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&before));
-    shop.s.remove_cut_entries(&[before]).unwrap();
+    shop.s
+        .remove_cut_entries(std::slice::from_ref(&before))
+        .unwrap();
     next_sheet(&mut shop, PAPER, 80.0);
     next_sheet(&mut shop, VINYL, 120.0);
     active(&mut shop, 1);
@@ -723,11 +1064,10 @@ fn each_sheet_of_a_job_is_offered_on_its_own() {
             (three.clone(), format!("{name}, sheet 3 of 3")),
         ]
     );
-    // The last one lies there now: the first one is off the mat, and so is
-    // what was cut before.
-    assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&three));
+    // The sheet was put back after the paper.
+    assert_eq!(now(&shop.s).jobs, [before, one.clone(), three]);
     let (left, right) = ([30.0, 40.0, 50.0, 50.0], [120.0, 40.0, 130.0, 50.0]);
-    assert_eq!(boxes(&ghosts(&shop.s)), [right]);
+    assert_eq!(boxes(&ghosts(&shop.s)), [left, right]);
     tick(&mut shop.s, &[&one]);
     assert_eq!(boxes(&ghosts(&shop.s)), [left]);
     // A sheet of another material, and none at all.

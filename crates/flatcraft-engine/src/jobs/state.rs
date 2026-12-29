@@ -833,6 +833,11 @@ pub struct JobView {
     pub cut_log_entry: Option<String>,
     /// Why the cut log entry of a job that ran could not be written.
     pub cut_log_error: Option<String>,
+    /// Why a job that ran could not be ticked as an earlier cut of its sheet
+    /// ([`crate::earlier`]): FlatCraft will not keep the next job away from
+    /// it until the person ticks it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_ticked: Option<String>,
     /// Why the data to run the job again could not be saved, once a job
     /// that ran ended. `None` too for a job that is never kept
     /// ([`super::stored::not_kept`]).

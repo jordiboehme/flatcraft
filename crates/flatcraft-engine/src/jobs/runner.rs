@@ -310,6 +310,7 @@ struct Entry {
     /// be written.
     cut_log_entry: Option<String>,
     cut_log_error: Option<String>,
+    not_ticked: Option<String>,
     /// Why its data is not on disk ([`JobView::not_stored`]).
     not_stored: Option<String>,
     design_not_kept: Option<String>,
@@ -374,6 +375,7 @@ impl Entry {
             },
             cut_log_entry: self.cut_log_entry.clone(),
             cut_log_error: self.cut_log_error.clone(),
+            not_ticked: self.not_ticked.clone(),
             not_stored: self.not_stored.clone(),
             design_not_kept: self.design_not_kept.clone(),
             ended_at: self.ended_at.clone(),
@@ -472,7 +474,7 @@ pub struct JobRunner {
     /// where each job starts and ends. Shared with the sink of each step's
     /// byte log, which adds rows while the transport runs. Memory only.
     byte_log: Arc<Mutex<SessionLog>>,
-    /// How often a job changed the tool in a machine
+    /// How often a job changed what `machines.toml` says of a machine
     /// ([`JobRunner::tools_put_in`]).
     tools_put_in: std::sync::atomic::AtomicU64,
     /// The clock of the time left ([`JobRunner::set_clock`]).
@@ -741,6 +743,7 @@ impl JobRunner {
             step_started: None,
             cut_log_entry: None,
             cut_log_error: None,
+            not_ticked: None,
             not_stored: None,
             design_not_kept: None,
             ended_at: None,
@@ -1296,8 +1299,8 @@ impl JobRunner {
         named
     }
 
-    /// How often a job of this process changed the tool in a machine: a
-    /// session reads `machines.toml` again when it grew
+    /// How often a job of this process changed the tool in a machine, or was
+    /// ticked as an earlier cut ([`earlier`]): a session reads `machines.toml` again when it grew
     /// ([`crate::session::Session::follow_tools`]).
     pub fn tools_put_in(&self) -> u64 {
         self.tools_put_in.load(std::sync::atomic::Ordering::Acquire)
@@ -2355,7 +2358,19 @@ impl JobRunner {
             let states: Vec<StepState> = (self.lock().entry(id))
                 .map(|e| e.steps.iter().map(|(_, state)| *state).collect())
                 .unwrap_or_default();
-            earlier::tick(dir, job, entry, &states);
+            match earlier::tick(dir, job, entry, &states) {
+                // The sessions read the file again.
+                Ok(true) => {
+                    self.tools_put_in
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
+                Ok(false) => {}
+                Err(why) => {
+                    if let Some(e) = self.lock().entry(id) {
+                        e.not_ticked = Some(why);
+                    }
+                }
+            }
         }
         {
             let mut g = self.lock();
@@ -2616,8 +2631,14 @@ impl JobRunner {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
                 say_on_stderr!("warning: the job ran, but the cut log could not be written: {e}");
+                // Without an entry it leaves no outline and gets no tick
+                // ([`earlier`]).
+                let not_earlier = match kind == MachineKind::Usb && reached {
+                    true => ", so it is not among the earlier cuts of its sheet either",
+                    false => "",
+                };
                 Err(format!(
-                    "The job was sent, but the cut log could not be written: {e}"
+                    "The job was sent, but the cut log could not be written{not_earlier}: {e}"
                 ))
             }
         };
