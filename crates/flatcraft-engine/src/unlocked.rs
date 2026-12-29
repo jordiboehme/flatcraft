@@ -417,7 +417,7 @@ fn by_hand(
         begin(&mut s, origin);
         let index = target(&s, doc, id)?;
         let doc_id = s.docs[index].id();
-        let job = hand::begin(&s, doc_id, ask)?;
+        let job = hand::begin(&s, doc_id, ask.of(&s)?)?;
         pace.set_document(doc_id);
         let turn = match job.new_lines().is_empty() {
             true => None,
@@ -425,11 +425,18 @@ fn by_hand(
         };
         (job, turn, s.unlocked_hook.clone())
     };
-    let still = || job.still_fits(&lock(session));
+    let still = || {
+        let mut s = lock(session);
+        // Another window may have removed the hand.
+        s.refresh_prefs(std::time::Instant::now());
+        job.still_fits(&s)
+    };
     let written = compute(id, hook, || {
         hand::write(&job, turn.as_ref(), &|_, _| (), &still)
     })?;
-    hand::store(&mut lock(session), job, written, origin)
+    let mut s = lock(session);
+    s.refresh_prefs(std::time::Instant::now());
+    hand::store(&mut s, job, written, origin)
 }
 
 /// `id` under the lock, as [`Session::execute`] runs it: in `doc` only while

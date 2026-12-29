@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::{Document, GroupId, JobSettings, ObjectId, Source};
 use flatcraft_core::geometry::{CutPath, Paint};
-use flatcraft_core::handwriting::{Handwriting, Line, MAX_LINES};
+use flatcraft_core::handwriting::{HandRef, Handwriting, Line, MAX_LINES};
 use flatcraft_core::project::{self, Archive, ProjectError};
 use flatcraft_core::text::Align;
 use kurbo::{BezPath, Point, Rect};
@@ -40,6 +40,7 @@ fn handwriting() -> Handwriting {
         align: Align::Left,
         neatness: 0.5,
         baseline: [0.4, 8.1],
+        hand: None,
     }
 }
 
@@ -123,6 +124,27 @@ fn the_file_has_the_agreed_shape() {
             "baseline": [0.4, 8.1]
         })
     );
+}
+
+/// The hand has its id and name in the file, and nothing else.
+#[test]
+fn a_project_keeps_the_hand() {
+    let mut doc = doc();
+    let id = add_written(&mut doc, "Card");
+    let hand = HandRef {
+        id: "0123456789ab".into(),
+        name: "Marta".into(),
+    };
+    let written = doc.get_mut(id).unwrap().handwriting.as_mut().unwrap();
+    written.hand = Some(hand.clone());
+    let archive = project::to_archive(&doc, None).unwrap();
+    assert_eq!(
+        archive.project["objects"][0]["handwriting"]["hand"],
+        serde_json::json!({ "id": "0123456789ab", "name": "Marta" })
+    );
+    let (loaded, _) = project::load_archive(archive).unwrap();
+    let read = loaded.get(id).unwrap().handwriting.as_ref().unwrap();
+    assert_eq!(read.hand, Some(hand));
 }
 
 #[test]

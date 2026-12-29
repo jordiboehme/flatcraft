@@ -210,6 +210,13 @@ fn build(name: &str) -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     (design.make)(&s);
+    // The files are from before a handwriting kept its hand: it is found by
+    // the model in the lines.
+    for o in &mut s.lock().unwrap().doc_mut().document.objects {
+        if let Some(h) = &mut o.handwriting {
+            h.hand = None;
+        }
+    }
     (dir, s)
 }
 

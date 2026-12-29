@@ -579,6 +579,12 @@ fn the_own_model_of_0_5_0_is_in_the_list() {
         store(&d, |_| ());
         own::sweep(d.config.path());
         assert_eq!(list(&d), l);
+        let stored = fs::read_to_string(d.config.path().join("preferences.toml")).unwrap();
+        let stored: toml::Table = toml::from_str(&stored).unwrap();
+        assert!(stored["handwriting"].get("hands").is_some());
+        for key in ["own", "model"] {
+            assert!(stored["handwriting"].get(key).is_none(), "{key}");
+        }
         assert_eq!(
             own::path(d.config.path(), &id),
             folder(&d).join(format!("{OLD}.fchw"))

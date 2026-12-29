@@ -40,6 +40,7 @@ mod export;
 mod groups;
 mod hands;
 mod handwriting;
+mod handwriting_hands;
 mod handwriting_layout;
 mod handwriting_own;
 mod handwriting_rest;

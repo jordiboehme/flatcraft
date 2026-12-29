@@ -17,7 +17,7 @@ use flatcraft::ui::settings_handwriting::{self as page, *};
 use flatcraft::ui::settings_window::{self, CLOSE_NAME, Page, ROWS};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::handwriting::own::{self, Control, Measure, Readable};
-use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Ready, Strokes};
+use flatcraft_engine::handwriting::{Handwriter, LineWriter, OWN_BROKEN, Ready, Strokes, sample};
 use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -402,6 +402,10 @@ fn a_lost_model_picked_again_works_at_once() {
     d.pick("writer.pth", "mine.pth");
     d.checked();
     d.click("OK");
+    // Another model is in memory when the file gets lost.
+    let looks = d.s.lock().unwrap().handwriter.take_for_sample().unwrap();
+    sample(&looks, None, "abc").unwrap();
+    drop(looks);
     std::fs::remove_file(d.dir.path().join("handwriting").join(&d.models()[0])).unwrap();
     d.s.lock().unwrap().follow_hand();
     let ready = |d: &Desk| d.s.lock().unwrap().handwriter.ready();

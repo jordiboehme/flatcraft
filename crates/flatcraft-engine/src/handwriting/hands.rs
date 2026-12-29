@@ -9,17 +9,21 @@ use std::io::{self, Read as _};
 use std::path::Path;
 use std::sync::Arc;
 
+use flatcraft_core::document::Document;
 use flatcraft_core::fsio;
+use flatcraft_core::handwriting::{HandRef, Handwriting};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::Strokes;
 use super::own::{self, ENDING, NO_NAME, SAMPLE};
+use super::{Ready, Strokes};
 
 /// So many hands can be added.
 pub const MAX_HANDS: usize = 20;
 /// The hand that ships with FlatCraft. No other one gets this name.
 pub const BUILT_IN_NAME: &str = "Built-in";
+/// Its id. It is no [`HandId`], so no file ever has it.
+pub const BUILT_IN_ID: &str = "built-in";
 /// The line a sample shows.
 pub const SAMPLE_WORDS: &str = "Made by hand, sort of.";
 
@@ -86,6 +90,16 @@ pub struct Hand {
     /// The name the model has in its file, which every line it writes keeps.
     /// It finds the hand of a handwriting from before there was a list.
     pub letters_from: String,
+}
+
+impl Hand {
+    /// It as a handwriting keeps it.
+    pub fn to_ref(&self) -> HandRef {
+        HandRef {
+            id: self.id.as_str().into(),
+            name: self.name.clone(),
+        }
+    }
 }
 
 /// Without the names: they are nobody's business in a log.
@@ -245,6 +259,196 @@ impl HandwritingPrefs {
         }
         list
     }
+}
+
+/// One hand there is on this computer.
+#[derive(Clone, PartialEq)]
+pub struct HandNow {
+    pub hand: HandRef,
+    /// The name its model gives the lines ([`Hand::letters_from`]).
+    pub letters_from: String,
+    /// Whether FlatCraft can write with it.
+    pub ready: Ready,
+}
+
+/// Without the names, as with [`Hand`].
+impl fmt::Debug for HandNow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HandNow")
+            .field("hand", &self.hand)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HandNow {
+    pub(super) fn built_in(letters_from: &str, ready: Ready) -> Self {
+        Self {
+            hand: HandRef {
+                id: BUILT_IN_ID.into(),
+                name: BUILT_IN_NAME.into(),
+            },
+            letters_from: letters_from.into(),
+            ready,
+        }
+    }
+
+    pub(super) fn of(hand: &Hand, ready: Ready) -> Self {
+        Self {
+            hand: hand.to_ref(),
+            letters_from: hand.letters_from.clone(),
+            ready,
+        }
+    }
+}
+
+/// The hands there are on this computer, the built-in one first
+/// ([`crate::Session::hands`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hands {
+    built_in: HandNow,
+    own: Vec<HandNow>,
+    /// The index in `own` of the one used last, `None` for the built-in one.
+    last: Option<usize>,
+}
+
+impl Hands {
+    pub(super) fn new(
+        built_in: HandNow,
+        own: impl Iterator<Item = HandNow>,
+        last: Option<&HandId>,
+    ) -> Self {
+        let own: Vec<HandNow> = own.collect();
+        let last = last.and_then(|id| own.iter().position(|h| h.hand.id == id.as_str()));
+        Self {
+            built_in,
+            own,
+            last,
+        }
+    }
+
+    /// All of them, the built-in one first.
+    pub fn iter(&self) -> impl Iterator<Item = &HandNow> {
+        std::iter::once(&self.built_in).chain(&self.own)
+    }
+
+    /// The one used last: a new handwriting starts with it.
+    pub fn last(&self) -> &HandNow {
+        let own = self.last.and_then(|i| self.own.get(i));
+        own.unwrap_or(&self.built_in)
+    }
+
+    /// The one with this id.
+    pub fn find(&self, id: &str) -> Option<&HandNow> {
+        self.iter().find(|h| h.hand.id == id)
+    }
+
+    /// The one an agent calls `text`: its id, or its name.
+    ///
+    /// # Errors
+    ///
+    /// There is none, or there are several. It says which there are.
+    pub fn named(&self, text: &str) -> Result<HandRef, String> {
+        let text = text.trim();
+        if let Some(h) = self.find(text) {
+            return Ok(h.hand.clone());
+        }
+        let lower = text.to_lowercase();
+        let mut all: Vec<&HandRef> = (self.iter().map(|h| &h.hand))
+            .filter(|h| h.name.to_lowercase() == lower)
+            .collect();
+        if all.iter().any(|h| h.name == text) {
+            all.retain(|h| h.name == text);
+        }
+        let asked: String = text.chars().take(MAX_NAME_CHARS).collect();
+        let list = |of: &mut dyn Iterator<Item = &str>| of.collect::<Vec<_>>().join(", ");
+        match all[..] {
+            [hand] => Ok(hand.clone()),
+            [] => Err(format!(
+                "There is no hand called \"{asked}\". These are here: {}.",
+                list(&mut self.iter().map(|h| &*h.hand.name))
+            )),
+            _ => Err(format!(
+                "Several hands are called \"{asked}\". Take the id of the one you mean: {}.",
+                list(&mut all.iter().map(|h| &*h.id))
+            )),
+        }
+    }
+}
+
+/// The hand of a handwriting, seen from this computer.
+#[derive(Clone, PartialEq)]
+pub enum Whose {
+    /// It is here, with the name it has here now.
+    Here(HandRef),
+    /// The one with this name wrote it, and it is not on this computer.
+    NotHere(String),
+    /// Nobody knows: its lines are from before a handwriting kept its hand,
+    /// and no hand or several fit them.
+    NotKnown,
+}
+
+/// Without the names, as with [`Hand`].
+impl fmt::Debug for Whose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Here(hand) => f.debug_tuple("Here").field(hand).finish(),
+            Self::NotHere(_) => f.write_str("NotHere"),
+            Self::NotKnown => f.write_str("NotKnown"),
+        }
+    }
+}
+
+/// Whose hand `h` is. The id counts, not the name: another hand with the
+/// same name never takes its place. Lines without a hand say only what
+/// their model is called, and one hand alone must fit all of them.
+pub fn of(h: &Handwriting, hands: &Hands) -> Whose {
+    if let Some(hand) = &h.hand {
+        return match hands.find(&hand.id) {
+            Some(here) => Whose::Here(here.hand.clone()),
+            None => Whose::NotHere(clean_name(&hand.name)),
+        };
+    }
+    let mut models = h.lines.iter().map(|l| &l.model).filter(|m| !m.is_empty());
+    let Some(model) = models.next() else {
+        return Whose::NotKnown;
+    };
+    if models.any(|m| m != model) {
+        return Whose::NotKnown;
+    }
+    let mut fit = hands.iter().filter(|h| h.letters_from == *model);
+    match (fit.next(), fit.next()) {
+        (Some(one), None) => Whose::Here(one.hand.clone()),
+        _ => Whose::NotKnown,
+    }
+}
+
+/// `doc` for a debug report: numbers in place of what the person calls the
+/// hands, and of the names their models give the lines, which come from a
+/// file name. The built-in model is called `built_in` and stays.
+pub(crate) fn unnamed(doc: &Document, built_in: &str) -> Document {
+    fn number(seen: &mut Vec<String>, what: &str) -> usize {
+        let at = seen.iter().position(|s| s == what);
+        1 + at.unwrap_or_else(|| {
+            seen.push(what.into());
+            seen.len() - 1
+        })
+    }
+    let mut doc = doc.clone();
+    let (mut hands, mut models) = (Vec::new(), Vec::new());
+    for h in doc
+        .objects
+        .iter_mut()
+        .filter_map(|o| o.handwriting.as_mut())
+    {
+        if let Some(hand) = h.hand.as_mut().filter(|h| h.id != BUILT_IN_ID) {
+            hand.name = format!("own hand {}", number(&mut hands, &hand.id));
+        }
+        let own = |m: &String| !m.is_empty() && m != built_in;
+        for line in h.lines.iter_mut().filter(|l| own(&l.model)) {
+            line.model = format!("own model {}", number(&mut models, &line.model));
+        }
+    }
+    doc
 }
 
 fn hand_from(id: HandId, entry: &toml::Value) -> Hand {

@@ -1,0 +1,755 @@
+//! Every handwriting has a hand of its own: which one writes, what needs it
+//! and what does not, and what happens when it is not there. The models are
+//! made up: small files with a name in them, which a made-up reader turns
+//! into pens.
+
+use crate::common;
+use crate::debug_report::all_texts;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{Dirs, dirs, run, session};
+use flatcraft_core::document::{Object, ObjectId, Source};
+use flatcraft_core::handwriting::HandRef;
+use flatcraft_core::project::{self, Archive};
+use flatcraft_engine::debug_report::{ReportOptions, Snapshot};
+use flatcraft_engine::handwriting::hands::{self, Hand, HandId, Whose};
+use flatcraft_engine::handwriting::{
+    self as hand, Ask, HAND_GONE, Handwriter, LineWriter, NO_HAND, Strokes, Target, own, sample,
+    strokes_of,
+};
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_engine::unlocked;
+use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(60);
+const MARTA: &str = "aaaaaaaaaaaa";
+const JON: &str = "bbbbbbbbbbbb";
+const BUILT_IN: &str = "pen";
+
+/// What happened, in order: "load <model>" with how many models were in
+/// memory then, and "<model>: <words>" for each line.
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// A model in memory, while it lives.
+struct Alive(Arc<AtomicUsize>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Holds up every line of the own models until the test lets it go on.
+struct Gate {
+    entered: Receiver<String>,
+    go: Sender<()>,
+}
+
+struct Desk {
+    s: Arc<Mutex<Session>>,
+    log: Log,
+    alive: Arc<AtomicUsize>,
+    d: Dirs,
+}
+
+/// The strokes of `words` by `model`: one for each letter, as wide as the
+/// name is long.
+fn scribble(model: &str, words: &str) -> Strokes {
+    let wide = 0.1 + 0.05 * model.len() as f64;
+    let letters = words.chars().enumerate().filter(|(_, c)| *c != ' ');
+    let paths = letters.map(|(i, _)| {
+        let x = i as f64;
+        vec![[x, -1.0], [x + wide, 0.0]]
+    });
+    Strokes {
+        paths: Arc::new(paths.collect()),
+        hard_to_read: false,
+    }
+}
+
+/// The built-in hand, Marta and Jon.
+fn desk() -> Desk {
+    desk_with(None).0
+}
+
+fn desk_with(gate: Option<()>) -> (Desk, Option<Gate>) {
+    let d = dirs();
+    let (log, alive) = (Log::default(), Arc::<AtomicUsize>::default());
+    let (entered_tx, entered) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let ends = Arc::new(Mutex::new((entered_tx, go_rx)));
+    let built_in: LineWriter = {
+        let log = Arc::clone(&log);
+        Arc::new(move |words, _, _, _| {
+            log.lock().unwrap().push(format!("{BUILT_IN}: {words}"));
+            Ok(scribble(BUILT_IN, words))
+        })
+    };
+    let reads = {
+        let (log, alive) = (Arc::clone(&log), Arc::clone(&alive));
+        move |file: &Path| {
+            let model = std::fs::read_to_string(file).map_err(|_| None)?;
+            let others = alive.fetch_add(1, Ordering::SeqCst);
+            log.lock().unwrap().push(format!("load {model}, {others}"));
+            let this = Alive(Arc::clone(&alive));
+            let (log, ends) = (Arc::clone(&log), Arc::clone(&ends));
+            let name = model.clone();
+            let writer: LineWriter = Arc::new(move |words, _, _, _| {
+                let _ = &this;
+                log.lock().unwrap().push(format!("{model}: {words}"));
+                if gate.is_some() {
+                    let ends = ends.lock().unwrap();
+                    ends.0.send(words.to_owned()).unwrap();
+                    ends.1.recv_timeout(WAIT).expect("the test lets it go");
+                }
+                Ok(scribble(&model, words))
+            });
+            Ok((name, writer))
+        }
+    };
+    let mut s = session(&d);
+    let writer = Handwriter::made_up(BUILT_IN, built_in).reading_with(Box::new(reads));
+    s.set_handwriter(writer);
+    let desk = Desk {
+        d,
+        s: Arc::new(Mutex::new(s)),
+        log,
+        alive,
+    };
+    desk.add(MARTA, "Marta", "marta-model");
+    desk.add(JON, "Jon", "jon-model");
+    (desk, gate.map(|()| Gate { entered, go }))
+}
+
+impl Gate {
+    fn wait(&self) -> String {
+        self.entered.recv_timeout(WAIT).expect("a line is written")
+    }
+
+    fn go(&self) {
+        self.go.send(()).unwrap();
+    }
+}
+
+fn id_of(id: &str) -> HandId {
+    HandId::parse(id).unwrap()
+}
+
+impl Desk {
+    fn s(&self) -> std::sync::MutexGuard<'_, Session> {
+        self.s.lock().unwrap()
+    }
+
+    /// A hand in the list, with its model file.
+    fn add(&self, id: &str, name: &str, model: &str) {
+        let file = own::path(self.d.config.path(), &id_of(id));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, model).unwrap();
+        let hand = Hand {
+            id: id_of(id),
+            name: name.into(),
+            passed: 1,
+            tries: 2,
+            sample: None,
+            letters_from: model.into(),
+        };
+        self.s().update_prefs(|p| p.handwriting.add(hand)).unwrap();
+    }
+
+    fn remove(&self, id: &str) {
+        self.s()
+            .update_prefs(|p| p.handwriting.remove(&id_of(id)))
+            .unwrap();
+        own::sweep(self.d.config.path());
+    }
+
+    fn file(&self, id: &str) -> bool {
+        own::path(self.d.config.path(), &id_of(id)).exists()
+    }
+
+    fn taken(&self) -> Vec<String> {
+        std::mem::take(&mut self.log.lock().unwrap())
+    }
+
+    fn call(&self, id: &str, params: Value) -> Result<Value, CommandError> {
+        unlocked::execute(&self.s, id, params, Origin::Agent)
+    }
+
+    fn make(&self, lines: &[&str], hand: &str) -> u64 {
+        let params = json!({ "lines": lines, "at": { "x": 50.0, "y": 60.0 }, "hand": hand });
+        let r = self.call("object.handwriting", params).unwrap();
+        self.taken();
+        r["id"].as_u64().unwrap()
+    }
+
+    /// `object.set_handwriting` of `id` with these changes.
+    fn change(&self, id: u64, mut params: Value) -> Result<Value, CommandError> {
+        params["id"] = id.into();
+        self.call("object.set_handwriting", params)
+    }
+
+    fn obj(&self, id: u64) -> Object {
+        let s = self.s();
+        s.doc().document.get(ObjectId(id)).unwrap().clone()
+    }
+
+    fn hand(&self, id: u64) -> Option<HandRef> {
+        self.obj(id).handwriting.unwrap().hand
+    }
+
+    fn strokes(&self, id: u64) -> Vec<Vec<Vec<[f64; 2]>>> {
+        let round = |v: f64| (v * 1e4).round() / 1e4 + 0.0;
+        let lines = strokes_of(&self.obj(id)).unwrap();
+        let paths = |l: &Strokes| {
+            let stroke = |p: &Vec<[f64; 2]>| p.iter().map(|p| p.map(round)).collect();
+            l.paths.iter().map(stroke).collect()
+        };
+        lines.iter().map(paths).collect()
+    }
+
+    fn models(&self, id: u64) -> Vec<String> {
+        let h = self.obj(id).handwriting.unwrap();
+        h.lines.into_iter().map(|l| l.model).collect()
+    }
+
+    /// Makes `id` one from before a handwriting kept its hand.
+    fn old(&self, id: u64, models: &[&str]) {
+        let mut s = self.s();
+        let o = s.doc_mut().document.get_mut(ObjectId(id)).unwrap();
+        let h = o.handwriting.as_mut().unwrap();
+        h.hand = None;
+        for (line, model) in h.lines.iter_mut().zip(models) {
+            line.model = (*model).into();
+        }
+    }
+
+    fn undo_len(&self) -> usize {
+        self.s().doc().undo.undo_len()
+    }
+
+    fn whose(&self, id: u64) -> Whose {
+        let h = self.obj(id).handwriting.unwrap();
+        hands::of(&h, &self.s().hands())
+    }
+}
+
+fn called(id: &str, name: &str) -> HandRef {
+    HandRef {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+fn no_hand<T>() -> Result<T, CommandError> {
+    Err(CommandError::Refused(NO_HAND.into()))
+}
+
+// ------------------------------------------------- which one writes
+
+#[test]
+fn another_hand_writes_all_lines_again() {
+    let k = desk();
+    let id = k.make(&["one", "", "two"], "Built-in");
+    assert_eq!(k.hand(id), Some(called("built-in", "Built-in")));
+    let (was, steps) = (k.strokes(id), k.undo_len());
+    let r = k.change(id, json!({ "hand": "Marta" })).unwrap();
+    assert_eq!(r["written"], json!([1, 3]));
+    assert_eq!(
+        k.taken(),
+        [
+            "load marta-model, 0",
+            "marta-model: one",
+            "marta-model: two"
+        ]
+    );
+    assert_eq!(k.hand(id), Some(called(MARTA, "Marta")));
+    assert_eq!(k.models(id), ["marta-model", "", "marta-model"]);
+    assert_ne!(k.strokes(id), was);
+    assert_eq!(k.undo_len(), steps + 1);
+    run(&mut k.s(), "edit.undo", json!({}));
+    assert_eq!(k.strokes(id), was);
+    assert_eq!(k.hand(id), Some(called("built-in", "Built-in")));
+}
+
+#[test]
+fn the_same_hand_keeps_unchanged_lines() {
+    let k = desk();
+    let id = k.make(&["one", "two"], "Marta");
+    let was = k.strokes(id);
+    let steps = k.undo_len();
+    // With another one used last: this one has its own.
+    for hand in [json!("Marta"), json!(MARTA), Value::Null] {
+        k.change(id, json!({ "hand": hand })).unwrap();
+        assert!(k.taken().is_empty());
+        assert_eq!(k.undo_len(), steps);
+    }
+    k.change(id, json!({ "hand": "Marta", "lines": ["one", "three"] }))
+        .unwrap();
+    assert_eq!(k.taken(), ["marta-model: three"]);
+    assert_eq!(k.strokes(id)[0], was[0]);
+    k.change(id, json!({ "lines": ["one", "four"] })).unwrap();
+    assert_eq!(k.taken(), ["marta-model: four"]);
+    assert_eq!(k.hand(id), Some(called(MARTA, "Marta")));
+}
+
+/// The person at the window with Marta's hand, an agent with Jon's, both
+/// planned before one of them writes. What was used last changes meanwhile.
+#[test]
+fn person_and_agent_get_their_own_hand() {
+    let k = desk();
+    let (a, b) = (k.make(&["a"], "Marta"), k.make(&["b"], "Jon"));
+    let begin = |id: u64, words: &str| {
+        let ask = Ask {
+            lines: Some(vec![words.into()]),
+            ..Ask::new(Target::Change(ObjectId(id)))
+        };
+        let s = k.s();
+        hand::begin(&s, s.doc().id(), ask).unwrap()
+    };
+    let jobs = [
+        (begin(a, "mine"), Origin::User, "marta-model"),
+        (begin(b, "its"), Origin::Agent, "jon-model"),
+    ];
+    k.s()
+        .update_prefs(|p| p.handwriting.last = Some(id_of(JON)))
+        .unwrap();
+    for (job, who, model) in jobs {
+        let turn = k.s().handwriter.take(who).unwrap();
+        assert!(k.s().handwriter.take(Origin::Agent).is_err());
+        let written = hand::write(&job, Some(&turn), &|_, _| (), &|| Ok(())).unwrap();
+        let id = job.object().unwrap().0;
+        hand::store(&mut k.s(), job, written, who).unwrap();
+        assert_eq!(k.models(id), [model]);
+    }
+    assert_eq!(k.hand(a), Some(called(MARTA, "Marta")));
+    assert_eq!(k.hand(b), Some(called(JON, "Jon")));
+}
+
+/// A new one starts with the hand the person used last. What an agent picks
+/// changes nothing there.
+#[test]
+fn a_new_one_has_the_hand_used_last() {
+    let k = desk();
+    k.s()
+        .update_prefs(|p| p.handwriting.last = Some(id_of(MARTA)))
+        .unwrap();
+    let file = k.d.config.path().join("preferences.toml");
+    let was = std::fs::read(&file).unwrap();
+    let new = |params: Value| {
+        let mut all = json!({ "lines": ["a"], "at": { "x": 50.0, "y": 60.0 } });
+        all.as_object_mut()
+            .unwrap()
+            .extend(params.as_object().unwrap().clone());
+        let r = k.call("object.handwriting", all).unwrap();
+        k.hand(r["id"].as_u64().unwrap()).unwrap().name
+    };
+    assert_eq!(new(json!({})), "Marta");
+    assert_eq!(new(json!({ "hand": "Jon" })), "Jon");
+    assert_eq!(new(json!({ "hand": "built-in" })), "Built-in");
+    assert_eq!(new(json!({})), "Marta");
+    assert_eq!(std::fs::read(&file).unwrap(), was);
+}
+
+// ------------------------------------------------- without the hand
+
+#[test]
+fn size_and_spacing_need_no_hand() {
+    let k = desk();
+    let id = k.make(&["one", "two"], "Marta");
+    k.remove(MARTA);
+    assert!(!k.file(MARTA));
+    let was = k.strokes(id);
+    for params in [
+        json!({ "size_mm": 20.0 }),
+        json!({ "line_spacing": 1.5 }),
+        json!({ "align": "right" }),
+        // Fewer lines, and those there are.
+        json!({ "lines": ["one", "two", ""] }),
+    ] {
+        k.change(id, params).unwrap();
+        assert_eq!(k.strokes(id)[..2], was);
+    }
+    let mut s = k.s();
+    run(&mut s, "object.move", json!({ "ids": [id], "dx_mm": 5.0 }));
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 1.0 }),
+    );
+    drop(s);
+    assert_eq!(k.strokes(id)[..2], was);
+    assert_eq!(k.hand(id), Some(called(MARTA, "Marta")));
+    assert!(k.taken().is_empty());
+}
+
+#[test]
+fn new_words_without_the_hand_are_refused() {
+    let k = desk();
+    let id = k.make(&["one", "two"], "Marta");
+    k.remove(MARTA);
+    // Another one with the same name does not take its place.
+    k.add("cccccccccccc", "Marta", "other-model");
+    assert_eq!(k.whose(id), Whose::NotHere("Marta".into()));
+    let was = k.obj(id);
+    for params in [
+        json!({ "lines": ["one", "three"] }),
+        json!({ "neatness": 0.9 }),
+        json!({ "again": true }),
+        json!({ "size_mm": 20.0, "lines": ["one", "three"] }),
+    ] {
+        assert_eq!(k.change(id, params), no_hand());
+        assert!(k.obj(id).shares_with(&was));
+    }
+    // A draft may still have the hand that was removed.
+    let ask = Ask {
+        hand: Some(called(MARTA, "Marta")),
+        ..Ask::new(Target::New { at: [50.0, 60.0] })
+    };
+    let s = k.s();
+    let ask = Ask {
+        lines: Some(vec!["one".into()]),
+        ..ask
+    };
+    assert_eq!(
+        hand::begin(&s, s.doc().id(), ask).err(),
+        no_hand::<()>().err()
+    );
+    drop(s);
+    assert!(k.taken().is_empty());
+    let r = k.change(id, json!({ "lines": ["one", "three"], "hand": "Jon" }));
+    assert_eq!(r.unwrap()["written"], json!([1, 2]));
+    assert_eq!(k.hand(id), Some(called(JON, "Jon")));
+    // The same file added again is the same hand.
+    let id = k.make(&["one"], "cccccccccccc");
+    k.remove("cccccccccccc");
+    assert_eq!(k.change(id, json!({ "again": true })), no_hand());
+    k.add("cccccccccccc", "Sunday", "other-model");
+    assert_eq!(k.whose(id), Whose::Here(called("cccccccccccc", "Sunday")));
+    k.change(id, json!({ "again": true })).unwrap();
+    assert_eq!(k.hand(id).unwrap().name, "Sunday");
+}
+
+#[test]
+fn a_removed_hand_ends_the_writing() {
+    let (k, gate) = desk_with(Some(()));
+    let gate = gate.unwrap();
+    let id = k.make(&["one", "two"], "Built-in");
+    let was = k.obj(id);
+    // While the first of two lines is written, and while the only one is.
+    for lines in [json!(["three", "four"]), json!(["one", "", "five"])] {
+        let steps = k.undo_len();
+        let params = json!({ "id": id, "lines": lines, "hand": "Marta" });
+        let s = Arc::clone(&k.s);
+        let job = std::thread::spawn(move || {
+            unlocked::execute(&s, "object.set_handwriting", params, Origin::Agent)
+        });
+        let mut words = gate.wait();
+        while words != "five" && words != "three" {
+            gate.go();
+            words = gate.wait();
+        }
+        k.remove(MARTA);
+        assert!(k.file(MARTA), "the job still has it");
+        gate.go();
+        let r = job.join().unwrap();
+        assert_eq!(r, Err(CommandError::Refused(HAND_GONE.into())));
+        assert!(k.obj(id).shares_with(&was));
+        assert_eq!(k.undo_len(), steps);
+        assert!(k.s().handwriter.busy().is_none());
+        // Nobody needs the file now, and nobody else sweeps.
+        let start = Instant::now();
+        let mark = own::path(k.d.config.path(), &id_of(MARTA)).with_extension("gone");
+        while k.file(MARTA) || mark.exists() {
+            assert!(start.elapsed() < WAIT, "the model goes with the job");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        k.add(MARTA, "Marta", "marta-model");
+    }
+}
+
+// ------------------------------------------------- old projects
+
+#[test]
+fn an_old_project_finds_its_hand_by_the_lines() {
+    let k = desk();
+    let id = k.make(&["one", "", "two"], "Marta");
+    k.old(id, &["marta-model", "", "marta-model"]);
+    assert_eq!(k.whose(id), Whose::Here(called(MARTA, "Marta")));
+    // Nobody picked it, so nothing is noted before lines are written.
+    k.change(id, json!({ "size_mm": 20.0 })).unwrap();
+    k.change(id, json!({ "hand": "Marta" })).unwrap();
+    assert_eq!(k.hand(id), None);
+    k.change(id, json!({ "lines": ["one", "", "three"] }))
+        .unwrap();
+    assert_eq!(k.taken(), ["marta-model: three"]);
+    assert_eq!(k.hand(id), Some(called(MARTA, "Marta")));
+    // The built-in one has a name too.
+    let id = k.make(&["one"], "Built-in");
+    k.old(id, &[BUILT_IN]);
+    assert_eq!(k.whose(id), Whose::Here(called("built-in", "Built-in")));
+}
+
+/// The name of the built-in model comes from its file, without loading it.
+#[test]
+fn the_built_in_model_tells_its_name() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.fchw");
+    assert_eq!(Handwriter::from_file(tiny).built_in_name(), "tiny");
+    assert_eq!(Handwriter::none().built_in_name(), "ductus-base");
+    let d = dirs();
+    let file = d.out.path().join("x.fchw");
+    for broken in [
+        &b""[..],
+        b"FCHW",
+        b"FCHW\x01\0\0\0\xff\xff\xff\xff{\"name\"",
+    ] {
+        std::fs::write(&file, broken).unwrap();
+        let writer = Handwriter::from_file(file.clone());
+        assert_eq!(writer.built_in_name(), "ductus-base");
+    }
+}
+
+#[test]
+fn an_unknown_old_hand_is_not_known() {
+    let k = desk();
+    let id = k.make(&["one", "two"], "Marta");
+    let unknown = |models: &[&str]| {
+        k.old(id, models);
+        assert_eq!(k.whose(id), Whose::NotKnown, "{models:?}");
+        let r = k.change(id, json!({ "lines": ["one", "new"] }));
+        assert_eq!(r, no_hand(), "{models:?}");
+        k.change(id, json!({ "lines": ["one", "two"], "line_spacing": 1.2 }))
+            .unwrap();
+        assert_eq!(k.hand(id), None);
+    };
+    unknown(&["nobody", "nobody"]);
+    // Changed after another hand was chosen.
+    unknown(&["marta-model", "jon-model"]);
+    unknown(&["", ""]);
+    // Models of Notedown are all called the same.
+    k.add("cccccccccccc", "Ann", "my hand");
+    k.old(id, &["my hand", "my hand"]);
+    assert_eq!(k.whose(id), Whose::Here(called("cccccccccccc", "Ann")));
+    k.add("dddddddddddd", "Bob", "my hand");
+    unknown(&["my hand", "my hand"]);
+    k.add("eeeeeeeeeeee", "Eve", BUILT_IN);
+    unknown(&[BUILT_IN, BUILT_IN]);
+    assert!(k.taken().is_empty());
+}
+
+/// As 0.5.0 wrote it.
+const PROJECT_0_5_0: &str = r#"{"format_version":1,"objects":[{"id":1,"name":"Hi","source":{"Svg":{"name":"handwriting.svg","file":"FILE"}},"transform":{"center_mm":{"x":50.0,"y":60.0},"scale_x":1.0,"scale_y":1.0,"rotation_deg":0.0,"mirror":false},"visible":true,"handwriting":{"lines":[{"words":"Hi","strokes":2,"model":"marta-model"},{"words":"","strokes":0,"model":""}],"size_mm":8.0,"line_spacing":1.0,"align":"left","neatness":0.5,"baseline":[0.0,8.0]}}],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","material_id":"cardstock-light","speed":null,"force":null,"passes":null,"strategy":"quality"}]},"next_id":2}"#;
+
+#[test]
+fn a_project_of_0_5_0_loads() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10" fill="none" stroke="black"><path d="M0 0L4 8"/><path d="M5 0L9 8"/></svg>"#;
+    let bytes: Arc<[u8]> = Arc::from(&svg[..]);
+    let file = project::source_file(&Source::Svg {
+        name: "handwriting.svg".into(),
+        bytes: bytes.clone(),
+    });
+    let text: Value = serde_json::from_str(&PROJECT_0_5_0.replace("FILE", &file)).unwrap();
+    let archive = Archive {
+        project: text.clone(),
+        sources: [(file, bytes)].into(),
+        thumbnail: None,
+    };
+    let k = desk();
+    let path = k.d.out.path().join("old.flatcraft");
+    std::fs::write(&path, archive.to_bytes().unwrap()).unwrap();
+    run(&mut k.s(), "project.open", json!({ "path": path }));
+    assert_eq!(k.hand(1), None);
+    assert_eq!(k.whose(1), Whose::Here(called(MARTA, "Marta")));
+    // Saved again, it says the same.
+    let again = k.d.out.path().join("again.flatcraft");
+    run(&mut k.s(), "project.save", json!({ "path": again }));
+    let saved = Archive::from_bytes(&std::fs::read(again).unwrap()).unwrap();
+    assert_eq!(saved.project["format_version"], 1);
+    assert_eq!(
+        saved.project["objects"][0]["handwriting"],
+        text["objects"][0]["handwriting"]
+    );
+    // Its lines are kept when others are written.
+    let was = k.strokes(1);
+    k.change(1, json!({ "lines": ["Hi", "you"] })).unwrap();
+    assert_eq!(k.taken(), ["load marta-model, 0", "marta-model: you"]);
+    assert_eq!(k.strokes(1)[0], was[0]);
+}
+
+// ------------------------------------------------- the models
+
+#[test]
+fn one_model_in_memory() {
+    let k = desk();
+    for hand in ["Marta", "Jon", "Marta"] {
+        let params = json!({ "lines": ["a"], "at": { "x": 50.0, "y": 60.0 }, "hand": hand });
+        k.call("object.handwriting", params).unwrap();
+        assert_eq!(k.alive.load(Ordering::SeqCst), 1);
+    }
+    let loads: Vec<String> = k
+        .taken()
+        .into_iter()
+        .filter(|l| l.contains("load"))
+        .collect();
+    assert_eq!(
+        loads,
+        [
+            "load marta-model, 0",
+            "load jon-model, 0",
+            "load marta-model, 0"
+        ]
+    );
+    // The hand in use is not loaded twice, and a removed one goes at once.
+    k.make(&["b"], "Marta");
+    assert_eq!(k.alive.load(Ordering::SeqCst), 1);
+    k.remove(MARTA);
+    assert_eq!(k.alive.load(Ordering::SeqCst), 0);
+}
+
+/// A sample of the Settings page still writes its line when the person
+/// writes with another hand.
+#[test]
+fn a_model_waits_until_the_sample_gave_up_its_own() {
+    let (k, gate) = desk_with(Some(()));
+    let gate = gate.unwrap();
+    let handwriter = Arc::clone(&k.s().handwriter);
+    let file = |id| own::path(k.d.config.path(), &id_of(id));
+    let looks = handwriter.take_for_sample().unwrap();
+    std::thread::scope(|t| {
+        let marta = file(MARTA);
+        let shown = t.spawn(move || sample(&looks, Some(&marta), "x"));
+        gate.wait();
+        let turn = handwriter.take(Origin::User).unwrap();
+        let jon = file(JON);
+        let loads = t.spawn(move || turn.load(Some(&jon)).map(|(model, _)| model));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!loads.is_finished());
+        gate.go();
+        // This writer does not look at the stop in the middle of a line.
+        shown.join().unwrap().unwrap();
+        assert_eq!(loads.join().unwrap(), Ok("jon-model".into()));
+    });
+    assert!(k.taken().contains(&"load jon-model, 0".into()));
+}
+
+// ------------------------------------------------- agents
+
+#[test]
+fn an_agent_names_a_hand_that_is_not_there() {
+    let k = desk();
+    let id = k.make(&["one"], "Built-in");
+    let new = json!({ "lines": ["a"], "at": { "x": 50.0, "y": 60.0 }, "hand": "Jhon" });
+    let why = "There is no hand called \"Jhon\". These are here: Built-in, Marta, Jon.";
+    let refused = |why: &str| Err(CommandError::InvalidParams(why.into()));
+    assert_eq!(k.call("object.handwriting", new), refused(why));
+    assert_eq!(k.change(id, json!({ "hand": "Jhon" })), refused(why));
+    // An id counts, and so does a name in other letters.
+    for hand in [JON, " jon "] {
+        k.change(id, json!({ "hand": hand })).unwrap();
+        assert_eq!(k.hand(id), Some(called(JON, "Jon")));
+    }
+    // A list that was changed by hand may have a name twice.
+    k.add("cccccccccccc", "Jon", "other-model");
+    let why = format!(
+        "Several hands are called \"Jon\". Take the id of the one you mean: {JON}, cccccccccccc."
+    );
+    assert_eq!(k.change(id, json!({ "hand": "Jon" })), refused(&why));
+    k.change(id, json!({ "hand": "cccccccccccc" })).unwrap();
+    assert_eq!(k.hand(id).unwrap().id, "cccccccccccc");
+}
+
+#[test]
+fn the_state_names_the_hands() {
+    let k = desk();
+    k.s()
+        .update_prefs(|p| p.handwriting.last = Some(id_of(JON)))
+        .unwrap();
+    let (a, b) = (k.make(&["a"], "Marta"), k.make(&["b"], "Jon"));
+    k.old(b, &["nobody"]);
+    let state = || run(&mut k.s(), "document.state", json!({}));
+    assert_eq!(
+        state()["hands"],
+        json!([
+            { "id": "built-in", "name": "Built-in", "last": false },
+            { "id": MARTA, "name": "Marta", "last": false },
+            { "id": JON, "name": "Jon", "last": true },
+        ])
+    );
+    let hand = |state: &Value, n: usize| state["objects"][n]["handwriting"]["hand"].clone();
+    assert_eq!(
+        hand(&state(), 0),
+        json!({ "id": MARTA, "name": "Marta", "here": true })
+    );
+    assert_eq!(hand(&state(), 1), Value::Null);
+    k.remove(MARTA);
+    assert_eq!(
+        hand(&state(), 0),
+        json!({ "id": MARTA, "name": "Marta", "here": false })
+    );
+    assert_eq!(k.obj(a).name, "a");
+}
+
+// ------------------------------------------------- private things
+
+#[test]
+fn no_model_in_project_or_report() {
+    let k = desk();
+    k.add("cccccccccccc", "Zenobia", "zenobia-file");
+    let id = k.make(&["one", "two"], "Zenobia");
+    let old = k.make(&["three"], "Zenobia");
+    k.old(old, &["zenobia-file"]);
+    let copies = json!({ "id": id, "count": 1, "linked": true });
+    run(&mut k.s(), "object.copies", copies);
+    k.make(&["four"], "Built-in");
+
+    let path = k.d.out.path().join("card.flatcraft");
+    run(&mut k.s(), "project.save", json!({ "path": path }));
+    let saved = Archive::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    // The name on purpose, and no file but the strokes.
+    let h = &saved.project["link_groups"][0]["handwriting"];
+    assert_eq!(
+        h["hand"],
+        json!({ "id": "cccccccccccc", "name": "Zenobia" })
+    );
+    for (name, bytes) in &saved.sources {
+        assert!(name.ends_with(".svg"), "{name}");
+        assert!(!String::from_utf8_lossy(bytes).contains("enobia"));
+    }
+
+    let s = k.s();
+    for include_design in [false, true] {
+        let opts = ReportOptions {
+            include_design,
+            ..ReportOptions::default()
+        };
+        let zip = Snapshot::take(&s, None, opts).unwrap().build().to_zip();
+        let all = all_texts(&zip.unwrap());
+        assert_eq!(
+            all.iter().any(|(_, t)| t.contains("own hand 1")),
+            include_design
+        );
+        for (name, text) in all {
+            assert!(!text.to_lowercase().contains("zenobia"), "{name}: {text}");
+        }
+    }
+    let shown = format!("{:?} {:?} {:?}", s.hands(), s.handwriter, s.doc().document);
+    assert!(!shown.contains("Zenobia"), "{shown}");
+}
+
+/// Preferences that lost the list keep the words, and say what is missing.
+#[test]
+fn a_lost_list_changes_no_handwriting() {
+    let k = desk();
+    let id = k.make(&["one"], "Marta");
+    let was = k.strokes(id);
+    k.s().prefs = Preferences::default();
+    k.s().follow_hand();
+    assert_eq!(k.whose(id), Whose::NotHere("Marta".into()));
+    assert_eq!(k.change(id, json!({ "again": true })), no_hand());
+    assert_eq!(k.strokes(id), was);
+}

@@ -12,6 +12,8 @@ pub mod worker;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
+use flatcraft_core::handwriting::HandRef;
+use flatcraft_engine::handwriting::hands::Hands;
 use flatcraft_engine::handwriting::{Ask, BROKEN, MISSING, OWN_BROKEN, Pace, Ready, Target, plan};
 use flatcraft_engine::session::Origin;
 use flatcraft_engine::{CommandError, Session};
@@ -69,8 +71,9 @@ struct Checked {
     doc_id: u64,
     doc_rev: u64,
     ask: Ask,
-    /// Whether it has lines for the network, or why it is refused.
-    result: Result<bool, String>,
+    hands: Hands,
+    /// The hand that writes its new lines, or why it is refused.
+    result: Result<Option<HandRef>, String>,
 }
 
 /// A copy has neither the worker nor what it writes.
@@ -199,15 +202,17 @@ impl HandwritingState {
         ctx.input(|i| i.time) - self.began
     }
 
-    /// Whether `ask` has lines the network writes, for `o` or a new one;
-    /// else why it cannot be written.
+    /// Which hand writes the new lines of `ask`, for `o` or a new one: `None`
+    /// when it has none. Else why it cannot be written.
     pub fn check(
         &mut self,
         snap: &Snapshot,
         o: Option<&ObjView>,
         ask: &Ask,
-    ) -> Result<bool, String> {
-        let now = |c: &Checked| c.doc_id == snap.doc_id && c.doc_rev == snap.doc_rev;
+    ) -> Result<Option<HandRef>, String> {
+        let now = |c: &Checked| {
+            c.doc_id == snap.doc_id && c.doc_rev == snap.doc_rev && c.hands == snap.hands
+        };
         self.checked.retain(now);
         if let Some(c) = self.checked.iter().find(|c| c.ask == *ask) {
             return c.result.clone();
@@ -218,10 +223,11 @@ impl HandwritingState {
             snap.doc_id,
             old.as_ref(),
             snap.handwriting_defaults,
+            &snap.hands,
             ask.clone(),
         );
         let result = match job {
-            Ok(job) => Ok(!job.new_lines().is_empty()),
+            Ok(job) => Ok(job.hand().cloned()),
             Err(e) => Err(reason(&e)),
         };
         // One for each button.
@@ -230,6 +236,7 @@ impl HandwritingState {
             doc_id: snap.doc_id,
             doc_rev: snap.doc_rev,
             ask: ask.clone(),
+            hands: snap.hands.clone(),
             result: result.clone(),
         });
         result
@@ -331,6 +338,11 @@ impl HandwritingState {
             }
         }
     }
+}
+
+/// Why `hand` cannot write a line: its model cannot be used.
+pub fn cannot_write(snap: &Snapshot, hand: &HandRef) -> Option<&'static str> {
+    no_model(&snap.hands.find(&hand.id)?.ready)
 }
 
 /// Why no line can be written: there is no model.

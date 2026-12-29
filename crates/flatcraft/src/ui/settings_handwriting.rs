@@ -25,7 +25,7 @@ use super::{Action, FlatCraftApp, files, groups, help, lock, metrics};
 
 pub const PURPOSE: &str = "Which hand FlatCraft writes with.";
 pub const MODEL: &str = "Model";
-pub const MODEL_CARD: &str = "The hand that writes for the Handwriting tool, in every project. Handwriting you already have keeps its look. Lines you change get the new hand, and Write it again gives it to all lines.";
+pub const MODEL_CARD: &str = "The hand that writes for the Handwriting tool, in every project. Handwriting you make from now on starts with it. Handwriting you already have keeps its hand and its look.";
 pub const BUILT_IN: &str = BUILT_IN_NAME;
 pub const OWN: &str = "My own model";
 /// Why the own model is dimmed.

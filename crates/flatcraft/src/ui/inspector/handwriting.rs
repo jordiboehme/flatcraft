@@ -19,8 +19,8 @@ use flatcraft_engine::handwriting::{
 };
 
 use super::super::calc::{self, Number};
+use super::super::handwriting::cannot_write;
 use super::super::handwriting::draft::{Fields, MAX_SHOWN};
-use super::super::handwriting::no_model;
 use super::super::handwriting::tool::MARKER_CARD;
 use super::super::handwriting::{
     AgentWriting, Draft, HandwritingState as State, Of, Running, picked,
@@ -624,9 +624,7 @@ fn buttons(
 /// they are about to be typed.
 fn refused(state: &mut State, snap: &Snapshot, o: Option<&ObjView>, ask: &Ask) -> Option<String> {
     match state.check(snap, o, ask) {
-        Ok(new_lines) => no_model(&snap.handwriter)
-            .filter(|_| new_lines)
-            .map(str::to_owned),
+        Ok(hand) => hand.and_then(|hand| cannot_write(snap, &hand).map(str::to_owned)),
         Err(why) => (why != EMPTY).then_some(why),
     }
 }
@@ -639,8 +637,8 @@ fn why_not(
     ask: &Ask,
     button: &str,
 ) -> Option<String> {
-    let new_lines = match state.check(snap, o, ask) {
-        Ok(new_lines) => new_lines,
+    let hand = match state.check(snap, o, ask) {
+        Ok(hand) => hand,
         Err(why) => return Some(why),
     };
     if state.worker.stopping() {
@@ -651,10 +649,8 @@ fn why_not(
         return Some(why.replace("{button}", button));
     }
     // Without new lines it needs neither a model nor its turn.
-    if !new_lines {
-        return None;
-    }
-    let model = no_model(&snap.handwriter);
+    let hand = hand?;
+    let model = cannot_write(snap, &hand);
     let agent = || state.agent.is_some().then_some(AGENT_WRITES);
     let why = model.or_else(agent)?;
     Some(why.replace("{button}", button))

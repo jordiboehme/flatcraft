@@ -1,5 +1,6 @@
 //! Words written by hand as pen strokes.
 
+use std::fmt;
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,25 @@ pub struct Line {
     pub hard_to_read: bool,
 }
 
+/// The hand a handwriting was written with. The model itself is on the
+/// computer of the person and never in a project.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandRef {
+    /// Tells which one it is, also on another computer.
+    pub id: String,
+    /// What the person called it when it wrote.
+    pub name: String,
+}
+
+/// Without the name: it is nobody's business in a log.
+impl fmt::Debug for HandRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HandRef")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The words and settings of a handwriting object. Its source holds the
 /// strokes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +65,10 @@ pub struct Handwriting {
     pub neatness: f64,
     /// The starting point, in mm of the source page.
     pub baseline: [f64; 2],
+    /// `None` when nobody picked one: it was written before a handwriting
+    /// kept its hand, or saved by such a FlatCraft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<HandRef>,
 }
 
 impl Handwriting {

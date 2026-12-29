@@ -1766,18 +1766,18 @@ impl Session {
         }
     }
 
-    /// Gives the session its hand. When the person chose their own model,
-    /// that one writes.
+    /// Gives the session who writes by hand, with the hands of the
+    /// preferences.
     pub fn set_handwriter(&mut self, handwriter: crate::handwriting::Handwriter) {
         self.handwriter = Arc::new(handwriter);
         self.follow_hand();
     }
 
-    /// The next line is written with the model the preferences name. A lost
-    /// one that was picked again counts from here on.
+    /// Lines are written with the hands of the preferences from here on. A
+    /// lost model that was picked again counts, too.
     pub fn follow_hand(&self) {
-        let own = self.prefs.handwriting.chosen();
-        self.handwriter.use_own(&self.config_dir, own);
+        let list = &self.prefs.handwriting;
+        self.handwriter.follow(&self.config_dir, list);
     }
 
     /// Changes the preferences and stores them: re-reads the file, applies
@@ -3364,6 +3364,7 @@ mod tests {
             align: flatcraft_core::text::Align::Left,
             neatness: 0.5,
             baseline: [0.0, 8.0],
+            hand: None,
         });
         let mut b = a.clone();
         b.objects[0].handwriting.as_mut().unwrap().neatness = 0.6;

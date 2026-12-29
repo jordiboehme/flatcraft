@@ -772,7 +772,7 @@ fn a_lost_model_picked_again_counts_in_every_window() {
         choose(&mut other, HandwritingPrefs::default());
         choose(&mut other, other_choice(&path));
         let turn = other.handwriter.take(Origin::User).unwrap();
-        assert!(turn.load().is_err());
+        assert!(turn.load(Some(&path)).is_err());
         drop(turn);
         // As long as nothing happens to the file, nothing is tried.
         other.refresh_prefs(now + hour);
@@ -781,7 +781,7 @@ fn a_lost_model_picked_again_counts_in_every_window() {
         other.refresh_prefs(now + 2 * hour);
         assert_eq!(other.handwriter.ready(), Ready::NotLoaded);
         let turn = other.handwriter.take(Origin::User).unwrap();
-        assert_eq!(turn.load().unwrap().0, "mine");
+        assert_eq!(turn.load(Some(&path)).unwrap().0, "mine");
     }
 }
 
@@ -808,13 +808,19 @@ fn a_switch_while_it_writes_counts_for_the_next_one() {
     let d = dirs();
     let mut s = with_tiny(&d);
     let picked = writer_as(&d, "mine.pth");
-    let turn = s.handwriter.take(Origin::User).unwrap();
-    let (before, _) = turn.load().unwrap();
+    let ask = hand::Ask {
+        lines: Some(vec!["abc".into()]),
+        ..hand::Ask::new(hand::Target::New { at: [40.0, 60.0] })
+    };
+    let job = hand::begin(&s, s.doc().id(), ask).unwrap();
     choose(&mut s, chosen(&picked.hand));
-    assert_eq!(before, "tiny");
-    drop(turn);
     let turn = s.handwriter.take(Origin::User).unwrap();
-    assert_eq!(turn.load().unwrap().0, "mine");
+    let written = hand::write(&job, Some(&turn), &|_, _| (), &|| Ok(())).unwrap();
+    drop(turn);
+    let r = hand::store(&mut s, job, written, Origin::User).unwrap();
+    assert_eq!(hand_of(&s, &r), "tiny");
+    let r = write(&mut s, "abc").unwrap();
+    assert_eq!(hand_of(&s, &r), "mine");
 }
 
 // ------------------------------------------------- the sample
@@ -830,7 +836,9 @@ fn a_sample_shows_a_hand_nobody_chose_yet() {
     let mine = sample(&turn, Some(&path), "abc").unwrap();
     assert!(!built_in.paths.is_empty() && !mine.paths.is_empty());
     assert_ne!(built_in.paths, mine.paths);
-    // What is in use stays what it was.
+    // One model is in memory at a time. The hand used last stays the same.
+    assert_eq!(s.handwriter.ready(), Ready::NotLoaded);
+    sample(&turn, None, "abc").unwrap();
     let tiny = Ready::Yes {
         model: "tiny".into(),
     };

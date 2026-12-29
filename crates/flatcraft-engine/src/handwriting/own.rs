@@ -555,13 +555,18 @@ pub fn hold(config_dir: &Path, id: &HandId) -> Option<Hold> {
 
 /// A [`hold`] on each of these hands. It waits for the others only once.
 pub fn hold_all<'a>(config_dir: &Path, hands: impl IntoIterator<Item = &'a HandId>) -> Vec<Hold> {
+    let hands: Vec<&HandId> = hands.into_iter().collect();
+    let holds = hold_each(config_dir, &hands);
+    holds.into_iter().flatten().collect()
+}
+
+/// [`hold_all`], with `None` in the place of a hand that has none.
+pub(super) fn hold_each(config_dir: &Path, hands: &[&HandId]) -> Vec<Option<Hold>> {
     let folder = config_dir.join(FOLDER);
-    let mut hands = hands.into_iter().peekable();
-    if hands.peek().is_none() || !folder.is_dir() {
-        return Vec::new();
-    }
-    let _gate = gate(&folder, SHORT);
-    hands.filter_map(|id| hold_in(&folder, id)).collect()
+    let there = !hands.is_empty() && folder.is_dir();
+    let _gate = there.then(|| gate(&folder, SHORT));
+    let hold = |id: &&HandId| there.then(|| hold_in(&folder, id)).flatten();
+    hands.iter().map(hold).collect()
 }
 
 fn hold_in(folder: &Path, id: &HandId) -> Option<Hold> {

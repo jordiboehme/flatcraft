@@ -1937,7 +1937,10 @@ pub struct Snapshot {
     /// The settings a new handwriting starts with
     /// (`Session::handwriting_defaults`).
     pub handwriting_defaults: flatcraft_engine::handwriting::HandwritingDefaults,
-    /// Whether FlatCraft can write by hand now.
+    /// The hands there are, each with whether it can write
+    /// (`Session::hands`).
+    pub hands: flatcraft_engine::handwriting::hands::Hands,
+    /// Whether FlatCraft can write with the hand used last.
     pub handwriter: flatcraft_engine::handwriting::Ready,
     /// The objects with changed words or settings that are not written.
     pub unwritten: Vec<u64>,
@@ -3530,6 +3533,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
             handwriting_defaults: s.handwriting_defaults(),
+            hands: s.hands(),
             handwriter: s.handwriter.ready(),
             unwritten: app.ui.prepare.handwriting.drafts.changed(st.id()),
             written_now: app.ui.prepare.handwriting.written_now(st.id()),

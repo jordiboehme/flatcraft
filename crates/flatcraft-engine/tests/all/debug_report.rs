@@ -201,7 +201,7 @@ fn report_json(zip: &[u8]) -> Value {
 
 /// Every text of the zip, the `project.json` inside `design.flatcraft`
 /// included (a zip in a zip: its raw bytes prove nothing).
-fn all_texts(zip: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn all_texts(zip: &[u8]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
     for i in 0..z.len() {
