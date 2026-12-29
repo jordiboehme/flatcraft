@@ -6,7 +6,11 @@
 //! largest groups down, so only the parts that are close to each other are
 //! looked at.
 
+use std::cell::Cell;
+
 use kurbo::{Point, Rect, Vec2};
+
+use super::work::{Halt, Meter};
 
 /// How much nearer than its distance still counts as the distance, mm
 /// (float noise).
@@ -32,12 +36,11 @@ impl Seg {
     }
 }
 
-/// Where the segments of one loop lie in [`Shape::segs`].
+/// Where the segments of one loop begin in [`Shape::segs`].
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Loop {
-    pub start: usize,
-    pub end: usize,
-    pub closed: bool,
+struct Loop {
+    start: usize,
+    closed: bool,
 }
 
 /// A piece at one turn with the corner of its box at 0,0, or an obstacle
@@ -48,7 +51,7 @@ pub(super) struct Shape {
     /// Every point of every loop is the start of a segment: an open loop
     /// ends with a segment of no length.
     pub segs: Vec<Seg>,
-    pub loops: Vec<Loop>,
+    loops: Vec<Loop>,
     /// Which loop a segment belongs to.
     loop_of: Vec<u32>,
     /// The boxes of the groups, the smallest groups first; the last level
@@ -76,11 +79,7 @@ impl Shape {
                 b: if closed { points[0] } else { last },
             });
             loop_of.resize(segs.len(), ranges.len() as u32);
-            ranges.push(Loop {
-                start,
-                end: segs.len(),
-                closed,
-            });
+            ranges.push(Loop { start, closed });
         }
         let union = |boxes: &[Rect]| boxes.iter().copied().reduce(|a, b| a.union(b));
         let singles: Vec<Rect> = segs.iter().map(|s| s.bounds()).collect();
@@ -117,13 +116,12 @@ impl Shape {
         &self.segs[i * FAN..((i + 1) * FAN).min(self.segs.len())]
     }
 
-    /// Whether `p` lies in a closed loop (one that is wound around it), and
-    /// what is added to `looks`.
-    fn holds(&self, p: Point, looks: &mut u64) -> bool {
+    /// Whether `p` lies in a closed loop (one that is wound around it).
+    fn holds(&self, p: Point, meter: &mut Meter) -> Result<bool, Halt> {
         let mut wound: Vec<(u32, i32)> = Vec::new();
         let mut open = vec![self.top()];
         while let Some(g) = open.pop() {
-            *looks += BOX_LOOKS;
+            meter.spend(BOX_LOOKS)?;
             let b = self.group(g);
             if b.y0 > p.y || b.y1 < p.y || b.x1 < p.x {
                 continue;
@@ -132,7 +130,7 @@ impl Shape {
                 open.extend(self.parts(g));
                 continue;
             }
-            *looks += PAIR_LOOKS;
+            meter.spend(PAIR_LOOKS)?;
             for (k, s) in self.segs_of(g.1).iter().enumerate() {
                 let n = self.loop_of[g.1 * FAN + k];
                 if !self.loops[n as usize].closed || (s.a.y <= p.y) == (s.b.y <= p.y) {
@@ -149,7 +147,7 @@ impl Shape {
                 }
             }
         }
-        wound.iter().any(|w| w.1 != 0)
+        Ok(wound.iter().any(|w| w.1 != 0))
     }
 }
 
@@ -158,27 +156,32 @@ impl Shape {
 fn visit(
     (a, ga): (&Shape, Group),
     (b, gb): (&Shape, Group),
-    near: &mut impl FnMut(Rect, Rect) -> bool,
-    leaf: &mut impl FnMut(&Seg, &Seg),
-) {
+    near: &impl Fn(Rect, Rect) -> bool,
+    leaf: &impl Fn(&Seg, &Seg),
+    meter: &mut Meter,
+) -> Result<(), Halt> {
+    meter.spend(BOX_LOOKS)?;
     if !near(a.group(ga), b.group(gb)) {
-        return;
+        return Ok(());
     }
     if ga.0 == 0 && gb.0 == 0 {
-        for s in a.segs_of(ga.1) {
-            for t in b.segs_of(gb.1) {
+        let (own, other) = (a.segs_of(ga.1), b.segs_of(gb.1));
+        meter.spend(PAIR_LOOKS * (own.len() * other.len()) as u64)?;
+        for s in own {
+            for t in other {
                 leaf(s, t);
             }
         }
     } else if ga.0 >= gb.0 {
         for part in a.parts(ga) {
-            visit((a, part), (b, gb), near, leaf);
+            visit((a, part), (b, gb), near, leaf, meter)?;
         }
     } else {
         for part in b.parts(gb) {
-            visit((a, ga), (b, part), near, leaf);
+            visit((a, ga), (b, part), near, leaf, meter)?;
         }
     }
+    Ok(())
 }
 
 /// Two boxes that share a point.
@@ -213,20 +216,21 @@ fn cross(s: &Seg, t: &Seg) -> bool {
 
 /// Whether `a`, moved by `by`, is at least `gap` away from `b`, with no
 /// part of one inside a closed loop of the other.
-pub(super) fn is_clear(a: &Shape, by: Vec2, b: &Shape, gap: f64, looks: &mut u64) -> bool {
+pub(super) fn is_clear(
+    a: &Shape,
+    by: Vec2,
+    b: &Shape,
+    gap: f64,
+    meter: &mut Meter,
+) -> Result<bool, Halt> {
     let least = (gap - NOISE).max(0.0).powi(2);
-    let (mut boxes, mut pairs) = (0, 0);
     // Set by the leaves, read before every group.
-    let hit = std::cell::Cell::new(false);
+    let hit = Cell::new(false);
     visit(
         (a, a.top()),
         (b, b.top()),
-        &mut |ga, gb| {
-            boxes += 1;
-            !hit.get() && within(ga + by, gb, gap)
-        },
-        &mut |s, t| {
-            pairs += 1;
+        &|ga, gb| !hit.get() && within(ga + by, gb, gap),
+        &|s, t| {
             let s = Seg {
                 a: s.a + by,
                 b: s.b + by,
@@ -235,18 +239,27 @@ pub(super) fn is_clear(a: &Shape, by: Vec2, b: &Shape, gap: f64, looks: &mut u64
                 hit.set(true);
             }
         },
-    );
-    *looks += BOX_LOOKS * boxes + PAIR_LOOKS * pairs;
+        meter,
+    )?;
     if hit.get() {
-        return false;
+        return Ok(false);
     }
     if !meet(a.bounds + by, b.bounds) {
-        return true;
+        return Ok(true);
     }
     // Their lines do not touch, so one point of a loop tells for all of it.
     let first = |s: &Shape, l: &Loop| s.segs[l.start].a;
-    let a_in_b = (a.loops.iter()).any(|l| b.holds(first(a, l) + by, looks));
-    !a_in_b && !(b.loops.iter()).any(|l| a.holds(first(b, l) - by, looks))
+    for l in &a.loops {
+        if b.holds(first(a, l) + by, meter)? {
+            return Ok(false);
+        }
+    }
+    for l in &b.loops {
+        if a.holds(first(b, l) - by, meter)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// How far the point `p` moves along the unit vector `way` before it is
@@ -294,20 +307,17 @@ pub(super) fn free_way(
     way: Vec2,
     gap: f64,
     room: f64,
-    looks: &mut u64,
-) -> f64 {
-    let free = std::cell::Cell::new(room);
-    let (mut boxes, mut pairs) = (0, 0);
+    meter: &mut Meter,
+) -> Result<f64, Halt> {
+    let free = Cell::new(room);
     visit(
         (a, a.top()),
         (b, b.top()),
-        &mut |ga, gb| {
-            boxes += 1;
+        &|ga, gb| {
             let ga = ga + by;
             within(ga.union(ga + way * free.get()), gb, gap)
         },
-        &mut |s, t| {
-            pairs += 1;
+        &|s, t| {
             let s = Seg {
                 a: s.a + by,
                 b: s.b + by,
@@ -321,9 +331,9 @@ pub(super) fn free_way(
                 free.set(free.get().min(hit));
             }
         },
-    );
-    *looks += BOX_LOOKS * boxes + PAIR_LOOKS * pairs;
-    free.get()
+        meter,
+    )?;
+    Ok(free.get())
 }
 
 #[cfg(test)]
@@ -331,6 +341,10 @@ mod tests {
     use super::*;
 
     const LEFT: Vec2 = Vec2::new(-1.0, 0.0);
+
+    fn meter() -> Meter<'static> {
+        Meter::new(u64::MAX, &|| false)
+    }
 
     fn shape(points: &[(f64, f64)], closed: bool) -> Shape {
         let points = points.iter().map(|p| Point::from(*p)).collect();
@@ -343,7 +357,7 @@ mod tests {
     }
 
     fn way_left(a: &Shape, by: (f64, f64), b: &Shape, gap: f64) -> f64 {
-        free_way((a, by.into()), b, LEFT, gap, 100.0, &mut 0)
+        free_way((a, by.into()), b, LEFT, gap, 100.0, &mut meter()).unwrap()
     }
 
     #[test]
@@ -377,22 +391,17 @@ mod tests {
     #[test]
     fn clear_means_the_distance_and_not_inside() {
         let (big, small) = (square(0.0, 50.0), square(0.0, 4.0));
-        let clear = |by: (f64, f64), gap| is_clear(&small, by.into(), &big, gap, &mut 0);
+        let clear =
+            |by: (f64, f64), gap| is_clear(&small, by.into(), &big, gap, &mut meter()).unwrap();
         assert!(clear((52.0, 0.0), 2.0) && !clear((52.0 - 1e-6, 0.0), 2.0));
         assert!(!clear((20.0, 20.0), 2.0), "inside");
-        assert!(!is_clear(
-            &big,
-            Vec2::new(-20.0, -20.0),
-            &small,
-            2.0,
-            &mut 0
-        ));
+        assert!(!is_clear(&big, Vec2::new(-20.0, -20.0), &small, 2.0, &mut meter()).unwrap());
         // Two bars that cross without a corner near.
         let (h, v) = (
             shape(&[(0.0, 50.0), (100.0, 50.0)], false),
             shape(&[(50.0, 0.0), (50.0, 100.0)], false),
         );
-        assert!(!is_clear(&h, Vec2::ZERO, &v, 1.0, &mut 0));
+        assert!(!is_clear(&h, Vec2::ZERO, &v, 1.0, &mut meter()).unwrap());
     }
 
     #[test]
@@ -404,9 +413,9 @@ mod tests {
         for _ in 0..2 {
             hole.reverse();
             let ring = Shape::new(&[(sq(0.0, 50.0), true), (hole.clone(), true)]).expect("a ring");
-            assert!(ring.holds(Point::new(25.0, 25.0), &mut 0));
-            assert!(ring.holds(Point::new(5.0, 25.0), &mut 0));
-            assert!(!ring.holds(Point::new(55.0, 25.0), &mut 0));
+            assert!(ring.holds(Point::new(25.0, 25.0), &mut meter()).unwrap());
+            assert!(ring.holds(Point::new(5.0, 25.0), &mut meter()).unwrap());
+            assert!(!ring.holds(Point::new(55.0, 25.0), &mut meter()).unwrap());
         }
     }
 }

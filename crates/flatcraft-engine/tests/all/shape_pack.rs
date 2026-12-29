@@ -160,10 +160,56 @@ fn distance(a: &Outline, b: &Outline) -> f64 {
     near
 }
 
+/// Whether a loop of `other` lies in a place that the lines of `o`
+/// enclose: a flood from outside over cells of 0.1 mm does not get there.
+fn in_a_hole(other: &Outline, o: &Outline) -> bool {
+    const CELL: f64 = 0.1;
+    let b = o.bounds().expect("a box").inflate(1.0, 1.0);
+    let inside = |l: &&(Vec<Point>, bool)| l.0.iter().all(|p| b.contains(*p));
+    let loops: Vec<_> = other.loops.iter().filter(inside).collect();
+    if loops.is_empty() {
+        return false;
+    }
+    let (w, h) = ((b.width() / CELL) as usize, (b.height() / CELL) as usize);
+    let cell = |p: Point| {
+        let at = (p - b.origin()) / CELL;
+        (at.y as usize).min(h - 1) * w + (at.x as usize).min(w - 1)
+    };
+    const LINE: u8 = 1;
+    const OUTSIDE: u8 = 2;
+    let mut cells = vec![0; w * h];
+    for (from, to) in segments(o) {
+        let steps = (from.distance(to) / CELL * 3.0).ceil().max(1.0);
+        for i in 0..=steps as usize {
+            cells[cell(from.lerp(to, i as f64 / steps))] = LINE;
+        }
+    }
+    let mut open = vec![0];
+    while let Some(i) = open.pop() {
+        if cells[i] != 0 {
+            continue;
+        }
+        cells[i] = OUTSIDE;
+        let (x, y) = (i % w, i / w);
+        open.extend((x > 0).then(|| i - 1));
+        open.extend((x + 1 < w).then_some(i + 1));
+        open.extend((y > 0).then(|| i - w));
+        open.extend((y + 1 < h).then_some(i + w));
+    }
+    // All of its points: one that touches the lines from outside may fall
+    // into a cell beyond them.
+    loops.iter().any(|l| {
+        let of = |p: &Point| cells[cell(*p)];
+        l.0.iter().all(|p| of(p) != OUTSIDE) && l.0.iter().any(|p| of(p) == 0)
+    })
+}
+
 // A packing and its check.
 
 struct Case<'a> {
     pieces: Vec<Outline>,
+    /// The exact box of each piece, the box of its points when empty.
+    boxes: Vec<Rect>,
     turns: &'a [Quarter],
     lists: Vec<Vec<(Outline, f64)>>,
     /// Which list a piece keeps clear of.
@@ -177,6 +223,7 @@ impl Case<'_> {
     fn new(pieces: Vec<Outline>, w: f64, h: f64, spacing: f64) -> Self {
         Case {
             pieces,
+            boxes: Vec::new(),
             turns: &Quarter::ALL,
             lists: vec![Vec::new()],
             of: |_| 0,
@@ -196,15 +243,26 @@ impl Case<'_> {
         self
     }
 
+    fn bounds(&self, key: usize) -> Rect {
+        let own = self.boxes.get(key).copied();
+        own.unwrap_or_else(|| self.pieces[key].bounds().unwrap_or(Rect::ZERO))
+    }
+
+    fn item(&self, key: usize) -> ShapeItem<'_, usize> {
+        ShapeItem {
+            key,
+            outline: &self.pieces[key],
+            bounds: self.bounds(key),
+            turns: self.turns,
+        }
+    }
+
+    fn items(&self) -> Vec<ShapeItem<'_, usize>> {
+        (0..self.pieces.len()).map(|k| self.item(k)).collect()
+    }
+
     fn run(&self, work: Work, stop: &dyn Fn() -> bool) -> Option<ShapePacking<usize>> {
-        let items: Vec<ShapeItem<usize>> = (self.pieces.iter().enumerate())
-            .map(|(key, outline)| ShapeItem {
-                key,
-                outline,
-                turns: self.turns,
-            })
-            .collect();
-        self.run_items(&items, work, stop)
+        self.run_items(&self.items(), work, stop)
     }
 
     fn run_items(
@@ -243,7 +301,7 @@ impl Case<'_> {
     fn places(&self, p: &ShapePacking<usize>) -> Vec<(usize, Outline)> {
         let place = |s: &flatcraft_engine::shape_pack::PlacedShape<usize>| {
             let o = &self.pieces[s.key];
-            let c = o.bounds().expect("a placed piece has a box").center();
+            let c = self.bounds(s.key).center();
             let to = |q: &Point| rotate_about(*q, c, s.turn.degrees()) + s.delta;
             let loops = o.loops.iter();
             let loops = loops.map(|(l, c)| (l.iter().map(to).collect(), *c));
@@ -266,10 +324,13 @@ impl Case<'_> {
         assert_eq!(placed.len() + p.did_not_fit.len(), self.pieces.len());
         assert!(p.placed.iter().all(|s| self.turns.contains(&s.turn)));
         let error = 2.0 * self.tolerance;
-        let over = FRAME_FIT_MM - self.tolerance + 1e-9;
+        let over = FRAME_FIT_MM + 1e-9;
         let (mut bottom, mut right) = (self.area.y0, self.area.x0);
         for (n, (key, o)) in placed.iter().enumerate() {
-            let b = o.bounds().expect("a box");
+            let s = p.placed[n];
+            let b = self.bounds(*key);
+            let turn = |q| rotate_about(q, b.center(), s.turn.degrees()) + s.delta;
+            let b = Rect::from_points(turn(b.origin()), turn(Point::new(b.x1, b.y1)));
             assert!(
                 b.x0 >= self.area.x0 - over
                     && b.y0 >= self.area.y0 - over
@@ -286,6 +347,8 @@ impl Case<'_> {
                     "{key} is {d} from {other}, not {}",
                     self.spacing + error
                 );
+                let hole = in_a_hole(o, q) || in_a_hole(q, o);
+                assert!(!hole, "{key} and {other}, one in a hole of the other");
             }
             for (i, (q, least)) in self.lists[(self.of)(*key)].iter().enumerate() {
                 let d = distance(o, q);
@@ -294,6 +357,8 @@ impl Case<'_> {
                     "{key} is {d} from obstacle {i}, not {}",
                     least + error
                 );
+                let hole = in_a_hole(o, q) || in_a_hole(q, o);
+                assert!(!hole, "{key} and obstacle {i}, one in a hole of the other");
             }
         }
         assert!((p.bottom - bottom).abs() < 1e-9 && (p.right - right).abs() < 1e-9);
@@ -338,9 +403,10 @@ fn pieces_are_pushed_together_until_the_distance_is_exact() {
             .filter_map(|o| o.1.bounds())
             .collect();
         assert_eq!(at.len(), 4);
+        // To the edge there is no distance, so no error to allow for.
         let step = 12.3 + 2.0 * tolerance;
         for (b, (x, y)) in at.iter().zip([(0.0, 0.0), (step, 0.0), (0.0, step)]) {
-            let off = (b.x0 - x - tolerance).abs() + (b.y0 - y - tolerance).abs();
+            let off = (b.x0 - x).abs() + (b.y0 - y).abs();
             assert!(off < 2.0 * EXACT, "{b:?} is not at {x} {y}");
         }
     }
@@ -390,6 +456,122 @@ fn nothing_goes_into_a_hole() {
     let c = Case::new(vec![ring(100.0, 80.0)], 104.0, 104.0, 2.0);
     let c = c.around(vec![(moved(&rect(4.0, 4.0), (50.0, 50.0)), 2.0)]);
     assert_eq!(left(&c.packed()), [0]);
+}
+
+/// Drawings that enclose a square of 60 from 20 to 80, none with a loop
+/// that is wound around it, in an outline of 100.
+fn enclosing() -> Vec<(&'static str, Outline)> {
+    let bar = |x: f64, y: f64, w: f64, h: f64| moved(&rect(w, h), (x, y));
+    let bars = [
+        bar(0.0, 0.0, 100.0, 20.0),
+        bar(80.0, 0.0, 20.0, 100.0),
+        bar(0.0, 80.0, 100.0, 20.0),
+        bar(0.0, 0.0, 20.0, 100.0),
+    ];
+    let half = [
+        (50.0, 0.0),
+        (0.0, 0.0),
+        (0.0, 100.0),
+        (50.0, 100.0),
+        (50.0, 80.0),
+        (20.0, 80.0),
+        (20.0, 20.0),
+        (50.0, 20.0),
+    ];
+    let other: Vec<(f64, f64)> = half.iter().map(|p| (100.0 - p.0, p.1)).collect();
+    // Around the outside, in by a slit, around the hole the other way.
+    let keyhole = [
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 100.0),
+        (0.0, 100.0),
+        (0.0, 50.0),
+        (20.0, 50.0),
+        (20.0, 80.0),
+        (80.0, 80.0),
+        (80.0, 20.0),
+        (20.0, 20.0),
+        (20.0, 50.0),
+        (0.0, 50.0),
+    ];
+    let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+    let mut round = corners.to_vec();
+    round.push((0.0, 0.004));
+    let side = |i: usize| open(&[corners[i], corners[(i + 1) % 4]]);
+    let join = |parts: Vec<Outline>| parts.into_iter().reduce(both).expect("a part");
+    vec![
+        ("four bars", join(bars.to_vec())),
+        ("two halves", both(closed(&half), closed(&other))),
+        ("a keyhole", closed(&keyhole)),
+        ("an open line around", open(&round)),
+        ("four lines", join((0..4).map(side).collect())),
+    ]
+}
+
+#[test]
+fn nothing_goes_into_what_several_lines_enclose() {
+    let small = || vec![rect(10.0, 10.0), open(&[(0.0, 0.0)]), star(5, 6.0)];
+    for (name, o) in enclosing() {
+        for turn in [OFF, &Quarter::ALL] {
+            // A piece with a hole, room for nothing else.
+            let mut pieces = small();
+            pieces.push(o.clone());
+            let c = Case::new(pieces, 100.3, 100.3, 1.0).turning(turn);
+            assert_eq!(left(&c.packed()), [0, 1, 2], "{name} as a piece");
+            // One that stays, also with a hole that is cut by the edge.
+            for by in [(0.0, 0.0), (-37.0, -41.0)] {
+                let c = Case::new(small(), 100.0 + by.0, 100.0 + by.1, 1.0);
+                let c = c.turning(turn).around(vec![(moved(&o, by), 1.0)]);
+                assert_eq!(left(&c.packed()), [0, 1, 2], "{name} as an obstacle");
+            }
+            // It does not go around what stays.
+            let stays = moved(&rect(4.0, 4.0), (50.0, 50.0));
+            let c = Case::new(vec![o.clone()], 104.0, 104.0, 2.0);
+            let c = c.turning(turn).around(vec![(stays, 2.0)]);
+            assert_eq!(left(&c.packed()), [0], "{name} around an obstacle");
+        }
+    }
+}
+
+#[test]
+fn a_bay_with_an_open_mouth_is_used() {
+    // Three bars and three lines, a mouth of 3 mm in the fourth side.
+    let bar = |x: f64, y: f64, w: f64, h: f64| moved(&rect(w, h), (x, y));
+    let bars = [
+        bar(0.0, 0.0, 100.0, 5.0),
+        bar(95.0, 0.0, 5.0, 100.0),
+        bar(0.0, 95.0, 100.0, 5.0),
+        bar(0.0, 0.0, 5.0, 60.0),
+        bar(0.0, 63.0, 5.0, 37.0),
+    ];
+    let bay = bars.into_iter().reduce(both).expect("a bay");
+    let line = open(&[
+        (0.0, 60.0),
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 100.0),
+        (0.0, 100.0),
+        (0.0, 63.0),
+    ]);
+    for bay in [bay, line] {
+        let c = Case::new(vec![bay.clone(), rect(50.0, 50.0)], 100.3, 100.3, 2.0);
+        assert!(left(&c.packed()).is_empty());
+        let c = Case::new(vec![rect(50.0, 50.0)], 100.0, 100.0, 2.0);
+        assert!(left(&c.around(vec![(bay, 2.0)]).packed()).is_empty());
+    }
+}
+
+#[test]
+fn two_pieces_that_enclose_a_place_are_no_hole() {
+    // Two brackets, 1 mm from each other, each with an open side of its own.
+    let bracket = |back: f64, arms: f64| {
+        let arm = |y: f64| moved(&rect(49.5, 5.0), (arms, y));
+        let back = moved(&rect(5.0, 100.0), (back, 0.0));
+        both(back, both(arm(0.0), arm(95.0)))
+    };
+    let around = vec![(bracket(0.0, 0.0), 2.0), (bracket(95.0, 50.5), 2.0)];
+    let c = Case::new(vec![rect(50.0, 50.0)], 100.0, 100.0, 2.0);
+    assert!(left(&c.around(around).packed()).is_empty());
 }
 
 #[test]
@@ -457,14 +639,55 @@ fn what_cannot_be_placed_is_left_over() {
 }
 
 #[test]
-fn a_piece_as_large_as_the_area_fits_like_a_box_does() {
-    let hair = FRAME_FIT_MM * 0.9;
-    let fits = |w: f64, h: f64| {
-        let c = Case::new(vec![rect(w, h)], 50.0, 30.0, 2.0);
-        left(&c.packed()).is_empty()
-    };
-    assert!(fits(50.0, 30.0) && fits(30.0, 50.0) && fits(50.0 + hair, 30.0 + hair));
-    assert!(!fits(50.0 + 3.0 * hair, 30.0) && !fits(50.0, 30.0 + 3.0 * hair));
+fn a_piece_as_large_as_the_area_fits_like_its_box_does() {
+    const HAIR: f64 = FRAME_FIT_MM * 0.9;
+    for tolerance in [0.0, 0.01, 0.02] {
+        for turn in Quarter::ALL {
+            let fits = |w: f64, h: f64, (aw, ah): (f64, f64)| {
+                let turned = matches!(turn, Quarter::Deg90 | Quarter::Deg270);
+                let (aw, ah) = if turned { (ah, aw) } else { (aw, ah) };
+                let mut c = Case::new(vec![regular(24, 1.0)], aw, ah, 2.0);
+                // The outline stands out of the exact box by the error.
+                let (x, y) = (w / 2.0 + tolerance, h / 2.0 + tolerance);
+                let p = [(-x, 0.0), (0.0, -y), (x, 0.0), (0.0, y)];
+                c.pieces = vec![moved(&closed(&p), (77.0, -5.0))];
+                c.boxes = vec![Rect::from_center_size((77.0, -5.0), (w, h))];
+                c.tolerance = tolerance;
+                let turns = [turn];
+                let item = ShapeItem {
+                    turns: &turns,
+                    ..c.item(0)
+                };
+                let p = c.run_items(&[item], NO_LIMIT, &|| false);
+                let p = p.expect("nobody stops it");
+                c.check(&p);
+                assert!(p.placed.iter().all(|s| s.turn == turn));
+                p.placed.len() == 1
+            };
+            // As wide, as high, and both.
+            assert!(fits(50.0, 20.0, (50.0, 90.0)), "{tolerance} {turn:?}");
+            assert!(fits(50.0, 20.0, (90.0, 20.0)), "{tolerance} {turn:?}");
+            assert!(fits(50.0, 20.0, (50.0, 20.0)), "{tolerance} {turn:?}");
+            assert!(fits(50.0 + HAIR, 20.0 + HAIR, (50.0, 20.0)));
+            assert!(!fits(50.0 + 3.0 * HAIR, 20.0, (50.0, 20.0)));
+            assert!(!fits(50.0, 20.0 + 3.0 * HAIR, (50.0, 20.0)));
+        }
+    }
+}
+
+#[test]
+fn the_last_piece_may_stand_flush_with_the_edge() {
+    // The room is less than a cell larger than what the three need.
+    for tolerance in [0.0, 0.02] {
+        for more in [0.001, 0.2, 0.45] {
+            let need = 3.0 * 10.3 + 2.0 * (2.0 + 2.0 * tolerance) + more;
+            for (w, h) in [(need, 10.3), (10.3, need)] {
+                let mut c = Case::new(vec![rect(10.3, 10.3); 3], w, h, 2.0);
+                c.tolerance = tolerance;
+                assert!(left(&c.packed()).is_empty(), "{tolerance} {more} {w} {h}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -488,6 +711,11 @@ fn obstacles_over_the_edge_count_and_far_ones_do_not() {
     let far = |x, y| (moved(&rect(1e6, 1e6), (x, y)), 2.0);
     let around = vec![far(-2e6, 0.0), far(0.0, -2e6), far(1e6, 0.0), far(0.0, 1e9)];
     assert_eq!(with(around), 0);
+    // Farther away than the cells can be counted.
+    for d in [1e10, 1e13] {
+        let around = vec![far(-d, 0.0), far(0.0, -d), far(d, 0.0), far(0.0, d)];
+        assert_eq!(with(around), 0);
+    }
 }
 
 #[test]
@@ -527,9 +755,8 @@ fn copies_may_have_turns_of_their_own() {
     let c = Case::new(vec![rect(30.0, 10.0); 2], 100.0, 100.0, 2.0);
     let turns: [&[Quarter]; 2] = [&Quarter::ALL, &[Quarter::Deg180]];
     let item = |key: usize| ShapeItem {
-        key,
-        outline: &c.pieces[key],
         turns: turns[key],
+        ..c.item(key)
     };
     let p = c.run_items(&[item(0), item(1)], NO_LIMIT, &|| false);
     let p = p.expect("nobody stops it");
@@ -537,6 +764,17 @@ fn copies_may_have_turns_of_their_own() {
     let turn = |k| p.placed.iter().find(|s| s.key == k).map(|s| s.turn);
     assert_eq!(turn(0), Some(Quarter::Deg0));
     assert_eq!(turn(1), Some(Quarter::Deg180));
+    // The other way round: the one that may stay as it is does not turn
+    // because the one before it had to.
+    let first = ShapeItem {
+        turns: turns[1],
+        ..c.item(0)
+    };
+    let p = c.run_items(&[first, c.item(1)], NO_LIMIT, &|| false);
+    let p = p.expect("nobody stops it");
+    let turn = |k| p.placed.iter().find(|s| s.key == k).map(|s| s.turn);
+    assert_eq!(turn(0), Some(Quarter::Deg180));
+    assert_eq!(turn(1), Some(Quarter::Deg0));
 }
 
 #[test]
@@ -584,13 +822,7 @@ fn mixed(n: usize) -> Vec<Outline> {
 #[test]
 fn the_order_of_the_pieces_changes_nothing() {
     let c = Case::new(mixed(24), 90.0, 200.0, 2.0);
-    let items: Vec<ShapeItem<usize>> = (c.pieces.iter().enumerate())
-        .map(|(key, outline)| ShapeItem {
-            key,
-            outline,
-            turns: &Quarter::ALL,
-        })
-        .collect();
+    let items = c.items();
     let first = c.packed();
     assert_eq!(c.packed(), first, "twice the same, the work too");
     for by in [1, 5, 13] {
@@ -687,6 +919,48 @@ fn many_points_do_not_cost_all_against_all() {
     }
 }
 
+#[test]
+fn a_wild_drawing_stops_near_the_limit() {
+    // 10,000 lines of 1 m: millions of cells before anything is packed.
+    let zigzag = |i: u32| (f64::from(i) * 0.1, f64::from(i % 2) * 1000.0);
+    let zigzag = open(&(0..=10_000).map(zigzag).collect::<Vec<_>>());
+    let small = || rect(10.0, 10.0);
+    let as_piece = Case::new(vec![zigzag.clone(), small()], 1100.0, 1100.0, 5.0);
+    let as_obstacle = Case::new(vec![small()], 1100.0, 1100.0, 5.0);
+    let as_obstacle = as_obstacle.around(vec![(zigzag, 9.0)]);
+    for c in [as_piece, as_obstacle] {
+        for limit in [2_000_000, 5_000_000] {
+            let p = c.run(Work(limit), &|| false).expect("nobody stops it");
+            let done = p.work_done.0;
+            assert!(
+                p.passes == 0 && done < limit + limit / 10,
+                "{done} of {limit}"
+            );
+        }
+        // And the question about stopping goes on while it is prepared.
+        let asked = Cell::new(0);
+        let p = c.run(NO_LIMIT, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 50
+        });
+        assert!(p.is_none() && asked.get() == 51);
+    }
+}
+
+#[test]
+fn a_second_list_costs_little() {
+    // Every piece is marked in all lists. Else the cells would offer taken
+    // places, and the exact distance had to refuse them one by one.
+    let mut c = Case::new(mixed(40), 90.0, 400.0, 2.0);
+    let one = c.packed();
+    c.lists = vec![Vec::new(), Vec::new()];
+    c.of = |k| k % 2;
+    let two = c.packed();
+    assert_eq!(two.placed, one.placed);
+    let (one, two) = (one.work_done.0 as f64, two.work_done.0 as f64);
+    assert!(two < 1.5 * one, "{one} {two}");
+}
+
 // Anything.
 
 /// Random numbers from a fixed seed (splitmix64).
@@ -722,7 +996,7 @@ fn random_shape(r: &mut Rng) -> Outline {
             .map(|_| (r.range(0.0, k), r.range(0.0, k)))
             .collect::<Vec<_>>()
     };
-    let o = match r.below(10) {
+    let o = match r.below(12) {
         0 => rect(k, r.range(1.0, 20.0)),
         1 => elle(k, r.range(k, 2.0 * k), k * 0.25),
         2 => star(5, k),
@@ -734,6 +1008,40 @@ fn random_shape(r: &mut Rng) -> Outline {
             star(4, k * 0.5),
             moved(&rect(k * 0.4, k), (r.range(0.0, 40.0), 0.0)),
         ),
+        9 => {
+            // Bars or lines around a hole, now and then with a mouth.
+            let mouth = r.pick(&[0.0, 0.0, 0.05, 3.0]);
+            let bar = r.pick(&[0.0, k * 0.1]);
+            let side = |x: f64, y: f64, w: f64, h: f64| match bar {
+                0.0 => open(&[(x, y), (x + w, y + h)]),
+                _ => moved(&rect(w.max(bar), h.max(bar)), (x, y)),
+            };
+            let e = 2.0 * k;
+            [
+                side(0.0, e, e, 0.0),
+                side(e, 0.0, 0.0, e),
+                side(0.0, 0.0, 0.0, e - mouth),
+            ]
+            .into_iter()
+            .fold(side(0.0, 0.0, e, 0.0), both)
+        }
+        10 => {
+            // Two halves that touch.
+            let (a, t) = (k, k * 0.2);
+            let half = |s: f64| {
+                closed(&[
+                    (0.0, 0.0),
+                    (s * a, 0.0),
+                    (s * a, 2.0 * a),
+                    (0.0, 2.0 * a),
+                    (0.0, 2.0 * a - t),
+                    (s * (a - t), 2.0 * a - t),
+                    (s * (a - t), t),
+                    (0.0, t),
+                ])
+            };
+            both(half(1.0), half(-1.0))
+        }
         8 => open(&[(0.0, 0.0), (k, r.range(-k, k))]),
         _ => open(&[(0.0, 0.0)]),
     };
@@ -771,6 +1079,14 @@ fn random_pieces_never_stand_too_near() {
         };
         c.lists = vec![list(r), list(r)];
         c.of = |k| k % 2;
+        // The exact box is up to the error smaller or larger.
+        let off = r.range(-1.0, 1.0) * c.tolerance;
+        c.boxes = (0..c.pieces.len())
+            .map(|k| {
+                let b = c.bounds(k);
+                b.inflate(off.max(-b.width() / 2.0), off.max(-b.height() / 2.0))
+            })
+            .collect();
         let p = c.packed();
         placed += p.placed.len();
         left += p.did_not_fit.len();

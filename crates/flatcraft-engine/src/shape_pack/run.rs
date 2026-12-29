@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use kurbo::{Point, Rect, Vec2};
 
-use super::cells::{Clip, MOST_CELLS, Span, Taken, spans};
+use super::cells::{Clip, Grid, MOST_CELLS, Span, Taken, spans};
 use super::near::{Shape, free_way, is_clear, meet};
+use super::work::{Halt, Meter};
 use super::{Obstacle, Outline, PlacedShape, Quarter, ShapeItem, ShapePacking, Spacing, Work};
 use crate::placement::{FRAME_FIT_MM, PACK_ORDERS, snapped};
 
@@ -28,60 +29,30 @@ const COPY_MM: f64 = 1e-7;
 /// How far a piece slides at most at once, in cells.
 const SLIDE_CELLS: f64 = 2.0;
 
+/// How many cells beyond the edge a piece may begin that ends flush with
+/// it: what is taken and the mask each lose up to one.
+const OVER_CELLS: usize = 2;
+
 /// What a slide stays away from the touch, mm, so that the next one along
 /// the same side is free.
 const BACK_MM: f64 = 1e-7;
 
 /// The slides of a piece after its cell is found.
-const SLIDES: [Vec2; 4] = [
-    Vec2::new(0.0, -1.0),
-    Vec2::new(-1.0, 0.0),
-    Vec2::new(0.0, -1.0),
-    Vec2::new(-1.0, 0.0),
-];
+const SLIDES: [Vec2; 4] = [UP, LEFT, UP, LEFT];
 
-/// After how many looks it asks again whether to stop: around a thousandth
-/// of a second.
-const ASK_EVERY: u64 = 1 << 16;
+const UP: Vec2 = Vec2::new(0.0, -1.0);
+const LEFT: Vec2 = Vec2::new(-1.0, 0.0);
 
 /// What it costs to prepare one point, in looks at a word.
 const POINT_LOOKS: u64 = 32;
 
-/// Why a packing ends early.
-enum Halt {
-    Stopped,
-    OutOfWork,
-}
+/// The size of a piece and its loops on the grid of [`COPY_MM`]: equal for
+/// copies.
+type OnGrid = ((i64, i64), Vec<(bool, Vec<(i64, i64)>)>);
 
-/// Counts the work and asks whether to stop.
-struct Meter<'a> {
-    used: u64,
-    limit: u64,
-    ask_at: u64,
-    stop: &'a dyn Fn() -> bool,
-}
-
-impl Meter<'_> {
-    fn spend(&mut self, looks: u64) -> Result<(), Halt> {
-        self.used += looks;
-        if self.used >= self.ask_at {
-            self.ask_at = self.used + ASK_EVERY;
-            if (self.stop)() {
-                return Err(Halt::Stopped);
-            }
-        }
-        if self.used > self.limit {
-            return Err(Halt::OutOfWork);
-        }
-        Ok(())
-    }
-}
-
-/// The loops of a piece on the grid of [`COPY_MM`]: equal for copies.
-type OnGrid = Vec<(bool, Vec<(i64, i64)>)>;
-
-/// A piece at one turn, the corner of its box at 0,0.
+/// A piece at one turn, the corner of its exact box at 0,0.
 struct Turned {
+    size: Vec2,
     shape: Shape,
     /// The cells that have to be free, first the ones that most often say
     /// no.
@@ -96,7 +67,9 @@ struct Kind {
     /// of that.
     loops: Vec<(Vec<Point>, bool)>,
     size: Vec2,
-    /// At each of [`Quarter::ALL`], `None` when no copy takes that turn or
+    /// Which of [`Quarter::ALL`] some copy may take.
+    turns: [bool; 4],
+    /// At each of them, `None` when no copy takes that turn or
     /// it is larger than the area.
     turned: [Option<Turned>; 4],
 }
@@ -208,12 +181,7 @@ pub fn pack_shapes<'a, K: Copy + Ord, O: AsRef<[Obstacle<'a>]>>(
     work: Work,
     stop: &dyn Fn() -> bool,
 ) -> Option<ShapePacking<K>> {
-    let mut meter = Meter {
-        used: 0,
-        limit: work.0,
-        ask_at: 0,
-        stop,
-    };
+    let mut meter = Meter::new(work.0, stop);
     let mut out = ShapePacking {
         placed: Vec::new(),
         did_not_fit: items.iter().map(|i| i.key).collect(),
@@ -243,14 +211,13 @@ pub fn pack_shapes<'a, K: Copy + Ord, O: AsRef<[Obstacle<'a>]>>(
     if let Some(pass) = best {
         packer.tell(&pass, &mut out);
     }
-    out.work_done = Work(meter.used);
+    out.work_done = Work(meter.used());
     Some(out)
 }
 
 impl<K: Copy + Ord> Packer<K> {
     fn new(area: Rect, spacing: Spacing) -> Self {
-        let error = spacing.tolerance_mm.max(0.0);
-        let size = area.size().to_vec2() - Vec2::new(error, error) * 2.0;
+        let size = area.size().to_vec2();
         let mut cell = CELL_MM;
         while size.x / cell > MOST_COLUMNS && cell < size.x {
             cell *= 2.0;
@@ -258,9 +225,9 @@ impl<K: Copy + Ord> Packer<K> {
         // Two pieces in the area are never farther apart than this, so a
         // larger distance leaves out just as much.
         let farthest = (size.x + size.y).max(0.0) + 1.0;
-        let gap = gap_of(spacing.mm, error).min(farthest);
+        let gap = gap_of(spacing.mm, spacing).min(farthest);
         Packer {
-            corner: area.origin() + Vec2::new(error, error),
+            corner: area.origin(),
             size,
             cell,
             columns: (size.x / cell).ceil().clamp(0.0, 2.0 * MOST_COLUMNS) as i32,
@@ -274,8 +241,9 @@ impl<K: Copy + Ord> Packer<K> {
         }
     }
 
-    /// Whether a box of `size` fits into the area, as [`crate::placement::pack`]
-    /// sees it.
+    /// Whether an exact box of `size` fits into the area. As in
+    /// [`crate::placement::pack`] it may be too large by [`FRAME_FIT_MM`];
+    /// the error of the outlines plays no part here.
     fn fits(&self, size: Vec2) -> bool {
         size.x <= self.size.x + FRAME_FIT_MM && size.y <= self.size.y + FRAME_FIT_MM
     }
@@ -300,7 +268,7 @@ impl<K: Copy + Ord> Packer<K> {
                     continue;
                 };
                 meter.spend(POINT_LOOKS * shape.segs.len() as u64)?;
-                let gap = gap_of(o.distance_mm, spacing.tolerance_mm.max(0.0));
+                let gap = gap_of(o.distance_mm, spacing);
                 self.mask_gap = self.mask_gap.min(gap);
                 fixed.push(Fixed { shape, gap });
             }
@@ -339,9 +307,10 @@ impl<K: Copy + Ord> Packer<K> {
         let mut items: Vec<&ShapeItem<K>> = items.iter().collect();
         items.sort_by_key(|i| i.key);
         for item in items {
-            let Some(bounds) = item.outline.bounds() else {
+            let bounds = item.bounds;
+            if item.outline.bounds().is_none() || !bounds.is_finite() {
                 continue;
-            };
+            }
             let loops = local(item.outline, bounds.origin());
             let looks: usize = loops.iter().map(|l| l.0.len()).sum();
             meter.spend(POINT_LOOKS * looks as u64)?;
@@ -349,22 +318,23 @@ impl<K: Copy + Ord> Packer<K> {
                 let whole = |v: f64| (v / COPY_MM).round() as i64;
                 (whole(p.x), whole(p.y))
             };
+            let size = bounds.size().to_vec2();
             let same = (loops.iter())
                 .map(|(l, closed)| (*closed, l.iter().map(on_grid).collect()))
                 .collect();
+            let same = (on_grid(&size.to_point()), same);
             let kind = *kinds.entry(same).or_insert_with(|| {
                 self.kinds.push(Kind {
                     loops,
-                    size: bounds.size().to_vec2(),
+                    size,
+                    turns: [false; 4],
                     turned: [const { None }; 4],
                 });
                 self.kinds.len() - 1
             });
             let turns = Quarter::ALL.map(|t| item.turns.contains(&t));
-            for (n, turn) in Quarter::ALL.into_iter().enumerate() {
-                if turns[n] && self.kinds[kind].turned[n].is_none() {
-                    self.kinds[kind].turned[n] = self.turned(kind, turn, meter)?;
-                }
+            for (n, turn) in turns.iter().enumerate() {
+                self.kinds[kind].turns[n] |= turn;
             }
             self.pieces.push(Piece {
                 key: item.key,
@@ -373,6 +343,15 @@ impl<K: Copy + Ord> Packer<K> {
                 bounds,
                 list: of(&item.key),
             });
+        }
+        // Only now, so that the first of two turns that look the same is the
+        // one that turns less, whichever copy asked for it.
+        for kind in 0..self.kinds.len() {
+            for (n, turn) in Quarter::ALL.into_iter().enumerate() {
+                if self.kinds[kind].turns[n] {
+                    self.kinds[kind].turned[n] = self.turned(kind, turn, meter)?;
+                }
+            }
         }
         Ok(())
     }
@@ -384,7 +363,8 @@ impl<K: Copy + Ord> Packer<K> {
         meter: &mut Meter,
     ) -> Result<Option<Turned>, Halt> {
         let kind = &self.kinds[kind];
-        if !self.fits(turned_size(kind.size, turn)) {
+        let size = turned_size(kind.size, turn);
+        if !self.fits(size) {
             return Ok(None);
         }
         let loops: Vec<(Vec<Point>, bool)> = (kind.loops.iter())
@@ -396,27 +376,28 @@ impl<K: Copy + Ord> Packer<K> {
         let Some(shape) = Shape::new(&loops) else {
             return Ok(None);
         };
-        let mut looks = POINT_LOOKS * shape.segs.len() as u64;
-        let mut mask = spans(
-            &shape,
-            Vec2::ZERO,
-            self.mask_gap,
-            self.cell,
-            Clip::NONE,
-            &mut looks,
-        );
+        meter.spend(POINT_LOOKS * shape.segs.len() as u64)?;
+        let grid = Grid {
+            cell: self.cell,
+            clip: Clip::NONE,
+        };
+        let mut mask = spans(&shape, Vec2::ZERO, self.mask_gap, grid, meter)?;
         // Spans of neighbouring rows mostly say the same. So first every
         // 16th row, then the ones in the middle between them, and so on.
         let spread = |s: &Span| std::cmp::Reverse((s.row | 16).trailing_zeros());
         mask.sort_by_key(|s| (spread(s), s.from - s.to, *s));
-        meter.spend(looks)?;
         let lines = drawing(&shape);
         let same = kind.turned.iter().position(|t| {
-            t.as_ref()
-                .is_some_and(|t| t.shape.segs.len() == lines.len() && drawing(&t.shape) == lines)
+            let snap = |v: Vec2| (snapped(v.x), snapped(v.y));
+            t.as_ref().is_some_and(|t| {
+                snap(t.size) == snap(size)
+                    && t.shape.segs.len() == lines.len()
+                    && drawing(&t.shape) == lines
+            })
         });
         let itself = Quarter::ALL.iter().position(|t| *t == turn);
         Ok(Some(Turned {
+            size,
             shape,
             mask,
             same: same.or(itself).unwrap_or(0),
@@ -432,9 +413,12 @@ impl<K: Copy + Ord> Packer<K> {
         more: f64,
         meter: &mut Meter,
     ) -> Result<(), Halt> {
-        let mut looks = 0;
-        let spans = spans(shape, at, more.max(0.0), self.cell, self.clip, &mut looks);
-        meter.spend(looks + taken.cost(&spans))?;
+        let grid = Grid {
+            cell: self.cell,
+            clip: self.clip,
+        };
+        let spans = spans(shape, at, more.max(0.0), grid, meter)?;
+        meter.spend(taken.cost(&spans))?;
         taken.add(&spans);
         Ok(())
     }
@@ -465,10 +449,11 @@ impl<K: Copy + Ord> Packer<K> {
         least: Option<Score>,
         meter: &mut Meter,
     ) -> Result<Option<Pass>, Halt> {
+        meter.spend(self.start.iter().map(Taken::size).sum())?;
         let mut taken = self.start.clone();
         // The first row that may still have room for a kind at a turn. The
         // cells only fill up, so a copy need not look above it.
-        let mut from = vec![vec![[0; 4]; self.kinds.len()]; taken.len()];
+        let mut from = vec![vec![[[0; 4]; 2]; self.kinds.len()]; taken.len()];
         let mut done: Vec<(&Shape, Vec2)> = Vec::new();
         let mut pass = Pass {
             places: Vec::new(),
@@ -479,15 +464,20 @@ impl<K: Copy + Ord> Packer<K> {
         for &n in order {
             let piece = &self.pieces[n];
             let rows = &mut from[piece.list][piece.kind];
-            let found = self.find(piece, &taken[piece.list], rows, &done, by_bottom, meter)?;
+            let own = &taken[piece.list];
+            let [inside, flush] = rows;
+            let mut found = self.find(piece, own, inside, &done, (by_bottom, false), meter)?;
+            if found.is_none() {
+                found = self.find(piece, own, flush, &done, (by_bottom, true), meter)?;
+            }
             match found {
-                Some((turn, shape, at)) => {
+                Some((turn, t, at)) => {
                     for taken in &mut taken {
-                        self.take(taken, shape, at, self.gap - self.mask_gap, meter)?;
+                        self.take(taken, &t.shape, at, self.gap - self.mask_gap, meter)?;
                     }
-                    done.push((shape, at));
-                    pass.bottom = pass.bottom.max(at.y + shape.bounds.y1);
-                    pass.right = pass.right.max(at.x + shape.bounds.x1);
+                    done.push((&t.shape, at));
+                    pass.bottom = pass.bottom.max(at.y + t.size.y);
+                    pass.right = pass.right.max(at.x + t.size.x);
                     pass.places.push((n, turn, at));
                 }
                 None => pass.left.push(n),
@@ -502,15 +492,21 @@ impl<K: Copy + Ord> Packer<K> {
 
     /// The place of a piece: the first free one on the cells of all its
     /// turns, then as far up and left as it slides.
+    ///
+    /// With `flush` only the places at the right and the bottom edge that
+    /// the cells just miss: from up to [`OVER_CELLS`] beyond, where the piece
+    /// has to slide back to the edge. They come last, because a piece that
+    /// takes one early is in the way of others: tried first, they made most
+    /// arrangements longer.
     fn find<'s>(
         &'s self,
         piece: &Piece<K>,
         taken: &Taken,
         rows: &mut [i32; 4],
         done: &[(&Shape, Vec2)],
-        by_bottom: bool,
+        (by_bottom, flush): (bool, bool),
         meter: &mut Meter,
-    ) -> Result<Option<(Quarter, &'s Shape, Vec2)>, Halt> {
+    ) -> Result<Option<(Quarter, &'s Turned, Vec2)>, Halt> {
         let mut full = Vec::new();
         let kind = &self.kinds[piece.kind];
         // Where the search goes on when the exact distance says no to a
@@ -525,20 +521,30 @@ impl<K: Copy + Ord> Packer<K> {
                 if t.same != k && piece.turns[t.same] {
                     continue;
                 }
-                let steps = |room: f64| ((room + FRAME_FIT_MM) / self.cell).max(0.0).floor();
-                let size = t.shape.bounds.size().to_vec2();
-                let columns = steps(self.size.x - size.x) as usize + 1;
-                let last = steps(self.size.y - size.y) as i32;
-                let extra = if by_bottom { size.y } else { 0.0 };
+                let columns = self.steps(self.size.x - t.size.x) as usize + 1;
+                let last = self.steps(self.size.y - t.size.y) as i32;
+                // The columns to look at in a row.
+                let look = |row: i32| match flush {
+                    false => 0..columns,
+                    true if row <= last => columns..columns + OVER_CELLS,
+                    true => 0..columns + OVER_CELLS,
+                };
+                let end = if flush {
+                    last + OVER_CELLS as i32
+                } else {
+                    last
+                };
+                let extra = if by_bottom { t.size.y } else { 0.0 };
                 let (mut row, mut column) = start[k];
-                while row <= last {
+                while row <= end {
                     let y = snapped(f64::from(row) * self.cell + extra);
                     if best.is_some_and(|b| y > b.0.0) {
                         break;
                     }
                     let mut looks = 1;
-                    let free =
-                        taken.first_free(&t.mask, row, column..columns, &mut full, &mut looks);
+                    let of_row = look(row);
+                    let of_row = of_row.start.max(column)..of_row.end;
+                    let free = taken.first_free(&t.mask, row, of_row, &mut full, &mut looks);
                     meter.spend(looks)?;
                     if let Some(x) = free {
                         column = x;
@@ -559,65 +565,91 @@ impl<K: Copy + Ord> Packer<K> {
                 return Ok(None);
             };
             let at = Vec2::new(column as f64, f64::from(row)) * self.cell;
-            if let Some(at) = self.settle(piece, &t.shape, at, done, meter)? {
-                return Ok(Some((Quarter::ALL[k], &t.shape, at)));
+            if let Some(at) = self.settle(piece, t, at, done, meter)? {
+                return Ok(Some((Quarter::ALL[k], t, at)));
             }
             start[k] = (row, column + 1);
         }
     }
 
-    /// Slides a piece up and left from its cell by the bit the cells are too
-    /// coarse for. `None` when it cannot even be where it is: the exact
-    /// distance has the last word.
+    /// How many whole cells a piece can go to the side when it has `room`.
+    fn steps(&self, room: f64) -> f64 {
+        ((room + FRAME_FIT_MM) / self.cell).max(0.0).floor()
+    }
+
+    /// Slides a piece from its cell back into the area when it stands over
+    /// the edge, then up and left by the bit the cells are too coarse for.
+    /// `None` when it cannot be there: the exact distance has the last word.
     fn settle(
         &self,
         piece: &Piece<K>,
-        shape: &Shape,
+        turned: &Turned,
         at: Vec2,
         done: &[(&Shape, Vec2)],
         meter: &mut Meter,
     ) -> Result<Option<Vec2>, Halt> {
+        let shape = &turned.shape;
         let slide = SLIDE_CELLS * self.cell;
         let around = |gap: f64| {
             let reach = gap + slide * SLIDES.len() as f64;
             (shape.bounds + at).inflate(reach, reach)
         };
+        meter.spend((self.obstacles[piece.list].len() + done.len()) as u64)?;
         let fixed = self.obstacles[piece.list].iter();
         let near: Vec<(&Shape, Vec2, f64)> = fixed
             .map(|f| (&f.shape, Vec2::ZERO, f.gap))
             .chain(done.iter().map(|(s, to)| (*s, *to, self.gap)))
             .filter(|(s, to, gap)| meet(s.bounds + *to, around(*gap)))
             .collect();
-        let mut looks = (self.obstacles[piece.list].len() + done.len()) as u64;
-        let clear = |at: Vec2, looks: &mut u64| {
-            near.iter()
-                .all(|(s, to, gap)| is_clear(shape, at - *to, s, *gap, looks))
+        let clear = |at: Vec2, meter: &mut Meter| {
+            for (s, to, gap) in &near {
+                if !is_clear(shape, at - *to, s, *gap, meter)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         };
-        if !clear(at, &mut looks) {
-            meter.spend(looks)?;
+        let free = |at: Vec2, way: Vec2, room: f64, meter: &mut Meter| {
+            let mut free = room;
+            for (s, by, gap) in &near {
+                if free > 0.0 {
+                    free = free_way((shape, at - *by), s, way, *gap, free, meter)?;
+                }
+            }
+            Ok(free)
+        };
+        if !clear(at, meter)? {
             return Ok(None);
+        }
+        let mut at = at;
+        let most = Vec2::new(
+            (self.size.x - turned.size.x).max(0.0),
+            (self.size.y - turned.size.y).max(0.0),
+        );
+        for (way, over) in [(LEFT, at.x - most.x), (UP, at.y - most.y)] {
+            if over > FRAME_FIT_MM {
+                if free(at, way, over, meter)? < over {
+                    return Ok(None);
+                }
+                at += way * over;
+            }
         }
         let mut to = at;
         for way in SLIDES {
             let edge = if way.x == 0.0 { to.y } else { to.x };
-            let room = edge.min(slide);
-            let mut free = room;
-            for (s, by, gap) in &near {
-                if free > 0.0 {
-                    free = free_way((shape, to - *by), s, way, *gap, free, &mut looks);
-                }
+            let room = edge.clamp(0.0, slide);
+            let mut go = free(to, way, room, meter)?;
+            if go < room {
+                go = (go - BACK_MM).max(0.0);
             }
-            if free < room {
-                free = (free - BACK_MM).max(0.0);
-            }
-            to += way * free;
+            to += way * go;
         }
-        let to = if to == at || clear(to, &mut looks) {
+        // Where it began it was clear, and slid freely.
+        let to = if to == at || clear(to, meter)? {
             to
         } else {
             at
         };
-        meter.spend(looks)?;
         Ok(Some(to))
     }
 
@@ -649,10 +681,10 @@ impl<K: Copy + Ord> Packer<K> {
     }
 }
 
-/// The distance to keep between two flattened outlines, each up to `error`
-/// off.
-fn gap_of(distance: f64, error: f64) -> f64 {
-    (distance + 2.0 * error).max(LEAST_GAP_MM)
+/// The distance to keep between two flattened outlines, for a `distance`
+/// between the real lines.
+fn gap_of(distance: f64, spacing: Spacing) -> f64 {
+    (distance + 2.0 * spacing.tolerance_mm.max(0.0)).max(LEAST_GAP_MM)
 }
 
 /// The loops of `o` as seen from `corner`, those without points left out.
@@ -690,6 +722,7 @@ mod tests {
             .map(|(key, outline)| ShapeItem {
                 key,
                 outline,
+                bounds: outline.bounds().unwrap(),
                 turns: &Quarter::ALL,
             })
             .collect();
@@ -698,12 +731,7 @@ mod tests {
             tolerance_mm: 0.01,
         };
         let mut packer = Packer::new(Rect::new(0.0, 0.0, 100.0, 100.0), spacing);
-        let mut meter = Meter {
-            used: 0,
-            limit: u64::MAX,
-            ask_at: 0,
-            stop: &|| false,
-        };
+        let mut meter = Meter::new(u64::MAX, &|| false);
         let none: [&[Obstacle]; 1] = [&[]];
         let done = packer.prepare(&items, &none, |_| 0, spacing, &mut meter);
         assert!(done.is_ok());

@@ -6,8 +6,10 @@
 //! outlines (`near`) has the final word on every place. Several orders of
 //! the pieces are packed and the best run is kept.
 //!
-//! A closed loop counts as filled, so nothing is put into the hole of a
-//! ring. An open loop is only its line.
+//! What the lines of one piece enclose counts as filled, whichever loops
+//! they belong to, so nothing is put into the hole of a ring. A bay with an
+//! open mouth is free. The cells see to that too: a mouth narrower than a
+//! cell is shut, and one narrower than two may be.
 //!
 //! The same input gives the same places on every computer: effort is
 //! limited by counted [`Work`], never by time, and the places come from
@@ -18,6 +20,7 @@ use kurbo::{Point, Rect, Vec2};
 mod cells;
 mod near;
 mod run;
+mod work;
 
 pub use run::pack_shapes;
 
@@ -41,7 +44,7 @@ impl Outline {
     }
 }
 
-/// A turn about the centre of an outline's box, clockwise on screen.
+/// A turn about the centre of an item's box, clockwise on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Quarter {
     Deg0,
@@ -76,6 +79,11 @@ impl Quarter {
 pub struct ShapeItem<'a, K> {
     pub key: K,
     pub outline: &'a Outline,
+    /// The exact box of the piece as it lies on the mat, the one
+    /// [`crate::placement::pack`] gets. It decides about the edge of the
+    /// area, and the piece turns about its centre. The flattened outline
+    /// may stand out of it by the error.
+    pub bounds: Rect,
     pub turns: &'a [Quarter],
 }
 
@@ -88,7 +96,7 @@ pub struct Obstacle<'a> {
 
 /// The distance between two pieces, and how far a flattened outline may be
 /// off the real line. The packer adds the error of both outlines to every
-/// distance, and keeps a piece that much inside the area.
+/// distance. At the edge of the area the exact boxes count, without it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spacing {
     pub mm: f64,
@@ -103,8 +111,8 @@ pub struct Spacing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Work(pub u64);
 
-/// Where one piece goes: first `turn` about the centre of its outline's
-/// box, then the move by `delta`.
+/// Where one piece goes: first `turn` about the centre of its box,
+/// then the move by `delta`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacedShape<K> {
     pub key: K,
@@ -117,7 +125,7 @@ pub struct PlacedShape<K> {
 pub struct ShapePacking<K> {
     pub placed: Vec<PlacedShape<K>>,
     pub did_not_fit: Vec<K>,
-    /// The extent of the placed outlines, without any distance (`area.y0`
+    /// The extent of the placed boxes, without any distance (`area.y0`
     /// and `area.x0` when nothing is placed).
     pub bottom: f64,
     pub right: f64,
