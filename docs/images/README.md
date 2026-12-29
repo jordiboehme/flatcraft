@@ -106,7 +106,7 @@ changes nothing in the repository.
 
 | File | What it shows |
 |---|---|
-| `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: a stencil headline with Auto bridges, two ringed planets and a rocket in blue and orange card with their white backs, the stand of the rocket, sparkles with linked outlines, Auto-copy stars, a Centre line text and a line in Handwriting; the Job card shows your setting for light cardstock and FlatCraft's suggestion |
+| `layout.png` | Layout, nothing selected, on a Cameo 2; the `make-something` sample: a stencil headline with Auto bridges, two ringed planets and a rocket in blue and orange card with their white backs, the stand of the rocket, sparkles with linked outlines, Auto-copy stars, a Centre line text and a line in Handwriting; the Job card shows "Place next to earlier cuts", switched off, and your setting for light cardstock and FlatCraft's suggestion |
 | `handwriting.png` | Layout with a birthday card (`handwriting-card.flatcraft`): two lines in Handwriting for a pen, selected, so the Handwriting section is open, and the card's outline in a second step for the blade |
 | `prepare.png` | Prepare with a mat on a Cameo 2: "Moon shot", a design in three colours (drawn by the test), split into the steps Yellow, Red and Turquoise and shown in its vinyl; the cut order, the start arrows and the travel of the yellow step, the Plan panel on the right |
 | `prepare-dark.png` | The same in the Dark theme |
@@ -114,7 +114,7 @@ changes nothing in the repository.
 | `simulation.png` | Prepare with the simulation of the rocket tags open on a Cameo 2: "Your plotter: Not graded", the grade with FlatCraft's correction, the numbers and the three cut orders. Hints is folded, so all three show whole |
 | `home.png` | Home with its two rows of samples: "To cut" whole and the top of "To draw with a pen" |
 | `jobs.png` | Jobs: "Moon shot" on a Cameo 2, its yellow step is done and its red step waits at the start check: the large preview of the red step, what to do by hand, the sheet's colour and the buttons at the foot |
-| `cut-list.png` | Jobs with a cut list for a roll 300 mm wide on a Jinka XL Pro 721: a rocket, a coffee cup and a star (drawn by the test) are ticked, and the preview shows their ten pieces packed. A name tag of cardstock is dimmed and says that its material is another one. At the foot the sum, the gap, "May turn the pieces", "Edit in Layout" and "Cut together". Nothing is sent |
+| `cut-list.png` | Jobs with a cut list for a roll 300 mm wide on a Jinka XL Pro 721: a rocket, a coffee cup and a star (drawn by the test) are ticked, and the preview shows their ten pieces packed. A name tag of cardstock is dimmed and says that its material is another one. At the foot "Place next to earlier cuts", dimmed on a roll, the sum, the gap, "May turn the pieces", "Edit in Layout" and "Cut together". Nothing is sent |
 | `machines.png` | The workspace Machines: a Cameo 2 and a Jinka XL Pro 721 on USB, connected, File Output and a Cricut export machine. The tab Presets shows the Cameo 2's plotter preset with the blade offset changed to 0.5 mm, so "Save for Cameo 2" and Revert are there |
 | `materials-list.png` | Materials, its list on copy paper: your settings of six materials and the suggestions in the list, the details on the right |
 | `materials-graph.png` | The graph in Materials on ORACAL 651 (EU): the shaded areas of the types and the product's rated cuts as marks |
