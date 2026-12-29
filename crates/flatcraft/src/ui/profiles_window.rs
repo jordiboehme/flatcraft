@@ -2092,6 +2092,11 @@ fn sent_speed(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
     );
 }
 
+/// The largest FC value a person can type: newer plotters ignore 100 and
+/// more (`docs/protocol/research/blade-offsets.md`). A stored 100 still loads,
+/// shows and is sent.
+const FC_TYPED_MAX: f64 = 99.0;
+
 /// The speed Send speed (VS) starts with.
 const HPGL_SPEED_DEFAULT: u16 = 20;
 
@@ -2145,7 +2150,9 @@ fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Optio
     match p.knife_compensation {
         KnifeCompensation::Firmware { mut fc } => {
             f.row(ui, "FC value", Value::Fc, Setting::FcValue, p, |ui, p| {
-                let r = int(ui, true, &mut fc);
+                let salt = ui.next_auto_id();
+                let field = Field::plain().range(0.0, FC_TYPED_MAX);
+                let r = number(ui, salt, true, &mut fc, &Number::new(field));
                 p.knife_compensation = KnifeCompensation::Firmware { fc };
                 r
             });

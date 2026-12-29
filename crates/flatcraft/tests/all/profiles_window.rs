@@ -433,6 +433,39 @@ fn preset_in_use_is_not_deleted() {
     assert!(app(&h).ui.toasts.iter().any(|t| t.text.contains("in use")));
 }
 
+/// The plotter ignores an FC value of 100 or more, so nobody types one. A
+/// stored 100 loads, shows as it is and stays with the other changes.
+#[test]
+fn the_fc_value_goes_up_to_99() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles/plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let own = "id = \"fc100\"\nname = \"fc100\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = { Firmware = { fc = 100 } }\n";
+    std::fs::write(plotters.join("fc100.toml"), own).unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "fc100");
+    let shown = |h: &AppHarness| {
+        let label = value(h, "FC value");
+        h.get_by_label(&label).accesskit_node().value()
+    };
+    let fc = || {
+        let p = store(&s).plotter("fc100").unwrap();
+        p.knife_compensation.fc_value()
+    };
+    assert_eq!((shown(&h).as_deref(), fc()), (Some("100"), 100));
+    type_into(&mut h, "Scale x", "1.01");
+    click(&mut h, "Save");
+    assert_eq!(store(&s).plotter("fc100").unwrap().scale_x, 1.01);
+    assert_eq!((shown(&h).as_deref(), fc()), (Some("100"), 100));
+    type_into(&mut h, "FC value", "99");
+    click(&mut h, "Save");
+    assert_eq!(fc(), 99);
+    type_into(&mut h, "FC value", "100");
+    assert!(h.query_by_label_contains("give at most 99").is_some());
+}
+
 #[test]
 fn a_preset_a_machine_uses_is_not_deleted() {
     let dir = tempfile::tempdir().unwrap();
