@@ -1,7 +1,8 @@
 //! What has to be asked before files are imported: "Which pages do you
-//! want?" for PDF and Illustrator files with several pages. One window asks
-//! for all files of one import, and the answer is one import and one undo
-//! step, whatever else came with them.
+//! want?" for PDF and Illustrator files with several pages, then "How big is
+//! this drawing?" for DXF files that do not name their unit. Each is one
+//! window for all files of one import, and the answer to both is one import
+//! and one undo step, whatever else came with them.
 //!
 //! The files are looked at on a thread of its own ([`worker`]). Small files
 //! are done within the frame that asked, so an import without a question
@@ -10,6 +11,7 @@
 pub mod list;
 pub mod pages;
 pub mod said;
+pub mod size;
 mod window;
 pub mod worker;
 
@@ -23,6 +25,7 @@ use flatcraft_engine::placement;
 use serde_json::{Value, json};
 
 use self::pages::{Page, Pic, Why, parse_pages, write_pages};
+use self::size::Drawing;
 use self::worker::{Drawn, Hook, Paper, Said, Want, Worker};
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, Toast, display_name, lock, long};
@@ -96,6 +99,8 @@ pub enum State {
     /// Nothing to ask.
     Plain,
     Pages(Vec<Page>),
+    /// A drawing whose file does not name its unit.
+    Size(Drawing),
     /// It cannot be imported: why.
     Failed(String),
 }
@@ -144,10 +149,86 @@ impl AskFile {
         }
     }
 
+    /// The drawing whose unit is asked for.
+    pub fn drawing(&self) -> Option<&Drawing> {
+        match &self.state {
+            State::Size(drawing) => Some(drawing),
+            _ => None,
+        }
+    }
+
+    fn drawing_mut(&mut self) -> Option<&mut Drawing> {
+        match &mut self.state {
+            State::Size(drawing) => Some(drawing),
+            _ => None,
+        }
+    }
+
+    /// The pictures of its pages, or the one of its drawing.
+    pub fn pics(&self) -> impl Iterator<Item = &Pic> {
+        let pages = self.pages().iter().map(|p| &p.pic);
+        pages.chain(self.drawing().map(|d| &d.pic))
+    }
+
+    /// Calls `f` with each of [`AskFile::pics`] and its place, from 0.
+    fn each_pic(&mut self, mut f: impl FnMut(usize, &mut Pic)) {
+        match &mut self.state {
+            State::Pages(pages) => {
+                for (i, page) in pages.iter_mut().enumerate() {
+                    f(i, &mut page.pic);
+                }
+            }
+            State::Size(drawing) => f(0, &mut drawing.pic),
+            State::Looking | State::Plain | State::Failed(_) => {}
+        }
+    }
+
+    fn pic_mut(&mut self, entry: Entry) -> Option<&mut Pic> {
+        match (&mut self.state, entry) {
+            (State::Pages(pages), Entry::Page(number)) => {
+                let mut pages = pages.iter_mut();
+                pages.find(|p| p.number == number).map(|p| &mut p.pic)
+            }
+            (State::Size(drawing), Entry::Drawing(_)) => Some(&mut drawing.pic),
+            _ => None,
+        }
+    }
+
+    /// What has to be drawn for its picture `i`, and the longer side it is
+    /// shown with, when nobody asked for it yet.
+    fn undrawn(&self, i: usize, kind: size::Kind) -> Option<(Entry, f32)> {
+        match &self.state {
+            State::Pages(pages) => {
+                let p = pages.get(i)?;
+                let (Pic::None, None, Some(size)) = (&p.pic, &p.why, p.size_mm) else {
+                    return None;
+                };
+                Some((Entry::Page(p.number), pages::longer_side(size)))
+            }
+            State::Size(d) if i == 0 && matches!(d.pic, Pic::None) && d.why.is_none() => {
+                Some((Entry::Drawing(d.unit), kind.longer_side(d.look.size)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the import takes the whole file.
+    fn whole(&self) -> bool {
+        match &self.state {
+            State::Plain => true,
+            State::Size(drawing) => drawing.why.is_none(),
+            State::Looking | State::Pages(_) | State::Failed(_) => false,
+        }
+    }
+
     /// The numbers of the picked pages.
     pub fn picked(&self) -> Vec<usize> {
         let ticked = self.pages().iter().filter(|p| p.ticked);
         ticked.map(|p| p.number as usize).collect()
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self.state, State::Failed(_))
     }
 
     /// Writes the field from the ticks.
@@ -179,15 +260,23 @@ impl AskFile {
     }
 
     /// Takes a look. After a second one the picks stay when the file has as
-    /// many pages as before.
+    /// many pages as before, and the unit when the drawing is as big.
     fn take(&mut self, looked: Looked) {
         self.round += 1;
         let before: Option<Vec<bool>> =
             (self.again).then(|| self.pages().iter().map(|p| p.ticked).collect());
+        let sized = self.drawing().filter(|_| self.again);
+        let sized = sized.map(|d| (d.look.size, d.unit));
         self.again = false;
         self.state = match &looked.look {
-            // A drawing without its unit: the import says what is missing.
-            Look::Plain | Look::Size(_) => State::Plain,
+            Look::Plain => State::Plain,
+            Look::Size(look) => {
+                let mut drawing = Drawing::new(look.clone());
+                if let Some((_, unit)) = sized.filter(|(size, _)| *size == look.size) {
+                    drawing.unit = unit;
+                }
+                State::Size(drawing)
+            }
             Look::Failed(why) => State::Failed(why.clone()),
             Look::Pages(looks) => {
                 let mut pages: Vec<Page> = looks.iter().map(Page::new).collect();
@@ -207,13 +296,33 @@ impl AskFile {
 /// Why a file cannot be picked when looking into it broke off.
 const BROKE_OFF: &str = "Something went wrong while I looked into this file.";
 
-/// Whether the file at `path` may have several pages.
+/// Whether something may have to be asked about the file at `path`: its pages,
+/// or the unit of a drawing.
 fn needs_look(path: &Path) -> bool {
+    has_pages(path) || is_drawing(path)
+}
+
+fn has_pages(path: &Path) -> bool {
     use flatcraft_engine::commands::sources::{FileKind, file_kind};
     matches!(file_kind(path), Ok(FileKind::Pdf))
 }
 
-/// A page: the file it is in and its place there, from 0.
+fn is_drawing(path: &Path) -> bool {
+    use flatcraft_engine::commands::sources::{FileKind, file_kind};
+    matches!(file_kind(path), Ok(FileKind::Dxf))
+}
+
+/// Which window asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// "Which pages do you want?"
+    Pages,
+    /// "How big is this drawing?", after the pages when there are both.
+    Sizes,
+}
+
+/// A page: the file it is in and its place there, from 0. Of a drawing the
+/// place is always 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct At {
     pub file: usize,
@@ -239,12 +348,13 @@ pub struct ImportAsk {
     worker: Worker,
     /// The window asks; it stays until the person answers.
     pub open: bool,
+    stage: Stage,
     /// The files take long: a dialog says so.
     slow: bool,
     /// When it began, in egui's time.
     since: Option<f64>,
-    /// What became of a file since the window opened.
-    pub message: Option<String>,
+    /// The names of the files that changed or went since the window opened.
+    changed: Vec<String>,
     cursor: At,
     anchor: Option<Anchor>,
     view: window::View,
@@ -285,9 +395,10 @@ impl ImportAsk {
             usable,
             worker,
             open: false,
+            stage: Stage::Pages,
             slow: false,
             since: None,
-            message: None,
+            changed: Vec::new(),
             cursor: At { file: 0, page: 0 },
             anchor: None,
             view: window::View::default(),
@@ -306,8 +417,30 @@ impl ImportAsk {
         self.rest.iter().any(|p| is_project(p))
     }
 
-    fn asks(&self) -> bool {
+    fn has_pages(&self) -> bool {
         self.files.iter().any(|f| !f.pages().is_empty())
+    }
+
+    fn has_drawings(&self) -> bool {
+        self.files.iter().any(|f| f.drawing().is_some())
+    }
+
+    fn asks(&self) -> bool {
+        self.has_pages() || self.has_drawings()
+    }
+
+    /// Whether the window for the drawings comes after this one.
+    fn goes_on(&self) -> bool {
+        self.stage == Stage::Pages && self.has_drawings()
+    }
+
+    /// Shows the window of `stage`, from its top.
+    fn go_to(&mut self, stage: Stage) {
+        self.stage = stage;
+        self.view = window::View::default();
+        self.anchor = None;
+        self.fits = None;
+        self.cursor = self.near(At { file: 0, page: 0 });
     }
 
     /// Takes what the thread has to say, and until `deadline` waits for the
@@ -341,11 +474,11 @@ impl ImportAsk {
             if f.again || matches!(f.state, State::Looking) {
                 f.broke();
             }
-            for page in f.pages_mut() {
-                if matches!(page.pic, Pic::Asked) {
-                    page.pic = Pic::Broken;
+            f.each_pic(|_, pic| {
+                if matches!(pic, Pic::Asked) {
+                    *pic = Pic::Broken;
                 }
-            }
+            });
         }
     }
 
@@ -356,6 +489,23 @@ impl ImportAsk {
                 self.files[file].take(looked);
                 self.anchor = None;
                 self.cursor = self.near(self.cursor);
+                // It changed, and its pages were not picked like this.
+                let pages = !self.files[file].pages().is_empty();
+                if self.open && pages && self.stage == Stage::Sizes {
+                    self.go_to(Stage::Pages);
+                }
+            }
+            Said::Drawn {
+                file,
+                round,
+                entry: Entry::Drawing(_),
+                drawn,
+            } => {
+                let f = &mut self.files[file];
+                let same = f.round == round;
+                if let Some(drawing) = f.drawing_mut().filter(|_| same) {
+                    drawing.take(ctx, file, drawn);
+                }
             }
             Said::Drawn {
                 file,
@@ -396,24 +546,25 @@ impl ImportAsk {
             }
             Said::Broke {
                 file,
-                page: Some((round, Entry::Page(number))),
+                page: Some((round, entry)),
             } => {
                 let f = &mut self.files[file];
                 let same = f.round == round;
-                let mut pages = f.pages_mut().iter_mut();
-                if let Some(page) = pages.find(|p| same && p.number == number) {
-                    page.pic = Pic::Broken;
+                if let Some(pic) = f.pic_mut(entry).filter(|_| same) {
+                    *pic = Pic::Broken;
                 }
             }
-            // Only pages are asked for.
-            Said::Drawn { .. } | Said::Broke { .. } => {}
         }
     }
 
-    /// `at`, or the first page there is when it is gone.
+    /// `at`, or the first page or drawing the window has when it is gone.
     fn near(&self, at: At) -> At {
-        let is = |at: At| (self.files.get(at.file)).is_some_and(|f| at.page < f.pages().len());
-        let first = self.files.iter().position(|f| !f.pages().is_empty());
+        let count = |f: &AskFile| match self.stage {
+            Stage::Pages => f.pages().len(),
+            Stage::Sizes => usize::from(f.drawing().is_some()),
+        };
+        let is = |at: At| (self.files.get(at.file)).is_some_and(|f| at.page < count(f));
+        let first = self.files.iter().position(|f| count(f) > 0);
         match is(at) {
             true => at,
             false => At {
@@ -504,8 +655,7 @@ impl ImportAsk {
     /// How many pages and how many whole files the import takes.
     pub fn amount(&self) -> (usize, usize) {
         let pages = self.files.iter().map(|f| f.picked().len()).sum();
-        let plain = |f: &&AskFile| matches!(f.state, State::Plain);
-        (pages, self.files.iter().filter(plain).count())
+        (pages, self.files.iter().filter(|f| f.whole()).count())
     }
 
     /// Why Import cannot run now.
@@ -532,17 +682,23 @@ impl ImportAsk {
         })
     }
 
-    /// Whether the picked pages are surely more than fit side by side: only
-    /// pages count whose size is known and that fit alone.
+    /// Whether the picked pages, and the drawings once their window asks, are
+    /// surely more than fit side by side: only those count whose size is
+    /// known and that fit alone.
     fn too_many(&mut self) -> bool {
         let Some(usable) = self.usable else {
             return false;
         };
+        let drawings = self.stage == Stage::Sizes;
         let fits = *self.fits.get_or_insert_with(|| {
             let [wide, high] = usable.size_mm;
-            let sizes: Vec<kurbo::Size> = (self.files.iter().flat_map(|f| f.pages()))
+            let pages = (self.files.iter().flat_map(|f| f.pages()))
                 .filter(|p| p.ticked)
-                .filter_map(|p| p.drawn_mm)
+                .filter_map(|p| p.drawn_mm);
+            let drawn = (self.files.iter().filter_map(AskFile::drawing))
+                .filter(|d| drawings && d.why.is_none())
+                .map(Drawing::size_mm);
+            let sizes: Vec<kurbo::Size> = (pages.chain(drawn))
                 .filter(|[w, h]| *w <= wide && *h <= high)
                 .map(|[w, h]| kurbo::Size::new(w, h))
                 .collect();
@@ -567,7 +723,7 @@ impl ImportAsk {
         let mut names = Vec::new();
         for (i, f) in self.files.iter_mut().enumerate() {
             // Only what the import would read.
-            let whole = matches!(f.state, State::Plain);
+            let whole = f.whole();
             let Some(looked) = f
                 .looked
                 .as_ref()
@@ -585,19 +741,30 @@ impl ImportAsk {
         if names.is_empty() {
             return false;
         }
-        let (verb, it) = match names.len() {
-            1 => ("has", "it"),
-            _ => ("have", "them"),
-        };
-        self.message = Some(format!(
-            "{} {verb} changed or {} gone. I looked at {it} again and imported nothing yet. Check the pages, then click Import once more.",
-            names.join(", "),
-            if names.len() == 1 { "is" } else { "are" },
-        ));
+        self.changed = names;
         true
     }
 
-    /// `files` of `object.import`: the picked pages and the whole files.
+    /// What became of files since the window opened, and what to do.
+    fn message(&self) -> Option<String> {
+        let (has, is, it) = match self.changed.len() {
+            0 => return None,
+            1 => ("has", "is", "it"),
+            _ => ("have", "are", "them"),
+        };
+        let names = self.changed.join(", ");
+        let what = match self.stage {
+            Stage::Pages => "pages",
+            Stage::Sizes => "sizes",
+        };
+        let button = if self.goes_on() { "Next" } else { "Import" };
+        Some(format!(
+            "{names} {has} changed or {is} gone. I looked at {it} again and imported nothing yet. Check the {what}, then click {button} once more."
+        ))
+    }
+
+    /// `files` of `object.import`: the picked pages, the whole files and the
+    /// drawings with their unit.
     fn answer(&self) -> Value {
         let file = |f: &AskFile| match &f.state {
             State::Plain => Some(json!({ "path": f.path })),
@@ -605,7 +772,8 @@ impl ImportAsk {
                 pages if pages.is_empty() => None,
                 pages => Some(json!({ "path": f.path, "pages": pages })),
             },
-            State::Looking | State::Failed(_) => None,
+            State::Size(d) if d.why.is_none() => Some(json!({ "path": f.path, "unit": d.unit })),
+            State::Looking | State::Size(_) | State::Failed(_) => None,
         };
         self.files.iter().filter_map(file).collect()
     }
@@ -622,28 +790,26 @@ impl ImportAsk {
             self.drawn_for = Some((paper, scale));
             for f in &mut self.files {
                 f.round += 1;
-                f.pages_mut().iter_mut().for_each(|p| p.pic = Pic::None);
+                f.each_pic(|_, pic| *pic = Pic::None);
             }
         }
         let (visible, near) = self.view.in_sight(KEEP_VIEWS);
         for (file, f) in self.files.iter_mut().enumerate() {
-            for (page, p) in f.pages_mut().iter_mut().enumerate() {
-                if matches!(p.pic, Pic::Ready(_)) && !near(At { file, page }) {
-                    p.pic = Pic::None;
+            f.each_pic(|page, pic| {
+                if matches!(pic, Pic::Ready(_)) && !near(At { file, page }) {
+                    *pic = Pic::None;
                 }
-            }
+            });
         }
+        let kind = self.kind();
         let files = &mut self.files;
         self.worker.want(|before| {
             // Not begun yet: wanted only if still in sight.
             for w in before {
-                let Entry::Page(number) = w.entry else {
-                    continue;
-                };
                 let f = &mut files[w.file];
                 let same = f.round == w.round;
-                if let Some(p) = (f.pages_mut().iter_mut()).find(|p| same && p.number == number) {
-                    p.pic = Pic::None;
+                if let Some(pic) = f.pic_mut(w.entry).filter(|_| same) {
+                    *pic = Pic::None;
                 }
             }
             let mut wants = Vec::new();
@@ -651,20 +817,19 @@ impl ImportAsk {
                 let Some(f) = files.get_mut(at.file).filter(|f| !f.again) else {
                     continue;
                 };
+                let Some((entry, side)) = f.undrawn(at.page, kind) else {
+                    continue;
+                };
                 let (round, path) = (f.round, f.path.clone());
-                let Some(p) = f.pages_mut().get_mut(at.page) else {
-                    continue;
-                };
-                let (Pic::None, None, Some(size)) = (&p.pic, &p.why, p.size_mm) else {
-                    continue;
-                };
-                p.pic = Pic::Asked;
+                if let Some(pic) = f.pic_mut(entry) {
+                    *pic = Pic::Asked;
+                }
                 wants.push(Want {
                     file: at.file,
                     round,
                     path,
-                    entry: Entry::Page(p.number),
-                    px: (pages::longer_side(size) * scale).ceil() as u32,
+                    entry,
+                    px: (side * scale).ceil() as u32,
                     line: scale.max(1.0),
                     paper,
                 });
@@ -749,6 +914,10 @@ impl FlatCraftApp {
                 return;
             }
             if ask.asks() {
+                ask.go_to(match ask.has_pages() {
+                    true => Stage::Pages,
+                    false => Stage::Sizes,
+                });
                 ask.open = true;
                 ctx.request_repaint();
                 return;
@@ -853,13 +1022,20 @@ impl FlatCraftApp {
         }
     }
 
-    /// Import was clicked: one import for all files, off the UI thread.
+    /// Import was clicked: one import for all files, off the UI thread. When
+    /// it was Next, the window for the drawings follows.
     fn import_answered(&mut self, ctx: &egui::Context) {
         ctx.request_repaint();
         let Some(mut ask) = self.ui.import_ask.current.take() else {
             return;
         };
-        if ask.blocked().is_some() || ask.look_again() {
+        // What changed since the look is found out before the import.
+        let next = ask.blocked().is_none() && ask.goes_on();
+        if next {
+            ask.changed.clear();
+            ask.go_to(Stage::Sizes);
+        }
+        if next || ask.blocked().is_some() || ask.look_again() {
             self.ui.import_ask.current = Some(ask);
             return;
         }
@@ -907,6 +1083,32 @@ impl FlatCraftApp {
 fn is_project(path: &Path) -> bool {
     use super::import_dialog::{DropKind, drop_kind};
     matches!(drop_kind(path), DropKind::Project)
+}
+
+/// Takes the drawings out of `failed` of the reply `v` that the import refused
+/// because they do not name their unit: it was there as they were looked at.
+/// They have to be asked about.
+pub(super) fn take_unasked(v: &mut Value) -> Vec<PathBuf> {
+    let mut unasked = Vec::new();
+    if let Some(failed) = v["failed"].as_array_mut() {
+        failed.retain(|f| match (f.get("size_in_units"), f["path"].as_str()) {
+            (Some(_), Some(path)) => {
+                unasked.push(path.into());
+                false
+            }
+            _ => true,
+        });
+    }
+    unasked
+}
+
+/// Whether the reply `v` of an import has nothing to tell.
+pub(super) fn says_nothing(v: &Value) -> bool {
+    let empty = |list: &Value| list.as_array().is_none_or(Vec::is_empty);
+    v["imported"].is_array()
+        && ["imported", "failed", "left_out"]
+            .iter()
+            .all(|k| empty(&v[*k]))
 }
 
 /// The reply `v` of an import with the files that `failed` before it.

@@ -2904,6 +2904,27 @@ impl FlatCraftApp {
                 self.toast(Toast::error(jobs::again::FILE_GONE));
                 return;
             }
+            // The drawing named its unit as it was looked at: ask now. The
+            // sentence is for agents.
+            Err(CommandError::UnitMissing { .. }) if let Some(path) = job.work.imports() => {
+                let target = match (&job.work, &job.then) {
+                    (
+                        long::Work::Command {
+                            doc_id: Some(id), ..
+                        },
+                        long::Then::Command { .. },
+                    ) => import_ask::Target::Doc(*id),
+                    (
+                        long::Work::Command {
+                            doc_id: Some(id), ..
+                        },
+                        _,
+                    ) => import_ask::Target::Dropped(*id),
+                    _ => self.drop_target(),
+                };
+                self.import_into(target, vec![path.to_path_buf()]);
+                return;
+            }
             // A file that cannot be imported: plain words with only its
             // name. The path is in the notice's card.
             Err(e) if let Some(path) = job.work.imports() => {
@@ -2941,10 +2962,12 @@ impl FlatCraftApp {
                     failed => import_ask::with_failed(v, failed),
                 };
                 let not_checked = import_ask::said::take_not_checked(&mut v);
+                let unasked = import_ask::take_unasked(&mut v);
                 if let Some(d) = landed {
                     self.arrange_imported(d, &mut v);
                 }
                 match landed {
+                    _ if !unasked.is_empty() && import_ask::says_nothing(&v) => {}
                     Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                     _ => {
                         self.after_command(command, &v);
@@ -2957,6 +2980,8 @@ impl FlatCraftApp {
                 if not_checked {
                     self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_CHECKED));
                 }
+                let target = landed.unwrap_or(active);
+                self.import_into(import_ask::Target::Dropped(target), unasked);
             }
             long::Then::Export(path) => self.exported(&path, &v),
             long::Then::DebugReport(path) => self.debug_report_saved(&path, &v),
@@ -3146,6 +3171,7 @@ impl FlatCraftApp {
                     asked: None,
                     split: None,
                     back: own_places(v),
+                    pages: has_pages(v),
                 }),
             None => toast.with_detail(later),
         });
@@ -5864,17 +5890,22 @@ fn unreadable(path: &Path, why: &str) -> Toast {
     Toast::error(format!("FlatCraft cannot read {name}.")).with_detail(why)
 }
 
-/// What moves the imported pages of the reply `v` back to where their file
-/// has them; empty for whole files, whose arranging is an undo step.
+/// What moves the imported objects of the reply `v` back to where their files
+/// have them; empty when their arranging is an undo step of its own.
 fn own_places(v: &Value) -> Vec<(u64, f64, f64)> {
     serde_json::from_value(v["own_places"].clone()).unwrap_or_default()
 }
 
+/// Whether pages of a file came in with the reply `v`.
+fn has_pages(v: &Value) -> bool {
+    v["pages"].as_u64().is_some_and(|n| n > 0)
+}
+
 /// The question above "Use their own places" for the reply `v`.
 fn own_places_ask(v: &Value) -> &'static str {
-    match v.get("own_places") {
-        Some(_) => toasts::PAGE_PLACES_ASK,
-        None => toasts::OWN_PLACES_ASK,
+    match has_pages(v) {
+        true => toasts::PAGE_PLACES_ASK,
+        false => toasts::OWN_PLACES_ASK,
     }
 }
 
@@ -5903,6 +5934,7 @@ fn arranged_notice(doc_id: u64, revision: u64, v: &Value, failure: Option<Toast>
         asked: None,
         split: None,
         back: own_places(v),
+        pages: has_pages(v),
     })
 }
 
@@ -6821,7 +6853,7 @@ impl FlatCraftApp {
         });
     }
 
-    /// Moves imported pages back to where their file has them, one undo step
+    /// Moves imported objects back to where their files have them, one undo step
     /// of its own: their arranging and their import are one, so an Undo would
     /// take the pages away. A colour split that lies on top (`split`) runs
     /// again on the places of the file.

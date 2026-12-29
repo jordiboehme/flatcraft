@@ -1,12 +1,15 @@
 //! The window "Which pages do you want?": a head, the pages in a list that
-//! scrolls, and a foot with the buttons. Head and foot stay in sight.
+//! scrolls, and a foot with the buttons. Head and foot stay in sight. The
+//! window for the drawings has the same frame and keys, what is in it is in
+//! [`super::size`].
 
 use egui::{Align, Key, Layout, Modifiers, RichText, Sense, Ui, pos2, vec2};
 
 use super::list::{self, Shown};
 use super::pages::{self, COLUMNS, Cell, GAP, PITCH, ROW_W, TICK};
 use super::said::amount;
-use super::{Answer, At, ImportAsk, State};
+use super::size::Kind as Rows;
+use super::{Answer, At, ImportAsk, Stage, State};
 use crate::ui::dialog::{Dialog, Kind};
 use crate::ui::groups::card;
 use crate::ui::metrics;
@@ -19,6 +22,11 @@ pub const PAGES_CARD: &str =
 const ALL_CARD: &str = "Picks every page that can be imported.";
 const NONE_CARD: &str = "Leaves out every page. Use it when you want only a few pages of a long file, then click those.";
 const IMPORT_CARD: &str = "Imports the picked pages, side by side. One Undo takes all of it back.";
+const NEXT_CARD: &str = "Goes on to the drawings, whose files do not say how big they are. Nothing is imported before that.";
+const SIZE_CARD: &str =
+    "Imports the drawing in the size you picked. One Undo takes all of it back.";
+const SIZES_CARD: &str =
+    "Imports every drawing in the size you picked, side by side. One Undo takes all of it back.";
 const CANCEL_CARD: &str = "Closes this window and imports nothing.";
 const CANCEL_OPENS_CARD: &str =
     "Closes this window and imports nothing. The project you dropped with the files still opens.";
@@ -26,7 +34,7 @@ const CANCEL_OPENS_CARD: &str =
 /// The width of what is in the window: the pages and the room for the bar.
 const WIDTH: f32 = ROW_W + list::BAR_ROOM;
 /// A line of the head.
-const LINE: f32 = metrics::ROW;
+pub(super) const LINE: f32 = metrics::ROW;
 /// The heading of a file, with the room under it.
 const HEADING: f32 = metrics::ROW + metrics::SPACE_8;
 /// A file that cannot be read: its reason in two lines.
@@ -44,6 +52,8 @@ enum Row {
     Reason(usize),
     /// The pages from this one, up to [`COLUMNS`].
     Pages(At),
+    /// A drawing, or a file that cannot be read among them.
+    Drawing(usize),
 }
 
 /// What the window keeps from frame to frame.
@@ -69,11 +79,13 @@ impl View {
     pub fn in_sight(&self, views: f32) -> (Vec<At>, impl Fn(At) -> bool + use<>) {
         let mut visible = Vec::new();
         for row in &self.rows[self.shown.rows.clone()] {
-            if let Row::Pages(first) = *row {
-                visible.extend((0..COLUMNS).map(|i| At {
+            match *row {
+                Row::Pages(first) => visible.extend((0..COLUMNS).map(|i| At {
                     page: first.page + i,
                     ..first
-                }));
+                })),
+                Row::Drawing(file) => visible.push(At { file, page: 0 }),
+                Row::Heading(_) | Row::Reason(_) => {}
             }
         }
         let from = self.shown.offset - views * self.shown.height;
@@ -81,7 +93,12 @@ impl View {
         let mut top = 0.0;
         let mut near = std::collections::BTreeSet::new();
         for (row, height) in self.rows.iter().zip(&self.heights) {
-            if let Row::Pages(first) = *row
+            let first = match *row {
+                Row::Pages(first) => Some(first),
+                Row::Drawing(file) => Some(At { file, page: 0 }),
+                Row::Heading(_) | Row::Reason(_) => None,
+            };
+            if let Some(first) = first
                 && top + height > from
                 && top < to
             {
@@ -97,17 +114,27 @@ impl View {
     }
 
     fn row_of(&self, at: At) -> Option<usize> {
-        let is = |r: &Row| matches!(r, Row::Pages(first) if first.file == at.file && at.page - at.page % COLUMNS == first.page);
+        let is = |r: &Row| match r {
+            Row::Pages(first) => first.file == at.file && at.page - at.page % COLUMNS == first.page,
+            Row::Drawing(file) => *file == at.file,
+            Row::Heading(_) | Row::Reason(_) => false,
+        };
         self.rows.iter().position(is)
     }
 }
 
-fn list_id() -> egui::Id {
+pub(super) fn list_id() -> egui::Id {
     egui::Id::unique("flatcraft-import-pages")
 }
 
 fn field_id(file: usize) -> egui::Id {
     egui::Id::unique(("flatcraft-import-field", file))
+}
+
+/// A click that is not the second one of a double click: that one began on the
+/// Next of the window before.
+pub(super) fn fresh_click(r: &egui::Response) -> bool {
+    r.clicked() && !r.double_clicked() && !r.triple_clicked()
 }
 
 impl ImportAsk {
@@ -122,10 +149,20 @@ impl ImportAsk {
             .show(ctx, t, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(metrics::ICON_COMPACT));
-                    ui.label(RichText::new("I count the pages.").color(t.text_dim));
+                    ui.label(RichText::new(self.looks_for()).color(t.text_dim));
                 });
             });
         answer.map(|_| Answer::Cancel)
+    }
+
+    /// What the look finds out.
+    fn looks_for(&self) -> &'static str {
+        let any = |is: fn(&std::path::Path) -> bool| self.files.iter().any(|f| is(&f.path));
+        match (any(super::has_pages), any(super::is_drawing)) {
+            (true, true) => "I count the pages and measure the drawings.",
+            (false, true) => "I measure what is drawn.",
+            _ => "I count the pages.",
+        }
     }
 
     fn cancel_card(&self) -> &'static str {
@@ -148,6 +185,9 @@ impl ImportAsk {
     /// The name of the list: the page the keyboard is on, and whether it is
     /// picked. Only the list has the focus, so nothing else would say it.
     fn list_name(&self) -> String {
+        if self.stage == Stage::Sizes {
+            return self.sizes_name();
+        }
         const LIST: &str = "Pages of the files";
         let At { file, page } = self.cursor;
         let Some(name) = self.page_name(self.cursor) else {
@@ -168,6 +208,14 @@ impl ImportAsk {
     }
 
     fn layout(&mut self) {
+        if self.stage == Stage::Sizes {
+            let shown = |f: &super::AskFile| f.drawing().is_some() || f.failed();
+            let files = self.files.iter().enumerate().filter(|(_, f)| shown(f));
+            let rows: Vec<Row> = files.map(|(file, _)| Row::Drawing(file)).collect();
+            self.view.heights = vec![self.kind().pitch(); rows.len()];
+            self.view.rows = rows;
+            return;
+        }
         let headed = self.headed();
         let mut rows = Vec::new();
         for (file, f) in self.files.iter().enumerate() {
@@ -180,13 +228,13 @@ impl ImportAsk {
                     rows.extend(firsts.map(|page| Row::Pages(At { file, page })));
                 }
                 State::Failed(_) => rows.extend([Row::Heading(file), Row::Reason(file)]),
-                State::Plain | State::Looking => {}
+                State::Plain | State::Size(_) | State::Looking => {}
             }
         }
         let height = |row: &Row| match row {
             Row::Heading(_) => HEADING,
             Row::Reason(_) => REASON,
-            Row::Pages(_) => PITCH,
+            Row::Pages(_) | Row::Drawing(_) => PITCH,
         };
         self.view.heights = rows.iter().map(height).collect();
         self.view.rows = rows;
@@ -211,8 +259,11 @@ impl ImportAsk {
             }
             let height = self.view.shown.height;
             let to = match key {
+                // Another file may have moved the cursor away from a drawing.
+                _ if self.stage == Stage::Sizes && !matches!(key, Key::PageUp | Key::PageDown) => {
+                    self.size_key(key, repeat)
+                }
                 Key::Space if !repeat => {
-                    self.view.keyed = true;
                     self.toggle(self.cursor);
                     Some(self.cursor)
                 }
@@ -233,7 +284,7 @@ impl ImportAsk {
             let Some(to) = to else { continue };
             self.view.keyed = true;
             if key != Key::Space {
-                if modifiers.shift {
+                if modifiers.shift && self.stage == Stage::Pages {
                     self.range(to);
                 } else {
                     self.cursor = to;
@@ -317,12 +368,22 @@ impl ImportAsk {
             .corner_radius(t.ribbon_radius * 3)
             .inner_margin(egui::Margin::symmetric(metrics::WINDOW_PAD as i8, 0));
         let most = ctx.content_rect().height() - 2.0 * metrics::SPACE_24;
-        let modal = egui::Modal::new(egui::Id::unique("flatcraft-import-ask"))
+        // Windows of their own: the second one does not begin where the first
+        // was scrolled to.
+        let id = match self.stage {
+            Stage::Pages => "flatcraft-import-ask",
+            Stage::Sizes => "flatcraft-import-size",
+        };
+        let width = self.width();
+        let modal = egui::Modal::new(egui::Id::unique(id))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(WIDTH);
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                self.head(ui, t);
+                match self.stage {
+                    Stage::Pages => self.head(ui, t),
+                    Stage::Sizes => self.size_head(ui, t),
+                }
                 let room = most - ui.min_rect().height() - metrics::WINDOW_BAR;
                 self.list(ui, room.max(LIST_MIN), t);
                 answer = self.foot(ui, t);
@@ -363,16 +424,29 @@ impl ImportAsk {
         (free && pressed(Key::Enter) && self.blocked().is_none()).then_some(Answer::Import)
     }
 
-    fn head(&mut self, ui: &mut Ui, t: &Tokens) {
+    /// The width of what is in the window.
+    fn width(&self) -> f32 {
+        match self.stage {
+            Stage::Pages => WIDTH,
+            Stage::Sizes => self.kind().width(),
+        }
+    }
+
+    /// The title, what the window is about, and what became of files.
+    pub(super) fn headline(&self, ui: &mut Ui, title: &str, intro: String, t: &Tokens) {
         ui.add_space(metrics::WINDOW_PAD);
-        ui.label(RichText::new(TITLE).font(metrics::title()).color(t.text));
+        ui.label(RichText::new(title).font(metrics::title()).color(t.text));
         ui.add_space(metrics::SPACE_4);
-        ui.add(egui::Label::new(RichText::new(self.intro()).color(t.text_dim)).wrap());
-        if let Some(message) = &self.message {
+        ui.add(egui::Label::new(RichText::new(intro).color(t.text_dim)).wrap());
+        if let Some(message) = self.message() {
             ui.add_space(metrics::SPACE_8);
             ui.add(egui::Label::new(RichText::new(message).color(t.warn_text)).wrap());
         }
         ui.add_space(metrics::SPACE_8);
+    }
+
+    fn head(&mut self, ui: &mut Ui, t: &Tokens) {
+        self.headline(ui, TITLE, self.intro(), t);
         let headed = self.headed();
         let one = self.files.iter().position(|f| !f.pages().is_empty());
         let line = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, LINE));
@@ -428,10 +502,16 @@ impl ImportAsk {
                 "{n} files have several pages. Every page becomes an object of its own, side by side on your {sheet}."
             ),
         };
-        match self.amount().1 {
+        let plain = |f: &&super::AskFile| matches!(f.state, State::Plain);
+        match self.files.iter().filter(plain).count() {
             0 => {}
             1 => text.push_str(" 1 more file comes in with them."),
             n => text.push_str(&format!(" {n} more files come in with them.")),
+        }
+        match self.files.iter().filter(|f| f.drawing().is_some()).count() {
+            0 => {}
+            1 => text.push_str(" After that I ask how big 1 drawing is."),
+            n => text.push_str(&format!(" After that I ask how big {n} drawings are.")),
         }
         text
     }
@@ -471,7 +551,7 @@ impl ImportAsk {
         let room = room - metrics::SPACE_4 - 2.0 * metrics::HAIRLINE;
         let ctx = ui.ctx().clone();
         // The list has the keyboard, not each page.
-        let place = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, room));
+        let place = egui::Rect::from_min_size(ui.cursor().min, vec2(self.width(), room));
         let r = ui.interact(place, list_id(), Sense::focusable_noninteractive());
         r.widget_info(|| {
             egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, self.list_name())
@@ -498,6 +578,7 @@ impl ImportAsk {
                         }
                     }
                     Row::Pages(first) => self.pages(ui, first, marked, t),
+                    Row::Drawing(file) => self.drawing(ui, file, marked, t),
                 })
             })
             .inner;
@@ -620,14 +701,18 @@ impl ImportAsk {
             Some(why) => Some((why.clone(), if wrong { t.danger } else { t.text_dim })),
             None if self.too_many() => {
                 let sheet = self.sheet();
-                let text = format!(
-                    "More pages than fit your {sheet}. You can arrange them after the import."
-                );
+                let what = match self.stage {
+                    Stage::Sizes if self.has_pages() => "This is more than fits",
+                    Stage::Sizes => "More drawings than fit",
+                    Stage::Pages => "More pages than fit",
+                };
+                let text = format!("{what} your {sheet}. You can arrange them after the import.");
                 Some((text, t.text_dim))
             }
             None => None,
         };
-        let bar = egui::Rect::from_min_size(ui.cursor().min, vec2(WIDTH, metrics::WINDOW_BAR));
+        let size = vec2(self.width(), metrics::WINDOW_BAR);
+        let bar = egui::Rect::from_min_size(ui.cursor().min, size);
         ui.allocate_rect(bar, Sense::hover());
         let mut ui = ui.new_child(
             egui::UiBuilder::new()
@@ -638,15 +723,28 @@ impl ImportAsk {
         let mut answer = None;
         // Right to left: the primary action is last.
         let (pages, files) = self.amount();
+        let one = self.stage == Stage::Sizes && self.kind() == Rows::One;
         let label = match (pages, files) {
+            _ if self.goes_on() => "Next".to_string(),
             (0, 0) => "Import".to_string(),
+            (0, 1) if one => "Import".to_string(),
             _ => format!("Import {}", amount(pages, files)),
         };
         let (fill, ink) = t.prepare_button();
         let b = egui::Button::new(RichText::new(&label).color(ink).strong()).fill(fill);
         let r = ui.add_enabled(blocked.is_none(), b);
-        card(&r, &label, IMPORT_CARD, blocked.as_deref(), false);
-        if r.clicked() {
+        let hint = match self.stage {
+            _ if self.goes_on() => NEXT_CARD,
+            Stage::Pages => IMPORT_CARD,
+            Stage::Sizes if (pages, files) == (0, 1) => SIZE_CARD,
+            Stage::Sizes => SIZES_CARD,
+        };
+        card(&r, &label, hint, blocked.as_deref(), false);
+        let clicked = match self.stage {
+            Stage::Pages => r.clicked(),
+            Stage::Sizes => fresh_click(&r),
+        };
+        if clicked {
             answer = Some(Answer::Import);
         }
         let r = ui.button("Cancel");

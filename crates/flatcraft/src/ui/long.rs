@@ -42,7 +42,8 @@ pub enum Work {
         command: &'static str,
         params: Value,
     },
-    /// The import the window "Which pages do you want?" asks for: `files` of
+    /// The import the windows "Which pages do you want?" and "How big is this
+    /// drawing?" ask for: `files` of
     /// `object.import`, put side by side in the same undo step
     /// ([`flatcraft_engine::unlocked::import_side_by_side`]). `None` is the
     /// document active when it begins.

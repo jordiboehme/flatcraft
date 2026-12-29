@@ -1,12 +1,13 @@
-//! "Which pages do you want?": the window an import of a PDF or Illustrator
-//! file with several pages opens.
+//! "Which pages do you want?" and "How big is this drawing?": the windows an
+//! import opens for PDF and Illustrator files with several pages, and for DXF
+//! files that do not name their unit.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
 use crate::common::{
-    AppHarness, FakeClipboard, FakePicker, RunPlan as _, app, app_mut, dialog_button, field_text,
-    harness, harness_sized, harness_with, painted_texts, session, to_layout, undo_len,
+    AppHarness, FakeClipboard, FakePicker, RunPlan as _, app, app_mut, click_at, dialog_button,
+    field_text, harness, harness_sized, harness_with, painted_texts, session, to_layout, undo_len,
     wait_for_clipboard, wait_for_long, wait_until,
 };
 use crate::import_dialog::drop_files;
@@ -59,7 +60,7 @@ fn wait_for_pictures(h: &mut AppHarness) {
     // The frame that has scrolled asks for them.
     h.step();
     let asked = |a: &ImportAsk| {
-        (a.files.iter().flat_map(|f| f.pages())).any(|p| matches!(p.pic, Pic::Asked))
+        (a.files.iter().flat_map(|f| f.pics())).any(|pic| matches!(pic, Pic::Asked))
     };
     wait_until(h, |app| {
         app.ui.import_ask.current.as_ref().is_some_and(asked)
@@ -1314,5 +1315,736 @@ fn an_import_that_was_not_checked_says_so() {
         assert_eq!(said.len(), 2, "{said:?}");
         assert!(said.iter().any(|t| t == NOT_CHECKED), "{said:?}");
         assert!(!said.iter().any(|t| t.contains("1 warning")), "{said:?}");
+    }
+}
+
+// ---------------------------------------------------------------- sizes
+
+const SIZE: &str = "How big is this drawing?";
+
+/// A DXF of one closed rectangle; `unit` is its `$INSUNITS`, 4 is mm.
+fn dxf_text(unit: Option<u8>, w: f64, h: f64) -> String {
+    let unit = unit.map_or(String::new(), |u| format!("9\n$INSUNITS\n70\n{u}\n"));
+    format!(
+        "0\nSECTION\n2\nHEADER\n{unit}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+         0\nLWPOLYLINE\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n{w}\n20\n0\n10\n{w}\n20\n{h}\n10\n0\n20\n{h}\n\
+         0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+/// A DXF that does not name its unit.
+fn dxf(dir: &tempfile::TempDir, name: &str, w: f64, h: f64) -> PathBuf {
+    write(dir, name, dxf_text(None, w, h))
+}
+
+fn three_drawings(dir: &tempfile::TempDir) -> [PathBuf; 3] {
+    [
+        dxf(dir, "bracket.dxf", 120.0, 80.0),
+        dxf(dir, "gasket.dxf", 96.0, 64.0),
+        dxf(dir, "gear_v2.dxf", 2.5, 2.5),
+    ]
+}
+
+/// "bracket.dxf: Millimetres" of the sizes to pick.
+#[track_caller]
+fn choice<'a>(h: &'a AppHarness, name: &'a str) -> egui_kittest::Node<'a> {
+    let is = |n: &egui_kittest::Node<'_>| {
+        let label = n.accesskit_node().label();
+        label.is_some_and(|l| l.starts_with(name))
+    };
+    (h.query_all_by_role(Role::RadioButton).find(is)).unwrap_or_else(|| panic!("no {name}"))
+}
+
+#[track_caller]
+fn is_on(h: &AppHarness, name: &str) -> bool {
+    choice(h, name).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+fn choose(h: &mut AppHarness, name: &str) {
+    choice(h, name).click();
+    h.run_plan();
+}
+
+fn click_in(h: &mut AppHarness, title: &str, name: &str) {
+    dialog_button(h, title, name).click();
+    h.run_plan();
+}
+
+fn import_in(h: &mut AppHarness, title: &str, name: &str) {
+    dialog_button(h, title, name).click();
+    h.step();
+    wait_for_long(h);
+}
+
+/// The kept unit of each DXF of the document and its size in mm, rounded.
+fn drawings(s: &SharedSession) -> Vec<(serde_json::Value, [i64; 2])> {
+    use flatcraft_core::document::Source;
+    let s = s.lock().unwrap();
+    let objects = s.doc().document.objects.iter();
+    let found = objects.filter_map(|o| match &o.source {
+        Source::Dxf { unit, .. } => {
+            let b = flatcraft_core::geometry::bounds(&o.geometry).unwrap();
+            let size = [b.width(), b.height()].map(|v| (v + 1e-6).round() as i64);
+            Some((json!(unit), size))
+        }
+        _ => None,
+    });
+    found.collect()
+}
+
+fn doc_ids(s: &SharedSession) -> Vec<u64> {
+    let s = s.lock().unwrap();
+    s.doc().document.objects.iter().map(|o| o.id.0).collect()
+}
+
+#[test]
+fn a_known_unit_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let looked: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let seen = Arc::clone(&looked);
+    let mut h = harness_with(&dir, s.clone(), |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(move |step: Step<'_>| {
+            if let Step::Look(path) = step {
+                seen.lock().unwrap().push(path.to_path_buf());
+            }
+        }));
+        app
+    });
+    let known = write(&dir, "known.dxf", dxf_text(Some(4), 120.0, 80.0));
+    let inches = write(&dir, "inches.dxf", dxf_text(Some(1), 2.0, 1.0));
+    drop_files(&mut h, &[known.clone(), inches.clone()]);
+    wait_for_long(&mut h);
+    assert!(!is_open(&h));
+    assert_eq!(*looked.lock().unwrap(), [known, inches], "on the thread");
+    let none = serde_json::Value::Null;
+    assert_eq!(
+        drawings(&s),
+        [(none.clone(), [120, 80]), (none, [51, 25])],
+        "as the files say"
+    );
+}
+
+/// Alone it is a notice as before, whatever is wrong with it.
+#[test]
+fn a_drawing_that_cannot_be_read_alone_is_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let h = dropped(&dir, &s, &[write(&dir, "broken.dxf", "no drawing")]);
+    assert!(!is_open(&h));
+    let said = toasts(&h);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("FlatCraft cannot read broken.dxf. | "),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn one_drawing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let file = dxf(&dir, "bracket.dxf", 120.0, 80.0);
+    let mut h = dropped(&dir, &s, std::slice::from_ref(&file));
+    for text in [
+        SIZE,
+        "The file does not say if it was drawn in millimetres or inches.",
+        "Millimetres",
+        "120 x 80 mm (4.72 x 3.15 in)",
+        "Inches",
+        "120 x 80 in (3048 x 2032 mm)",
+        "Larger than your mat",
+        "bracket.dxf",
+    ] {
+        let all = painted_texts(&h);
+        assert!(all.iter().any(|t| t == text), "{text}: {all:#?}");
+    }
+    assert!(is_on(&h, "bracket.dxf: Millimetres"));
+    assert!(!is_on(&h, "bracket.dxf: Inches"));
+    assert_eq!(objects(&s), 0);
+    import_in(&mut h, SIZE, "Import");
+    assert!(!is_open(&h));
+    assert_eq!(names(&s), ["bracket"]);
+    assert_eq!(drawings(&s), [(json!("mm"), [120, 80])]);
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(toasts(&h), Vec::<String>::new());
+
+    // The answer is kept: reading the file again does not ask.
+    std::fs::write(&file, dxf_text(None, 130.0, 80.0)).unwrap();
+    let ids = json!({ "ids": doc_ids(&s) });
+    s.lock()
+        .unwrap()
+        .execute("object.reload", ids, Origin::User)
+        .unwrap();
+    assert_eq!(drawings(&s), [(json!("mm"), [130, 80])]);
+}
+
+#[test]
+fn several_drawings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let title = "How big are these 3 drawings?";
+    let mut h = dropped(&dir, &s, &three_drawings(&dir));
+    for text in [
+        title,
+        "These files do not say if they were drawn in millimetres or inches. FlatCraft picked what fits your mat.",
+        "Millimetres",
+        "Inches",
+        "120 x 80 mm",
+        "(4.72 x 3.15 in)",
+        "120 x 80 in",
+        "(3048 x 2032 mm)",
+        "2.5 x 2.5 mm",
+        "(0.1 x 0.1 in)",
+        "2.5 x 2.5 in",
+        "gear_v2.dxf",
+    ] {
+        let all = painted_texts(&h);
+        assert!(all.iter().any(|t| t == text), "{text}: {all:#?}");
+    }
+    choose(&mut h, "gasket.dxf: Inches");
+    import_in(&mut h, title, "Import 3 files");
+    assert_eq!(names(&s), ["bracket", "gasket", "gear_v2"]);
+    let inch = 25.4_f64;
+    let gasket = [96.0 * inch, 64.0 * inch].map(|v| v.round() as i64);
+    assert_eq!(
+        drawings(&s),
+        [
+            (json!("mm"), [120, 80]),
+            (json!("in"), gasket),
+            (json!("in"), [64, 64])
+        ]
+    );
+    assert_eq!(undo_len(&s), undo + 1);
+    let said = toasts(&h);
+    assert!(
+        said[0].starts_with(
+            "3 files imported side by side | Do they belong on top of each other, like one file per colour?"
+        ),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn the_likely_one_is_picked_and_the_other_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let h = dropped(&dir, &s, &three_drawings(&dir));
+    for (name, on) in [
+        ("bracket.dxf: Millimetres", true),
+        ("bracket.dxf: Inches", false),
+        ("gear_v2.dxf: Millimetres", false),
+        ("gear_v2.dxf: Inches", true),
+    ] {
+        assert_eq!(is_on(&h, name), on, "{name}");
+    }
+    let name = |start: &str| choice(&h, start).accesskit_node().label().unwrap();
+    assert_eq!(
+        name("bracket.dxf: Inches"),
+        "bracket.dxf: Inches, 120 x 80 in (3048 x 2032 mm). Larger than your mat"
+    );
+    assert_eq!(
+        name("gear_v2.dxf: Millimetres"),
+        "gear_v2.dxf: Millimetres, 2.5 x 2.5 mm (0.1 x 0.1 in). Very small"
+    );
+    assert_eq!(
+        name("gear_v2.dxf: Inches"),
+        "gear_v2.dxf: Inches, 2.5 x 2.5 in (64 x 64 mm)"
+    );
+}
+
+/// On a roll it is the roll, and in a project that does not exist yet
+/// nothing is said about a mat.
+#[test]
+fn the_reason_names_what_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for (id, params) in [
+        ("job.set_plotter", json!({ "id": "jinka-xl-pro-1351" })),
+        ("job.set_media", json!({ "id": "roll" })),
+    ] {
+        let mut s = s.lock().unwrap();
+        s.execute(id, params, Origin::User).unwrap();
+    }
+    let h = dropped(&dir, &s, &three_drawings(&dir));
+    assert_says(&h, "Larger than your roll");
+    assert_says(&h, "FlatCraft picked what fits your roll.");
+    drop(h);
+
+    let picker = FakePicker::choosing(three_drawings(&dir));
+    let mut h = harness_with(&dir, used_session(&dir), |app| app.with_file_picker(picker));
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Home;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Import design...")
+        .click();
+    h.step();
+    wait_for_long(&mut h);
+    assert!(is_open(&h));
+    assert_says(&h, "FlatCraft picked the more likely size.");
+    let all = painted_texts(&h);
+    assert!(!all.iter().any(|t| t.contains("your mat")), "{all:#?}");
+}
+
+#[test]
+fn use_for_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let title = "How big are these 3 drawings?";
+    let mut h = dropped(&dir, &s, &three_drawings(&dir));
+    let units = |h: &AppHarness| {
+        ["bracket", "gasket", "gear_v2"].map(|n| is_on(h, &format!("{n}.dxf: Inches")))
+    };
+    click_in(&mut h, title, "Use inches for all");
+    assert_eq!(units(&h), [true; 3]);
+    choose(&mut h, "gasket.dxf: Millimetres");
+    assert_eq!(units(&h), [true, false, true], "one can still be changed");
+    click_in(&mut h, title, "Use millimetres for all");
+    assert_eq!(units(&h), [false; 3]);
+    import_in(&mut h, title, "Import 3 files");
+    let mm = json!("mm");
+    assert!(drawings(&s).iter().all(|(unit, _)| *unit == mm));
+}
+
+/// `n` drawings, every fifth one small enough for inches.
+fn many_drawings(dir: &tempfile::TempDir, n: usize) -> Vec<PathBuf> {
+    let side = |i: usize| if i % 5 == 4 { 2.5 } else { 40.0 + i as f64 };
+    (0..n)
+        .map(|i| dxf(dir, &format!("part-{i:03}.dxf"), side(i), side(i)))
+        .collect()
+}
+
+#[test]
+fn counts_in_the_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let title = "How big are these 36 drawings?";
+    let mut h = dropped(&dir, &s, &many_drawings(&dir, 36));
+    assert_says(&h, title);
+    assert_says(&h, "Millimetres \u{b7} 29");
+    assert_says(&h, "Inches \u{b7} 7");
+    // Low rows have both sizes on one line.
+    assert_says(&h, "40 x 40 mm (1.57 x 1.57 in)");
+    choose(&mut h, "part-000.dxf: Inches");
+    assert_says(&h, "Millimetres \u{b7} 28");
+    assert_says(&h, "Inches \u{b7} 8");
+    // Also those that are not in sight.
+    click_in(&mut h, title, "Use inches for all");
+    assert_says(&h, "Millimetres \u{b7} 0");
+    assert_says(&h, "Inches \u{b7} 36");
+    assert!(
+        !dialog_button(&h, title, "Import 36 files")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn rows_get_lower_above_three() {
+    let row = |n: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let h = dropped(&dir, &session(&dir), &many_drawings(&dir, n));
+        let at = |i: usize| choice(&h, &format!("part-{i:03}.dxf: Inches")).rect();
+        (at(0).height(), at(1).top() - at(0).top())
+    };
+    let (three, four, many) = (row(3), row(4), row(36));
+    assert!(four.0 < three.0 && four.1 < three.1, "{three:?} {four:?}");
+    assert_eq!(four, many);
+}
+
+/// A drop with both: two windows, one import, one undo step.
+#[test]
+fn pages_first_then_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let files = [
+        dxf(&dir, "bracket.dxf", 120.0, 80.0),
+        pdf(&dir, "a.pdf", 3),
+        svg(&dir, "b.svg"),
+        dxf(&dir, "gear.dxf", 2.5, 2.5),
+    ];
+    let title = "How big are these 2 drawings?";
+    let mut h = dropped(&dir, &s, &files);
+    assert_says(&h, TITLE);
+    assert_says(
+        &h,
+        "1 more file comes in with them. After that I ask how big 2 drawings are.",
+    );
+    click_page(&mut h, "Page 2");
+    click(&mut h, "Next");
+    assert!(is_open(&h));
+    assert_eq!(objects(&s), 0, "nothing is imported in between");
+    assert_says(&h, title);
+    assert_says(&h, "2 pages and 1 file come in with them.");
+    choose(&mut h, "gear.dxf: Millimetres");
+    import_in(&mut h, title, "Import 2 pages and 3 files");
+    assert!(!is_open(&h));
+    assert_eq!(
+        names(&s),
+        ["bracket", "a - page 1", "a - page 3", "b", "gear"]
+    );
+    assert_eq!(
+        drawings(&s),
+        [(json!("mm"), [120, 80]), (json!("mm"), [3, 3])]
+    );
+    assert_eq!(undo_len(&s), undo + 1);
+    let said = toasts(&h);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("2 pages and 3 files imported side by side"),
+        "{said:?}"
+    );
+}
+
+/// The second click of a double click on Next does not answer the next
+/// question, whose button lies in the same place.
+#[test]
+fn a_double_click_answers_one_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut files = many_drawings(&dir, 36);
+    files.push(pdf(&dir, "a.pdf", 60));
+    let mut h = dropped(&dir, &s, &files);
+    let at = dialog_button(&h, TITLE, "Next").rect().center();
+    let delay = |h: &AppHarness, delay: f64| {
+        let set = |o: &mut egui::Options| o.input_options.max_double_click_delay = delay;
+        h.ctx.options_mut(set);
+    };
+    // A frame of the test takes longer than two clicks.
+    delay(&h, 60.0);
+    click_at(&mut h, at);
+    let title = "How big are these 36 drawings?";
+    let import = dialog_button(&h, title, "Import 60 pages and 36 files").rect();
+    assert!(import.contains(at), "{at:?} in {import:?}");
+    click_at(&mut h, at);
+    wait_for_long(&mut h);
+    assert!(is_open(&h));
+    assert_eq!(objects(&s), 0);
+}
+
+#[test]
+fn cancel_of_the_sizes_imports_no_page_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let undo = undo_len(&s);
+    let files = [pdf(&dir, "a.pdf", 2), dxf(&dir, "b.dxf", 120.0, 80.0)];
+    let mut h = dropped(&dir, &s, &files);
+    // By key: one Enter answers one window.
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert_says(&h, SIZE);
+    assert_eq!(objects(&s), 0);
+    click_in(&mut h, SIZE, "Cancel");
+    wait_for_long(&mut h);
+    assert!(app(&h).ui.import_ask.current.is_none());
+    assert_eq!((objects(&s), undo_len(&s)), (0, undo));
+}
+
+#[test]
+fn sizes_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let title = "How big are these 3 drawings?";
+    let mut h = dropped(&dir, &s, &three_drawings(&dir));
+    let key = |h: &mut AppHarness, key: Key| {
+        h.key_press(key);
+        h.run_plan();
+    };
+    let says = |h: &AppHarness, text: &str| {
+        let text = format!("Sizes of the drawings. {text}");
+        let node = h.query_by_role_and_label(Role::Group, &text);
+        assert!(node.is_some(), "{text}");
+    };
+    says(
+        &h,
+        "bracket.dxf, 120 x 80 mm (4.72 x 3.15 in), millimetres picked",
+    );
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowRight);
+    says(&h, "gasket.dxf, 96 x 64 in (2438 x 1626 mm), inches picked");
+    key(&mut h, Key::End);
+    key(&mut h, Key::Space);
+    assert!(is_on(&h, "gear_v2.dxf: Millimetres"));
+    key(&mut h, Key::ArrowUp);
+    key(&mut h, Key::ArrowLeft);
+    assert!(is_on(&h, "gasket.dxf: Millimetres"));
+    key(&mut h, Key::Home);
+    says(
+        &h,
+        "bracket.dxf, 120 x 80 mm (4.72 x 3.15 in), millimetres picked",
+    );
+    // A button that has the keyboard keeps its keys.
+    dialog_button(&h, title, "Use inches for all").focus();
+    h.run_plan();
+    key(&mut h, Key::Enter);
+    assert!(is_open(&h) && is_on(&h, "bracket.dxf: Inches"));
+    choose(&mut h, "bracket.dxf: Millimetres");
+    h.key_press(Key::Enter);
+    h.step();
+    wait_for_long(&mut h);
+    let units: Vec<_> = drawings(&s).into_iter().map(|(unit, _)| unit).collect();
+    assert_eq!(units, [json!("mm"), json!("in"), json!("in")]);
+
+    // The two sizes of one drawing lie on each other.
+    drop_files(&mut h, &[dxf(&dir, "one.dxf", 100.0, 50.0)]);
+    wait_for_long(&mut h);
+    key(&mut h, Key::ArrowDown);
+    assert!(is_on(&h, "one.dxf: Inches"));
+    key(&mut h, Key::ArrowUp);
+    assert!(is_on(&h, "one.dxf: Millimetres"));
+    key(&mut h, Key::Escape);
+    assert!(!is_open(&h));
+    assert_eq!(objects(&s), 3);
+}
+
+#[test]
+fn the_heads_of_the_sizes_stay_in_sight() {
+    for size in [[900.0, 600.0], [1400.0, 900.0]] {
+        for n in [1, 3, 36, 300] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            let mut h = harness_sized(&dir, s, size, 4, |app| app);
+            drop_files(&mut h, &many_drawings(&dir, n));
+            wait_for_long(&mut h);
+            wait_for_pictures(&mut h);
+            let title = match n {
+                1 => SIZE.to_string(),
+                n => format!("How big are these {n} drawings?"),
+            };
+            let import = match n {
+                1 => "Import".to_string(),
+                n => format!("Import {n} files"),
+            };
+            let what = format!("{n} drawings at {size:?}");
+            let screen = h.ctx.content_rect();
+            let foot = dialog_button(&h, &title, &import).rect();
+            let cancel = dialog_button(&h, &title, "Cancel").rect();
+            let mut heads = vec![h.get_by_label(&title).rect()];
+            if n > 1 {
+                heads.push(dialog_button(&h, &title, "Use inches for all").rect());
+            }
+            let first = choice(&h, "part-000.dxf: Inches").rect();
+            for r in [&heads[..], &[foot, cancel, first]].concat() {
+                assert!(screen.contains_rect(r), "{what}: {r:?}");
+            }
+            for head in &heads {
+                assert!(head.bottom() <= first.top(), "{what}");
+            }
+            assert!(first.bottom() <= foot.top(), "{what}");
+            h.key_press(Key::End);
+            h.step();
+            wait_for_pictures(&mut h);
+            let last = format!("part-{:03}.dxf: Inches", n - 1);
+            let last = choice(&h, &last).rect();
+            assert!(last.bottom() <= foot.top() + 1.0, "{what}");
+            assert_eq!(h.get_by_label(&title).rect(), heads[0], "{what}");
+        }
+    }
+}
+
+#[test]
+fn only_drawings_in_sight_are_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let drawn: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let seen = Arc::clone(&drawn);
+    let mut h = harness_with(&dir, s, |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(move |step: Step<'_>| {
+            if let Step::Picture(path, Entry::Drawing(_)) = step {
+                seen.lock().unwrap().push(path.to_path_buf());
+            }
+        }));
+        app
+    });
+    let files = many_drawings(&dir, 100);
+    drop_files(&mut h, &files);
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    let first = drawn.lock().unwrap().clone();
+    assert!(first.contains(&files[0]), "{first:?}");
+    assert!((5..=20).contains(&first.len()), "{}", first.len());
+    // The other size is the same picture.
+    choose(&mut h, "part-000.dxf: Inches");
+    wait_for_pictures(&mut h);
+    assert_eq!(drawn.lock().unwrap().len(), first.len());
+    h.key_press(Key::End);
+    h.step();
+    wait_for_pictures(&mut h);
+    let all = drawn.lock().unwrap().clone();
+    assert!(all.contains(&files[99]) && !all.contains(&files[50]));
+}
+
+/// A file that cannot be read stands between the others with its reason.
+#[test]
+fn a_failed_file_stands_among_the_drawings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = [
+        dxf(&dir, "a.dxf", 120.0, 80.0),
+        write(&dir, "broken.dxf", "no drawing"),
+        write(&dir, "known.dxf", dxf_text(Some(4), 30.0, 20.0)),
+    ];
+    let mut h = dropped(&dir, &s, &files);
+    let State::Failed(why) = &ask(&h).files[1].state else {
+        panic!("broken.dxf can be read");
+    };
+    assert_says(&h, SIZE);
+    assert_says(&h, "broken.dxf");
+    assert_says(&h, &why.clone());
+    assert_says(&h, "1 more file comes in with it.");
+    h.key_press(Key::ArrowDown);
+    h.run_plan();
+    h.key_press(Key::ArrowRight);
+    h.run_plan();
+    assert!(is_on(&h, "a.dxf: Inches"), "the keys skip it");
+    import_in(&mut h, SIZE, "Import 2 files");
+    assert_eq!(names(&s), ["a", "known"]);
+}
+
+#[test]
+fn a_drawing_whose_picture_breaks_can_be_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_with(&dir, s.clone(), |mut app| {
+        app.ui.import_ask.hook = Some(Arc::new(|step: Step<'_>| {
+            if matches!(step, Step::Picture(..)) {
+                panic!("test: drawing breaks");
+            }
+        }));
+        app
+    });
+    drop_files(&mut h, &[dxf(&dir, "a.dxf", 120.0, 80.0)]);
+    wait_for_long(&mut h);
+    wait_for_pictures(&mut h);
+    assert_says(&h, "No picture");
+    import_in(&mut h, SIZE, "Import");
+    assert_eq!(names(&s), ["a"]);
+}
+
+/// Nothing is imported until the next click, and what was picked stays when
+/// the drawing is as big as before.
+#[test]
+fn a_drawing_changed_meanwhile_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let files = three_drawings(&dir);
+    let title = "How big are these 3 drawings?";
+    let mut h = dropped(&dir, &s, &files);
+    choose(&mut h, "bracket.dxf: Inches");
+    choose(&mut h, "gasket.dxf: Inches");
+    // The first one has a line more in its head, the second one is smaller.
+    let same = format!("999\nsaved again\n{}", dxf_text(None, 120.0, 80.0));
+    std::fs::write(&files[0], same).unwrap();
+    std::fs::write(&files[1], dxf_text(None, 9.5, 64.0)).unwrap();
+    std::fs::remove_file(&files[2]).unwrap();
+    import_in(&mut h, title, "Import 3 files");
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.is_some_and(|a| a.blocked().is_some())
+    });
+    assert_eq!(objects(&s), 0);
+    assert_says(
+        &h,
+        "bracket.dxf, gasket.dxf, gear_v2.dxf have changed or are gone. I looked at them again and imported nothing yet. Check the sizes, then click Import once more.",
+    );
+    assert_says(&h, "The file was not found.");
+    assert!(is_on(&h, "bracket.dxf: Inches"));
+    assert!(is_on(&h, "gasket.dxf: Millimetres"), "another drawing");
+    import_in(&mut h, "How big are these 2 drawings?", "Import 2 files");
+    assert_eq!(names(&s), ["bracket", "gasket"]);
+}
+
+/// The pages changed while the sizes were asked for: they have to be picked
+/// again.
+#[test]
+fn changed_pages_are_asked_about_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = pdf(&dir, "a.pdf", 3);
+    let files = [a.clone(), dxf(&dir, "b.dxf", 120.0, 80.0)];
+    let mut h = dropped(&dir, &s, &files);
+    click_page(&mut h, "Page 2");
+    click(&mut h, "Next");
+    std::fs::write(&a, pages_pdf(&[(PAGE, SQUARE); 5], &[])).unwrap();
+    import_in(&mut h, SIZE, "Import 2 pages and 1 file");
+    wait_until(&mut h, |app| {
+        let ask = app.ui.import_ask.current.as_ref();
+        ask.is_some_and(|a| a.blocked().is_some())
+    });
+    assert_eq!(objects(&s), 0);
+    assert_says(&h, TITLE);
+    assert_says(&h, "a.pdf has changed or is gone.");
+    assert_says(&h, "then click Next once more.");
+    assert_eq!(picked(&h, 0), [1, 2, 3, 4, 5]);
+    click(&mut h, "Next");
+    import_in(&mut h, SIZE, "Import 5 pages and 1 file");
+    assert_eq!(objects(&s), 6);
+}
+
+/// The files named their unit as they were looked at, and do not any more as
+/// they are imported.
+#[test]
+fn a_unit_gone_at_the_import_is_asked_for() {
+    for several in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let file = write(&dir, "a.dxf", dxf_text(Some(4), 120.0, 80.0));
+        let mut files = vec![file.clone()];
+        if several {
+            files.push(svg(&dir, "b.svg"));
+        }
+        let mut h = harness(&dir, s.clone(), false);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        app_mut(&mut h).long.set_runner(move |s, work| {
+            if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                std::fs::write(&file, dxf_text(None, 120.0, 80.0)).unwrap();
+            }
+            flatcraft::ui::long::run(s, work)
+        });
+        drop_files(&mut h, &files);
+        wait_for_long(&mut h);
+        assert!(is_open(&h), "{:?}", toasts(&h));
+        assert_says(&h, SIZE);
+        assert_eq!(toasts(&h), Vec::<String>::new(), "no sentence for agents");
+        assert_eq!(objects(&s), usize::from(several));
+        import_in(&mut h, SIZE, "Import");
+        assert_eq!(drawings(&s), [(json!("mm"), [120, 80])]);
+    }
+}
+
+#[test]
+fn drawings_land_where_they_were_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let mut h = dropped(&dir, &s, &[dxf(&dir, "a.dxf", 120.0, 80.0)]);
+    other_tab(&s);
+    h.run_plan();
+    import_in(&mut h, SIZE, "Import");
+    let all = ["old", "a"].map(String::from);
+    assert_eq!(names_of_all(&s), [all.to_vec(), vec![]]);
+}
+
+/// Beginners read on the cards why FlatCraft has to ask.
+#[test]
+fn the_cards_say_why_it_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = dropped(&dir, &s, &[dxf(&dir, "bracket.dxf", 120.0, 80.0)]);
+    choice(&h, "bracket.dxf: Inches").hover();
+    h.run_plan();
+    assert_says(
+        &h,
+        "The file does not say if its numbers are millimetres or inches.",
+    );
+    assert_says(&h, "It would not fit on your mat");
+    for (button, text) in [
+        ("Import", "Imports the drawing in the size you picked."),
+        ("Cancel", "Closes this window and imports nothing."),
+    ] {
+        dialog_button(&h, SIZE, button).hover();
+        h.run_plan();
+        assert_says(&h, text);
     }
 }

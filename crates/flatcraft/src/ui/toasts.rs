@@ -161,9 +161,11 @@ pub enum ToastAction {
         /// takes it back with the arranging and runs it again.
         split: Option<serde_json::Value>,
         /// What moves each object back, when the arranging is one undo step
-        /// with the import (pages): `(id, dx, dy)` in mm. Else it is a step
-        /// of its own and this is empty.
+        /// with the import (a window asked first): `(id, dx, dy)` in mm. Else
+        /// it is a step of its own and this is empty.
         back: Vec<(u64, f64, f64)>,
+        /// Pages of a file are among them.
+        pages: bool,
     },
     /// Gives machine `machine` its preset `preset` back
     /// ([`super::FlatCraftApp::use_preset`]), and takes back what that did to
@@ -277,7 +279,7 @@ impl ToastAction {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::ShowJob(_) => SHOW_JOB_CARD,
             Self::Undo { card, .. } => card,
-            Self::OwnPlaces { back, .. } if !back.is_empty() => PAGE_PLACES_CARD,
+            Self::OwnPlaces { pages: true, .. } => PAGE_PLACES_CARD,
             Self::OwnPlaces { .. } => OWN_PLACES_CARD,
             Self::ShowFile { card, .. } => card,
             Self::PresetBack { card, .. }

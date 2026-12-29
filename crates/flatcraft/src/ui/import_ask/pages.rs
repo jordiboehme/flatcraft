@@ -187,11 +187,15 @@ pub fn tick(ui: &Ui, rect: Rect, on: bool, t: &Tokens) {
     painter.line_segment([b, c], line);
 }
 
-/// Where the picture of a page of `size` lies in its box `rect`.
-fn picture_rect(rect: Rect, size: egui::Vec2) -> Rect {
-    let room = rect.shrink(metrics::SPACE_8);
+/// `size` as large as it goes in the middle of `room`.
+pub fn fitted(room: Rect, size: egui::Vec2) -> Rect {
     let scale = (room.width() / size.x).min(room.height() / size.y);
     Rect::from_center_size(room.center(), size * scale)
+}
+
+/// Where the picture of a page of `size` lies in its box `rect`.
+fn picture_rect(rect: Rect, size: egui::Vec2) -> Rect {
+    fitted(rect.shrink(metrics::SPACE_8), size)
 }
 
 /// The longer side the picture of a page of `size_mm` is shown with, points.
