@@ -732,6 +732,11 @@ pub enum Action {
     /// Open this plotter in Machines, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
+    /// Go to Machines with this blade of this machine open at its offset.
+    ShowBlade {
+        machine: flatcraft_engine::machines::MachineId,
+        tool: String,
+    },
     /// Send this document's job (`job.send`, as the person) to the
     /// plotter `plotter_id`, the one the button or the menu item named.
     /// When the document's plotter is another one by then (an agent
@@ -4403,6 +4408,7 @@ impl FlatCraftApp {
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
             Action::EditPlotter(id) => self.show_preset(id),
+            Action::ShowBlade { machine, tool } => self.show_blade(&machine, tool),
             Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
                     self.run_on(doc_id, "tools.test_patterns", json!({}));

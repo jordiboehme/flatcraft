@@ -7,7 +7,7 @@ use common::{Dirs, dirs, import_svg, run, session};
 use flatcraft_core::document::Tool;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::Preferences;
-use flatcraft_engine::jobs::{FrozenJob, freeze};
+use flatcraft_engine::jobs::{Again, FrozenJob, Then, freeze};
 use flatcraft_engine::machine_tools::{
     ANSWERED, BLADE_TIP, BladeOfJob, FIRST_BLADE, NewTool, ToolChange,
 };
@@ -487,12 +487,41 @@ fn a_waiting_job_says_that_it_is_older_than_the_answer() {
     with_a_star(&mut s, JINKA);
     let job = frozen(&s);
     let name = "Garage".to_string();
-    assert_eq!(s.blade_of_job(&job), Some(BladeOfJob::NotKnown { name }));
+    assert_eq!(
+        s.blade_of_job(&job),
+        Some(BladeOfJob::NotKnown { name, again: false })
+    );
     s.answer_blade(&garage(), 45.0, None).unwrap();
     let (was_mm, now_mm) = (0.23, 0.38);
     let older = BladeOfJob::Older { was_mm, now_mm };
     assert_eq!(s.blade_of_job(&job), Some(older));
     assert_eq!(s.blade_of_job(&frozen(&s)), None);
+}
+
+/// A job run again keeps its bytes, so sending it again sets nothing.
+#[test]
+fn a_repeated_job_says_so_with_its_unknown_blade() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    with_a_star(&mut s, JINKA);
+    let mut job = frozen(&s);
+    let media = |j: &FrozenJob| {
+        let of = j.steps.iter().map(|s| s.result.as_ref());
+        of.map(|r| r.map(|r| r.media.clone())).collect()
+    };
+    job.again = Some(Again {
+        of: "18c2f-7".into(),
+        unsaved_changes: false,
+        then: Then {
+            profile: job.profile.clone(),
+            media: media(&job),
+        },
+    });
+    let name = "Garage".to_string();
+    let said = BladeOfJob::NotKnown { name, again: true };
+    assert_eq!(s.blade_of_job(&job), Some(said));
+    s.answer_blade(&garage(), 45.0, None).unwrap();
+    assert_eq!(s.blade_of_job(&job), None);
 }
 
 #[test]

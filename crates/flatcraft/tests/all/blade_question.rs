@@ -12,11 +12,17 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::blade_question as text;
+use flatcraft::ui::inspector::pattern::switch_card;
 use flatcraft::ui::settings_window;
+use flatcraft_core::document::Tool;
+use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_engine::jobs::state::JobState;
-use flatcraft_engine::machine_tools::{BLADE_TIP, JOB_RUNS};
+use flatcraft_engine::machine_tools::{
+    BLADE_TIP, BladeOfJob, BladeQuestion, JOB_RUNS, NamedOffset,
+};
 use flatcraft_engine::machines::{FILE_NAME, Machine, MachineId};
 use flatcraft_engine::prefs::PanelUser;
+use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
 
@@ -352,10 +358,8 @@ fn a_waiting_job_names_the_offset_it_was_made_with() {
     to_jobs(&mut h);
     run(&mut h);
     assert_eq!(count(&h, LINE), 0);
-    assert_eq!(
-        count(&h, "This job was made with a blade offset of 0.23 mm."),
-        1
-    );
+    let older = "This job was made with a blade offset of 0.23 mm, and your blade has 0.38 mm now. To use that, cancel this job and send it again.";
+    assert_eq!(count(&h, older), 1);
 }
 
 #[test]
@@ -433,9 +437,245 @@ fn show_all_hints_brings_the_question_back() {
     assert!(all.accesskit_node().is_disabled());
 }
 
+/// The one button that says "Show all hints" is staged and nothing else:
+/// leaving Settings would lose it.
+#[test]
+fn show_all_hints_waits_to_be_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    let mut h = machines(&dir, &s, &id);
+    click(&mut h, text::UNKNOWN);
+    settings(&mut h);
+    let ways = |h: &mut AppHarness| {
+        let row = settings_window::row("machines");
+        app_mut(h).ui.settings.jump(row, std::time::Instant::now());
+        run(h);
+        ["Go to Machines", "Go to Materials"].map(|way| {
+            let b = h.get_by_role_and_label(Role::Button, way);
+            !b.accesskit_node().is_disabled()
+        })
+    };
+    assert_eq!(ways(&mut h), [true; 2]);
+    let row = settings_window::row(BLADE_TIP);
+    app_mut(&mut h)
+        .ui
+        .settings
+        .jump(row, std::time::Instant::now());
+    run(&mut h);
+    press(&mut h, settings_window::SHOW_ALL);
+    run(&mut h);
+    assert_eq!(ways(&mut h), [false; 2]);
+}
+
+/// The preset is another one now, whose blade file knows the offset.
+#[test]
+fn a_half_typed_answer_goes_when_the_offset_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, VEVOR);
+    let mut h = machines(&dir, &s, &id);
+    let preset = |to: &str| {
+        let mut g = s.lock().unwrap();
+        g.machines.put_profile(&id, to);
+        g.machines.save(dir.path()).unwrap();
+    };
+    click(&mut h, "45°");
+    type_offset(&mut h, "0.3");
+    for to in [JINKA, VEVOR] {
+        preset(to);
+        run(&mut h);
+        assert_eq!(count(&h, "FlatCraft knows no offset"), 0, "{to}");
+        assert_eq!(count(&h, text::WHY_IT_MATTERS), 1, "{to}");
+    }
+    assert_eq!(offset(&s, &id), None);
+}
+
+/// Only a start by the person counts: no command answers the question.
+#[test]
+fn a_start_by_an_agent_leaves_the_question_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.allow_agent_cuts = true)
+        .unwrap();
+    let (mut h, _clock, _go) = sent(&dir, &s);
+    let job = app(&h).ui.start_check.cards[0].job;
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        let id = json!({ "id": job.0 });
+        flatcraft_engine::unlocked::execute(&s2, "jobs.start", id, Origin::Agent)
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    let runner = s.lock().unwrap().jobs.clone();
+    step_until(&mut h, "the job starts", |_| {
+        !matches!(runner.get(job).unwrap().state, JobState::Waiting(_))
+    });
+    run(&mut h);
+    assert!(!machine(&s, &id).remembered.blade_answered);
+    go(&mut h, Workspace::Machines);
+    assert_eq!(count(&h, ASKS), 1);
+}
+
+const LINK: &str = "Blade offset...";
+
+/// A test sheet in step 1, in Garage.
+fn with_a_sheet(s: &SharedSession) {
+    let sheet = json!({ "preset": "everything", "width_mm": 280 });
+    held::run(s, "tools.test_patterns", sheet);
+}
+
+/// Clicks the first button of the guide that leads to the blade offset.
+fn follow_the_guide(h: &mut AppHarness) {
+    for _ in 0..2 {
+        let link = h.query_all_by_role_and_label(Role::Button, LINK).next();
+        link.unwrap().scroll_to_me();
+        run(h);
+    }
+    let link = h.query_all_by_role_and_label(Role::Button, LINK).next();
+    link.unwrap().click();
+    run(h);
+}
+
+/// The card of that button, seen with the pointer on it.
+fn guide_card_says(h: &mut AppHarness, text: &str) -> bool {
+    for _ in 0..2 {
+        let link = h.query_all_by_role_and_label(Role::Button, LINK).next();
+        link.unwrap().scroll_to_me();
+        run(h);
+    }
+    let link = h.query_all_by_role_and_label(Role::Button, LINK).next();
+    let at = link.unwrap().rect().center();
+    h.hover_at(at);
+    run(h);
+    count(h, text) > 0
+}
+
+/// The guide leads to the offset that counts: the preset's, and after an
+/// answer the one of the blade.
+#[test]
+fn the_guide_opens_the_offset_that_counts() {
+    use flatcraft::ui::machines::Tab;
+    let own = "This blade has its own offset, so the one in the preset does not count.";
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    with_a_sheet(&s);
+    let mut h = prepare(&dir, &s, &id);
+    assert!(!guide_card_says(&mut h, own));
+    follow_the_guide(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Machines);
+    assert_eq!(app(&h).ui.manage.tab, Tab::Presets);
+
+    app_mut(&mut h).ui.manage.tab = Tab::Machine;
+    run(&mut h);
+    click(&mut h, "45°");
+    // The step that shows is not the one of the sheet: that one counts.
+    held::run(&s, "steps.add", json!({}));
+    held::run(&s, "steps.set", json!({ "id": 2, "tool": "pen" }));
+    held::run(&s, "steps.show", json!({ "id": 2, "active": true }));
+    go(&mut h, Workspace::Prepare);
+    assert!(guide_card_says(&mut h, own));
+    follow_the_guide(&mut h);
+    assert_eq!(app(&h).ui.workspace, Workspace::Machines);
+    assert_eq!(app(&h).ui.manage.tab, Tab::Machine);
+    let field = h.get_by_role_and_label(Role::TextInput, text::OFFSET);
+    assert!(field.accesskit_node().is_focused());
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("0.38"));
+}
+
+#[test]
+fn the_guide_of_a_pen_speaks_of_no_blade_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    with_a_sheet(&s);
+    let h = prepare(&dir, &s, &id);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, LINK).count(), 4);
+    drop(h);
+    held::run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let h = prepare(&dir, &s, &id);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, LINK).count(), 0);
+    assert_eq!(count(&h, "This test is for a blade"), 2);
+}
+
+/// Whether `t` speaks as more than one person.
+fn says_we(t: &str) -> bool {
+    let t = t.to_lowercase();
+    let mut words = t.split(|c: char| !c.is_alphanumeric());
+    words.any(|w| ["we", "us", "our", "ours"].contains(&w))
+}
+
+#[test]
+fn the_start_check_says_what_helps() {
+    let name = "Garage".to_string();
+    let line = |again| {
+        text::job_line(&BladeOfJob::NotKnown {
+            name: name.clone(),
+            again,
+        })
+    };
+    let first = "FlatCraft does not know which blade is in your Garage. With the wrong offset small circles do not close.";
+    assert_eq!(
+        line(false),
+        format!(
+            "{first} To set it, cancel this job, pick your blade in Machines and send it again."
+        )
+    );
+    assert_eq!(line(true), first);
+}
+
 #[test]
 fn the_texts_are_plain() {
-    for t in [
+    assert!(says_we("We cut it.") && says_we("It is our cut") && !says_we("Use it"));
+    let named = NamedOffset {
+        offset_mm: 0.38,
+        source: OLDER.into(),
+    };
+    let q = BladeQuestion {
+        machine: MachineId("m-1".into()),
+        name: "Garage".into(),
+        offset_mm: 0.23,
+        at_45: Some(named),
+        at_60: None,
+    };
+    let unknown = |again| BladeOfJob::NotKnown {
+        name: "Garage".into(),
+        again,
+    };
+    let older = BladeOfJob::Older {
+        was_mm: 0.23,
+        now_mm: 0.38,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    let set = s.lock().unwrap().answer_blade(&id, 45.0, None).unwrap();
+    let presets: Vec<_> = {
+        let g = s.lock().unwrap();
+        let all = g.profiles.plotters();
+        all.iter()
+            .map(|p| g.profiles.plotter(&p.id).unwrap())
+            .collect()
+    };
+    let mut guide = Vec::new();
+    for p in &presets {
+        for test in &flatcraft_engine::patterns::GUIDE {
+            for tool in [Tool::Blade, Tool::Pen] {
+                guide.extend(test.note_on(Some(p), tool).map(str::to_string));
+                let lines = test.lines_on(Some(p), tool);
+                guide.extend(lines.iter().map(|l| format!("{}: {}.", l.seen, l.fix)));
+            }
+        }
+        guide.push(switch_card(PatternTest::Offset, Some(p)).into_owned());
+    }
+    for t in guide.iter().map(String::as_str).chain([
+        &*text::job_line(&unknown(false)),
+        &text::job_line(&unknown(true)),
+        &text::job_line(&older),
+        &text::angle_card(&q, 45.0),
+        &text::angle_card(&q, 60.0),
+        &text::title(&q.name),
+        &text::set_note(&set),
+        text::HINT_LABEL,
         text::WHY_IT_MATTERS,
         text::ANOTHER_CARD,
         text::UNKNOWN_CARD,
@@ -449,10 +689,8 @@ fn the_texts_are_plain() {
         text::HINT_CARD,
         settings_window::SHOW_ALL_CARD,
         &text::where_to_find(45.0),
-    ] {
+    ]) {
         assert!(!t.contains('\u{2014}'), "{t}");
-        for we in [" we ", " us ", " our "] {
-            assert!(!t.to_lowercase().contains(we), "{t}");
-        }
+        assert!(!says_we(t), "{t}");
     }
 }

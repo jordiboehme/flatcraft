@@ -24,9 +24,10 @@
 
 use std::collections::BTreeSet;
 
+use flatcraft_core::document::Tool;
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::test_pattern::PatternTest;
-use flatcraft_device::{KnifeCompensation, PlotterProfile};
+use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
 
 mod items;
 mod layout;
@@ -221,6 +222,8 @@ pub enum GuideSetting {
     BladeOffset,
     /// The FC value of a plotter that corrects the corners itself.
     FcValue,
+    /// How the plotter preset corrects the corners.
+    KnifeCompensation,
     /// The plotter's scale x and scale y.
     Scale,
     /// The plotter's mirror x and mirror y.
@@ -236,6 +239,7 @@ impl GuideSetting {
             GuideSetting::Overcut => "overcut",
             GuideSetting::BladeOffset => "blade offset",
             GuideSetting::FcValue => "FC value",
+            GuideSetting::KnifeCompensation => "knife compensation",
             GuideSetting::Scale => "scale",
             GuideSetting::Mirror => "mirror",
         }
@@ -271,42 +275,86 @@ pub struct GuideTest {
 }
 
 impl GuideTest {
-    /// Its lines for a job on `plotter`. The blade offset helps where
-    /// FlatCraft steers the blade. A plotter that corrects the corners itself
-    /// ignores it in the cut, so the advice there is the FC value, without a
-    /// direction: nobody has tested which way it goes.
-    pub fn lines_on(&self, plotter: Option<&PlotterProfile>) -> Vec<GuideLine> {
-        if !plotter.is_some_and(corrects_corners) {
-            return self.lines.to_vec();
+    /// Its lines for a step with `tool` in a job on `plotter`. The blade
+    /// offset helps where FlatCraft steers the blade. A plotter that corrects
+    /// the corners itself ignores it in the cut, so the advice there is the
+    /// FC value, without a direction: nobody has tested which way it goes.
+    /// A test about the offset says nothing for a pen ([`Self::note_on`]).
+    pub fn lines_on(&self, plotter: Option<&PlotterProfile>, tool: Tool) -> Vec<GuideLine> {
+        if tool == Tool::Pen && self.is_about_the_offset() {
+            return Vec::new();
         }
+        let instead = match plotter.map(corners) {
+            None | Some(Corners::FlatCraft) => return self.lines.to_vec(),
+            Some(Corners::Plotter) => Some((FC_FIX, GuideSetting::FcValue)),
+            Some(Corners::Nobody) => Some((NOBODY_FIX, GuideSetting::KnifeCompensation)),
+            Some(Corners::OtherApp) => None,
+        };
         let mut lines: Vec<GuideLine> = Vec::new();
         for l in self.lines {
             if l.setting != GuideSetting::BladeOffset {
                 lines.push(*l);
-            } else if self.number != CLOSURE {
-                lines.push(gl(l.seen, FC_FIX, GuideSetting::FcValue));
-            } else if lines.is_empty() {
+            } else if let Some((fix, setting)) = instead
                 // One line for all of them: the advice is the same.
-                lines.push(gl(FC_SEEN, FC_FIX, GuideSetting::FcValue));
+                && !lines.iter().any(|l| l.setting == setting)
+            {
+                let all = self.number == CLOSURE;
+                lines.push(gl(if all { CORNERS_SEEN } else { l.seen }, fix, setting));
             }
         }
         lines
     }
+
+    /// What to say instead of the lines about the blade offset, where no
+    /// setting of FlatCraft helps.
+    pub fn note_on(&self, plotter: Option<&PlotterProfile>, tool: Tool) -> Option<&'static str> {
+        if !self.is_about_the_offset() {
+            None
+        } else if tool == Tool::Pen {
+            Some(FOR_A_BLADE)
+        } else {
+            (plotter.map(corners) == Some(Corners::OtherApp)).then_some(OTHER_APP)
+        }
+    }
+
+    fn is_about_the_offset(&self) -> bool {
+        (self.lines.iter()).any(|l| l.setting == GuideSetting::BladeOffset)
+    }
 }
 
-/// Whether `plotter` corrects the corners itself, so the blade offset
-/// changes nothing in its cuts.
-pub fn corrects_corners(plotter: &PlotterProfile) -> bool {
-    matches!(
-        plotter.knife_compensation,
-        KnifeCompensation::Firmware { .. }
-    )
+/// Who makes up for the tip that trails behind the blade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Corners {
+    /// FlatCraft steers with the blade offset.
+    FlatCraft,
+    /// The plotter does it with its FC value; the blade offset changes
+    /// nothing in its cuts.
+    Plotter,
+    /// Knife compensation is off.
+    Nobody,
+    /// An export: the app that opens the file cuts it.
+    OtherApp,
+}
+
+/// Who corrects the corners in a job on `plotter`.
+pub fn corners(plotter: &PlotterProfile) -> Corners {
+    if matches!(plotter.protocol, Protocol::Export { .. }) {
+        return Corners::OtherApp;
+    }
+    match plotter.knife_compensation {
+        KnifeCompensation::Host { .. } => Corners::FlatCraft,
+        KnifeCompensation::Firmware { .. } => Corners::Plotter,
+        KnifeCompensation::None => Corners::Nobody,
+    }
 }
 
 /// The number of "Offset and closure".
 const CLOSURE: u8 = 2;
-const FC_SEEN: &str = "The corners are rounded or have little horns, or the start and the end of a small circle do not meet";
-const FC_FIX: &str = "your plotter corrects the corners itself, so the blade offset changes nothing in the cut. The FC value in its preset does: change it a little and cut the test again";
+const CORNERS_SEEN: &str = "The corners are rounded or have little horns, or the start and the end of a small circle do not meet";
+const FC_FIX: &str = "your plotter corrects the corners itself, so the blade offset changes nothing here: change the FC value in its preset a little and cut the test again";
+const NOBODY_FIX: &str = "FlatCraft does not steer the blade on this plotter, so the blade offset changes nothing here: pick another Knife compensation in its preset and cut the test again";
+const FOR_A_BLADE: &str = "This test is for a blade. A pen has no offset to set.";
+const OTHER_APP: &str = "Here the app of your cutter steers the blade, so the blade offset in FlatCraft changes nothing.";
 
 /// The guide's title.
 pub const GUIDE_TITLE: &str = "How to read this test";

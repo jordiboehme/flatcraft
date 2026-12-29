@@ -11,7 +11,7 @@ use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest, Preset, TestPattern};
 use flatcraft_device::{PlotterProfile, Protocol};
 use flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
-use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM, corrects_corners};
+use flatcraft_engine::patterns::{self, Corners, OPEN_HEIGHT_MM, corners};
 use serde_json::{Value, json};
 
 use super::super::calc::{self, Number};
@@ -127,7 +127,11 @@ pub fn test_card(t: PatternTest) -> &'static str {
 
 /// The card of "Offset and closure" on a plotter that corrects the corners
 /// itself.
-pub const OFFSET_FIRMWARE: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle whose start and end do not meet: your plotter corrects the corners itself, so the blade offset changes nothing in the cut, but the FC value in its preset does. A gap where a cut ends means more overcut. Use it with a new blade or after you changed the FC value.";
+pub const OFFSET_FIRMWARE: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle that does not close: change the FC value in the preset, because your plotter corrects the corners itself. A gap where a cut ends means more overcut.";
+/// The same with Knife compensation off.
+pub const OFFSET_NOBODY: &str = "A square, a circle and a star. Rounded corners, little horns or a small circle that does not close: pick another Knife compensation in the preset, because FlatCraft does not steer the blade here. A gap where a cut ends means more overcut.";
+/// The same for an export.
+pub const OFFSET_OTHER_APP: &str = "A square, a circle and a star. Shows if the corners are sharp and the cuts close. The app of your cutter steers the blade, so change it there.";
 
 /// The hover card of the preset `p`.
 pub fn preset_card(p: Preset) -> &'static str {
@@ -178,8 +182,13 @@ pub fn switch_card(t: PatternTest, plotter: Option<&PlotterProfile>) -> Cow<'sta
         Some(p) if matches!(p.protocol, Protocol::Hpgl { .. }) => Some(ladder_hpgl_line(p)),
         _ => None,
     };
-    if t == PatternTest::Offset && plotter.is_some_and(corrects_corners) {
-        return Cow::Borrowed(OFFSET_FIRMWARE);
+    if t == PatternTest::Offset {
+        return Cow::Borrowed(match plotter.map(corners) {
+            None | Some(Corners::FlatCraft) => test_card(t),
+            Some(Corners::Plotter) => OFFSET_FIRMWARE,
+            Some(Corners::Nobody) => OFFSET_NOBODY,
+            Some(Corners::OtherApp) => OFFSET_OTHER_APP,
+        });
     }
     match line {
         Some(line) if t == PatternTest::ForceLadder => {

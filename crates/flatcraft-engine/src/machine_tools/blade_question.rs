@@ -72,8 +72,9 @@ pub struct BladeSet {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BladeOfJob {
     /// The question is open for the machine called `name`, and the job cuts
-    /// with that blade.
-    NotKnown { name: String },
+    /// with that blade. `again`: the job is run again, so it keeps its bytes
+    /// whatever the person picks.
+    NotKnown { name: String, again: bool },
     /// The job was made with `was_mm`; its blade has `now_mm` since.
     Older { was_mm: f64, now_mm: f64 },
 }
@@ -158,6 +159,25 @@ impl Session {
             .flatten()
     }
 
+    /// The blade of `step` in a job on `plotter` when FlatCraft steers it with
+    /// its own offset, and the machine it is in: the offset in the preset does
+    /// not count then.
+    pub fn blade_with_own_offset(
+        &self,
+        step: &Step,
+        plotter: &PlotterProfile,
+        machine: Option<&MachineId>,
+    ) -> Option<(MachineId, String)> {
+        if step.tool != Tool::Blade {
+            return None;
+        }
+        steered_mm(plotter)?;
+        let m = self.machine_for_step(plotter, machine)?;
+        let used = self.tool_of(step, plotter, machine);
+        used.offset_mm?;
+        Some((m.id.clone(), used.id?))
+    }
+
     /// What the start check of `job` says about its blade.
     pub fn blade_of_job(&self, job: &FrozenJob) -> Option<BladeOfJob> {
         let frozen = steered_mm(&job.profile)?;
@@ -173,6 +193,7 @@ impl Session {
                 .any(|s| blade(s.tool_id.as_deref()).map(|t| &t.id) == asked)
                 .then(|| BladeOfJob::NotKnown {
                     name: m.name.clone(),
+                    again: job.again.is_some(),
                 });
         }
         // A job run again keeps its bytes, and says itself what changed.

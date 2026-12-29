@@ -1508,7 +1508,8 @@ fn page_ui(
     // A permission that only waits to be stored is no change of the person:
     // it stays off without this window, too.
     let waits = |f: &str| f == "allow_agent_cuts" && st.agents_off && !draft.allow_agent_cuts;
-    let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b) && !waits(f)));
+    let dirty =
+        st.ask_blades || base.is_some_and(|b| fields().any(|f| differs(f, draft, b) && !waits(f)));
     let mut cx = Cx {
         dirty,
         agents_off: st.agents_off,

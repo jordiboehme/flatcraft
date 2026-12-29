@@ -11,6 +11,7 @@ use common::{
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
+use flatcraft_core::document::Tool;
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Preset};
 use flatcraft_engine::patterns::{GUIDE, GUIDE_TITLE};
 use flatcraft_engine::session::Origin;
@@ -248,7 +249,7 @@ fn each_guide_line_links_its_setting() {
 fn guide_lines(h: &common::AppHarness) -> Vec<flatcraft_engine::patterns::GuideLine> {
     let s = app(h).session.lock().unwrap();
     let plotter = s.destination(s.doc().id()).unwrap().plotter;
-    let of = |t: &flatcraft_engine::patterns::GuideTest| t.lines_on(Some(&plotter));
+    let of = |t: &flatcraft_engine::patterns::GuideTest| t.lines_on(Some(&plotter), Tool::Blade);
     GUIDE.iter().flat_map(of).collect()
 }
 
@@ -273,8 +274,15 @@ fn the_advice_fits_who_corrects_the_corners() {
     let card = |p| switch_card(PatternTest::Offset, Some(p));
     assert!(card(&host).contains("mean the blade offset is off"));
     assert!(card(&host).contains("small circle"));
-    assert!(card(&firmware).contains("the blade offset changes nothing in the cut"));
-    assert!(card(&firmware).contains("the FC value in its preset does"));
+    assert!(card(&firmware).contains("change the FC value in the preset"));
+    let mut nobody = host.clone();
+    nobody.knife_compensation = flatcraft_device::KnifeCompensation::None;
+    let card = switch_card(PatternTest::Offset, Some(&nobody));
+    assert!(card.contains("Knife compensation in the preset"), "{card}");
+    assert!(!card.contains("the blade offset is off"), "{card}");
+    let export = s.profiles.plotter("cricut-design-space-svg").unwrap();
+    let card = switch_card(PatternTest::Offset, Some(&export));
+    assert!(card.contains("The app of your cutter steers the blade"));
 }
 
 #[test]

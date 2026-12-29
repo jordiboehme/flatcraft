@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{ObjectId, Tool};
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::test_pattern::{Ladder, PatternSize, PatternTest, Preset, TestPattern};
 use flatcraft_device::ProfileStore;
@@ -2767,7 +2767,7 @@ fn the_advice_fits_who_corrects_the_corners() {
     let on = |id: &str| profiles.plotter(id).unwrap();
     let test = |n: u8| patterns::GUIDE.iter().find(|t| t.number == n).unwrap();
     let texts = |n: u8, p: Option<&flatcraft_device::PlotterProfile>| -> Vec<(String, G)> {
-        let lines = test(n).lines_on(p);
+        let lines = test(n).lines_on(p, Tool::Blade);
         lines
             .iter()
             .map(|l| (format!("{}: {}.", l.seen, l.fix), l.setting))
@@ -2799,8 +2799,8 @@ fn the_advice_fits_who_corrects_the_corners() {
         let [(text, _)] = fc[..] else {
             panic!("test {n}: one line about the FC value: {fc:?}")
         };
-        assert!(text.contains("the blade offset changes nothing in the cut"));
-        assert!(text.contains("change it a little and cut the test again"));
+        assert!(text.contains("the blade offset changes nothing here"));
+        assert!(text.contains("change the FC value in its preset a little and cut the test again"));
         for direction in ["raise", "lower", "higher", "smaller", "bigger"] {
             assert!(!text.contains(direction), "{text}");
         }
@@ -2816,5 +2816,93 @@ fn the_advice_fits_who_corrects_the_corners() {
         .filter(|t| ![2, 6].contains(&t.number))
     {
         assert_eq!(texts(t.number, Some(&cameo)), texts(t.number, None));
+    }
+}
+
+/// The FC line comes once, wherever the lines about the offset stand.
+#[test]
+fn the_fc_line_does_not_depend_on_the_order() {
+    use patterns::{GuideLine, GuideSetting as G, GuideTest};
+    const fn line(setting: G) -> GuideLine {
+        let (seen, fix) = ("You see it", "change it");
+        GuideLine { seen, fix, setting }
+    }
+    const LINES: &[GuideLine] = &[
+        line(G::Overcut),
+        line(G::BladeOffset),
+        line(G::Speed),
+        line(G::BladeOffset),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    let cameo = profiles.plotter("silhouette-cameo-2").unwrap();
+    let test = GuideTest {
+        lines: LINES,
+        ..*patterns::GUIDE.iter().find(|t| t.number == 2).unwrap()
+    };
+    let lines = test.lines_on(Some(&cameo), Tool::Blade);
+    let settings: Vec<G> = lines.iter().map(|l| l.setting).collect();
+    assert_eq!(settings, [G::Overcut, G::FcValue, G::Speed]);
+}
+
+/// Without knife compensation nobody uses the blade offset: the advice
+/// leads to Knife compensation.
+#[test]
+fn without_knife_compensation_the_advice_leads_there() {
+    use patterns::GuideSetting as G;
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    let mut plotter = profiles.plotter("jinka-xl-pro-721").unwrap();
+    plotter.knife_compensation = flatcraft_device::KnifeCompensation::None;
+    for n in [2, 6] {
+        let test = patterns::GUIDE.iter().find(|t| t.number == n).unwrap();
+        assert_eq!(test.note_on(Some(&plotter), Tool::Blade), None);
+        let lines = test.lines_on(Some(&plotter), Tool::Blade);
+        let of = |s: G| lines.iter().filter(move |l| l.setting == s);
+        assert_eq!((of(G::BladeOffset).count(), of(G::FcValue).count()), (0, 0));
+        assert_eq!(of(G::KnifeCompensation).count(), 1, "test {n}");
+        let fix = of(G::KnifeCompensation).next().unwrap().fix;
+        assert!(fix.contains("FlatCraft does not steer the blade"), "{fix}");
+        assert!(fix.contains("the blade offset changes nothing"), "{fix}");
+        assert!(fix.contains("Knife compensation in its preset"), "{fix}");
+    }
+}
+
+/// An export only holds the shapes: no value of its preset steers a blade.
+#[test]
+fn an_export_gets_no_advice_on_the_offset() {
+    use patterns::GuideSetting as G;
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    let export = profiles.plotter("cricut-design-space-svg").unwrap();
+    for n in [2, 6] {
+        let test = patterns::GUIDE.iter().find(|t| t.number == n).unwrap();
+        let lines = test.lines_on(Some(&export), Tool::Blade);
+        assert_eq!(lines.len(), 1, "test {n}");
+        assert!([G::Overcut, G::Speed].contains(&lines[0].setting));
+        let note = test.note_on(Some(&export), Tool::Blade).unwrap();
+        assert!(note.contains("the app of your cutter"), "{note}");
+    }
+}
+
+/// A pen has no offset: its step hears that the test is for a blade.
+#[test]
+fn a_pen_step_gets_no_advice_on_a_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    for id in ["jinka-xl-pro-721", "silhouette-cameo-2"] {
+        let plotter = profiles.plotter(id).unwrap();
+        for test in &patterns::GUIDE {
+            let lines = test.lines_on(Some(&plotter), Tool::Pen);
+            let note = test.note_on(Some(&plotter), Tool::Pen);
+            assert_eq!(test.note_on(Some(&plotter), Tool::Blade), None);
+            if [2, 6].contains(&test.number) {
+                assert!(lines.is_empty(), "{id} {}", test.number);
+                assert!(note.unwrap().contains("This test is for a blade"));
+            } else {
+                assert_eq!(lines.len(), test.lines.len());
+                assert_eq!(note, None);
+            }
+        }
     }
 }

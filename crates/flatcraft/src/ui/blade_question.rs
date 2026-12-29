@@ -23,10 +23,11 @@ pub const WHY_IT_MATTERS: &str = "The tip of a blade trails a little behind its 
 pub const ANOTHER: &str = "Another one...";
 pub const ANOTHER_CARD: &str = "For a blade with another angle, or when you know its offset. Opens the blade in Machines, where you type the offset.";
 pub const UNKNOWN: &str = "I don't know";
-pub const UNKNOWN_CARD: &str = "Puts this question away and changes nothing. The angle stands on the packet of the blade. A small circle as a test cut shows it too: when its start and its end meet, the offset fits.";
+pub const UNKNOWN_CARD: &str = "Puts this question away and changes nothing. The angle stands on the packet of the blade. Or cut a small circle: when its start and end meet, the offset fits.";
 /// The X of the card.
 pub const PUT_AWAY: &str = "Put this question away";
-pub const PUT_AWAY_CARD: &str = "Puts this question away and changes nothing. FlatCraft does not ask about this machine again, unless you press \"Show all hints\" in Settings.";
+pub const PUT_AWAY_CARD: &str =
+    "Puts this question away and changes nothing. \"Show all hints\" in Settings brings it back.";
 /// The notice after both.
 pub const PUT_AWAY_NOTE: &str =
     "Nothing changed. \"Show all hints\" in Settings brings the question back.";
@@ -47,7 +48,7 @@ pub const TYPE_FIRST: &str = "Type the offset first.";
 
 /// The row in Settings that turns the question off.
 pub const HINT_LABEL: &str = "Which blade is in the machine";
-pub const HINT_CARD: &str = "Asks once per machine which blade is in it, when FlatCraft steers the blade itself and nobody said which one it is. Off: FlatCraft asks about no machine, also not about one you add later.";
+pub const HINT_CARD: &str = "Asks once per machine which blade is in it, where FlatCraft steers the blade itself. Off: it never asks.";
 
 pub fn title(machine: &str) -> String {
     format!("Which blade is in your {machine}?")
@@ -91,11 +92,18 @@ pub fn set_note(set: &BladeSet) -> String {
 /// The line of a start check about the blade of its job.
 pub fn job_line(blade: &BladeOfJob) -> String {
     match blade {
-        BladeOfJob::NotKnown { name } => format!(
-            "FlatCraft does not know which blade is in your {name}. With the wrong offset small circles do not close and corners get little tails. To set it, cancel this job, pick your blade in Machines and send it again. If you start it as it is, FlatCraft does not ask again."
-        ),
+        BladeOfJob::NotKnown { name, again } => {
+            let how = if *again {
+                ""
+            } else {
+                " To set it, cancel this job, pick your blade in Machines and send it again."
+            };
+            format!(
+                "FlatCraft does not know which blade is in your {name}. With the wrong offset small circles do not close.{how}"
+            )
+        }
         BladeOfJob::Older { was_mm, now_mm } => format!(
-            "This job was made with a blade offset of {} mm. Your blade has {} mm now. Cancel this job and send it again to cut with the new value.",
+            "This job was made with a blade offset of {} mm, and your blade has {} mm now. To use that, cancel this job and send it again.",
             mm(*was_mm),
             mm(*now_mm)
         ),
@@ -136,8 +144,15 @@ fn typing_id() -> egui::Id {
 }
 
 fn typing(ctx: &egui::Context, q: &BladeQuestion) -> Option<Typing> {
-    ctx.data(|d| d.get_temp::<Typing>(typing_id()))
-        .filter(|t| t.machine == q.machine.0)
+    let typed = ctx
+        .data(|d| d.get_temp::<Typing>(typing_id()))
+        .filter(|t| t.machine == q.machine.0)?;
+    // The machine has another preset now, whose blade file knows the offset.
+    if q.named(typed.angle_deg).is_some() {
+        keep(ctx, None);
+        return None;
+    }
+    Some(typed)
 }
 
 fn keep(ctx: &egui::Context, typing: Option<Typing>) {
