@@ -4,7 +4,10 @@
 //!
 //! First come the outlines whose lines follow each other in the file, as
 //! nearly every program writes them ([`rings`]). So outlines side by side
-//! close, each with its own lines, also where their sides lie on each other.
+//! close, each with its own lines, also where their sides lie on each other,
+//! where they touch in a corner, and where a diagonal or a few lines lead
+//! from one corner to another. Where lines could close in more than one way,
+//! the way with the most outlines counts, then the one with the most lines.
 //!
 //! What is left is joined by where the lines are, not by their order or
 //! direction in the file:
@@ -208,9 +211,10 @@ fn next(lines: &[Line], import: &SvgImport) -> Vec<[Option<End>; 2]> {
 }
 
 /// The outlines whose lines follow each other in the file, each line going
-/// on where the one before ended, in either direction. A line beside an
+/// on where the one before ended, in either direction. Lines beside an
 /// outline can close another one with some of its lines, as a diagonal does:
-/// then those outlines are taken that together have the most lines.
+/// then as many outlines are taken as can close, and of those the ones that
+/// together have the most lines.
 fn rings(lines: &[Line], places: &Places, import: &SvgImport) -> Vec<[Option<End>; 2]> {
     let Places { of: places, count } = places;
     let row: Vec<usize> = (0..lines.len())
@@ -223,10 +227,10 @@ fn rings(lines: &[Line], places: &Places, import: &SvgImport) -> Vec<[Option<End
         same_line(shape(a), shape(b))
     };
 
-    // For the first lines of the row, up to each: the most lines that are in
-    // outlines, and the first line of the outline that ends there, if one
+    // For the first lines of the row, up to each: the most outlines and how
+    // many lines they have, and the first line of the outline that ends there, if one
     // does, with the side it is entered at.
-    let mut most = vec![0; row.len() + 1];
+    let mut most = vec![(0, 0); row.len() + 1];
     let mut ending: Vec<Option<(usize, usize)>> = vec![None; row.len() + 1];
     // The side a line is entered at from the one before.
     let mut entered = vec![0; row.len()];
@@ -272,7 +276,8 @@ fn rings(lines: &[Line], places: &Places, import: &SvgImport) -> Vec<[Option<End
         } else {
             entered[first]
         };
-        let all = most[first] + n + 1 - first;
+        let (outlines, in_them) = most[first];
+        let all = (outlines + 1, in_them + n + 1 - first);
         if first >= simple && all > most[n + 1] && meet(end, (row[first], side)) {
             most[n + 1] = all;
             ending[n + 1] = Some((first, side));
@@ -888,6 +893,26 @@ mod tests {
             let grid = [(0.0, 0.0), (40.0, 0.0), (0.0, 40.0), (40.0, 40.0)];
             assert_eq!(shapes(&many(&grid)), [(true, 4); 4], "{way}");
         }
+    }
+
+    /// Two squares that touch in a corner, with three lines between them
+    /// that make a longer outline with parts of both.
+    #[test]
+    fn two_outlines_close_before_one_longer_one() {
+        let mut first = square_at(0.0, 0.0);
+        let mut second = square_at(40.0, 40.0);
+        // Both begin beside the corner they share, at 40, 40, and only the
+        // first one goes to it at once.
+        first.rotate_left(1);
+        second.rotate_left(1);
+        let (a, b) = (first[0][0], second[0][0]);
+        let between = [
+            [a, (90.0, 0.0)],
+            [(90.0, 0.0), (90.0, 20.0)],
+            [(90.0, 20.0), b],
+        ];
+        let lines = with(with(first, &between), &second);
+        assert_eq!(shapes(&lines), [(false, 3), (true, 4), (true, 4)]);
     }
 
     #[test]

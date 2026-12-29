@@ -21,7 +21,7 @@ use flatcraft_core::document::TraceSettings;
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::units::LengthUnit;
 use flatcraft_import::pdf::OpenPdf;
-use flatcraft_import::svg::SvgImport;
+use flatcraft_import::svg::{PATH_SEGMENTS, SvgImport};
 use flatcraft_import::trace::TraceResult;
 use flatcraft_import::{ImportError, ImportWarning, fonts};
 
@@ -123,9 +123,11 @@ impl Memo {
     }
 }
 
-/// The lines and curves of `paths`, as they are kept in memory.
+/// The lines and curves of `paths` as they are kept in memory, with those
+/// every path counts for itself.
 pub(crate) fn segments(paths: &[CutPath]) -> usize {
-    paths.iter().map(|p| p.path.elements().len()).sum()
+    let of = |p: &CutPath| p.path.elements().len() + PATH_SEGMENTS;
+    paths.iter().map(of).sum()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -633,6 +635,21 @@ pub(crate) mod tests {
         let ((_, paths), memo) = record(|| trace(picture.get_ref(), &settings, 0.25).unwrap());
         assert_eq!(memo.segments(), segments(&paths));
         assert!(!paths.is_empty());
+    }
+
+    /// Every path takes memory of its own beside its lines, so many short
+    /// ones count more than one long one.
+    #[test]
+    fn every_path_counts_beside_its_lines() {
+        let of = |n: usize| {
+            let paths = r#"<path d="M 1 1H9"/>"#.repeat(n);
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" stroke="black" fill="none">{paths}</svg>"#
+            );
+            segments(&super::svg(svg.as_bytes(), Fonts::System).unwrap().1)
+        };
+        assert_eq!(of(1), 2 + 7);
+        assert_eq!(of(3), 3 * of(1));
     }
 
     /// A DXF is recorded for its bytes and the unit given for it, its paths

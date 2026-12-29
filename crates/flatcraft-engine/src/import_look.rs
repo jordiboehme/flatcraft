@@ -470,10 +470,10 @@ fn coloured_lines(
     let mut detail = Detail::FINEST;
     let lines = loop {
         match thinned(paths, to, detail, max, stopped)? {
-            Some(lines) => break lines,
-            // It ends: once the spots are as large as the picture there are
-            // only a few of them.
-            None => detail = detail.coarser(),
+            Ok(lines) => break lines,
+            // It ends: once the spots, or the squares of the marks, are as
+            // large as the picture there are only a few of them.
+            Err(most) => detail = detail.coarser(most),
         }
     };
     let on = to.transform_rect_bbox(page);
@@ -510,33 +510,42 @@ impl Detail {
         large: 0.5,
     };
 
-    /// The next step: small shapes first, then their marks, and the large
-    /// ones only when all that was not enough.
-    fn coarser(self) -> Self {
+    /// The next step: small shapes first, then their marks. When those are
+    /// as large as a small shape and it still was not enough, the shapes
+    /// that had the `most` points, so small text does not become boxes
+    /// because of many long lines.
+    fn coarser(self, most: Shapes) -> Self {
         const STEP: f64 = 1.25;
         let mut next = self;
         if self.small * 2.0 <= SMALL {
             next.small *= STEP;
-        } else {
+        } else if self.marks <= SMALL || most == Shapes::Small {
             next.marks *= STEP;
-            if self.marks > SMALL {
-                next.large *= STEP;
-            }
+        } else {
+            next.large *= STEP;
         }
         next
     }
 }
 
-/// `paths` moved by `to`, drawn as exactly as `detail` says. `Some(None)`
-/// when they have more than `max` points: it ends there, so it never keeps
-/// many more. `None` when stopped.
+/// The two kinds of shapes ([`SMALL`]); of a picture with too many points
+/// the one that had at least half of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Shapes {
+    Small,
+    Large,
+}
+
+/// `paths` moved by `to`, drawn as exactly as `detail` says. An error when
+/// they have more than `max` points: it ends there, so it never keeps many
+/// more. `None` when stopped.
 fn thinned(
     paths: &[CutPath],
     to: Affine,
     detail: Detail,
     max: usize,
     stopped: &dyn Fn() -> bool,
-) -> Option<Option<Vec<ColouredLine>>> {
+) -> Option<Result<Vec<ColouredLine>, Shapes>> {
     // As the preview colours a piece without a colour of its own.
     let first = paths.iter().find_map(|p| p.color);
     let mut pen = Pen {
@@ -547,6 +556,7 @@ fn thinned(
         boxes: Vec::new(),
         lines: Vec::new(),
         points: 0,
+        large_points: 0,
         colour: None,
     };
     // From the top, so the one that is seen stays.
@@ -557,7 +567,7 @@ fn thinned(
         pen.colour = path.color.or(first);
         pen.draw(path.path.iter().map(|el| to * el));
         if pen.points > max {
-            return Some(None);
+            return Some(Err(pen.most()));
         }
     }
     Some(pen.finish())
@@ -568,13 +578,16 @@ struct Pen {
     max: usize,
     /// The pairs of spots that have a line of a large shape between them.
     joined: HashSet<[[u32; 2]; 2]>,
-    /// The number in `boxes` of the mark in a square.
-    marked: HashMap<[u32; 2], usize>,
+    /// The number in `boxes` of the mark in a square. Those of large shapes
+    /// have squares of their own: they are not to blow up a letter.
+    marked: HashMap<(Shapes, [u32; 2]), usize>,
     /// The marks that are drawn at the end, when they have grown together:
     /// the number of their line, and their box.
     boxes: Vec<(usize, Rect)>,
     lines: Vec<ColouredLine>,
     points: usize,
+    /// Those of the large shapes among them.
+    large_points: usize,
     colour: Option<[u8; 3]>,
 }
 
@@ -669,6 +682,7 @@ impl Pen {
             return;
         }
         part.left_spot = true;
+        let before = self.points;
         pair.sort_unstable();
         if !self.joined.insert(pair) {
             part.goes_on = false;
@@ -681,6 +695,7 @@ impl Pen {
             self.line(vec![pixel(part.at), pixel(p)]);
             part.goes_on = true;
         }
+        self.large_points += self.points - before;
         part.at = p;
     }
 
@@ -700,13 +715,15 @@ impl Pen {
         if part.large {
             // Spots can be larger than it in the end.
             if !part.left_spot {
-                self.mark(part.all);
+                let before = self.points;
+                self.mark(part.all, Shapes::Large);
+                self.large_points += self.points - before;
             }
             return;
         }
         let distance = self.detail.small;
         if part.all.width().max(part.all.height()) < 2.0 * distance {
-            return self.mark(part.all);
+            return self.mark(part.all, Shapes::Small);
         }
         let mut points = vec![part.start];
         let mut last = part.start;
@@ -728,9 +745,13 @@ impl Pen {
     }
 
     /// A mark of the size of `b`, together with the one that is there.
-    fn mark(&mut self, b: Rect) {
+    fn mark(&mut self, b: Rect, shapes: Shapes) {
         let middle = b.center();
-        let square = [middle.x, middle.y].map(|v| (v / self.detail.marks) as u32);
+        let side = match shapes {
+            Shapes::Small => self.detail.marks,
+            Shapes::Large => self.detail.large,
+        };
+        let square = (shapes, [middle.x, middle.y].map(|v| (v / side) as u32));
         if let Some(&there) = self.marked.get(&square) {
             let there = &mut self.boxes[there].1;
             *there = there.union(b);
@@ -741,16 +762,26 @@ impl Pen {
         self.line(mark(b));
     }
 
-    /// The lines, the topmost last; `None` when they are too many.
-    fn finish(mut self) -> Option<Vec<ColouredLine>> {
-        for (line, b) in self.boxes {
+    fn most(&self) -> Shapes {
+        match self.large_points * 2 >= self.points {
+            true => Shapes::Large,
+            false => Shapes::Small,
+        }
+    }
+
+    /// The lines, the topmost last; an error when they are too many.
+    fn finish(mut self) -> Result<Vec<ColouredLine>, Shapes> {
+        for (line, b) in std::mem::take(&mut self.boxes) {
             let points = &mut self.lines[line].points;
             self.points -= points.len();
             *points = mark(b);
             self.points += points.len();
         }
         self.lines.reverse();
-        (self.points <= self.max).then_some(self.lines)
+        match self.points <= self.max {
+            true => Ok(self.lines),
+            false => Err(self.most()),
+        }
     }
 }
 
@@ -1018,6 +1049,41 @@ mod tests {
                 assert!(share > 0.7, "{what}: row {row} is filled to {share}");
             }
         }
+    }
+
+    /// Very many long lines get coarser, not the small text among them: it
+    /// never becomes boxes that are larger than its letters.
+    #[test]
+    fn many_long_lines_leave_small_text_as_it_is() {
+        let blue = Some([0, 0, 255]);
+        let mut paths = Vec::new();
+        let mut random = 1u64;
+        let mut at = || {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 40) as f64 % 1000.0
+        };
+        for _ in 0..60_000 {
+            let line = format!("M{} {}L{} {}", at(), at(), at(), at());
+            paths.push(path(&line, Some([255, 0, 0])));
+        }
+        for i in 0..4000 {
+            let (x, y) = (f64::from(i % 80) * 12.0, f64::from(i / 80) * 18.0);
+            paths.push(path(&format!("M{x} {y}h9v12h-9z"), blue));
+        }
+        let p = drawn(&paths, 1000.0, 160);
+        assert!((100..=160 * POINTS_PER_PIXEL).contains(&points(&p)));
+        let mut marks = 0;
+        for l in p.lines.iter().filter(|l| l.colour == blue) {
+            marks += 1;
+            for i in 0..2 {
+                let all = l.points.iter().map(|p| p[i]);
+                let long = all.clone().fold(0.0, f32::max) - all.fold(999.0, f32::min);
+                assert!(long < 9.0, "{:?}", l.points);
+            }
+        }
+        assert!(marks > 500, "{marks}");
     }
 
     /// Many small circles are all there, each drawn in the same way.

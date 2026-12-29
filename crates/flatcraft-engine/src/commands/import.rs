@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(failed.len(), 4, "{r}");
         assert_eq!(failed[0]["pages"], json!([3, 4]), "{r}");
         assert_eq!(failed[1]["pages"], json!([1, 2]), "{r}");
-        let why = "draws more than 10 million lines and curves in all, too many at once";
+        let why = "draws far too many lines and curves at once";
         for (f, path) in failed.iter().zip([&p, &q, &svg, &q]) {
             assert_eq!(f["path"], json!(path));
             let reason = f["reason"].as_str().unwrap();

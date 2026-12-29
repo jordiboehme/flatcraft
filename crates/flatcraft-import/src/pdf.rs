@@ -13,6 +13,7 @@ use crate::ImportError;
 use crate::svg::MAX_INPUT_BYTES;
 
 mod drawn;
+mod gradients;
 mod unpack;
 
 /// Error details. `ImportError::Parse` puts "The file could not be
@@ -35,12 +36,13 @@ pub const MAX_IMAGE_BYTES: u64 = crate::raster::MAX_ALLOC_BYTES;
 /// likely not import without it either.
 pub const MAX_CONTENT_BYTES: usize = MAX_INPUT_BYTES;
 
-/// The most parts (forms, patterns, masks, letters that are drawings, and
-/// pictures) a page may draw.
+/// The most parts (forms, patterns, masks, pictures and letters, also those
+/// that draw nothing) a page may draw.
 pub const MAX_DRAWS: u64 = 1_000_000;
 
 /// The most all pictures drawn on a page may unpack to, one after the
-/// other: 16 of the largest one allowed.
+/// other: 16 of the largest one allowed. A gradient that SVG does not know
+/// becomes a picture too.
 pub const MAX_PICTURE_BYTES: u64 = 16 * MAX_IMAGE_BYTES;
 
 /// The most saves of the graphics state (`q`) that may be open at once,
@@ -294,7 +296,9 @@ fn read_page(
     // hayro has no setting to leave pictures out and no limit for the
     // content (0.10: InterpreterSettings and SvgRenderSettings), so both
     // are checked first.
-    drawn::check(page, number, limits)?;
+    if drawn::check(page, number, limits)? {
+        gradients::check(page, number, limits)?;
+    }
     let (w, h) = page.render_dimensions();
     let cache = RenderCache::new();
     let svg = convert(
@@ -399,16 +403,18 @@ fn load_error(e: &LoadPdfError) -> &'static str {
     }
 }
 
-/// What a picture of `dict` unpacks to in hayro, in bytes (RGBA). Its
+/// What a picture of `dict` with `colours` for each pixel unpacks to in
+/// hayro, in bytes (as RGBA, or more when it has more colours). Its
 /// size is `Width` and `Height`, or `W` and `H` for one in a content
 /// stream; hayro sizes the pixels by these.
-fn image_bytes(dict: &Dict<'_>) -> u64 {
+fn image_bytes(dict: &Dict<'_>, colours: u64) -> u64 {
     let side = |short: &[u8], long: &[u8]| {
         dict.get::<u32>(short)
             .or_else(|| dict.get::<u32>(long))
             .unwrap_or(0)
     };
-    u64::from(side(W, WIDTH)) * u64::from(side(H, HEIGHT)) * 4
+    let pixels = u64::from(side(W, WIDTH)) * u64::from(side(H, HEIGHT));
+    pixels.saturating_mul(colours.max(4))
 }
 
 /// hayro writes the root's size as plain numbers (user units, which usvg
@@ -1082,8 +1088,9 @@ mod tests {
             drawn_font("<< /Differences [97 /a /b] >>")
         );
         let pdf = letters(&resources, b"BT /A 1 Tf (a) Tj /T 1 Tf (bb) Tj ET");
-        assert!(first_page_svg_within(&pdf, &few_draws(1 + 2 * 11)).is_ok());
-        is_too_much(first_page_svg_within(&pdf, &few_draws(2 * 11)));
+        // The page, a letter that is an outline, and two that are drawings.
+        assert!(first_page_svg_within(&pdf, &few_draws(2 + 2 * 11)).is_ok());
+        is_too_much(first_page_svg_within(&pdf, &few_draws(1 + 2 * 11)));
     }
 
     /// The graphics state can set the font too.
@@ -1361,7 +1368,8 @@ mod tests {
                 b"/Pattern cs /P scn /Pattern CS /P SCN BT 2 Tr /H 9 Tf 5 5 Td (a) Tj ET",
                 &[(TILE, square)],
                 "<pattern ",
-                0,
+                // The letter.
+                1,
             ),
             (
                 "the same number in two colour spaces",
@@ -1382,7 +1390,8 @@ mod tests {
                 b"/M gs 0 0 9 9 re f BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f",
                 &[(&group, square)],
                 "<mask ",
-                0,
+                // The letter.
+                1,
             ),
         ];
         for (what, content, objects, drawn, others) in cases {
@@ -1418,24 +1427,28 @@ mod tests {
     fn text_clips_only_where_it_is_shown() {
         let resources = "<< /ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >> /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
         let group = format!("{FORM} /Group << /S /Transparency >>");
-        let cases: [(&[u8], u64); 3] = [
+        // How many masks are drawn, and how many letters.
+        let cases: [(&[u8], u64, u64); 3] = [
             (
                 b"BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f BT ET /M gs 0 0 9 9 re f",
                 1,
+                1,
             ),
-            (b"/M gs 0 0 9 9 re f BT 7 Tr ET /M gs 0 0 9 9 re f", 1),
+            (b"/M gs 0 0 9 9 re f BT 7 Tr ET /M gs 0 0 9 9 re f", 1, 0),
             (
                 b"BT 7 Tr /H 9 Tf (a) Tj ET /M gs 0 0 9 9 re f BT 3 3 Td (a) Tj ET /M gs 0 0 9 9 re f",
                 2,
+                2,
             ),
         ];
-        for (content, masks) in cases {
+        for (content, masks, letters) in cases {
             let what = String::from_utf8_lossy(content);
             let pdf = testing::pdf(resources, content, &[(&group, b"0 0 9 9 re f")]);
-            let page = first_page_svg_within(&pdf, &few_draws(1 + masks));
+            let page = first_page_svg_within(&pdf, &few_draws(1 + masks + letters));
             let page = page.unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(page.svg.matches("<mask ").count() as u64, masks, "{what}");
-            is_too_much(first_page_svg_within(&pdf, &few_draws(masks)));
+            let less = few_draws(masks + letters);
+            is_too_much(first_page_svg_within(&pdf, &less));
         }
     }
 
@@ -1467,6 +1480,140 @@ mod tests {
         assert!(page.svg.matches("<pattern ").count() > 40);
         // The import of the SVG goes through it too.
         crate::svg::import_svg(page.svg.as_bytes(), Default::default()).unwrap();
+    }
+
+    /// Letters of any font cost memory, also those that draw nothing: a
+    /// space, invisible text, a letter its font has no drawing for.
+    #[test]
+    fn letters_that_draw_nothing_are_counted() {
+        let plain = "<< /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let drawn = format!(
+            "<< /Font << /T {} >> >>",
+            drawn_font("<< /Differences [97 /c] >>")
+        );
+        for (resources, text) in [
+            (plain, "3 Tr (aaaa) Tj (aaaaaa) Tj"),
+            (plain, "(          ) Tj"),
+            (plain, "[(     ) 9 (     )] TJ"),
+            (&drawn, "(aaaaaaaaaa) Tj"),
+        ] {
+            let pdf = letters(resources, format!("BT /T 1 Tf {text} ET").as_bytes());
+            assert!(
+                first_page_svg_within(&pdf, &few_draws(11)).is_ok(),
+                "{text}"
+            );
+            is_too_much(first_page_svg_within(&pdf, &few_draws(10)));
+        }
+    }
+
+    /// hayro keeps a byte for every colour of a pixel, whatever its stream
+    /// has, so a picture with many colours takes more than its size says.
+    #[test]
+    fn a_picture_with_many_colours_counts_them() {
+        const CMYK: &str = "/DeviceCMYK << /FunctionType 2 /Domain [0 1 0 1 0 1 0 1 0 1 0 1] /C0 [0 0 0 0] /C1 [1 1 1 1] /N 1 >>";
+        let six = format!("[/DeviceN [/A /B /C /D /E /F] {CMYK}]");
+        let image = "<< /Type /XObject /Subtype /Image /Width 100 /Height 10 /BitsPerComponent 1";
+        let own = format!("{image} /ColorSpace {six}");
+        let named = format!("{image} /ColorSpace /Six");
+        let resources = format!("<< /ColorSpace << /Six {six} >> /XObject << /I 5 0 R >> >>");
+        let inline = b"BI /W 100 /H 10 /CS /Six /BPC 1 ID \x80 EI";
+        for (pdf, what) in [
+            (
+                testing::pdf(&resources, b"/I Do", &[(&own, &[0; 9])]),
+                "own",
+            ),
+            (
+                testing::pdf(&resources, b"/I Do", &[(&named, &[0; 9])]),
+                "named",
+            ),
+            (testing::pdf(&resources, inline, &[]), "inline"),
+        ] {
+            assert!(
+                first_page_svg_within(&pdf, &image_limit(6000)).is_ok(),
+                "{what}"
+            );
+            let r = first_page_svg_within(&pdf, &image_limit(5999)).map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfImageTooLarge)),
+                "{what}: {r:?}"
+            );
+        }
+    }
+
+    /// A gradient that SVG does not know (here one by a function of x and
+    /// y) becomes a picture as large as the shape it fills, also where the
+    /// shape leaves the page.
+    #[test]
+    fn a_gradient_that_becomes_a_picture_has_a_limit() {
+        let shading =
+            "<< /ShadingType 1 /ColorSpace /DeviceRGB /Matrix [100 0 0 100 0 0] /Function 5 0 R >>";
+        let pattern = format!("/P << /PatternType 2 /Shading {shading} >>");
+        let own = format!("/Resources << /Pattern << {pattern} >> >>");
+        let resources = format!(
+            "<< /Shading << /S {shading} >> /Pattern << {pattern} /T 6 0 R >> /XObject << /F 7 0 R >> /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
+        );
+        let function = "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]";
+        let tile = format!(
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 200] /XStep 200 /YStep 200 {own}"
+        );
+        let form = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] {own}");
+        let page = |content: &str| {
+            let fill = b"/Pattern cs /P scn 0 0 200 100 re f";
+            testing::pdf(
+                &resources,
+                content.as_bytes(),
+                &[(function, b"{ 0.5 }"), (&tile, fill), (&form, fill)],
+            )
+        };
+        let too_large = |r: Result<PdfPage, ImportError>, content: &str| {
+            let r = r.map(|p| p.svg.len());
+            assert!(
+                matches!(r, Err(ImportError::PdfImageTooLarge)),
+                "{content}: {r:?}"
+            );
+        };
+        // 200 x 100 pixels each, 20 bytes a pixel.
+        for content in [
+            "/Pattern cs /P scn 0 0 200 100 re f",
+            "/Pattern cs /P scn 2 0 0 1 0 0 cm 0 0 100 100 re f",
+            "/Pattern cs /P scn 0 0 m 200 0 l 100 100 l f",
+            "/Pattern CS /P SCN 10 w 20 20 180 80 re S",
+            "/Pattern cs /T scn 0 0 5 5 re f",
+            "/F Do",
+        ] {
+            let pdf = page(content);
+            let r = first_page_svg_within(&pdf, &image_limit(410_000)).map(|p| p.svg.len());
+            assert!(r.is_ok(), "{content}: {r:?}");
+            too_large(first_page_svg_within(&pdf, &image_limit(390_000)), content);
+        }
+        // Letters, and a gradient that fills the whole page.
+        for content in ["BT /H 900 Tf /Pattern cs /P scn (H) Tj ET", "/S sh"] {
+            let pdf = page(content);
+            assert!(first_page_svg(&pdf).is_ok(), "{content}");
+            too_large(first_page_svg_within(&pdf, &image_limit(150_000)), content);
+        }
+        // Many of them count together, one drawn again only once.
+        let many = page("/Pattern cs /P scn 0 0 200 100 re f 0 0 200 100 re f 1 0 200 100 re f");
+        let pictures = |pictures| Limits {
+            pictures,
+            ..Limits::default()
+        };
+        assert!(first_page_svg_within(&many, &pictures(820_000)).is_ok());
+        let r = first_page_svg_within(&many, &pictures(780_000)).map(|p| p.svg.len());
+        assert!(
+            matches!(r, Err(ImportError::PdfPicturesTooLarge { page: 0 })),
+            "{r:?}"
+        );
+        // The real limit, on a small page: 2 million x 2 million points.
+        let huge = "/Pattern cs /P scn 0 0 2000000 2000000 re f";
+        too_large(first_page_svg(&page(huge)), huge);
+        // One that stays a gradient has none.
+        let plain = testing::pdf(
+            "<< /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0 0] /N 1 >> >> >> >> >>",
+            huge.as_bytes(),
+            &[],
+        );
+        assert!(first_page_svg_within(&plain, &image_limit(1000)).is_ok());
     }
 
     /// The PDFs of the project stay far below the limits.

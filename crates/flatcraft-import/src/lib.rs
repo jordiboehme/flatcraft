@@ -89,7 +89,7 @@ pub enum ImportError {
     /// More than [`svg::MAX_IMPORT_SEGMENTS`] lines and curves in all files
     /// and pages of one import.
     #[error(
-        "This import draws more than 10 million lines and curves in all, too many at once. Import fewer pages or fewer files at a time."
+        "This import draws far too many lines and curves at once. Import fewer pages or fewer files at a time."
     )]
     ImportDrawsTooMuch,
 }

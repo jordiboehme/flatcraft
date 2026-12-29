@@ -19,8 +19,15 @@
 //! need and once to write them. That is a factor of two at most and is not
 //! counted. Hidden layers count as drawn.
 //!
-//! Not measured: the streams hayro unpacks when it opens the file, other
-//! fonts, colour profiles, functions and shadings. A picture packed as
+//! - Every letter of any font counts as a draw, one for each byte of the
+//!   text. hayro keeps all letters of a text before it draws them, also
+//!   spaces and invisible ones.
+//!
+//! Gradients that become pictures are measured in `gradients.rs`.
+//!
+//! Not measured: the streams hayro unpacks when it opens the file, the
+//! outlines of fonts (a line around a letter copies its outline), colour
+//! profiles, functions and the parts of a shading. A picture packed as
 //! JPEG, JPEG 2000, JBIG2 or fax counts by the width and height in its
 //! dictionary. A JPEG or JPEG 2000 picture has a size of its own too, and
 //! hayro unpacks it at that one: a picture that is larger than its
@@ -34,8 +41,8 @@ use std::rc::Rc;
 use hayro_svg::hayro_syntax::content::TypedIter;
 use hayro_svg::hayro_syntax::content::ops::{Transform, TypedInstruction};
 use hayro_svg::hayro_syntax::object::dict::keys::{
-    ANNOTS, AP, AS, BBOX, CHAR_PROCS, CONTENTS, DIFFERENCES, ENCODING, F, FONT, FORM, G, GROUP,
-    IMAGE, MASK, MATRIX, N, PAINT_TYPE, RESOURCES, SMASK, SUBTYPE, TYPE3,
+    ANNOTS, AP, AS, BBOX, CHAR_PROCS, COLORSPACE, CONTENTS, CS, DEVICE_N, DIFFERENCES, ENCODING, F,
+    FONT, FORM, G, GROUP, IMAGE, MASK, MATRIX, N, PAINT_TYPE, RESOURCES, SMASK, SUBTYPE, TYPE3,
 };
 use hayro_svg::hayro_syntax::object::{Array, Dict, Name, Number, Object, Rect, Stream};
 use hayro_svg::hayro_syntax::page::{Page, Resources};
@@ -50,8 +57,8 @@ const DEPTH: u32 = 50;
 
 /// `Ok` when `page` stays within `limits`; it is number `number` of the
 /// file, from 0. Nothing is unpacked past them, and the page's own content
-/// only after it was measured.
-pub(super) fn check(page: &Page<'_>, number: usize, limits: &Limits) -> Result<(), ImportError> {
+/// only after it was measured. Gives whether the page uses gradients.
+pub(super) fn check(page: &Page<'_>, number: usize, limits: &Limits) -> Result<bool, ImportError> {
     let mut d = Drawn {
         limits,
         page: number,
@@ -67,6 +74,7 @@ pub(super) fn check(page: &Page<'_>, number: usize, limits: &Limits) -> Result<(
         clip_waits: false,
         picture_sizes: HashMap::new(),
         fonts: HashMap::new(),
+        gradients: false,
     };
     let page_dict = page.raw();
     if let Some(s) = page_dict.get::<Stream<'_>>(CONTENTS) {
@@ -88,7 +96,7 @@ pub(super) fn check(page: &Page<'_>, number: usize, limits: &Limits) -> Result<(
             d.form(&form, page.resources(), state, 0)?;
         }
     }
-    Ok(())
+    Ok(d.gradients)
 }
 
 /// The content that draws an annotation (a note, a stamp, a form field).
@@ -338,8 +346,10 @@ struct Drawn<'a, 'l> {
     /// that can be one in a form.
     clip_waits: bool,
     /// What the streams of the pictures unpack to.
-    picture_sizes: HashMap<Key, u64>,
+    picture_sizes: HashMap<(Key, u64), u64>,
     fonts: HashMap<Key, Option<Rc<GlyphFont<'a>>>>,
+    /// A gradient was drawn or set as a colour.
+    gradients: bool,
 }
 
 impl<'a> Drawn<'a, '_> {
@@ -502,6 +512,14 @@ impl<'a> Drawn<'a, '_> {
         Ok(())
     }
 
+    /// Letters without a drawing of their own: hayro keeps each of them.
+    fn letters(&mut self, number: usize) -> Result<(), ImportError> {
+        self.add(Cost {
+            draws: number as u64,
+            ..Cost::default()
+        })
+    }
+
     /// The letters of `text`. Each has a place of its own, so a pattern is
     /// drawn again for each.
     fn text(
@@ -512,6 +530,7 @@ impl<'a> Drawn<'a, '_> {
         depth: u32,
     ) -> Result<(), ImportError> {
         let Some(font) = &state.font else {
+            self.letters(text.len())?;
             let (fill, stroke, root) = state.inks();
             if fill.pattern.is_some() {
                 for _ in text {
@@ -523,12 +542,12 @@ impl<'a> Drawn<'a, '_> {
             return self.paint(stroke, state.ctm, root, None);
         };
         if depth >= DEPTH {
-            return Ok(());
+            return self.letters(text.len());
         }
         for code in text {
             match font.glyphs.get(code) {
                 Some(Some(s)) => self.glyph(s, font, resources, state, depth)?,
-                Some(None) => {}
+                Some(None) => self.letters(1)?,
                 None => self.heaviest_glyph(font, resources, state, depth)?,
             }
         }
@@ -627,11 +646,11 @@ impl<'a> Drawn<'a, '_> {
     }
 
     /// A picture `Do` draws, with its mask, or one written in the content.
-    fn picture(&mut self, s: &Stream<'_>) -> Result<(), ImportError> {
-        let mut pictures = self.picture_size(s)?;
+    fn picture(&mut self, s: &Stream<'_>, resources: &Resources<'a>) -> Result<(), ImportError> {
+        let mut pictures = self.picture_size(s, colours(s.dict(), resources))?;
         for name in [SMASK, MASK] {
             if let Some(mask) = s.dict().get::<Stream<'_>>(name) {
-                pictures = pictures.saturating_add(self.picture_size(&mask)?);
+                pictures = pictures.saturating_add(self.picture_size(&mask, 1)?);
             }
         }
         self.add(Cost {
@@ -642,18 +661,20 @@ impl<'a> Drawn<'a, '_> {
     }
 
     /// What one picture takes: its pixels, or its stream when that unpacks
-    /// to more. hayro unpacks the whole stream, whatever size it says.
-    fn picture_size(&mut self, s: &Stream<'_>) -> Result<u64, ImportError> {
-        if let Some(size) = self.picture_sizes.get(&key(s.dict())) {
+    /// to more. hayro unpacks the whole stream, whatever size it says, and
+    /// keeps a byte for each of the `colours` of a pixel.
+    fn picture_size(&mut self, s: &Stream<'_>, colours: u64) -> Result<u64, ImportError> {
+        let which = (key(s.dict()), colours);
+        if let Some(size) = self.picture_sizes.get(&which) {
             return Ok(*size);
         }
         let most = usize::try_from(self.limits.image).unwrap_or(usize::MAX);
         let unpacked = unpacked_len(s, most).map_err(|_| ImportError::PdfImageTooLarge)?;
-        let size = image_bytes(s.dict()).max(unpacked as u64);
+        let size = image_bytes(s.dict(), colours).max(unpacked as u64);
         if size > self.limits.image {
             return Err(ImportError::PdfImageTooLarge);
         }
-        self.picture_sizes.insert(key(s.dict()), size);
+        self.picture_sizes.insert(which, size);
         Ok(size)
     }
 
@@ -692,7 +713,7 @@ impl<'a> Drawn<'a, '_> {
                         match s.dict().get::<Name<'_>>(SUBTYPE).as_deref() {
                             Some(FORM) => self.form(&s, resources, state.clone(), depth)?,
                             Some(IMAGE) => {
-                                self.picture(&s)?;
+                                self.picture(&s, resources)?;
                                 (fill, stencil) = (true, Some(key(s.dict())));
                             }
                             _ => {}
@@ -700,7 +721,7 @@ impl<'a> Drawn<'a, '_> {
                     }
                 }
                 Op::InlineImage(i) => {
-                    self.picture(i.0)?;
+                    self.picture(i.0, resources)?;
                     (fill, stencil) = (true, Some(key(i.0.dict())));
                 }
                 Op::SetGraphicsState(g) => {
@@ -732,10 +753,10 @@ impl<'a> Drawn<'a, '_> {
                     }
                 }
                 Op::NonStrokeColorNamed(n) => {
-                    state.fill.pattern = tile(resources, n.1, &n.0, &state.fill, depth);
+                    state.fill.pattern = self.tile(resources, n.1, &n.0, &state.fill, depth);
                 }
                 Op::StrokeColorNamed(n) => {
-                    state.stroke.pattern = tile(resources, n.1, &n.0, &state.stroke, depth);
+                    state.stroke.pattern = self.tile(resources, n.1, &n.0, &state.stroke, depth);
                 }
                 Op::ColorSpaceNonStroke(c) => state.fill.space = space(resources, c.0),
                 Op::ColorSpaceStroke(c) => state.stroke.space = space(resources, c.0),
@@ -761,7 +782,10 @@ impl<'a> Drawn<'a, '_> {
                 }
                 Op::EndPath(_) => path_ends = true,
                 // A shape paints it with the colour of the text.
-                Op::Shading(_) => fill = state.shape.is_some(),
+                Op::Shading(_) => {
+                    self.gradients = true;
+                    fill = state.shape.is_some();
+                }
                 Op::TextFont(t) => {
                     state.font = resources.get_font(t.0).and_then(|f| self.font(&f));
                 }
@@ -811,37 +835,63 @@ impl<'a> Drawn<'a, '_> {
         self.clip_waits = false;
         Ok(())
     }
-}
 
-/// The tiling pattern `name`, set as the colour of `ink`. A shading is no
-/// content.
-fn tile<'a>(
-    resources: &Resources<'a>,
-    name: Option<&Name<'_>>,
-    colour: &[Number],
-    ink: &Ink<'a>,
-    depth: u32,
-) -> Option<Tile<'a>> {
-    let stream = resources.get_pattern(name?)?.into_stream()?;
-    // One with colours of its own takes neither from outside: hayro draws
-    // it once for all of them.
-    let own_colours = stream.dict().get::<u8>(PAINT_TYPE) == Some(1);
-    let (colour, space) = match own_colours {
-        true => Default::default(),
-        false => (numbers(colour), ink.space.clone()),
-    };
-    Some(Tile {
-        stream,
-        colour,
-        space,
-        depth,
-    })
+    /// The tiling pattern `name`, set as the colour of `ink`. A gradient is
+    /// no content, it is only noted.
+    fn tile(
+        &mut self,
+        resources: &Resources<'a>,
+        name: Option<&Name<'_>>,
+        colour: &[Number],
+        ink: &Ink<'a>,
+        depth: u32,
+    ) -> Option<Tile<'a>> {
+        let stream = match resources.get_pattern(name?)? {
+            Object::Stream(stream) => stream,
+            _ => {
+                self.gradients = true;
+                return None;
+            }
+        };
+        // One with colours of its own takes neither from outside: hayro draws
+        // it once for all of them.
+        let own_colours = stream.dict().get::<u8>(PAINT_TYPE) == Some(1);
+        let (colour, space) = match own_colours {
+            true => Default::default(),
+            false => (numbers(colour), ink.space.clone()),
+        };
+        Some(Tile {
+            stream,
+            colour,
+            space,
+            depth,
+        })
+    }
 }
 
 fn space(resources: &Resources<'_>, name: &Name<'_>) -> Space {
     let own = resources.get_color_space(name).is_some();
     let place = own.then(|| key(&resources.color_spaces));
     (place, name.as_ref().to_vec())
+}
+
+/// How many colours a pixel of the picture `dict` has, when they are more
+/// than the four of a printer: only `DeviceN` has them. Its colour space is
+/// written in it or has a name in the resources.
+fn colours(dict: &Dict<'_>, resources: &Resources<'_>) -> u64 {
+    let many = |space: Object<'_>| {
+        let mut parts = space.into_array()?.flex_iter();
+        let kind = parts.next::<Name<'_>>()?;
+        let names = (*kind == *DEVICE_N).then(|| parts.next::<Array<'_>>())??;
+        Some(names.raw_iter().count() as u64)
+    };
+    let space = dict.get(CS).or_else(|| dict.get(COLORSPACE));
+    match space {
+        Some(Object::Name(name)) => resources.get_color_space(&name).and_then(many),
+        Some(space) => many(space),
+        None => None,
+    }
+    .unwrap_or(1)
 }
 
 /// Whether the drawing of a letter is only a shape: the first of `d0` and
