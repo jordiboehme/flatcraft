@@ -227,6 +227,21 @@ impl Session {
         })
     }
 
+    /// The offset `job` was made with, mm, while nobody said which blade cuts
+    /// it: that of its frozen step.
+    pub fn unknown_offset_of_job(&self, job: &FrozenJob) -> Option<f64> {
+        if !matches!(self.blade_of_job(job), Some(BladeOfJob::NotKnown { .. })) {
+            return None;
+        }
+        let m = self.machines.get(&job.machine)?;
+        let asked = m.blade_tool().map(|t| &t.id);
+        let step = job.steps.iter().find(|s| {
+            s.step.tool == Tool::Blade
+                && blade_of_cuts(m, s.tool_id.as_deref()).map(|t| &t.id) == asked
+        })?;
+        step.offset_mm.or_else(|| steered_mm(&job.profile))
+    }
+
     /// The person's answer: the blade in `machine` has `angle_deg`, and the
     /// offset `typed_mm`, else the one its blade file names. Refused when no
     /// file names one, and when the question was answered meanwhile, in

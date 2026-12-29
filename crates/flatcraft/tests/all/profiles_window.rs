@@ -464,6 +464,8 @@ fn the_fc_value_goes_up_to_99() {
     assert_eq!(fc(), 99);
     type_into(&mut h, "FC value", "100");
     assert!(h.query_by_label_contains("give at most 99").is_some());
+    let card = flatcraft::ui::tools::Setting::FcValue.card();
+    assert!(card.ends_with("FlatCraft accepts 0 to 99, and a stored 100 stays."));
 }
 
 #[test]

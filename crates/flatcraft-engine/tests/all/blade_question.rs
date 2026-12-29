@@ -426,6 +426,11 @@ fn an_older_skycut_cuts_as_before() {
         with_a_star(&mut s, preset);
         assert_eq!(s.blade_question(&garage()).unwrap().offset_mm, 0.25);
         assert_eq!(bytes(&s), today, "{preset}");
+        // Both runs are of one build, so this says what "before" was.
+        assert_eq!(s.unknown_offset_of_job(&frozen(&s)), Some(0.25));
+        let sent = String::from_utf8(bytes(&s)).unwrap();
+        let first_arc = "IN;PU;PA91,347;PD;PA90,338,93,329,99,321,";
+        assert!(sent.starts_with(first_arc), "{sent}");
         assert_eq!(file(&d), text);
     }
 }
@@ -656,6 +661,30 @@ fn a_waiting_job_says_that_it_is_older_than_the_answer() {
     let older = BladeOfJob::Older { was_mm, now_mm };
     assert_eq!(s.blade_of_job(&job), Some(older));
     assert_eq!(s.blade_of_job(&frozen(&s)), None);
+}
+
+/// The notice of a file names what the file was made with, whatever the
+/// preset says.
+#[test]
+fn the_offset_of_a_job_is_the_one_of_its_frozen_step() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(FILE));
+    with_a_star(&mut s, FILE);
+    let mut job = frozen(&s);
+    assert_eq!(s.unknown_offset_of_job(&job), Some(0.25));
+    job.steps[0].offset_mm = Some(0.31);
+    assert_eq!(s.unknown_offset_of_job(&job), Some(0.31));
+    s.answer_blade(&garage(), 45.0, None).unwrap();
+    assert_eq!(s.unknown_offset_of_job(&job), None);
+}
+
+/// Agents read the same words as the person.
+#[test]
+fn an_agent_reads_what_a_wrong_offset_does() {
+    let list = flatcraft_engine::registry::get("machines.list").unwrap();
+    let text = list.description();
+    assert!(text.contains("With the wrong value small circles do not close."));
+    assert!(!text.contains("little tails"));
 }
 
 /// A job run again keeps its bytes, so sending it again sets nothing.

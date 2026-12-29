@@ -336,6 +336,21 @@ fn the_firmware_card_says_the_offset_only_changes_the_simulation() {
     ));
 }
 
+/// The card of the offset says what the question says.
+#[test]
+fn the_offset_card_has_the_words_of_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    blade(&s, &id, 60.0, 0.23);
+    let h = &mut window(&dir, &s, &id);
+    pick_tool(h, "60° blade");
+    let why = "With the wrong value small circles do not close.";
+    assert!(flatcraft::ui::blade_question::WHY_IT_MATTERS.ends_with(why));
+    assert!(card_says(h, Role::TextInput, "Offset (mm)", why));
+    assert!(!shows(h, "little tails"));
+}
+
 // ---------------------------------------------------------------- the dialog
 
 #[test]

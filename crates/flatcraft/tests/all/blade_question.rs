@@ -545,7 +545,8 @@ fn a_written_drawing_leaves_the_question_open() {
 }
 
 const FILE_LINE: &str =
-    "Made with the blade offset of the preset, 0.25 mm. Another blade? Set it in Machines.";
+    "Made with the blade offset of the preset, 0.25 mm. Another blade may need another offset.";
+const SET_BLADE: &str = "Set the blade...";
 
 /// Sends to the file machine and waits for the notice.
 fn write_a_file(h: &mut AppHarness, clock: &Clock, out: &tempfile::TempDir) {
@@ -584,6 +585,32 @@ fn the_first_file_names_the_offset_of_the_preset() {
         s.lock().unwrap().answer_blade(id, 45.0, Some(0.3)).unwrap();
     });
     assert_eq!(count(&h, FILE_LINE), 0, "after an answer");
+}
+
+/// That notice comes once, so it waits, and it leads to the blade also on a
+/// machine without a list of tools.
+#[test]
+fn the_notice_of_the_first_file_waits_and_leads_to_the_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, out) = file_garage(&dir);
+    assert!(machine(&s, &id).tools.is_empty());
+    let (mut h, clock) = harness_with_clock(&dir, s.clone());
+    write_a_file(&mut h, &clock, &out);
+    *clock.lock().unwrap() += Duration::from_secs(3600);
+    run(&mut h);
+    assert_eq!(count(&h, FILE_LINE), 1);
+    click(&mut h, SET_BLADE);
+    assert_eq!(count(&h, FILE_LINE), 0);
+    assert_eq!(app(&h).ui.workspace, Workspace::Machines);
+    assert_eq!(app(&h).ui.manage.selected.as_ref(), Some(&id));
+    assert_eq!(offset(&s, &id), None, "nothing is set yet");
+    h.get_by_role_and_label(Role::TextInput, text::OFFSET);
+    // The next file has the short notice.
+    write_a_file(&mut h, &clock, &out);
+    assert_eq!(count(&h, SET_BLADE), 0);
+    *clock.lock().unwrap() += Duration::from_secs(3600);
+    run(&mut h);
+    assert!(app(&h).ui.toasts.is_empty());
 }
 
 #[test]

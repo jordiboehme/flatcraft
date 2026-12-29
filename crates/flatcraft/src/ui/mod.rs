@@ -5531,9 +5531,11 @@ impl FlatCraftApp {
         let blade_line = result["job_id"]
             .as_u64()
             .and_then(|id| self.file_passed_by(flatcraft_engine::jobs::JobId(id)));
-        let detail = |wrote: String| match &blade_line {
-            Some(line) => format!("{wrote}\n{line}"),
-            None => wrote,
+        let wrote = |note: Toast, wrote: String| match blade_line {
+            Some((line, set)) => note
+                .with_detail(format!("{wrote}\n{line}"))
+                .with_action(set),
+            None => note.with_detail(wrote),
         };
         // The one-tap rating on the end note of a cut on a plotter, never
         // after File Output. "How did it go?" no longer opens by itself.
@@ -5573,11 +5575,8 @@ impl FlatCraftApp {
             return;
         };
         if punch {
-            self.toast(
-                Toast::success(PUNCH_IT)
-                    .with_detail(detail(first.display().to_string()))
-                    .with_reveal(first),
-            );
+            let note = wrote(Toast::success(PUNCH_IT), first.display().to_string());
+            self.toast(note.with_reveal(first));
             return;
         }
         let names: Vec<String> = files.iter().map(|f| display_name(f)).collect();
@@ -5585,11 +5584,9 @@ impl FlatCraftApp {
             .parent()
             .map(|d| d.display().to_string())
             .unwrap_or_default();
-        self.toast(
-            Toast::success(format!("Sent! {quote}"))
-                .with_detail(detail(format!("Wrote {} to {dir}", names.join(", "))))
-                .with_reveal(first),
-        );
+        let note = Toast::success(format!("Sent! {quote}"));
+        let note = wrote(note, format!("Wrote {} to {dir}", names.join(", ")));
+        self.toast(note.with_reveal(first));
     }
 
     /// Shows the end note `note` with its one-tap rating. One rating note
@@ -6849,6 +6846,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(id, toasts::ToastAction::ChangeBlade { machine, tool }) => {
                 app.change_blade(id, &machine, tool);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::PickBlade { machine }) => {
+                app.pick_blade_of(id, &machine);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, toasts::ToastAction::AskBlade { machine }) => {

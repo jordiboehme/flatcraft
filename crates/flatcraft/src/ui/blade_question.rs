@@ -5,7 +5,6 @@
 
 use egui::{Align, Layout, RichText, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
-use flatcraft_device::KnifeCompensation;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::machine_tools::{
     ANSWERED, BladeOfJob, BladeQuestion, BladeSet, checked_offset,
@@ -45,6 +44,11 @@ pub const THICK: &str = "Blades for thick material often have 0.50 mm.";
 /// The button beside the Undo of an answer.
 pub const CHANGE: &str = "Change...";
 pub const CHANGE_CARD: &str = "Opens the blade in Machines, where you type another offset.";
+
+/// The button of the notice of a written file.
+pub const SET_BLADE: &str = "Set the blade...";
+pub const SET_BLADE_CARD: &str =
+    "Opens the blade in Machines, where you set its offset. The file you wrote stays as it is.";
 
 /// "Change..." when that blade was removed since.
 pub const BLADE_GONE: &str = "That blade is not in the list of tools any more.";
@@ -116,7 +120,7 @@ pub fn set_detail(set: &BladeSet) -> Option<String> {
 /// The line in the notice of the written file that closed the question.
 pub fn file_line(offset_mm: f64) -> String {
     format!(
-        "Made with the blade offset of the preset, {} mm. Another blade? Set it in Machines.",
+        "Made with the blade offset of the preset, {} mm. Another blade may need another offset.",
         mm(offset_mm)
     )
 }
@@ -389,11 +393,7 @@ impl FlatCraftApp {
                 }
             }
             Answer::Another => {
-                let listed = lock(&self.session).list_the_blade(machine);
-                match listed {
-                    Ok(tool) => self.show_blade(machine, tool),
-                    Err(why) => self.toast(Toast::error(why)),
-                }
+                self.open_blade(machine);
             }
             Answer::Leave => {
                 let done = lock(&self.session).leave_blade_question(machine);
@@ -408,6 +408,29 @@ impl FlatCraftApp {
                     Err(why) => self.toast(Toast::error(why)),
                 }
             }
+        }
+    }
+
+    /// Opens the blade that is in `machine` in Machines. False when it could
+    /// not be put on the list; a notice says why.
+    fn open_blade(&mut self, machine: &MachineId) -> bool {
+        let listed = lock(&self.session).list_the_blade(machine);
+        match listed {
+            Ok(tool) => {
+                self.show_blade(machine, tool);
+                true
+            }
+            Err(why) => {
+                self.toast(Toast::error(why));
+                false
+            }
+        }
+    }
+
+    /// "Set the blade..." on the notice `toast` of a written file.
+    pub(crate) fn pick_blade_of(&mut self, toast: u64, machine: &MachineId) {
+        if self.open_blade(machine) {
+            self.ui.toasts.retain(|t| t.id != toast);
         }
     }
 
@@ -449,22 +472,18 @@ impl FlatCraftApp {
 
     /// The person's `job` was done. A written file has no start check, so
     /// here it counts as an answer when the question is open for its blade.
-    /// Then its notice says so with the line this returns ([`file_line`]).
-    pub(crate) fn file_passed_by(&mut self, job: JobId) -> Option<String> {
+    /// Then its notice says so with the line this returns ([`file_line`]),
+    /// and has the button that leads to the blade.
+    pub(crate) fn file_passed_by(&mut self, job: JobId) -> Option<(String, ToastAction)> {
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         let job = runner.frozen(job)?;
         if machines::kind(&job.profile) != MachineKind::File {
             return None;
         }
-        let KnifeCompensation::Host { offset_mm, .. } = job.profile.knife_compensation else {
-            return None;
-        };
-        let said = lock(&self.session).blade_of_job(&job);
-        if !matches!(said, Some(BladeOfJob::NotKnown { .. })) {
-            return None;
-        }
+        let offset_mm = lock(&self.session).unknown_offset_of_job(&job)?;
         self.blade_passed_by(&job.machine);
-        Some(file_line(offset_mm))
+        let machine = job.machine.clone();
+        Some((file_line(offset_mm), ToastAction::PickBlade { machine }))
     }
 
     /// A job of `machine` was started with the question open: that is an
