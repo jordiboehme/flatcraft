@@ -46,6 +46,7 @@ mod hidden_issues;
 mod hidden_points_safe;
 mod host_jobs;
 mod hpgl_jobs;
+mod import_by_hand;
 mod import_dxf;
 mod import_look;
 mod import_pages;
