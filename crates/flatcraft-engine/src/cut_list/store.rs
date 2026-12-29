@@ -226,12 +226,30 @@ pub(super) fn write_file(config_dir: &Path, id: &EntryId, bytes: &[u8]) -> io::R
     write_whole(&path_to_write(config_dir, id)?, bytes)
 }
 
-/// Deletes the file of the entry `id`; one without a file is no error.
-pub fn remove(config_dir: &Path, id: &EntryId) -> io::Result<()> {
-    match std::fs::remove_file(path_to_write(config_dir, id)?) {
+/// Whether the failed look at `path` means that the person removed it: `Ok`
+/// then, the error otherwise. Windows says "not found" also when something
+/// else stands in the place of the folder, which removes nothing.
+fn removed(path: &Path, e: io::Error) -> io::Result<()> {
+    if e.kind() != io::ErrorKind::NotFound {
+        return Err(e);
+    }
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    match std::fs::metadata(dir) {
+        Ok(m) if !m.is_dir() => Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{} is not a folder", dir.display()),
+        )),
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Deletes the file of the entry `id`; one without a file is no error.
+pub fn remove(config_dir: &Path, id: &EntryId) -> io::Result<()> {
+    let path = path_to_write(config_dir, id)?;
+    std::fs::remove_file(&path).or_else(|e| removed(&path, e))
 }
 
 // -------------------------------------------------------------------- reading
@@ -245,7 +263,8 @@ pub fn list(config_dir: &Path) -> Listed {
     let files = match std::fs::read_dir(&dir) {
         Ok(files) => files,
         Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound {
+            // Asked for a file in it: the folder itself may be in the way.
+            if let Err(e) = removed(&dir.join(HEAD), e) {
                 eprintln!("warning: cannot list {}: {e}", dir.display());
                 listed.not_read.push(DIR.into());
             }
@@ -299,17 +318,16 @@ pub(super) fn head(config_dir: &Path, id: &EntryId) -> Result<Entry, Unusable> {
 /// Whether the file of the entry `id` is gone. One that cannot be read is
 /// not.
 pub(crate) fn is_gone(config_dir: &Path, id: &EntryId) -> bool {
-    path(config_dir, id).is_none_or(|path| {
-        std::fs::metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-    })
+    path(config_dir, id)
+        .is_none_or(|path| std::fs::metadata(&path).is_err_and(|e| removed(&path, e).is_ok()))
 }
 
 /// All of the file of the entry `id`; `None` when it has none.
 pub(super) fn read_file(config_dir: &Path, id: &EntryId) -> io::Result<Option<Vec<u8>>> {
     let path = path_to_write(config_dir, id)?;
     let meta = match std::fs::metadata(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        meta => meta?,
+        Err(e) => return removed(&path, e).map(|()| None),
+        Ok(meta) => meta,
     };
     // Something else took its place: not opened, as in [`open`].
     if !meta.is_file() || meta.len() > MAX_FILE {
@@ -353,7 +371,13 @@ fn gone() -> CommandError {
 }
 
 fn open(path: &Path) -> Result<ZipArchive<BufReader<File>>, Unusable> {
-    let (file, len) = stored::open_file(path, MAX_FILE)?;
+    let (file, len) = stored::open_file(path, MAX_FILE).map_err(|why| match why {
+        // [`head`] must not say that an entry is gone when it is not.
+        Unusable::Missing if removed(path, io::ErrorKind::NotFound.into()).is_err() => {
+            Unusable::Damaged
+        }
+        why => why,
+    })?;
     stored::open_zip(BufReader::new(file), len)
 }
 
@@ -391,4 +415,33 @@ fn parse_head(json: &[u8]) -> Result<Entry, Unusable> {
     }
     entry.tidy();
     Ok(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows says "not found" for a path under a file, so the helper is
+    /// fed that error on every system.
+    #[test]
+    fn not_found_under_a_file_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let not_found = || io::Error::from(io::ErrorKind::NotFound);
+        let folder = dir.path().join(DIR);
+        let file = folder.join("a.fccut");
+        // No folder, then a folder without the file.
+        assert!(removed(&file, not_found()).is_ok());
+        std::fs::create_dir(&folder).unwrap();
+        assert!(removed(&file, not_found()).is_ok());
+        // Something else in the place of the folder.
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::write(&folder, b"in the way").unwrap();
+        let e = removed(&file, not_found()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotADirectory);
+        assert!(e.to_string().ends_with("is not a folder"), "{e}");
+        // Any other error stays.
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let e = removed(&file, denied).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
 }
