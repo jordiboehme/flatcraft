@@ -53,6 +53,35 @@ impl Layout {
     }
 }
 
+/// What objects are packed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Their boxes.
+    #[default]
+    Boxes,
+    /// Their real shapes, where that is better than by their boxes.
+    Shapes,
+}
+
+impl Fit {
+    /// The key in files and commands.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Boxes => "boxes",
+            Self::Shapes => "shapes",
+        }
+    }
+
+    /// The name people see.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Boxes => "By boxes",
+            Self::Shapes => "By shape",
+        }
+    }
+}
+
 /// Where each row sits across the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

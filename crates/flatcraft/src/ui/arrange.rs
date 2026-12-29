@@ -468,6 +468,7 @@ impl PlanKey {
             earlier: earlier.map_or_else(Default::default, |e| placement::EarlierCuts {
                 distance: e.distance,
                 sheets: e.sheets,
+                pieces: e.pieces,
                 of: e.of.into_iter().map(|(id, i)| (id.0, i)).collect(),
                 as_one: e.as_one,
             }),
@@ -758,10 +759,7 @@ fn auto_ghosts_by(
             .collect();
         let centres: Vec<Point> = leaves.iter().map(|o| o.transform.center_mm).collect();
         let (centres, deg) = match plan.turn_of(&id) {
-            Some(c) => (
-                placement::auto_turn(c, &centres, placement::AUTO_TURN_DEG),
-                placement::AUTO_TURN_DEG,
-            ),
+            Some((c, deg)) => (placement::auto_turn(c, &centres, deg), deg),
             None => (centres, 0.0),
         };
         for (o, c) in leaves.iter().zip(centres) {

@@ -1,0 +1,829 @@
+//! Packing by the real shapes, and the choice between that and the boxes.
+//!
+//! By boxes is what FlatCraft always did, and it stays the measure: a packing
+//! by shape counts only when it leaves fewer pieces over or is shorter
+//! ([`better_of_both`]). Every sheet and every frame decides that in this one
+//! place.
+//!
+//! The outlines come from the geometry that the boxes are measured with
+//! ([`crate::cutgeom::cut_outline`]), without what lies inside of them
+//! ([`crate::shape_pack::Outline::simple`]).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use flatcraft_core::auto_arrange::Fit;
+use flatcraft_core::document::{Document, Mirror, Object, ObjectId};
+use flatcraft_core::geometry::CutPath;
+use kurbo::{Point, Rect, Vec2};
+
+use crate::commands::{arrange_bounds, centred_arrange_bounds_turned, inside, placed_frame};
+use crate::cutgeom::{BoundsMemoKey, Knife, Traced, cut_outline};
+use crate::mirror::CutFlip;
+use crate::placement::{
+    AUTO_TURN_DEG, AutoObject, EarlierCuts, PackItem, Packing, auto_turn, pack_on_sheets, repivot,
+    snapped,
+};
+use crate::shape_pack::{Obstacle, Quarter, ShapeItem, Spacing, Work, pack_shapes};
+
+/// How much Arrange once may do ([`Work`]): some seconds at most.
+pub const ONCE: Work = Work(200_000_000);
+
+/// Why a packing that was asked for by shape is the one by boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyBoxes {
+    /// By shape is not shorter and leaves as many over, or more.
+    NotBetter,
+    /// There are so many pieces that the [`Work`] ended before all of them
+    /// were packed once.
+    TooMuchWork,
+    /// Somebody stopped it.
+    Stopped,
+    /// The design is flipped as a whole when it is cut, so it goes to one
+    /// place without earlier cuts.
+    AsOne,
+    /// Its weeding lines or objects would come nearer to an earlier cut than
+    /// by boxes.
+    NearEarlierCuts,
+}
+
+impl WhyBoxes {
+    /// For an answer: a sentence.
+    pub fn said(self) -> &'static str {
+        match self {
+            Self::NotBetter => "By shape saved nothing here, so I kept the result by boxes.",
+            Self::TooMuchWork => {
+                "There are too many shapes to pack them by shape, so I packed them by boxes. Fewer at once may work."
+            }
+            Self::Stopped => "Packing by shape was stopped, so I kept the result by boxes.",
+            Self::AsOne => {
+                "Whole layout mirrors the design as one, so next to earlier cuts I pack it by boxes."
+            }
+            Self::NearEarlierCuts => {
+                "By shape the design would come too near to an earlier cut, so I kept the result by boxes."
+            }
+        }
+    }
+}
+
+/// Where one piece goes: it turns by `turn_deg` clockwise about the centre of
+/// its box, then it moves by `by`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place<K> {
+    pub key: K,
+    pub turn_deg: f64,
+    pub by: Vec2,
+}
+
+/// The better packing of the two.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Better<K> {
+    pub places: Vec<Place<K>>,
+    pub did_not_fit: Vec<K>,
+    /// The extent of the exact boxes of the placed pieces, as in [`Packing`].
+    pub bottom: f64,
+    pub right: f64,
+    pub fit_used: Fit,
+    /// Set when shapes were asked for and boxes are the result.
+    pub why_boxes: Option<WhyBoxes>,
+    /// How much shorter it is than by boxes, mm, when as many are placed.
+    pub shorter_mm: f64,
+    /// How many more are placed than by boxes.
+    pub more: usize,
+    /// What the packing by shape took.
+    pub work_done: Work,
+}
+
+/// A piece as By shape needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shaped {
+    pub traced: Traced,
+    /// Its exact boxes after a turn by 90, 180 and 270 degrees about the
+    /// centre of its box; `None` for a turn it may not take.
+    pub turned: [Option<Rect>; 3],
+}
+
+/// What [`better_of_both`] needs beside the boxes.
+pub struct ByShape<'a, K> {
+    /// The pieces and the objects that stay, by their keys.
+    pub shapes: BTreeMap<K, Shaped>,
+    pub work: Work,
+    /// Asked now and then: true ends it.
+    pub stop: &'a dyn Fn() -> bool,
+}
+
+/// The places of a packing by boxes; `turned_box` is the exact box of a piece
+/// after a turn by [`AUTO_TURN_DEG`].
+pub(crate) fn by_boxes<K: Copy + Ord>(
+    items: &[PackItem<K>],
+    packing: Packing<K>,
+    turned_box: impl Fn(&K) -> Option<Rect>,
+) -> Better<K> {
+    let place = |p: &crate::placement::Placed<K>| {
+        let b = items.iter().find(|i| i.key == p.key)?.bounds;
+        Some(match turned_box(&p.key).filter(|_| p.turned) {
+            // The move takes the true turned box's top-left to the spot.
+            Some(tb) => Place {
+                key: p.key,
+                turn_deg: AUTO_TURN_DEG,
+                by: (b.origin() + p.delta) - tb.origin(),
+            },
+            None => Place {
+                key: p.key,
+                turn_deg: 0.0,
+                by: p.delta,
+            },
+        })
+    };
+    Better {
+        places: packing.placed.iter().filter_map(place).collect(),
+        did_not_fit: packing.did_not_fit,
+        bottom: packing.bottom,
+        right: packing.right,
+        fit_used: Fit::Boxes,
+        why_boxes: None,
+        shorter_mm: 0.0,
+        more: 0,
+        work_done: Work(0),
+    }
+}
+
+/// What the pieces of Arrange once keep clear of: the boxes as the packing by
+/// boxes gets them, the objects that stay and the earlier cuts.
+type InTheWay<'a, K> = (&'a [Vec<Rect>], &'a [(K, Rect)], &'a EarlierCuts<K>);
+
+/// [`better_of_both`] of the `items` of Arrange once, which keep clear of the
+/// objects `stay` and of the cuts of `earlier`. `boxes` are both as the packing
+/// by boxes gets them, a list for each of [`EarlierCuts::sheets`] and one for
+/// all of them. By shape each keeps its own distance.
+pub(crate) fn better_on_sheets<K: Copy + Ord>(
+    items: &[PackItem<K>],
+    (boxes, stay, earlier): InTheWay<K>,
+    of: impl Fn(&K) -> usize,
+    (area, spacing): (Rect, f64),
+    by_shape: &ByShape<K>,
+) -> Better<K> {
+    // What nobody traced counts by its box.
+    let traced = |(key, b): &(K, Rect)| match by_shape.shapes.get(key) {
+        Some(own) => Arc::new(own.traced.clone()),
+        None => Arc::new(Traced::of_box(*b)),
+    };
+    let stay: Vec<Arc<Traced>> = stay.iter().map(traced).collect();
+    let sheets: Vec<Vec<Arc<Traced>>> = (earlier.sheets.iter().enumerate())
+        .map(|(n, boxes)| match earlier.pieces.get(n) {
+            Some(pieces) if !pieces.is_empty() => pieces.clone(),
+            _ => (boxes.iter().map(|b| Arc::new(Traced::of_box(*b)))).collect(),
+        })
+        .collect();
+    let of_item = |i: &PackItem<K>| by_shape.shapes.get(&i.key).map(|own| &own.traced);
+    let own = items.iter().filter_map(of_item);
+    let off = own.chain(stay.iter().map(|t| &**t)).map(|t| t.tolerance_mm);
+    let spacing = Spacing {
+        mm: spacing,
+        tolerance_mm: off.fold(0.0, f64::max),
+    };
+    let fixed: Vec<Vec<Obstacle>> = (0..boxes.len())
+        .map(|n| {
+            let cuts: Vec<&Arc<Traced>> = match sheets.get(n) {
+                Some(own) => own.iter().collect(),
+                None => sheets.iter().flatten().collect(),
+            };
+            let stay = stay.iter().map(|t| Obstacle {
+                outline: &t.outline,
+                distance_mm: spacing.mm,
+            });
+            // The packer adds only the error of the pieces.
+            let cuts = cuts.into_iter().map(|t| Obstacle {
+                outline: &t.outline,
+                distance_mm: earlier.distance + t.tolerance_mm,
+            });
+            stay.chain(cuts).collect()
+        })
+        .collect();
+    better_of_both(items, (boxes, &fixed), of, area, spacing, by_shape)
+}
+
+/// Packs by boxes and by shape, and gives the better one: with fewer pieces
+/// left over, then shorter by the exact boxes. When both are the same it is
+/// the one by boxes, to the last bit what it is without shapes.
+///
+/// `items`, `boxes`, `of`, `area` and `spacing` are what the packing by boxes
+/// gets, with the `boxes` as obstacles. `fixed` are the same obstacles by
+/// shape, list by list. A piece that `by_shape` does not know packs by its
+/// box.
+pub(crate) fn better_of_both<K: Copy + Ord, O: AsRef<[Rect]>>(
+    items: &[PackItem<K>],
+    (boxes, fixed): (&[O], &[Vec<Obstacle>]),
+    of: impl Fn(&K) -> usize,
+    area: Rect,
+    spacing: Spacing,
+    by_shape: &ByShape<K>,
+) -> Better<K> {
+    let packing = pack_on_sheets(items, boxes, &of, area, spacing.mm);
+    let turned = |key: &K, turn: usize| by_shape.shapes.get(key)?.turned[turn];
+    let mut best = by_boxes(items, packing, |key| turned(key, 0));
+    let outline_of = |i: &PackItem<K>| match by_shape.shapes.get(&i.key) {
+        Some(own) => own.traced.outline.clone(),
+        None => Traced::of_box(i.bounds).outline,
+    };
+    let outlines: Vec<_> = items.iter().map(outline_of).collect();
+    let turns: Vec<Vec<Quarter>> = items
+        .iter()
+        .map(|i| {
+            let allowed = Quarter::ALL.into_iter().enumerate();
+            let allowed = allowed.filter(|(n, _)| *n == 0 || turned(&i.key, n - 1).is_some());
+            allowed.map(|(_, turn)| turn).collect()
+        })
+        .collect();
+    let shapes: Vec<ShapeItem<K>> = items
+        .iter()
+        .enumerate()
+        .map(|(n, i)| ShapeItem {
+            key: i.key,
+            outline: &outlines[n],
+            bounds: around_all(i.bounds, by_shape.shapes.get(&i.key)),
+            turns: &turns[n],
+        })
+        .collect();
+    let packed = pack_shapes(
+        &shapes,
+        fixed,
+        of,
+        area,
+        spacing,
+        by_shape.work,
+        by_shape.stop,
+    );
+    let Some(packed) = packed else {
+        best.why_boxes = Some(WhyBoxes::Stopped);
+        return best;
+    };
+    best.work_done = packed.work_done;
+    if packed.passes == 0 {
+        best.why_boxes = Some(WhyBoxes::TooMuchWork);
+        return best;
+    }
+    best.why_boxes = Some(WhyBoxes::NotBetter);
+    let (mut bottom, mut right) = (area.y0, area.x0);
+    let mut places = Vec::with_capacity(packed.placed.len());
+    for p in &packed.placed {
+        let Some(own) = items.iter().find(|i| i.key == p.key) else {
+            return best;
+        };
+        let b = match p.turn {
+            Quarter::Deg0 => Some(own.bounds),
+            Quarter::Deg90 => turned(&p.key, 0),
+            Quarter::Deg180 => turned(&p.key, 1),
+            Quarter::Deg270 => turned(&p.key, 2),
+        };
+        let Some(b) = b.map(|b| b + p.delta).filter(|b| inside(*b, area)) else {
+            return best;
+        };
+        (bottom, right) = (bottom.max(b.y1), right.max(b.x1));
+        places.push(Place {
+            key: p.key,
+            turn_deg: p.turn.degrees(),
+            by: p.delta,
+        });
+    }
+    let (left, was) = (packed.did_not_fit.len(), best.did_not_fit.len());
+    if (left, snapped(bottom)) >= (was, snapped(best.bottom)) {
+        return best;
+    }
+    Better {
+        places,
+        did_not_fit: packed.did_not_fit,
+        shorter_mm: if left == was {
+            best.bottom - bottom
+        } else {
+            0.0
+        },
+        more: was - left,
+        bottom,
+        right,
+        fit_used: Fit::Shapes,
+        why_boxes: None,
+        work_done: packed.work_done,
+    }
+}
+
+/// `b` as large as it has to be to hold every exact turned box of `own`, turned
+/// back: strokes and slivers are worked out anew at every turn. The centre
+/// stays.
+fn around_all(b: Rect, own: Option<&Shaped>) -> Rect {
+    let turned = own.map_or(&[][..], |own| &own.turned);
+    let more = turned.iter().enumerate().filter_map(|(n, t)| {
+        let size = match n {
+            1 => b.size().to_vec2(),
+            _ => Vec2::new(b.height(), b.width()),
+        };
+        let (t, swapped) = ((*t)?, Rect::from_center_size(b.center(), size.to_size()));
+        let x = (swapped.x0 - t.x0).max(t.x1 - swapped.x1);
+        Some(x.max((swapped.y0 - t.y0).max(t.y1 - swapped.y1)))
+    });
+    let more = more.fold(0.0, f64::max);
+    match snapped(more) > 0 {
+        true => b.inflate(more, more),
+        false => b,
+    }
+}
+
+// ------------------------------------------------------------- the outlines
+
+/// How many outlines are kept, and how many points in all of them.
+const MOST_KEPT: usize = 512;
+const MOST_POINTS: usize = 2_000_000;
+
+/// The outlines of shapes, made once and kept while the shape stays as it is.
+/// They belong to a session and never go into a project. A changed shape,
+/// scale, turn, mirror or cut option has another key. An outline keeps no shape
+/// of a closed project, only its place in the memory, so that no other shape
+/// gets the same key. Clones share what is kept.
+#[derive(Debug, Clone, Default)]
+pub struct Outlines(Arc<Mutex<Kept>>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    traced: HashMap<BoundsMemoKey, (Weak<Vec<CutPath>>, Arc<Traced>)>,
+    points: usize,
+}
+
+impl Outlines {
+    /// The outline of `o` where it lies: of what [`arrange_bounds`] is the box
+    /// of. `None` without one.
+    pub fn of(&self, o: &Object, knife: Knife) -> Option<Traced> {
+        let bounds = arrange_bounds(o, knife)?;
+        let own = match o.geometry.is_empty() {
+            true => Traced::of_box(placed_frame(o)?),
+            false => {
+                let by = o.transform.center_mm.to_vec2();
+                self.at_origin(o, knife).moved(|p| p + by)
+            }
+        };
+        // Lines without a length have a box and no outline.
+        let known = own.outline.bounds().is_some();
+        Some(if known { own } else { Traced::of_box(bounds) })
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn at_origin(&self, o: &Object, knife: Knife) -> Arc<Traced> {
+        let key = BoundsMemoKey::of(o, knife);
+        if let Some((_, traced)) = self.kept().traced.get(&key) {
+            return Arc::clone(traced);
+        }
+        #[cfg(test)]
+        tests::TRACED.with(|n| n.set(n.get() + 1));
+        let mut centred =
+            Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
+        centred.transform.center_mm = Point::ORIGIN;
+        let traced = cut_outline(&centred, knife)
+            .unwrap_or_else(|| Traced::of_lines(&centred.placed_paths()));
+        let traced = Arc::new(traced.simple());
+        let points: usize = traced.outline.loops.iter().map(|l| l.0.len()).sum();
+        let mut kept = self.kept();
+        if kept.traced.len() >= MOST_KEPT || kept.points + points > MOST_POINTS {
+            *kept = Kept::default();
+        }
+        kept.points += points;
+        let shape = Arc::downgrade(&o.geometry);
+        kept.traced.insert(key, (shape, Arc::clone(&traced)));
+        traced
+    }
+}
+
+/// The shapes of the items `units` of Arrange once, which hold the `leaves` as
+/// [`crate::placement::auto_units`] has them. With `turning` each that may
+/// turn also gets its turned boxes. `flip` is how the job is mirrored: what
+/// flips on the spot keeps the room on both sides.
+pub(crate) fn shapes_of(
+    doc: &Document,
+    leaves: &[(ObjectId, AutoObject<ObjectId>)],
+    units: &[AutoObject<ObjectId>],
+    turning: bool,
+    flip: Option<&CutFlip>,
+    (outlines, knife): (&Outlines, Knife),
+) -> BTreeMap<ObjectId, Shaped> {
+    let mut members: BTreeMap<ObjectId, Vec<&AutoObject<ObjectId>>> = BTreeMap::new();
+    for (unit, leaf) in leaves {
+        members.entry(*unit).or_default().push(leaf);
+    }
+    let bridges: Vec<&Object> = (doc.objects.iter())
+        .filter(|o| o.visible && o.bridge.is_some())
+        .collect();
+    let mut all = BTreeMap::new();
+    for unit in units {
+        let (Some(own), Some(bounds)) = (members.get(&unit.key), unit.bounds) else {
+            continue;
+        };
+        let counted: Vec<&AutoObject<ObjectId>> = (own.iter().copied())
+            .filter(|o| o.visible || !unit.visible)
+            .collect();
+        let turn = turning && unit.may_turn;
+        let traced = traced(doc, &counted, bounds, &bridges, (outlines, knife));
+        let traced = match flip {
+            Some(flip) => on_both_sides(traced, &counted, bounds, flip, turn),
+            None => traced,
+        };
+        let boxes = |deg: f64| -> Option<Rect> {
+            let of_leaf = |o: &&AutoObject<ObjectId>| {
+                let (b, o) = (o.bounds?, doc.get(o.key)?);
+                let centre = auto_turn(b.center(), &[o.transform.center_mm], deg)[0];
+                let turned = centred_arrange_bounds_turned(o, knife, deg)? + centre.to_vec2();
+                Some(repivot(turned, b.center(), bounds.center(), deg))
+            };
+            let boxes: Option<Vec<Rect>> = counted.iter().map(of_leaf).collect();
+            boxes?.into_iter().reduce(|a, b| a.union(b))
+        };
+        let turned = match turn {
+            // As the packing by boxes has it.
+            true => [unit.turned_bounds, boxes(180.0), boxes(270.0)],
+            false => [None; 3],
+        };
+        all.insert(unit.key, Shaped { traced, turned });
+    }
+    all
+}
+
+/// The outline of an item with the objects `counted` and the box `bounds`.
+fn traced(
+    doc: &Document,
+    counted: &[&AutoObject<ObjectId>],
+    bounds: Rect,
+    bridges: &[&Object],
+    (outlines, knife): (&Outlines, Knife),
+) -> Traced {
+    let mut own = Traced::default();
+    let mut parts = 0;
+    let mut frames: BTreeSet<ObjectId> = BTreeSet::new();
+    for leaf in counted {
+        let part = match leaf.frame {
+            Some((group, _)) if !frames.insert(group) => continue,
+            Some((_, frame)) => Some(Traced::of_box(frame)),
+            None => doc.get(leaf.key).and_then(|o| outlines.of(o, knife)),
+        };
+        // Its box is known, so this is never needed; the room is taken then.
+        own.join(part.unwrap_or_else(|| Traced::of_box(bounds)));
+        parts += 1;
+    }
+    // What a bridge joins is cut as one piece. The box does not count it.
+    let within = |id: &ObjectId| counted.iter().any(|o| o.key == *id);
+    for o in bridges {
+        let hosts = o.bridge.as_ref().map_or(&[][..], |b| &b.hosts);
+        if hosts.is_empty() || !hosts.iter().all(within) {
+            continue;
+        }
+        if let Some(band) = cut_outline(o, knife) {
+            let clamp = |p: Point| {
+                Point::new(
+                    p.x.clamp(bounds.x0, bounds.x1),
+                    p.y.clamp(bounds.y0, bounds.y1),
+                )
+            };
+            own.join(band.moved(clamp));
+            parts += 1;
+        }
+    }
+    if parts > 1 { own.simple() } else { own }
+}
+
+/// How far the line an item flips across may be off the middle of its box, mm.
+const MIDDLE_MM: f64 = 0.01;
+
+/// `traced` for an item that `flip` cuts the other way round: as it lies and as
+/// it is cut. One that does not flip about the middle of its box is cut
+/// elsewhere, and counts by its box as it does By boxes.
+fn on_both_sides(
+    traced: Traced,
+    counted: &[&AutoObject<ObjectId>],
+    bounds: Rect,
+    flip: &CutFlip,
+    turning: bool,
+) -> Traced {
+    if flip.mirror != Mirror::EachGroup {
+        return traced;
+    }
+    let axes: Vec<f64> = (counted.iter())
+        .filter_map(|o| flip.axes.get(&o.key).copied())
+        .collect();
+    if axes.is_empty() {
+        return traced;
+    }
+    let c = bounds.center();
+    if axes.iter().any(|x| (x - c.x).abs() > MIDDLE_MM) {
+        return Traced::of_box(bounds);
+    }
+    let mut both = traced.clone();
+    both.join(traced.moved(|p| Point::new(2.0 * c.x - p.x, p.y)));
+    if turning {
+        // Turned by a quarter it flips across its other middle.
+        both.join(traced.moved(|p| Point::new(p.x, 2.0 * c.y - p.y)));
+    }
+    both.tolerance_mm += 2.0 * MIDDLE_MM;
+    both
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many outlines this thread made.
+        pub(super) static TRACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    const AREA: Rect = Rect::new(0.0, 0.0, 100.0, 300.0);
+
+    fn drawn(d: &str) -> CutPath {
+        CutPath {
+            path: kurbo::BezPath::from_svg(d).unwrap(),
+            color: None,
+            label: None,
+            paint: Default::default(),
+        }
+    }
+
+    fn never() -> bool {
+        false
+    }
+
+    /// A "C" of 80 x 60, open to the right.
+    fn cee() -> Traced {
+        let points = [
+            (0.0, 0.0),
+            (80.0, 0.0),
+            (80.0, 8.0),
+            (8.0, 8.0),
+            (8.0, 52.0),
+            (80.0, 52.0),
+            (80.0, 60.0),
+            (0.0, 60.0),
+        ];
+        Traced {
+            outline: crate::shape_pack::Outline {
+                loops: vec![(points.map(Point::from).to_vec(), true)],
+            },
+            tolerance_mm: 0.0,
+        }
+    }
+
+    /// Packs `pieces` without a turn into `area`.
+    fn best(pieces: &[Traced], area: Rect, work: u64, stop: &dyn Fn() -> bool) -> Better<usize> {
+        let items: Vec<PackItem<usize>> = (pieces.iter().enumerate())
+            .map(|(key, p)| PackItem {
+                key,
+                bounds: p.outline.bounds().unwrap(),
+                turned: None,
+            })
+            .collect();
+        let shaped = |p: &Traced| Shaped {
+            traced: p.clone(),
+            turned: [None; 3],
+        };
+        let by_shape = ByShape {
+            shapes: pieces.iter().map(shaped).enumerate().collect(),
+            work: Work(work),
+            stop,
+        };
+        let spacing = Spacing {
+            mm: 2.0,
+            tolerance_mm: 0.0,
+        };
+        let none: (&[Vec<Rect>], &[Vec<Obstacle>]) = (&[Vec::new()], &[Vec::new()]);
+        let best = better_of_both(&items, none, |_| 0, area, spacing, &by_shape);
+        // By boxes it is always the same as without shapes.
+        if best.fit_used == Fit::Boxes {
+            let packing = pack_on_sheets(&items, none.0, |_| 0, area, 2.0);
+            let boxes = by_boxes(&items, packing, |_| None);
+            assert_eq!(best.places, boxes.places);
+            assert_eq!(best.did_not_fit, boxes.did_not_fit);
+        }
+        best
+    }
+
+    #[test]
+    fn the_shorter_one_wins_and_a_tie_is_by_boxes() {
+        let small = Traced::of_box(Rect::new(0.0, 0.0, 60.0, 36.0));
+        let won = best(&[cee(), small.clone()], AREA, ONCE.0, &never);
+        assert_eq!(
+            (won.fit_used, won.why_boxes, won.more),
+            (Fit::Shapes, None, 0)
+        );
+        assert_eq!((won.bottom, won.shorter_mm), (60.0, 38.0));
+        assert!(won.work_done > Work(0));
+        // On a wide sheet they stand side by side, which is as short.
+        let wide = Rect::new(0.0, 0.0, 300.0, 300.0);
+        let tie = best(&[cee(), small], wide, ONCE.0, &never);
+        assert_eq!(tie.why_boxes, Some(WhyBoxes::NotBetter));
+        assert_eq!(tie.fit_used, Fit::Boxes);
+    }
+
+    #[test]
+    fn fewer_left_over_beats_shorter() {
+        // By boxes only the wide one fits; by shape the "C" with a piece in
+        // its bay is longer than that and holds more.
+        let area = Rect::new(0.0, 0.0, 90.0, 60.0);
+        let pieces = [cee(), Traced::of_box(Rect::new(0.0, 0.0, 60.0, 36.0))];
+        let won = best(&pieces, area, ONCE.0, &never);
+        assert_eq!((won.fit_used, won.more), (Fit::Shapes, 1));
+        assert_eq!((won.shorter_mm, won.did_not_fit.len()), (0.0, 0));
+        // By boxes the longest one was left over, so what is there is shorter.
+        assert!(won.bottom > 59.0);
+    }
+
+    #[test]
+    fn without_a_whole_pass_or_after_a_stop_it_is_by_boxes() {
+        let pieces = [cee(), Traced::of_box(Rect::new(0.0, 0.0, 60.0, 36.0))];
+        let little = best(&pieces, AREA, 100, &never);
+        assert_eq!(little.why_boxes, Some(WhyBoxes::TooMuchWork));
+        let stopped = best(&pieces, AREA, ONCE.0, &|| true);
+        assert_eq!(stopped.why_boxes, Some(WhyBoxes::Stopped));
+    }
+
+    /// Each piece goes by the cuts of its own sheet, at their distance, and by
+    /// the objects that stay, at the spacing.
+    #[test]
+    fn a_piece_keeps_clear_of_the_cuts_of_its_own_sheet() {
+        let area = Rect::new(0.0, 0.0, 100.0, 300.0);
+        let small = Rect::new(0.0, 0.0, 40.0, 20.0);
+        let cut = Traced {
+            tolerance_mm: 0.05,
+            ..cee()
+        };
+        let earlier = EarlierCuts {
+            distance: 5.0,
+            sheets: vec![vec![Rect::new(0.0, 0.0, 80.0, 60.0)], Vec::new()],
+            pieces: vec![vec![Arc::new(cut)], Vec::new()],
+            of: BTreeMap::from([(1, 0), (2, 1)]),
+            as_one: false,
+        };
+        let object = |key: u32, b: Rect| AutoObject {
+            key,
+            visible: true,
+            bounds: Some(b),
+            may_turn: false,
+            turned_bounds: None,
+            frame: None,
+        };
+        let stay = small + Vec2::new(0.0, 100.0);
+        let objects = [object(1, small), object(2, small), object(3, stay)];
+        let by_shape = ByShape {
+            shapes: BTreeMap::new(),
+            work: ONCE,
+            stop: &never,
+        };
+        let plan = crate::placement::auto_arrange_by(
+            &objects,
+            &[1, 2],
+            (area, 2.0),
+            false,
+            &earlier,
+            Some(&by_shape),
+        );
+        assert_eq!((plan.fit_used, plan.fixed), (Fit::Shapes, vec![3]));
+        let at = |key: u32| {
+            let own = plan.moves.iter().find(|(k, _)| *k == key).unwrap();
+            small + own.1
+        };
+        // In the bay, 5 mm and the error of the file from its lines.
+        let first = at(1);
+        assert!(
+            (first.x0 - 13.05).abs() < 1e-3 && first.y0 >= 13.05 - 1e-6,
+            "{first:?}"
+        );
+        assert!(first.y1 <= 52.0 - 5.05 + 1e-6, "{first:?}");
+        // The other one is on another sheet, where the cut is not; it only
+        // keeps 2 mm from the first.
+        let second = at(2);
+        assert!(second.x0 < 80.0 && second.y1 < 60.0, "{second:?}");
+        let gap = (second.y0 - first.y1).max(first.y0 - second.y1);
+        let gap = gap.max(second.x0 - first.x1).max(first.x0 - second.x1);
+        assert!((2.0 - 1e-6..5.0).contains(&gap), "{gap}");
+    }
+
+    #[test]
+    fn an_outline_is_made_once_and_never_for_another_shape() {
+        use flatcraft_core::document::{CutMode, CutOptions};
+        use flatcraft_core::transform::Transform;
+        let path = |d: &str| Arc::new(vec![drawn(d)]);
+        let shape = path("M0 0H20V4H4V30H0Z");
+        let b = Rect::new(0.0, 0.0, 20.0, 30.0);
+        let object = |shape: &Arc<Vec<CutPath>>, t: Transform, cut: CutOptions| {
+            Object::shape_only(Arc::clone(shape), b, t, cut)
+        };
+        let place = |x: f64| Transform {
+            center_mm: Point::new(x, 50.0),
+            ..Transform::default()
+        };
+        let (kept, knife) = (Outlines::default(), Knife::default());
+        let made = |o: &Object| {
+            let before = TRACED.with(std::cell::Cell::get);
+            let own = kept.of(o, knife).unwrap();
+            // As one that is made anew.
+            assert_eq!(own, Outlines::default().of(o, knife).unwrap());
+            TRACED.with(std::cell::Cell::get) - before - 1
+        };
+        let cut = CutOptions::default();
+        assert_eq!(made(&object(&shape, place(0.0), cut)), 1);
+        // Elsewhere, and a copy.
+        assert_eq!(made(&object(&shape, place(70.0), cut)), 0);
+        let of = |change: fn(&mut Transform)| {
+            let mut t = place(0.0);
+            change(&mut t);
+            t
+        };
+        let lines = CutOptions {
+            mode: CutMode::AllLines,
+            ..cut
+        };
+        for o in [
+            object(&shape, of(|t| t.scale_x = 2.0), cut),
+            object(&shape, of(|t| t.rotation_deg = 30.0), cut),
+            object(&shape, of(|t| t.mirror = true), cut),
+            object(&shape, place(0.0), lines),
+        ] {
+            assert_eq!(made(&o), 1);
+            assert_eq!(made(&o), 0);
+        }
+        drop(shape);
+        // The room of the first may be taken by the next one.
+        for n in 0..50 {
+            let other = path(&format!("M0 0H20V4H{}V30H0Z", 5 + n % 9));
+            made(&object(&other, place(0.0), cut));
+        }
+        assert!(kept.kept().traced.len() <= MOST_KEPT);
+    }
+
+    /// Whatever an object is cut as, its outline fills the box that the
+    /// packing by boxes has, at every turn.
+    #[test]
+    fn the_box_and_the_outline_are_of_the_same_geometry() {
+        use flatcraft_core::document::{CutMode, CutOptions, StrokeMode};
+        use flatcraft_core::geometry::{Cap, FillRule, Join, Paint, StrokeInfo};
+        use flatcraft_core::transform::Transform;
+        let paths = [
+            "M0 0H20V4H4V30H0Z",
+            "M0 0C10 -8 25 9 20 20S3 31 0 12Z M5 5H8V8H5Z",
+            "M0 0L20 7 3 14",
+            // A sliver that no blade cuts, beside a square.
+            "M0 0H10V10H0Z M12 0H30V0.02H12Z",
+            "M0 0A9 5 0 1 0 18 0",
+        ];
+        let knife = Knife::default();
+        let mut looked = 0;
+        for d in paths {
+            for mode in [
+                CutMode::AllLines,
+                CutMode::ObjectOutlines,
+                CutMode::MergedOutline,
+                CutMode::VisibleOutline,
+            ] {
+                for (fill, width) in [(true, 0.0), (false, 0.0), (true, 3.0), (false, 3.0)] {
+                    let path = CutPath {
+                        paint: Paint {
+                            fill: fill.then_some(FillRule::NonZero),
+                            stroke: (width > 0.0).then_some(StrokeInfo {
+                                width_mm: width,
+                                cap: Cap::Square,
+                                join: Join::Miter { limit: 4.0 },
+                            }),
+                        },
+                        ..drawn(d)
+                    };
+                    let b = path.path.control_box();
+                    let cut = CutOptions {
+                        mode,
+                        strokes: StrokeMode::Outline,
+                        ..CutOptions::default()
+                    };
+                    for deg in [0.0, 33.0, 90.0, 180.0, 270.0] {
+                        let t = Transform {
+                            center_mm: Point::new(40.0, 60.0),
+                            rotation_deg: deg,
+                            mirror: deg > 100.0,
+                            ..Transform::default()
+                        };
+                        let shape = Arc::new(vec![path.clone()]);
+                        let o = Object::shape_only(shape, b, t, cut);
+                        let bounds = arrange_bounds(&o, knife).unwrap();
+                        let own = Outlines::default().of(&o, knife).unwrap();
+                        let lines = own.outline.bounds().unwrap();
+                        let off = own.tolerance_mm + 1e-9;
+                        let apart = [
+                            bounds.x0 - lines.x0,
+                            bounds.y0 - lines.y0,
+                            bounds.x1 - lines.x1,
+                            bounds.y1 - lines.y1,
+                        ];
+                        let same = apart.iter().all(|d| d.abs() <= off);
+                        assert!(same, "{d} {mode:?} {fill} {width} {deg}: {apart:?}");
+                        looked += 1;
+                    }
+                }
+            }
+        }
+        assert!(looked >= 400, "{looked}");
+    }
+}

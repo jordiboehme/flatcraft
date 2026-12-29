@@ -146,7 +146,7 @@ fn inside(p: Point, o: &Outline) -> bool {
     })
 }
 
-fn distance(a: &Outline, b: &Outline) -> f64 {
+pub(crate) fn distance(a: &Outline, b: &Outline) -> f64 {
     let holds = |o: &Outline, i: &Outline| i.loops.iter().any(|(l, _)| inside(l[0], o));
     let b_segments = segments(b);
     let near = segments(a)
@@ -162,7 +162,7 @@ fn distance(a: &Outline, b: &Outline) -> f64 {
 
 /// Whether a loop of `other` lies in a place that the lines of `o`
 /// enclose: a flood from outside over cells of 0.1 mm does not get there.
-fn in_a_hole(other: &Outline, o: &Outline) -> bool {
+pub(crate) fn in_a_hole(other: &Outline, o: &Outline) -> bool {
     const CELL: f64 = 0.1;
     let b = o.bounds().expect("a box").inflate(1.0, 1.0);
     let inside = |l: &&(Vec<Point>, bool)| l.0.iter().all(|p| b.contains(*p));
@@ -1160,4 +1160,74 @@ fn random_pieces_never_stand_too_near() {
         placed > 1000 && left > 100 && close > 300,
         "{placed} {left} {close}"
     );
+}
+
+/// Packed by their simple outlines, the real ones keep the distance.
+#[test]
+fn simple_outlines_keep_the_real_lines_apart() {
+    let mut fewer = 0;
+    for seed in 0..60 {
+        let r = &mut Rng(7000 + seed);
+        let pieces: Vec<Outline> = (0..2 + r.below(8))
+            .map(|_| {
+                // A shape with many points, and things in and around it.
+                let k = r.range(8.0, 20.0);
+                let c = (k + 1.0, k + 1.0);
+                let mut o = moved(&regular(300 + r.below(500), k), c);
+                for _ in 0..r.below(12) {
+                    let at = (r.range(0.0, 2.0 * k), r.range(0.0, 2.0 * k));
+                    o = both(o, moved(&random_shape(r), (at.0 - 100.0, at.1 - 100.0)));
+                }
+                o
+            })
+            .collect();
+        let simple: Vec<(Outline, f64)> = pieces.iter().map(|p| p.clone().simple()).collect();
+        let points = |o: &Outline| o.loops.iter().map(|l| l.0.len()).sum::<usize>();
+        for (real, (few, _)) in pieces.iter().zip(&simple) {
+            fewer += usize::from(2 * points(few) < points(real));
+        }
+        let mut c = Case::new(
+            simple.iter().map(|s| s.0.clone()).collect(),
+            150.0,
+            400.0,
+            1.0,
+        );
+        c.boxes = pieces.iter().map(|p| p.bounds().unwrap()).collect();
+        c.tolerance = simple.iter().map(|s| s.1).fold(0.0, f64::max);
+        let p = c.packed();
+        c.pieces = pieces;
+        let at = c.places(&p);
+        for (n, (a, own)) in at.iter().enumerate() {
+            for (b, other) in &at[..n] {
+                let d = distance(own, other);
+                assert!(d >= 1.0 - EXACT, "{seed}: {a} is {d} from {b}");
+                assert!(
+                    !in_a_hole(own, other) && !in_a_hole(other, own),
+                    "{seed}: {a} {b}"
+                );
+            }
+        }
+    }
+    assert!(fewer > 100, "{fewer}");
+}
+
+/// Thousands of points inside of a piece cost about as much as none.
+#[test]
+fn what_lies_inside_costs_nothing() {
+    let plain = star(12, 30.0);
+    let mut full = plain.clone();
+    for n in 0..100 {
+        let a = f64::from(n) * 2.4;
+        let r = f64::from(n).sqrt();
+        let at = (r * a.cos(), r * a.sin());
+        full = both(full, moved(&regular(30, 0.2), at));
+    }
+    let work = |o: &Outline| {
+        let c = Case::new(vec![o.clone(); 4], 200.0, 400.0, 2.0);
+        c.packed().work_done.0
+    };
+    let simple = work(&full.clone().simple().0);
+    let (alone, all) = (work(&plain), work(&full));
+    assert!(simple <= alone + alone / 20, "{simple} {alone}");
+    assert!(all > 2 * alone, "{all} {alone}");
 }

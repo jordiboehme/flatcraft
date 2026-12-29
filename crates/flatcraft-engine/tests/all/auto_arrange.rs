@@ -896,7 +896,7 @@ fn a_group_holding_a_test_pattern_never_turns() {
         &Default::default(),
     );
     let unit = placement::auto_units(&free)[0].bounds.unwrap();
-    assert_eq!(plan.turned, vec![(7, unit.center())]);
+    assert_eq!(plan.turned, vec![(7, unit.center(), 90.0)]);
     // The group's turned box is the members' turned boxes about the
     // group's centre: the swapped group box.
     let tb = placement::auto_units(&free)[0].turned_bounds.unwrap();

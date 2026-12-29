@@ -1042,6 +1042,10 @@ pub struct Session {
     /// The earlier cuts that the running call names itself, only for as long
     /// as it runs ([`crate::earlier::around::Named`]).
     pub(crate) earlier_call: Option<Arc<crate::earlier::around::Named>>,
+    /// The outlines of shapes that were packed by shape.
+    pub(crate) outlines: crate::by_shape::Outlines,
+    /// What stops the command that runs in this scratch session.
+    pub(crate) pace: Option<Arc<crate::handwriting::Pace>>,
     /// Tests only: runs in the compute step of every command that runs off
     /// the session lock (`crate::unlocked`), without the lock, with the
     /// command id.
@@ -1243,6 +1247,8 @@ impl Session {
             journal_reader: JournalReader::default(),
             earlier_known: Vec::new(),
             earlier_call: None,
+            outlines: Default::default(),
+            pace: None,
             unlocked_hook: None,
         };
         s.docs.push(s.new_doc_state());
@@ -1320,6 +1326,8 @@ impl Session {
             journal_reader: self.journal_reader.clone(),
             earlier_known: self.earlier_known.clone(),
             earlier_call: self.earlier_call.clone(),
+            outlines: self.outlines.clone(),
+            pace: None,
             unlocked_hook: None,
         }
     }

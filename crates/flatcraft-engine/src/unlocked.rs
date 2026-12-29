@@ -374,6 +374,9 @@ fn execute_on(
     if id == crate::commands::earlier::GET {
         return crate::commands::earlier::execute(session, params, origin);
     }
+    if crate::commands::arrange::is_by_shape(id, &params) {
+        return by_shape(session, doc, id, params, origin, pace);
+    }
     if let Some(ids) = crate::commands::earlier::named_in(id, &params) {
         return around_named(session, doc, id, params, origin, ids);
     }
@@ -415,6 +418,60 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// `arrange.auto` by shape: packed off the lock on a snapshot, and stored when
+/// the design and the ticks of the earlier cuts are as they were. `pace` stops
+/// it, then nothing moves.
+fn by_shape(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
+) -> Result<Value, CommandError> {
+    let named = match crate::commands::earlier::named_in(id, &params) {
+        None => None,
+        Some(ids) => {
+            let (asked, hook) = {
+                let mut s = lock(session);
+                begin(&mut s, origin);
+                let st = &s.docs[target(&s, doc, id)?];
+                let asked = crate::earlier::around::Asked::of_design(&s, st, ids);
+                (asked, s.unlocked_hook.clone())
+            };
+            Some(Arc::new(compute(id, hook, || asked.read())?))
+        }
+    };
+    split(
+        session,
+        doc,
+        id,
+        origin,
+        "the objects were arranged",
+        |scratch| {
+            scratch.pace.clone_from(&pace);
+            run_known(scratch, id, params.clone(), origin, named.clone())
+        },
+        Ok,
+    )
+}
+
+/// `id` in the active document of `s` with the earlier cuts the call names, and
+/// how the design lies to them in the answer.
+fn run_known(
+    s: &mut Session,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    named: Option<Arc<crate::earlier::around::Named>>,
+) -> Result<Value, CommandError> {
+    let mut reply = knowing(s, named.clone(), |s| s.execute(id, params, origin))?;
+    if let Some(named) = named {
+        reply["around"] = named.answer_in(s, s.doc());
+    }
+    Ok(reply)
 }
 
 /// `id` under the lock, around the earlier cuts `ids` that this call names
@@ -517,13 +574,7 @@ fn locked_with(
             );
             Err(internal_error(id))
         }
-        Some(_) | None => {
-            let mut reply = knowing(&mut s, named.clone(), |s| s.execute(id, params, origin))?;
-            if let Some(named) = named {
-                reply["around"] = named.answer_in(&s, s.doc());
-            }
-            Ok(reply)
-        }
+        Some(_) | None => run_known(&mut s, id, params, origin, named),
     }
 }
 
@@ -1520,14 +1571,20 @@ fn split<T>(
     run: impl Fn(&mut Session) -> Result<T, CommandError>,
     finish: impl FnOnce(T) -> Result<Value, CommandError>,
 ) -> Result<Value, CommandError> {
+    // What by shape goes around: a tick changes no design.
+    let ticks = |s: &Session, index: usize| {
+        let asks = id == crate::commands::arrange::AUTO;
+        asks.then(|| crate::earlier::around::Around::of(s, &s.docs[index]))
+    };
     for _ in 0..TRIES {
-        let (mut scratch, key, base, hook) = {
+        let (mut scratch, key, ticked, base, hook) = {
             let mut s = lock(session);
             begin(&mut s, origin);
             let index = target(&s, doc, id)?;
             (
                 s.scratch_of(index),
                 Key::of(&s, index),
+                ticks(&s, index),
                 s.docs[index].twin_base(),
                 s.unlocked_hook.clone(),
             )
@@ -1543,7 +1600,8 @@ fn split<T>(
             };
             // An agent's command reads the active document: another one
             // active now is a change too.
-            let fresh = Key::of(&s, index) == key && (doc.is_some() || index == s.active);
+            let same = Key::of(&s, index) == key && ticks(&s, index) == ticked;
+            let fresh = same && (doc.is_some() || index == s.active);
             if fresh {
                 let twin = scratch
                     .docs

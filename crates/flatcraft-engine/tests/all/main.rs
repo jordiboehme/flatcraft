@@ -12,6 +12,7 @@ mod auto_group;
 mod basic_shapes;
 mod benchmarks;
 mod bridges;
+mod by_shape;
 mod cache;
 mod calibrate;
 mod centre_sheets;

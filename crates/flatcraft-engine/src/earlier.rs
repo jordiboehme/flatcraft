@@ -28,6 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::commands::effective_media;
 use crate::cut_list::fits::reason;
 use crate::cut_list::sheet::GAP_MM;
+use crate::cutgeom::Traced;
 use crate::cutlog::{self, CutEntry, CutLog, JobEnd, LoggedStep};
 use crate::destination::Destination;
 use crate::jobs::StepState;
@@ -268,6 +269,9 @@ pub struct Ghosts {
     /// The room that is taken, one box for each piece, without the distance.
     /// None lies inside another one.
     pub boxes: Vec<Rect>,
+    /// The lines of each piece, for what goes by the real shapes: all that an
+    /// object cut together, and every weeding line and warm-up cut.
+    pub pieces: Vec<Arc<Traced>>,
     /// What to tell the person of each ticked job whose place is not known.
     pub missing: Vec<String>,
 }
@@ -976,6 +980,7 @@ impl Look {
         let mut drawn = HashSet::new();
         let mut ghosts = Ghosts::default();
         let mut boxes = Vec::new();
+        let mut pieces = Vec::new();
         for id in ids {
             let entry = entry_of(id);
             let outline = (read.entry(entry)).or_insert_with(|| look.outline(entry));
@@ -984,6 +989,7 @@ impl Look {
             match paths {
                 Ok(paths) => {
                     boxes.extend(boxes_of(&paths));
+                    pieces.extend(pieces_of(&paths));
                     let rings = paths.iter().map(|p| ring(p));
                     ghosts
                         .rings
@@ -996,6 +1002,14 @@ impl Look {
             }
         }
         ghosts.boxes = outer(boxes);
+        // The same piece at the same place twice is there once.
+        let mut known = HashSet::new();
+        let lines = |t: &Traced| -> Vec<(bool, Vec<(i64, i64)>)> {
+            let loops = t.outline.loops.iter();
+            loops.map(|(line, closed)| (*closed, whole(line))).collect()
+        };
+        pieces.retain(|t| known.insert(lines(t)));
+        ghosts.pieces = pieces.into_iter().map(Arc::new).collect();
         ghosts
     }
 
@@ -1089,6 +1103,32 @@ fn ring(p: &OutlinePath) -> Vec<Point> {
 fn whole(ring: &[Point]) -> Vec<(i64, i64)> {
     let um = |mm: f64| (mm * 1000.0).round() as i64;
     ring.iter().map(|p| (um(p.x), um(p.y))).collect()
+}
+
+/// The lines of the pieces that [`boxes_of`] has the boxes of, each line once
+/// however many passes it had.
+fn pieces_of(paths: &[&OutlinePath]) -> Vec<Traced> {
+    let mut drawn = HashSet::new();
+    let mut objects: BTreeMap<u64, Traced> = BTreeMap::new();
+    let mut pieces = Vec::new();
+    for p in paths {
+        let line = ring(p);
+        match p.kind {
+            ToolpathKind::Cut => {
+                let own = objects.entry(p.object).or_default();
+                if drawn.insert((p.object, whole(&line))) {
+                    own.add_cut(&line, outlines::THINNED_MM);
+                }
+            }
+            ToolpathKind::Weed | ToolpathKind::Alignment => {
+                let mut own = Traced::default();
+                own.add_cut(&line, outlines::THINNED_MM);
+                pieces.push(own);
+            }
+        }
+    }
+    pieces.extend(objects.into_values());
+    pieces.into_iter().map(Traced::simple).collect()
 }
 
 /// The boxes of one job: what each object cuts together. A weeding line and

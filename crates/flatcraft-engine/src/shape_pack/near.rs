@@ -97,6 +97,16 @@ impl Shape {
         })
     }
 
+    /// How many loops there are.
+    pub fn loops(&self) -> usize {
+        self.loops.len()
+    }
+
+    /// The loop of each of [`Shape::segs`].
+    pub fn loop_of(&self) -> impl Iterator<Item = u32> + '_ {
+        self.loop_of.iter().copied()
+    }
+
     fn top(&self) -> Group {
         (self.groups.len() - 1, 0)
     }
@@ -117,7 +127,7 @@ impl Shape {
     }
 
     /// Whether `p` lies in a closed loop (one that is wound around it).
-    fn holds(&self, p: Point, meter: &mut Meter) -> Result<bool, Halt> {
+    pub fn holds(&self, p: Point, meter: &mut Meter) -> Result<bool, Halt> {
         let mut wound: Vec<(u32, i32)> = Vec::new();
         let mut open = vec![self.top()];
         while let Some(g) = open.pop() {
@@ -214,9 +224,9 @@ fn cross(s: &Seg, t: &Seg) -> bool {
     side(s, t.a) * side(s, t.b) < 0.0 && side(t, s.a) * side(t, s.b) < 0.0
 }
 
-/// Whether `a`, moved by `by`, is at least `gap` away from `b`, with no
-/// part of one inside a closed loop of the other.
-pub(super) fn is_clear(
+/// Whether no line of `a`, moved by `by`, is nearer than `gap` to one of `b`
+/// or crosses it. One may still lie in the other.
+pub(super) fn lines_clear(
     a: &Shape,
     by: Vec2,
     b: &Shape,
@@ -241,7 +251,19 @@ pub(super) fn is_clear(
         },
         meter,
     )?;
-    if hit.get() {
+    Ok(!hit.get())
+}
+
+/// Whether `a`, moved by `by`, is at least `gap` away from `b`, with no
+/// part of one inside a closed loop of the other.
+pub(super) fn is_clear(
+    a: &Shape,
+    by: Vec2,
+    b: &Shape,
+    gap: f64,
+    meter: &mut Meter,
+) -> Result<bool, Halt> {
+    if !lines_clear(a, by, b, gap, meter)? {
         return Ok(false);
     }
     if !meet(a.bounds + by, b.bounds) {

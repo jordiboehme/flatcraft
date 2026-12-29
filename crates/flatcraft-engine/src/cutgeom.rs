@@ -42,6 +42,7 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, Vec
 
 use crate::job::{JobInput, JobObject};
 use crate::line_styles::RingStyles;
+use crate::shape_pack::Outline;
 use flatcraft_core::document::Document;
 use flatcraft_core::line_style::LineStyle;
 
@@ -1178,26 +1179,7 @@ fn cut_bounds_in(
     }
     let mut centred = object.transform;
     centred.center_mm = Point::ORIGIN;
-    let t = &centred;
-    let key = BoundsMemoKey {
-        geometry: Arc::as_ptr(&object.geometry) as usize,
-        numbers: [
-            t.scale_x,
-            t.scale_y,
-            t.rotation_deg,
-            object.local_bounds.x0,
-            object.local_bounds.y0,
-            object.local_bounds.x1,
-            object.local_bounds.y1,
-            auto_threshold_mm(&object.cut, knife.min_width_mm),
-            knife.min_width_mm,
-            knife.tolerance_mm,
-        ]
-        .map(f64::to_bits),
-        mirror: t.mirror,
-        mode: object.cut.mode as u8,
-        strokes: object.cut.strokes as u8,
-    };
+    let key = BoundsMemoKey::of(object, knife);
     let found = memo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1272,14 +1254,39 @@ fn loose_box(geometry: &[CutPath], transform: &Transform, local_bounds: Rect) ->
     Some(b.inflate(grow, grow))
 }
 
-/// What a box of [`cut_bounds`] depends on, but the position.
+/// What a box of [`cut_bounds`] and the outline ([`cut_outline`]) depend on, but the position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct BoundsMemoKey {
+pub(crate) struct BoundsMemoKey {
     geometry: usize,
     numbers: [u64; 10],
     mirror: bool,
     mode: u8,
     strokes: u8,
+}
+
+impl BoundsMemoKey {
+    pub(crate) fn of(object: &Object, knife: Knife) -> Self {
+        let t = &object.transform;
+        Self {
+            geometry: Arc::as_ptr(&object.geometry) as usize,
+            numbers: [
+                t.scale_x,
+                t.scale_y,
+                t.rotation_deg,
+                object.local_bounds.x0,
+                object.local_bounds.y0,
+                object.local_bounds.x1,
+                object.local_bounds.y1,
+                auto_threshold_mm(&object.cut, knife.min_width_mm),
+                knife.min_width_mm,
+                knife.tolerance_mm,
+            ]
+            .map(f64::to_bits),
+            mirror: t.mirror,
+            mode: object.cut.mode as u8,
+            strokes: object.cut.strokes as u8,
+        }
+    }
 }
 
 /// The boxes [`cut_bounds`] worked out, the most recently used ones. Each
@@ -1349,38 +1356,233 @@ static BOUNDS_MEMO: std::sync::OnceLock<std::sync::Mutex<BoundsMemo>> = std::syn
 /// At most this many boxes are kept; the least recently used goes first.
 const BOUNDS_MEMO_SIZE: usize = 256;
 
-/// [`cut_bounds`] of geometry placed with `affine` and cut with `options`,
-/// worked out every time. The cross-object modes take the box of the
-/// object outlines: it holds every piece they cut, whatever the other
+/// `options` for a box of what is cut with `knife`. The cross-object modes take
+/// the object outlines: they hold every piece that is cut, whatever the other
 /// objects do.
+fn for_box(options: &CutOptions, knife: Knife) -> CutOptions {
+    let mut options = for_knife(options, knife.min_width_mm);
+    if options.mode.is_cross_object() {
+        options.mode = CutMode::ObjectOutlines;
+    }
+    options
+}
+
+/// [`cut_bounds`] of geometry placed with `affine` and cut with `options`,
+/// worked out every time.
 pub fn cut_bounds_of(
     geometry: &[CutPath],
     options: &CutOptions,
     affine: Affine,
     knife: Knife,
 ) -> Option<Rect> {
-    let options = &for_knife(options, knife.min_width_mm);
-    let outlines = CutOptions {
-        mode: CutMode::ObjectOutlines,
-        ..*options
-    };
-    let options = if options.mode.is_cross_object() {
-        &outlines
-    } else {
-        options
-    };
+    let options = &for_box(options, knife);
     geometry
         .iter()
-        .filter_map(|p| {
-            if cuts_its_fill(p, options, affine) {
-                let (cut, left) =
-                    cut_path_counted(p, options, affine, knife.tolerance_mm, knife.min_width_mm);
-                path_box(p, options, affine, &cut, left.slivers)
-            } else {
-                shape_bounds(p, options, affine)
-            }
-        })
+        .filter_map(|p| measured(p, options, affine, knife)?.bounds())
         .reduce(|a, b| a.union(b))
+}
+
+/// The lines that [`cut_bounds`] measures, as they lie on the mat, flattened
+/// ([`Traced::new`]): `None` when it is.
+pub fn cut_outline(object: &Object, knife: Knife) -> Option<Traced> {
+    if let Some(b) = &object.bridge {
+        let points = crate::bridge::object::placed_points(object);
+        return band_outline(&points, b.width_mm);
+    }
+    let options = for_box(&object.cut, knife);
+    let affine = object.transform.affine(object.local_bounds);
+    let all = (object.geometry.iter()).filter_map(|p| measured(p, &options, affine, knife));
+    let all: Vec<Drawn> = all.collect();
+    (!all.is_empty()).then(|| Traced::new(&all))
+}
+
+/// The band of a bridge along `points` with round ends: it holds the band as
+/// it is cut and fills its [`crate::bridge::span::band_box`].
+fn band_outline(points: &[[f64; 2]], width_mm: f64) -> Option<Traced> {
+    let mut line = BezPath::new();
+    line.move_to(Point::from((points.first()?[0], points.first()?[1])));
+    for p in &points[1..] {
+        line.line_to(Point::from((p[0], p[1])));
+    }
+    let style = Stroke::new(width_mm).with_caps(kurbo::Cap::Round);
+    let band = kurbo::stroke(
+        line.iter(),
+        &style,
+        &StrokeOpts::default(),
+        BOUNDS_TOLERANCE_MM,
+    );
+    Some(Traced::new(&[Drawn {
+        band: Some(band),
+        ..Drawn::default()
+    }]))
+}
+
+/// What one path takes on the mat: its box and its outline are both made of
+/// this.
+#[derive(Debug, Default)]
+struct Drawn {
+    /// The edges of its stroke.
+    band: Option<BezPath>,
+    /// Its line, and whether that is the edge of a filled area.
+    line: Option<(BezPath, bool)>,
+    /// The pieces that are left of it where slivers are not cut.
+    pieces: Vec<BezPath>,
+}
+
+impl Drawn {
+    fn bounds(&self) -> Option<Rect> {
+        let line = self.line.iter().map(|(line, _)| line);
+        let all = self.band.iter().chain(line).chain(&self.pieces);
+        all.map(Shape::bounding_box).reduce(|a, b| a.union(b))
+    }
+}
+
+/// What a box of `path` measures (see [`path_box`]). `options` are those of
+/// [`for_box`].
+fn measured(path: &CutPath, options: &CutOptions, affine: Affine, knife: Knife) -> Option<Drawn> {
+    if cuts_its_fill(path, options, affine) {
+        let (pieces, left) = cut_path_counted(
+            path,
+            options,
+            affine,
+            knife.tolerance_mm,
+            knife.min_width_mm,
+        );
+        if left.slivers > 0 {
+            return (!pieces.is_empty()).then(|| Drawn {
+                pieces,
+                ..Drawn::default()
+            });
+        }
+    }
+    drawn_shape(path, options, affine)
+}
+
+/// The lines of a piece for [`crate::shape_pack`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Traced {
+    pub outline: Outline,
+    /// How far they may be off the real ones, mm: nothing for straight lines.
+    pub tolerance_mm: f64,
+}
+
+/// What curves are flattened with, mm, and how far they may be off then:
+/// kurbo aims at the first and does not promise it.
+const FLAT_MM: f64 = 0.005;
+const CURVE_OFF_MM: f64 = 0.01;
+
+/// How near to its start a line that was cut is closed, mm: twice what the
+/// files thin it by.
+const BACK_MM: f64 = 0.1;
+
+impl Traced {
+    fn new(all: &[Drawn]) -> Self {
+        let mut own = Self::default();
+        for drawn in all {
+            if let Some(band) = &drawn.band {
+                own.add(band, true);
+                own.tolerance_mm = CURVE_OFF_MM + BOUNDS_TOLERANCE_MM;
+            }
+            if let Some((line, filled)) = &drawn.line {
+                own.add(line, *filled);
+            }
+            for piece in &drawn.pieces {
+                own.add(piece, true);
+            }
+        }
+        own
+    }
+
+    /// The lines `paths` as they are drawn.
+    pub fn of_lines(paths: &[CutPath]) -> Self {
+        let mut own = Self::default();
+        for p in paths {
+            own.add(&p.path, false);
+        }
+        own
+    }
+
+    /// The edge of `b`.
+    pub fn of_box(b: Rect) -> Self {
+        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
+        let edge = corners.map(Point::from).to_vec();
+        Self {
+            outline: Outline {
+                loops: vec![(edge, true)],
+            },
+            tolerance_mm: 0.0,
+        }
+    }
+
+    /// Adds the subpaths of `path`; `filled`: an open one is an area too.
+    fn add(&mut self, path: &BezPath, filled: bool) {
+        let curve = |el: &PathEl| matches!(el, PathEl::QuadTo(..) | PathEl::CurveTo(..));
+        if path.elements().iter().any(curve) {
+            self.tolerance_mm = self.tolerance_mm.max(CURVE_OFF_MM);
+        }
+        let mut flat = Vec::new();
+        kurbo::flatten(path.iter(), FLAT_MM, |el| flat.push(el));
+        for sub in subpaths(flat) {
+            let ends = sub.segments.iter().filter_map(PathEl::end_point);
+            let mut points: Vec<Point> = std::iter::once(sub.start).chain(ends).collect();
+            let closed =
+                sub.closed || filled || (points.len() > 3 && points[0] == points[points.len() - 1]);
+            if closed && points.len() > 1 && points[0] == points[points.len() - 1] {
+                points.pop();
+            }
+            self.outline.loops.push((points, closed));
+        }
+    }
+
+    /// Adds the line through `points` as the tip went, which is off the real
+    /// one by `off_mm` at most. Where it came back to its start it is closed;
+    /// what it cut on from there is a line of its own.
+    pub(crate) fn add_cut(&mut self, points: &[Point], off_mm: f64) {
+        self.tolerance_mm = self.tolerance_mm.max(off_mm);
+        let Some(first) = points.first() else {
+            return;
+        };
+        let back = (3..points.len()).find(|i| points[*i].distance(*first) <= BACK_MM);
+        let loops = &mut self.outline.loops;
+        match back {
+            Some(i) => {
+                loops.push((points[..i].to_vec(), true));
+                if i + 1 < points.len() {
+                    loops.push((points[i..].to_vec(), false));
+                }
+            }
+            None => loops.push((points.to_vec(), false)),
+        }
+    }
+
+    /// With the lines of `other` too.
+    pub fn join(&mut self, other: Self) {
+        self.outline.loops.extend(other.outline.loops);
+        self.tolerance_mm = self.tolerance_mm.max(other.tolerance_mm);
+    }
+
+    /// With every point where `to` puts it.
+    #[must_use]
+    pub fn moved(&self, to: impl Fn(Point) -> Point) -> Self {
+        let loops = self.outline.loops.iter();
+        let loops = loops.map(|(l, closed)| (l.iter().map(|p| to(*p)).collect(), *closed));
+        Self {
+            outline: Outline {
+                loops: loops.collect(),
+            },
+            tolerance_mm: self.tolerance_mm,
+        }
+    }
+
+    /// With fewer lines ([`Outline::simple`]).
+    #[must_use]
+    pub fn simple(self) -> Self {
+        let (outline, off) = self.outline.simple();
+        Self {
+            outline,
+            tolerance_mm: self.tolerance_mm + off,
+        }
+    }
 }
 
 /// True if the cut of `path` is the edge of its fill (an outline mode,
@@ -1448,31 +1650,37 @@ pub fn outline_width(
 /// The box of the drawn shape of `path` as it is cut: the stroke outline
 /// for an outlined stroke, else the centre line (a fill's edge lies on it).
 fn shape_bounds(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Rect> {
+    drawn_shape(path, options, affine)?.bounds()
+}
+
+/// What [`shape_bounds`] measures.
+fn drawn_shape(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Drawn> {
     let placed = affine * &path.path;
     if !flatcraft_core::geometry::has_segments(&placed) {
         return None;
     }
-    let centre = placed.bounding_box();
-    let style = options
-        .mode
-        .cuts_outlines()
+    let outlines = options.mode.cuts_outlines();
+    let filled = outlines && path.paint.fill.is_some();
+    let style = outlines
         .then(|| outline_style(path.paint, options, affine))
         .flatten();
     let Some(style) = style.filter(|_| is_finite(&placed)) else {
-        return Some(centre);
+        return Some(Drawn {
+            line: Some((placed, filled)),
+            ..Drawn::default()
+        });
     };
     let closed = close_meeting_ends(&placed);
-    let outline = kurbo::stroke(
+    let band = kurbo::stroke(
         closed.iter(),
         &style,
         &StrokeOpts::default(),
         BOUNDS_TOLERANCE_MM,
     );
-    let stroke = outline.bounding_box();
-    Some(if path.paint.fill.is_some() {
-        stroke.union(centre)
-    } else {
-        stroke
+    Some(Drawn {
+        band: Some(band),
+        line: filled.then_some((placed, true)),
+        pieces: Vec::new(),
     })
 }
 

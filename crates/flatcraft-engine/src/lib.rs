@@ -25,6 +25,7 @@ pub mod basic_shape;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod bridge;
+pub mod by_shape;
 pub mod calibrate;
 pub mod clipboard;
 pub mod colours;

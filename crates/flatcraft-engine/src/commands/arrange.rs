@@ -1,7 +1,7 @@
 //! Arrange commands: align, distribute and Arrange once (packing).
 
-use flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
-use flatcraft_core::document::{Object, ObjectId};
+use flatcraft_core::auto_arrange::{DEFAULT_SPACING_MM, Fit};
+use flatcraft_core::document::{Document, Object, ObjectId};
 use kurbo::{Rect, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,7 +11,9 @@ use super::{
     cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, refuse_members,
     resolve_ids, translate, unit_leaves, units_named,
 };
+use crate::by_shape::{self, ByShape, WhyBoxes, shapes_of};
 use crate::earlier::around::{self, Around, Named};
+use crate::mirror::{MirrorFacts, cut_flip};
 use crate::offset::links::{joined, outline_sources, redirect};
 use crate::placement;
 use crate::report::Report;
@@ -324,10 +326,35 @@ pub struct AutoParams {
     /// better (default false). Leave it off for material with a direction.
     #[serde(default)]
     pub allow_turning: bool,
+    /// boxes (default) packs by the bounding boxes. shapes also packs by the real outlines, so a piece may reach into the bay of another one, and keeps the better result of the two. It can take some seconds.
+    #[serde(default)]
+    pub fit: FitParam,
     /// The earlier jobs to go around in this call, by their ids (see earlier.get): in place of those the person ticked, and also while the person has earlier cuts switched off. An empty list goes around none. The check before the cut still goes by what the person ticked. Default: what the person ticked.
     #[serde(default)]
     pub around: Option<Vec<String>>,
 }
+
+/// What `arrange.auto` packs by ([`Fit`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FitParam {
+    /// The bounding boxes.
+    #[default]
+    Boxes,
+    /// The real outlines, where that is better than the boxes.
+    Shapes,
+}
+
+/// The id of Arrange once.
+pub(crate) const AUTO: &str = "arrange.auto";
+
+/// Whether the call `id` with `params` packs by shape, which may take seconds.
+pub(crate) fn is_by_shape(id: &str, params: &Value) -> bool {
+    id == AUTO && params.get("fit").and_then(Value::as_str) == Some(Fit::Shapes.key())
+}
+
+/// Why nothing moved after a stop.
+pub const STOPPED: &str = "Stopped. Nothing was moved.";
 
 /// What a turn and a move of a unit change, to put back exactly when the
 /// unit does not fit after all: each object's transform and each group's
@@ -413,6 +440,62 @@ pub(crate) fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Op
     Some(placement::turned_box(b, o.transform.center_mm, centred))
 }
 
+/// Adds to an answer which way won, and by how much.
+fn say_fit(out: &mut Value, (used, why): (Fit, Option<WhyBoxes>), shorter_mm: f64, more: usize) {
+    out["fit_used"] = used.key().into();
+    out["shorter_mm"] = shorter_mm.into();
+    out["more_placed"] = more.into();
+    if let Some(why) = why {
+        out["why_boxes"] = why.said().into();
+    }
+}
+
+/// What [`apply`] did.
+struct Applied {
+    placed: Vec<ObjectId>,
+    turned: Vec<ObjectId>,
+    did_not_fit: Vec<ObjectId>,
+}
+
+/// Turns and moves the items of `plan`, each with its objects `members`.
+fn apply(
+    doc: &mut Document,
+    plan: &placement::AutoPlan<ObjectId>,
+    members: &impl Fn(ObjectId) -> Vec<ObjectId>,
+    area: Rect,
+    mw: crate::cutgeom::Knife,
+) -> Result<Applied, CommandError> {
+    let mut done = Applied {
+        placed: Vec::new(),
+        turned: Vec::new(),
+        did_not_fit: plan.did_not_fit.clone(),
+    };
+    for &(id, d) in &plan.moves {
+        let objects = members(id);
+        let Some((centre, deg)) = plan.turn_of(&id) else {
+            // Never report an object as placed unless it really is inside.
+            if place_unit(doc, id, &objects, d, area, mw)? {
+                done.placed.push(id);
+            } else {
+                done.did_not_fit.push(id);
+            }
+            continue;
+        };
+        // The turn, then the move, in this one undo step; when the unit is
+        // not inside after all, both are taken back exactly.
+        let saved = Saved::of(doc, &objects);
+        turn_unit(doc, &objects, centre, deg, &[])?;
+        if place_unit(doc, id, &objects, d, area, mw)? {
+            done.placed.push(id);
+            done.turned.push(id);
+        } else {
+            saved.restore(doc)?;
+            done.did_not_fit.push(id);
+        }
+    }
+    Ok(done)
+}
+
 fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandError> {
     // The range of spacing_mm is the schema's (checked by the registry).
     // JSON has no NaN or infinity; this guards a caller that builds the
@@ -432,6 +515,9 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     let mw = knife_of(s);
     let earlier = Named::or_ticked(p.around.as_deref(), s, s.doc())?;
     let as_one = !earlier.is_idle() && around::flips_as_one(s, &s.doc().document);
+    let facts = MirrorFacts::from_session(&s.doc().document, s);
+    let (outlines, pace) = (s.outlines.clone(), s.pace.clone());
+    let stop = move || pace.as_ref().is_some_and(|p| p.is_stopped());
     let doc = &mut s.doc_mut().document;
     // A whole group packs as one item, a member picked inside a group
     // alone (see `placement::auto_keys` and `placement::auto_units`).
@@ -450,13 +536,17 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         .collect();
     // Only bridges chosen: nothing to pack (no units means every object).
     if units.is_empty() && !named.is_empty() {
-        return Ok(json!({
+        let mut out = json!({
             "placed": [],
             "did_not_fit": [],
             "fixed": [],
             "hidden": [],
             "turned": [],
-        }));
+        });
+        if p.fit == FitParam::Shapes {
+            say_fit(&mut out, (Fit::Boxes, Some(WhyBoxes::NotBetter)), 0.0, 0);
+        }
+        return Ok(out);
     }
     let (mut keys, mut chosen_units) = placement::auto_keys_of(&tree, &order, units);
     // A member of an Auto-arrange group stays where its group puts it.
@@ -500,40 +590,65 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         .collect();
     let objects = placement::auto_units(&leaves);
     let of_units: Vec<(ObjectId, ObjectId)> = leaves.iter().map(|(u, o)| (*u, o.key)).collect();
-    let plan = placement::auto_arrange(
-        &objects,
-        &chosen_units,
-        area,
-        p.spacing_mm,
-        p.allow_turning,
-        &earlier.for_units(doc, &of_units, as_one),
-    );
-    let mut did_not_fit = plan.did_not_fit.clone();
-    let mut placed = Vec::new();
-    let mut turned = Vec::new();
-    for &(id, d) in &plan.moves {
-        let objects = members(id);
-        let Some(centre) = plan.turn_of(&id) else {
-            // Never report an object as placed unless it really is inside.
-            if place_unit(doc, id, &objects, d, area, mw)? {
-                placed.push(id);
-            } else {
-                did_not_fit.push(id);
+    let cuts = earlier.for_units(doc, &of_units, as_one);
+    let sheet = (area, p.spacing_mm);
+    let turning = p.allow_turning;
+    let plan_by = |by_shape: Option<&ByShape<ObjectId>>| {
+        placement::auto_arrange_by(&objects, &chosen_units, sheet, turning, &cuts, by_shape)
+    };
+    let mut plan = match p.fit {
+        FitParam::Boxes => plan_by(None),
+        FitParam::Shapes => {
+            let flip = cut_flip(doc, &facts, mw);
+            let with = (&outlines, mw);
+            plan_by(Some(&ByShape {
+                shapes: shapes_of(doc, &leaves, &objects, turning, flip.as_ref(), with),
+                work: by_shape::ONCE,
+                stop: &stop,
+            }))
+        }
+    };
+    if plan.why_boxes == Some(WhyBoxes::Stopped) {
+        return Err(CommandError::Refused(STOPPED.into()));
+    }
+    let as_it_was = (plan.fit_used == Fit::Shapes).then(|| doc.clone());
+    let mut done = apply(doc, &plan, &members, area, mw)?;
+    if let Some(as_it_was) = as_it_was {
+        // The boxes are the measure here too: what By shape cannot keep, or
+        // what the check before a cut would say of it alone, is not taken.
+        let near = |doc: &Document| match earlier.is_idle() {
+            true => 0,
+            false => {
+                let found = earlier.found(doc, &facts, mw);
+                found.too_near.len() + found.weeding.len()
             }
-            continue;
         };
-        // The turn, then the move, in this one undo step; when the unit is
-        // not inside after all, both are taken back exactly.
-        let saved = Saved::of(doc, &objects);
-        turn_unit(doc, &objects, centre, placement::AUTO_TURN_DEG, &[])?;
-        if place_unit(doc, id, &objects, d, area, mw)? {
-            placed.push(id);
-            turned.push(id);
-        } else {
-            saved.restore(doc)?;
-            did_not_fit.push(id);
+        let missing = done.did_not_fit.len() > plan.did_not_fit.len();
+        let too_near = near(doc);
+        if missing || too_near > 0 {
+            let by_shape = std::mem::replace(doc, as_it_was);
+            let boxes = plan_by(None);
+            let by_boxes = apply(doc, &boxes, &members, area, mw)?;
+            if missing || too_near > near(doc) {
+                let why = match missing {
+                    true => WhyBoxes::NotBetter,
+                    false => WhyBoxes::NearEarlierCuts,
+                };
+                plan = placement::AutoPlan {
+                    why_boxes: Some(why),
+                    ..boxes
+                };
+                done = by_boxes;
+            } else {
+                *doc = by_shape;
+            }
         }
     }
+    let Applied {
+        placed,
+        turned,
+        did_not_fit,
+    } = done;
     let mut out = json!({
         "placed": ids_json(&placed),
         "did_not_fit": ids_json(&did_not_fit),
@@ -543,6 +658,10 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     });
     if as_one && !did_not_fit.is_empty() {
         out["why"] = around::AS_ONE.into();
+    }
+    if p.fit == FitParam::Shapes {
+        let fit = (plan.fit_used, plan.why_boxes);
+        say_fit(&mut out, fit, plan.shorter_mm, plan.more);
     }
     Ok(out)
 }
@@ -554,7 +673,7 @@ command!(
     mutates: true,
     params: AutoParams,
     run: run_auto,
-    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; neither are bridges (see object.add_bridge), which move with the shapes they hold; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange or Auto-copy group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. When the person switched earlier cuts on for the machine and ticked jobs, the objects also keep the distance set there from what those jobs cut on the same sheet, and the reply has earlier_cuts: {distance_mm, too_near: [ids], missing: [a ticked job whose place is not known, with the reason], warnings: [text]}; tell the person every warning. With around the objects go around the jobs you name in it instead, for this call only: nothing the person set or ticked changes, and the reply has around: {distance_mm, jobs: [{id, name}] (what it went around), too_near: [ids] (what still lies on one of them or too near), warnings: [text]}. A job of another machine, mat or material is refused with the reason, and an unknown id with the ids that can be named (see earlier.get). The check before the cut still goes by what the person ticked, so tell the person to tick these jobs in the window. With Mirror set to Whole layout the pieces change sides when they are cut, so next to earlier cuts all of them are placed together where none is, or nothing moves and why says so. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
+    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; neither are bridges (see object.add_bridge), which move with the shapes they hold; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange or Auto-copy group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes (see fit for the real shapes): it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). With fit shapes (default boxes) I also pack by the real outlines, where a piece may reach into the bay of another one but never into its hole, and with allow_turning at 90, 180 and 270 degrees; the result counts only when it places more objects than by boxes, or as many on less length, else it is the one by boxes. Use it when material is short or the shapes are far from rectangles; it can take some seconds. The reply then also has fit_used (\"shapes\" or \"boxes\"), shorter_mm (how much shorter than by boxes, when as many are placed), more_placed (how many more objects than by boxes) and, when it is by boxes, why_boxes. The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. When the person switched earlier cuts on for the machine and ticked jobs, the objects also keep the distance set there from what those jobs cut on the same sheet, and the reply has earlier_cuts: {distance_mm, too_near: [ids], missing: [a ticked job whose place is not known, with the reason], warnings: [text]}; tell the person every warning. With around the objects go around the jobs you name in it instead, for this call only: nothing the person set or ticked changes, and the reply has around: {distance_mm, jobs: [{id, name}] (what it went around), too_near: [ids] (what still lies on one of them or too near), warnings: [text]}. A job of another machine, mat or material is refused with the reason, and an unknown id with the ids that can be named (see earlier.get). The check before the cut still goes by what the person ticked, so tell the person to tick these jobs in the window. With Mirror set to Whole layout the pieces change sides when they are cut, so next to earlier cuts all of them are placed together where none is, or nothing moves and why says so. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}, with fit shapes also fit_used, shorter_mm, more_placed and why_boxes.",
 );
 
 /// Why Place beside the design cannot move the objects.

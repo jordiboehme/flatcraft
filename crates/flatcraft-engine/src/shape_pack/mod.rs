@@ -20,9 +20,11 @@ use kurbo::{Point, Rect, Vec2};
 mod cells;
 mod near;
 mod run;
+mod simple;
 mod work;
 
 pub use run::pack_shapes;
+pub use simple::THIN_MM;
 
 /// The outline of a piece as it lies on the mat, already flattened: its
 /// loops, each with its points and whether it is closed. A loop of one

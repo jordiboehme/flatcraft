@@ -1014,7 +1014,7 @@ fn the_auto_arrange_preview_matches_the_command_with_turning() {
             .map(|v| v.as_u64().unwrap())
             .collect();
         said.sort_unstable();
-        let mut planned: Vec<u64> = plan.turned.iter().map(|(k, _)| *k).collect();
+        let mut planned: Vec<u64> = plan.turned.iter().map(|(k, ..)| *k).collect();
         planned.sort_unstable();
         assert_eq!(planned, said, "scene {scene}: {r}");
         if !said.is_empty() {
