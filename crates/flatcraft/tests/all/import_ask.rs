@@ -951,7 +951,10 @@ fn pages_left_out_are_said() {
             doc_id: None,
             files: json!([{ "path": file, "pages": [1, 2] }]),
         },
-        then: flatcraft::ui::long::Then::ImportToPrepare { failed: Vec::new() },
+        then: flatcraft::ui::long::Then::ImportToPrepare {
+            failed: Vec::new(),
+            from: flatcraft::ui::Workspace::Layout,
+        },
     });
     wait_for_long(&mut h);
     assert_eq!(objects(&s), 0);
@@ -1216,10 +1219,100 @@ fn failed_pages_in_another_tab_are_counted_as_pages() {
             doc_id: Some(doc_id),
             files: json!([]),
         },
-        then: flatcraft::ui::long::Then::ImportToPrepare { failed: Vec::new() },
+        then: flatcraft::ui::long::Then::ImportToPrepare {
+            failed: Vec::new(),
+            from: flatcraft::ui::Workspace::Layout,
+        },
     });
     wait_for_long(&mut h);
     let said = toasts(&h);
     let text = "2 pages and 1 file could not be imported: art.pdf (pages 3 and 5), b.svg.";
     assert!(said.iter().any(|t| t.contains(text)), "{said:?}");
+}
+
+/// Runs `then` on the import's thread after each import of the window, which
+/// still waits for its result.
+fn after_import(
+    app: &mut flatcraft::ui::FlatCraftApp,
+    then: impl Fn(&SharedSession, &mut serde_json::Value) + Send + Sync + 'static,
+) {
+    app.long.set_runner(move |s, work| {
+        let mut reply = flatcraft::ui::long::run(s, work)?;
+        then(s, &mut reply);
+        Ok(reply)
+    });
+}
+
+/// A long import does not throw back who went on to Prepare meanwhile.
+#[test]
+fn a_long_import_leaves_the_person_where_they_went() {
+    use flatcraft::ui::Workspace;
+    for went_on in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2)]);
+        let from = app(&h).ui.workspace;
+        assert_ne!(from, Workspace::Prepare);
+        let (go, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        after_import(app_mut(&mut h), move |_, _| {
+            let _ = held.lock().unwrap().recv();
+        });
+        dialog_button(&h, TITLE, "Import 2 pages").click();
+        h.step();
+        h.step();
+        assert!(app(&h).long.busy());
+        if went_on {
+            app_mut(&mut h).ui.workspace = Workspace::Prepare;
+            h.step();
+        }
+        drop(go);
+        wait_for_long(&mut h);
+        assert_eq!(objects(&s), 2);
+        let want = match went_on {
+            true => Workspace::Prepare,
+            false => Workspace::Layout,
+        };
+        assert_eq!(app(&h).ui.workspace, want);
+    }
+}
+
+/// The project is closed after the pages landed in it and before the window
+/// hears of it.
+#[test]
+fn nothing_is_said_about_a_project_closed_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = used_session(&dir);
+    let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 3)]);
+    after_import(app_mut(&mut h), |s, reply| {
+        other_tab(s);
+        let close = json!({ "doc_id": reply["doc_id"], "discard_changes": true });
+        let mut s = s.lock().unwrap();
+        s.execute("document.close", close, Origin::Agent).unwrap();
+    });
+    import(&mut h, "Import 3 pages");
+    assert_eq!(names_of_all(&s), [Vec::<String>::new()]);
+    assert_eq!(toasts(&h), Vec::<String>::new());
+}
+
+#[test]
+fn an_import_that_was_not_checked_says_so() {
+    const NOT_CHECKED: &str = "I could not check the new objects for problems.";
+    for elsewhere in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = used_session(&dir);
+        let mut h = dropped(&dir, &s, &[pdf(&dir, "a.pdf", 2)]);
+        after_import(app_mut(&mut h), move |s, reply| {
+            let warnings = reply["warnings"].as_array_mut().unwrap();
+            warnings.push(NOT_CHECKED.into());
+            if elsewhere {
+                other_tab(s);
+            }
+        });
+        import(&mut h, "Import 2 pages");
+        let said = toasts(&h);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().any(|t| t == NOT_CHECKED), "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("1 warning")), "{said:?}");
+    }
 }

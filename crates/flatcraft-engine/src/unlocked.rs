@@ -921,6 +921,10 @@ pub fn rebases(id: &str) -> bool {
     )
 }
 
+/// What [`import_side_by_side`] warns of when the check of the objects that
+/// landed broke off.
+pub const NOT_CHECKED: &str = "I could not check the new objects for problems.";
+
 /// The import of the window's "Which pages do you want?": `object.import`
 /// with `files` (its parameter of that name), and with more than one new
 /// object also `arrange.side_by_side`, together one undo step. Off the lock,
@@ -936,7 +940,8 @@ pub fn rebases(id: &str) -> bool {
 ///   it back to the place its file gives it ([`to_own_places`]).
 /// - `revision`: the document's revision with it.
 ///
-/// The objects land first and are checked then, once and off the lock.
+/// The objects land first and are checked then, once and off the lock. When
+/// that breaks off, `warnings` has [`NOT_CHECKED`].
 pub fn import_side_by_side(
     session: &Mutex<Session>,
     doc: Option<u64>,
@@ -962,7 +967,7 @@ pub fn import_side_by_side(
         && let Some(warnings) = reply["warnings"].as_array_mut()
     {
         // The import is in the document, so it is no error.
-        warnings.push("I could not check the new objects for problems.".into());
+        warnings.push(NOT_CHECKED.into());
     }
     Ok(reply)
 }

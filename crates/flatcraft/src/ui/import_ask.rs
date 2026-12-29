@@ -894,7 +894,10 @@ impl FlatCraftApp {
                 doc_id,
                 files: ask.answer(),
             },
-            then: long::Then::ImportToPrepare { failed: Vec::new() },
+            then: long::Then::ImportToPrepare {
+                failed: Vec::new(),
+                from: self.ui.workspace,
+            },
         });
         self.drop_rest(std::mem::take(&mut ask.rest));
     }

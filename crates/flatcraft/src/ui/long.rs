@@ -131,9 +131,13 @@ impl Work {
 pub enum Then {
     /// `after_command` while `doc_id` is still active.
     Command { doc_id: Option<u64> },
-    /// The same, then Layout (a drop of files). `failed` are files that were
-    /// looked at and cannot be read, and why.
-    ImportToPrepare { failed: Vec<(PathBuf, String)> },
+    /// The same, then Layout (a drop of files), unless the person went
+    /// somewhere else since: `from` is the workspace it was asked for in.
+    /// `failed` are files that were looked at and cannot be read, and why.
+    ImportToPrepare {
+        failed: Vec<(PathBuf, String)>,
+        from: super::Workspace,
+    },
     /// The "Exported" toast for `path`.
     Export(PathBuf),
     /// The "Debug report saved" toast for `path`.

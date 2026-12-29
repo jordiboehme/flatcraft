@@ -2869,7 +2869,7 @@ impl FlatCraftApp {
         }
         // The files that could not even be looked at are said also when the
         // others do not come in.
-        if let (long::Then::ImportToPrepare { failed }, Err(_)) = (&job.then, &result)
+        if let (long::Then::ImportToPrepare { failed, .. }, Err(_)) = (&job.then, &result)
             && let Some(toast) =
                 import_ask::said::failed_notice(&import_ask::with_failed(json!({}), failed))
         {
@@ -2930,11 +2930,17 @@ impl FlatCraftApp {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                 _ => self.after_command(command, &v),
             },
-            long::Then::ImportToPrepare { failed } => {
+            long::Then::ImportToPrepare { failed, from } => {
+                // Closed since the files landed: there is nothing to arrange
+                // and nothing to say about it.
+                if landed.is_some_and(|d| self.is_closed(d)) {
+                    return;
+                }
                 let mut v = match failed.as_slice() {
                     [] => v,
                     failed => import_ask::with_failed(v, failed),
                 };
+                let not_checked = import_ask::said::take_not_checked(&mut v);
                 if let Some(d) = landed {
                     self.arrange_imported(d, &mut v);
                 }
@@ -2942,8 +2948,14 @@ impl FlatCraftApp {
                     Some(d) if d != active => self.landed_elsewhere(command, d, &v),
                     _ => {
                         self.after_command(command, &v);
-                        self.ui.workspace = Workspace::Layout;
+                        // A long import: whoever went on meanwhile stays.
+                        if self.ui.workspace == from {
+                            self.ui.workspace = Workspace::Layout;
+                        }
                     }
+                }
+                if not_checked {
+                    self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_CHECKED));
                 }
             }
             long::Then::Export(path) => self.exported(&path, &v),
@@ -3038,6 +3050,10 @@ impl FlatCraftApp {
                 toast = toast.with_action(toasts::ToastAction::ShowJob(id));
             }
             self.toast(toast);
+            return;
+        }
+        // Closed since: the notice would name a project that is not there.
+        if self.is_closed(doc_id) {
             return;
         }
         if command == "object.split_by_colour" {
@@ -5032,6 +5048,11 @@ impl FlatCraftApp {
         }
     }
 
+    /// Whether the document `doc_id` is no longer open.
+    fn is_closed(&self, doc_id: u64) -> bool {
+        lock(&self.session).doc_index(doc_id).is_err()
+    }
+
     /// The name a tab shows for a document: its file name, or "Untitled N".
     pub fn doc_name(&self, doc_id: u64) -> String {
         let path = {
@@ -5085,7 +5106,10 @@ impl FlatCraftApp {
                 command: "object.import",
                 params,
             },
-            then: long::Then::ImportToPrepare { failed },
+            then: long::Then::ImportToPrepare {
+                failed,
+                from: self.ui.workspace,
+            },
         });
     }
 

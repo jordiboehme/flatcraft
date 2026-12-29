@@ -116,6 +116,17 @@ pub fn failed_notice(v: &Value) -> Option<Toast> {
     })
 }
 
+/// Whether the reply `v` says that its objects were not checked. That
+/// warning is taken out: it gets a notice of its own, no report has it.
+pub fn take_not_checked(v: &mut Value) -> bool {
+    let Some(warnings) = v["warnings"].as_array_mut() else {
+        return false;
+    };
+    let before = warnings.len();
+    warnings.retain(|w| w.as_str() != Some(flatcraft_engine::unlocked::NOT_CHECKED));
+    warnings.len() != before
+}
+
 /// "Pages 2 and 4 of art.pdf are empty, so I left them out.", a line for each
 /// file and reason; `None` when nothing was left out.
 pub fn left_out(v: &Value) -> Option<String> {
