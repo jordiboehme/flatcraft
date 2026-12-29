@@ -31,6 +31,7 @@ mod debug_report;
 mod dense_lines;
 mod design_rules;
 mod dialogs;
+mod earlier_cut_list;
 mod earlier_window;
 mod edit_presets;
 mod export_dialog;

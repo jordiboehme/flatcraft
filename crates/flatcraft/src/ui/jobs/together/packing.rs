@@ -8,11 +8,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::document::Document;
+use flatcraft_engine::commands::effective_media;
 use flatcraft_engine::cut_list::fits;
 use flatcraft_engine::cut_list::send;
 use flatcraft_engine::cut_list::sheet::{self, Options, Pick as Piece, Sheet};
 use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{Entry, store};
+use flatcraft_engine::earlier::Ghosts;
 use flatcraft_engine::earlier::around::OnSheet;
 use flatcraft_engine::jobs::draft::Draft;
 use flatcraft_engine::jobs::{FrozenJob, stored};
@@ -20,6 +22,7 @@ use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::session::Session;
 
 use crate::ui::canvas::MaterialFill;
+use crate::ui::earlier::{Drawn, Place, material_of};
 use crate::ui::jobs::cut_list::Job;
 use crate::ui::jobs::preview;
 use crate::ui::person_text;
@@ -123,22 +126,80 @@ pub(super) fn plan(s: &Session, sheet: &Sheet, stop: &Arc<AtomicBool>) -> Option
     })
 }
 
+/// The earlier cuts a sheet was packed around.
+pub(super) struct Earlier {
+    /// What was read, without its lines: those are in `drawn`.
+    pub on_sheet: OnSheet,
+    /// Each sheet the designs are cut from, in the order of
+    /// [`OnSheet::read_for`], with its mat.
+    pub places: Vec<(Place, flatcraft_device::Media)>,
+    pub drawn: Option<Drawn>,
+}
+
+impl Earlier {
+    /// Reads what is ticked for the sheets of `picks`. Slow.
+    fn read(s: &Session, picks: &[Piece]) -> Self {
+        let mut on_sheet = OnSheet::read(s, picks);
+        let rings = std::mem::take(&mut on_sheet.rings);
+        let drawn = (!rings.is_empty()).then(|| {
+            Drawn::of(&Ghosts {
+                rings,
+                ..Ghosts::default()
+            })
+        });
+        let steps = || picks.iter().flat_map(|p| &p.entry.job.steps);
+        // All of them lie on the mat of the first one.
+        let first = picks.iter().find(|p| p.count > 0).map(|p| &p.entry);
+        let to = first.and_then(|e| {
+            let to = s.destination_of(e.machine.as_ref(), &e.job.plotter_id);
+            Some((to.ok()?, &e.job))
+        });
+        let mat = to.as_ref().and_then(|(to, job)| {
+            let (mat, _) = effective_media(&to.plotter, job).ok()?;
+            Some((&to.plotter, mat))
+        });
+        let place = |(key, _): &(flatcraft_engine::earlier::SheetKey, _)| {
+            let (plotter, mat) = mat?;
+            let machine = s.machines.get(&key.machine)?;
+            let place = Place {
+                machine: machine.name.clone(),
+                mat: mat.name.clone(),
+                material: material_of(s, steps(), key),
+                key: key.clone(),
+                media: preview::mat_media(plotter, mat),
+                of_list: true,
+            };
+            Some((place, mat.clone()))
+        };
+        Self {
+            places: on_sheet.read_for.iter().filter_map(place).collect(),
+            drawn,
+            on_sheet,
+        }
+    }
+}
+
 /// The answer to one request.
 pub(super) struct Packed {
     pub number: u64,
     pub wants: Vec<Want>,
+    /// `None` when it was not even read.
+    pub earlier: Option<Arc<Earlier>>,
     pub made: Result<Made, String>,
 }
 
 /// The designs of the ticked rows once they are read. They never change.
 pub(super) type Designs = Arc<Mutex<HashMap<Row, Arc<Document>>>>;
 
-/// Packs `key` with the private session `s`. Quick: nothing is planned.
+/// Packs `key` with the private session `s`, and puts the earlier cuts it goes
+/// around into `earlier`, also when the designs make no sheet. Quick: nothing
+/// is planned.
 pub(super) fn pack(
     s: &Session,
     config_dir: &Path,
     key: &Key,
     known: &Designs,
+    earlier: &mut Option<Arc<Earlier>>,
 ) -> Result<Made, String> {
     let held = |row: &Row| {
         let known = known.lock().unwrap_or_else(PoisonError::into_inner);
@@ -172,10 +233,11 @@ pub(super) fn pack(
             recent: matches!(want.row, Row::Recent(_)),
         });
     }
+    let read = earlier.insert(Arc::new(Earlier::read(s, &picks)));
     let options = Options {
         gap_mm: key.gap_mm,
         may_turn: key.turn,
-        earlier: OnSheet::read(s, &picks),
+        earlier: read.on_sheet.clone(),
     };
     let sheet = sheet::join(s, &picks, options).map_err(|e| person_text(&e))?;
     let first = &key.wants[0].entry;

@@ -383,6 +383,7 @@ struct PlanKey {
     area: Rect,
     spacing_mm: f64,
     allow_turning: bool,
+    earlier: placement::EarlierCuts<u64>,
 }
 
 /// What packs as one item, as `arrange.auto` has it: the key of each
@@ -441,6 +442,10 @@ impl PlanKey {
                 (key, item)
             })
             .collect();
+        let of_units: Vec<(ObjectId, ObjectId)> = (leaves.iter())
+            .map(|(unit, o)| (ObjectId(*unit), ObjectId(o.key)))
+            .collect();
+        let earlier = snap.earlier.by_object().map(|by| by.for_units(&of_units));
         let named = units.len();
         let chosen: Vec<u64> = units
             .into_iter()
@@ -460,6 +465,12 @@ impl PlanKey {
             area: snap.placement_area()?,
             spacing_mm,
             allow_turning,
+            earlier: earlier.map_or_else(Default::default, |e| placement::EarlierCuts {
+                distance: e.distance,
+                sheets: e.sheets,
+                of: e.of.into_iter().map(|(id, i)| (id.0, i)).collect(),
+                as_one: e.as_one,
+            }),
         })
     }
 
@@ -470,8 +481,7 @@ impl PlanKey {
             self.area,
             self.spacing_mm,
             self.allow_turning,
-            // Earlier cuts come with their switch in the window.
-            &Default::default(),
+            &self.earlier,
         )
     }
 }

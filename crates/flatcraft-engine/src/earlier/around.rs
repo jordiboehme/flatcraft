@@ -24,7 +24,7 @@ use crate::cutgeom::Knife;
 use crate::destination::Destination;
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
 use crate::offset::links::{is_cut, left_out};
-use crate::placement::{EarlierCuts, FRAME_FIT_MM, keep_off, nearer};
+use crate::placement::{Beside, EarlierCuts, FRAME_FIT_MM, keep_off, nearer};
 use crate::session::{CommandError, CutLogKey, DocState, Origin, Session};
 use crate::start::{clipped, drawn_bounds, is_drawn};
 use flatcraft_path::align::{ALIGN_CLEAR_MM, OtherStep};
@@ -407,6 +407,15 @@ impl Around {
         units: &[(ObjectId, ObjectId)],
         as_one: bool,
     ) -> EarlierCuts<ObjectId> {
+        self.for_kin(&Kin::of(doc), units, as_one)
+    }
+
+    fn for_kin(
+        &self,
+        kin: &Kin,
+        units: &[(ObjectId, ObjectId)],
+        as_one: bool,
+    ) -> EarlierCuts<ObjectId> {
         let mut cuts = EarlierCuts {
             distance: self.room_mm(),
             as_one,
@@ -415,7 +424,6 @@ impl Around {
         if self.sheets.is_empty() {
             return cuts;
         }
-        let kin = Kin::of(doc);
         let mut steps: BTreeMap<ObjectId, BTreeSet<StepId>> = BTreeMap::new();
         for (unit, object) in units {
             let own = steps.entry(*unit).or_default();
@@ -628,6 +636,7 @@ pub(crate) fn is_read(s: &Session, st: &DocState, to: Destination) -> bool {
 
 /// The steps an object is cut in: its own, and those of what moves with it,
 /// which are its projections, its original and its outlines.
+#[derive(Debug, Clone)]
 struct Kin {
     /// By what moves: the original of a projection, the sources of an
     /// outline.
@@ -665,6 +674,42 @@ impl Kin {
             }
         }
         steps
+    }
+}
+
+/// The earlier cuts by the objects of a design, for a preview of what a
+/// command would do: it is worked out once for a design and asked in every
+/// frame.
+#[derive(Debug, Clone)]
+pub struct ByObject {
+    around: Around,
+    kin: Kin,
+    as_one: bool,
+}
+
+impl ByObject {
+    /// `None` while nothing is in the way. It reads no outline.
+    pub fn of(s: &Session, st: &DocState) -> Option<Self> {
+        let around = Around::of(s, st);
+        (!around.is_idle()).then(|| Self {
+            around,
+            kin: Kin::of(&st.document),
+            as_one: flips_as_one(s, &st.document),
+        })
+    }
+
+    /// As `arrange.auto` has it: `units` are the objects with what each packs
+    /// as.
+    pub fn for_units(&self, units: &[(ObjectId, ObjectId)]) -> EarlierCuts<ObjectId> {
+        self.around.for_kin(&self.kin, units, self.as_one)
+    }
+
+    /// Puts into `beside` what `object.place_beside` keeps clear of while it
+    /// moves `leaves`.
+    pub fn beside(&self, beside: &mut Beside, leaves: &[ObjectId]) {
+        beside.earlier = self.around.boxes(&self.kin.steps(leaves));
+        beside.earlier_mm = self.around.room_mm();
+        beside.as_one = self.as_one;
     }
 }
 
@@ -1071,21 +1116,27 @@ pub struct OnSheet {
     /// The boxes of all sheets the designs are cut from: a piece is a whole
     /// design with all its steps.
     pub boxes: Vec<Rect>,
+    /// The lines in those boxes, as [`Ghosts::rings`].
+    pub rings: Vec<Vec<Point>>,
     /// The least distance to them, mm.
     pub distance_mm: f64,
     /// As [`Around::missing`].
     pub missing: Vec<String>,
-    /// What was set for each sheet when it was read, off or on.
+    /// What was set for each sheet when it was read, off or on, each once.
     pub read_for: Vec<(SheetKey, super::Sheet)>,
+    /// Why there is no sheet to ask about, as [`super::key`] says it.
+    pub why_not: Option<String>,
 }
 
 impl OnSheet {
     /// What takes nothing.
     pub const NOTHING: Self = Self {
         boxes: Vec::new(),
+        rings: Vec::new(),
         distance_mm: 0.0,
         missing: Vec::new(),
         read_for: Vec::new(),
+        why_not: None,
     };
 
     /// Whether it is still set in `s` as it was read: another window may have
@@ -1106,9 +1157,13 @@ impl OnSheet {
         for pick in picks.iter().filter(|p| p.count > 0) {
             let job = &pick.entry.job;
             let to = s.destination_of(pick.entry.machine.as_ref(), &job.plotter_id);
-            let at = to.ok().and_then(|to| OnMat::of(to, job).ok());
-            let Some(at) = at else {
-                continue;
+            let to = to.map_err(crate::cut_list::fits::reason);
+            let at = match to.and_then(|to| OnMat::of(to, job)) {
+                Ok(at) => at,
+                Err(why) => {
+                    own.why_not.get_or_insert(why);
+                    continue;
+                }
             };
             let mut doc = (*pick.design).clone();
             doc.job = job.clone();
@@ -1117,6 +1172,9 @@ impl OnSheet {
             let used: BTreeSet<StepId> = doc.objects.iter().filter(cut).map(|o| o.step).collect();
             for step in doc.job.steps.iter().filter(|s| used.contains(&s.id)) {
                 let key = at.key(&doc, step);
+                if own.read_for.iter().any(|(k, _)| *k == key) {
+                    continue;
+                }
                 let ticks = sheet(s, &key);
                 if ticks.on {
                     own.distance_mm = ticks.distance_mm;
@@ -1127,6 +1185,7 @@ impl OnSheet {
         }
         for known in reading.read() {
             own.boxes.extend(known.ghosts.boxes);
+            own.rings.extend(known.ghosts.rings);
             for why in known.ghosts.missing {
                 if !own.missing.contains(&why) {
                     own.missing.push(why);

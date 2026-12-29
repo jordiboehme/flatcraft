@@ -6,6 +6,7 @@ use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::earlier::{self as ui, pick};
+use flatcraft::ui::jobs::together;
 use flatcraft_device::TransportError;
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -21,21 +22,22 @@ use crate::common::{
     AppHarness, RunPlan as _, app, app_mut, dialog, dialog_button, harness_sized, painted_in,
     session, to_layout, undo_len,
 };
+use crate::earlier_cut_list as list;
 
-const FOX: [f64; 4] = [30.0, 40.0, 60.0, 50.0];
+pub(crate) const FOX: [f64; 4] = [30.0, 40.0, 60.0, 50.0];
 
-struct Window {
-    h: AppHarness,
-    s: SharedSession,
-    dir: tempfile::TempDir,
+pub(crate) struct Window {
+    pub(crate) h: AppHarness,
+    pub(crate) s: SharedSession,
+    pub(crate) dir: tempfile::TempDir,
 }
 
 /// The window on a session prepared by `with`.
-fn window<T>(with: impl FnOnce(&SharedSession, &std::path::Path) -> T) -> (Window, T) {
+pub(crate) fn window<T>(with: impl FnOnce(&SharedSession, &std::path::Path) -> T) -> (Window, T) {
     sized([1400.0, 900.0], with)
 }
 
-fn sized<T>(
+pub(crate) fn sized<T>(
     size: [f32; 2],
     with: impl FnOnce(&SharedSession, &std::path::Path) -> T,
 ) -> (Window, T) {
@@ -51,39 +53,39 @@ fn sized<T>(
 }
 
 impl Window {
-    fn press(&mut self, label: &str) {
+    pub(crate) fn press(&mut self, label: &str) {
         self.h.get_by_label(label).click();
         self.h.run_plan();
     }
 
-    fn answer(&mut self, name: &str) {
+    pub(crate) fn answer(&mut self, name: &str) {
         dialog_button(&self.h, pick::TITLE, name).click();
         self.h.run_plan();
     }
 
-    fn row(&self, name: &str) -> Node<'_> {
+    pub(crate) fn row(&self, name: &str) -> Node<'_> {
         let name: &'static str = Box::leak(pick::row_name(name).into_boxed_str());
         dialog(&self.h, pick::TITLE).get_by_role_and_label(Role::CheckBox, name)
     }
 
-    fn click_row(&mut self, name: &str) {
+    pub(crate) fn click_row(&mut self, name: &str) {
         self.row(name).click();
         self.h.run_plan();
     }
 
-    fn picking(&self) -> bool {
+    pub(crate) fn picking(&self) -> bool {
         app(&self.h).ui.earlier.picking()
     }
 
-    fn picker(&self) -> &pick::Picker {
+    pub(crate) fn picker(&self) -> &pick::Picker {
         app(&self.h).ui.earlier.picker.as_ref().unwrap()
     }
 
-    fn says(&self, text: &str) -> bool {
+    pub(crate) fn says(&self, text: &str) -> bool {
         self.h.query_all_by_label_contains(text).next().is_some()
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         self.picker().listed().into_iter().map(|r| r.0).collect()
     }
 
@@ -102,7 +104,7 @@ impl Window {
     }
 
     /// Gives every reading to `f` from now on.
-    fn work(&mut self, f: impl Fn(ui::Job) + Send + Sync + 'static) {
+    pub(crate) fn work(&mut self, f: impl Fn(ui::Job) + Send + Sync + 'static) {
         app_mut(&mut self.h).ui.earlier.worker = ui::Worker(std::sync::Arc::new(move |job| {
             f(job);
             Ok(())
@@ -129,7 +131,7 @@ impl Window {
         crate::common::wait_until(&mut self.h, |a| a.ui.earlier.busy());
     }
 
-    fn frames(&mut self) {
+    pub(crate) fn frames(&mut self) {
         for _ in 0..3 {
             self.h.step();
         }
@@ -165,7 +167,7 @@ impl Window {
     }
 }
 
-fn is_on(n: &Node<'_>) -> bool {
+pub(crate) fn is_on(n: &Node<'_>) -> bool {
     n.accesskit_node().toggled() == Some(Toggled::True)
 }
 
@@ -188,11 +190,11 @@ fn corner(s: &SharedSession, id: u64) -> [i64; 2] {
 }
 
 /// Lines in the grey of the earlier cuts in the canvas.
-fn ghost_lines(h: &AppHarness) -> usize {
-    let layout = app(h).ui.workspace == Workspace::Layout;
-    let rect = match layout {
-        true => app(h).ui.prepare.canvas_rect,
-        false => app(h).ui.cut.canvas_rect,
+pub(crate) fn ghost_lines(h: &AppHarness) -> usize {
+    let rect = match app(h).ui.workspace {
+        Workspace::Layout => app(h).ui.prepare.canvas_rect,
+        Workspace::Jobs => app(h).ui.jobs.preview.rect.unwrap(),
+        _ => app(h).ui.cut.canvas_rect,
     };
     let s = app(h).session.lock().unwrap();
     let dark = h.ctx.global_style().visuals.dark_mode;
@@ -208,6 +210,68 @@ fn ghost_lines(h: &AppHarness) -> usize {
         _ => false,
     };
     painted_in(h, rect).iter().filter(|s| grey(s)).count()
+}
+
+/// The foot of the cut list has the box of Layout. The preview shows the
+/// earlier cuts, the pieces go around them, and the open design stays.
+#[test]
+fn the_cut_list_foot_has_the_same() {
+    let (mut w, (id, open)) = list::window(|s, _| {
+        let id = job(s, "Rocket", FOX);
+        list::put(s, "Star", [60.0, 50.0], 3);
+        (id, rect(s, "open", FOX))
+    });
+    let undo = undo_len(&w.s);
+    assert!(!is_on(&w.h.get_by_role_and_label(Role::CheckBox, ui::TICK)));
+    assert!(card_says(&mut w.h, ui::TICK, "Put a used sheet back"));
+    assert_eq!(ghost_lines(&w.h), 0);
+    assert!(
+        list::hits(&mut w, FOX, 0.0),
+        "off: the pieces start at the corner"
+    );
+    w.press(ui::TICK);
+    assert!(w.picking());
+    assert!(w.says("Jobs cut with Cameo 2 on"));
+    let button = dialog_button(&w.h, pick::TITLE, &pick::use_label(0)).rect();
+    assert!(list::card_at(
+        &mut w.h,
+        button.center(),
+        "packs the ticked designs"
+    ));
+    w.click_row("Rocket");
+    w.answer(&pick::use_label(1));
+    assert_eq!(ticked(&w.s), [id]);
+    assert!(w.says(&ui::on_this_sheet(1)));
+    assert_eq!(ghost_lines(&w.h), 1);
+    assert!(!list::hits(&mut w, FOX, 4.9), "a piece is too near");
+
+    type_into(&mut w.h, ui::DISTANCE, "40");
+    w.h.run_plan();
+    assert_eq!(sheet(&w.s).distance_mm, 40.0);
+    assert!(!list::hits(&mut w, FOX, 39.9), "a piece is too near");
+    w.press(ui::NEW_SHEET);
+    assert!(ticked(&w.s).is_empty());
+    assert_eq!(ghost_lines(&w.h), 0);
+    // Nothing of it was about the open design.
+    assert_eq!(corner(&w.s, open), [30, 40]);
+    assert_eq!(undo_len(&w.s), undo);
+}
+
+/// "Edit in Layout" brings the picked jobs along: they belong to the sheet.
+#[test]
+fn edit_in_layout_shows_the_ghosts() {
+    let (mut w, _) = list::window(|s, _| {
+        let id = job(s, "Rocket", FOX);
+        list::put(s, "Star", [60.0, 50.0], 3);
+        tick(s, &[&id]);
+        switch(s, true);
+    });
+    w.press(together::LAYOUT);
+    assert_eq!(app(&w.h).ui.workspace, Workspace::Layout);
+    assert_eq!(ghost_lines(&w.h), 1);
+    assert!(w.says(&ui::on_this_sheet(1)));
+    assert!(!w.says("lies on an earlier cut") && !w.says("On an earlier cut"));
+    assert!(w.marks().is_empty());
 }
 
 #[test]

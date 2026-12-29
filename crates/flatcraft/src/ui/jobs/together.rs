@@ -19,6 +19,7 @@
 //! is cancelled or fails, also while it is still planned, the ticks come back
 //! with a note.
 
+mod earlier;
 mod foot;
 mod packing;
 
@@ -30,17 +31,20 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use flatcraft_core::document::Mirror;
+use flatcraft_device::Media;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::cut_list::CutDesign;
 use flatcraft_engine::cut_list::fits::{self, Basis};
 use flatcraft_engine::cut_list::send::{self, NOTHING_FITS};
 use flatcraft_engine::cut_list::ticks::Row;
+use flatcraft_engine::earlier::SheetKey;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
 use flatcraft_engine::mirror;
 use flatcraft_engine::save_file;
 use flatcraft_engine::session::{Origin, Session};
 
+use earlier::EarlierBox;
 pub(super) use foot::{foot_height, foot_ui};
 pub use packing::Packer;
 use packing::{Designs, Key, Look, Made, Packed, Want, pack, plan};
@@ -49,6 +53,7 @@ use super::again::JUST_RUN;
 use super::{FlatCraftApp, JobsState};
 use crate::ui::cut::{self, SEND_REST};
 use crate::ui::dialog::{Answer, Dialog, Kind};
+use crate::ui::earlier::{self as cuts, Drawn, Place};
 use crate::ui::groups::card;
 use crate::ui::save_file::SAVING_FILE;
 use crate::ui::sends::Pending;
@@ -83,6 +88,12 @@ pub const PLANNING_CARD: &str = "FlatCraft works out in which order it cuts the 
 pub const ANSWER_NOTE: &str = "Your answer goes into all ticked designs.";
 /// The note when the answer changed what fits.
 pub const MIRROR_CHANGED: &str = "With this mirror not the same pieces fit, so nothing was sent. Look at the sheet and press Cut together again.";
+/// The note when a click came with other earlier cuts than the sheet shown.
+pub const EARLIER_CHANGED: &str = "The earlier cuts on this sheet changed, so nothing was sent. Look at the sheet and press Cut together again.";
+/// The same for a click that saves the sheet.
+pub const EARLIER_CHANGED_FILE: &str = "The earlier cuts on this sheet changed, so nothing was saved. Look at the sheet and try again.";
+/// Nothing fits, and it would without the earlier cuts.
+pub const NO_ROOM_NEXT: &str = "There is no room next to the earlier cuts. Try a smaller distance, or put a new sheet on the mat and press New sheet.";
 pub const IN_LAYOUT: &str = "The sheet is a new project now. The cut list stays as it is.";
 const CRASHED: &str = "Something went wrong in FlatCraft while it packed these designs. Untick one of them, or put it on the cut list again.";
 
@@ -196,6 +207,10 @@ pub(super) struct SheetView<'a> {
     pub shown: Result<&'a Made, &'a str>,
     /// Its cut, once it is planned.
     pub look: Option<&'a Look>,
+    /// The earlier cuts it goes around.
+    pub earlier: Option<&'a Drawn>,
+    /// The mat with only those cuts, when nothing fits next to them.
+    pub mat: Option<&'a (Place, Media)>,
     /// A newer one is on its way.
     pub old: bool,
 }
@@ -214,6 +229,7 @@ enum Ask {
     Layout,
     Gap(f64),
     Turn(bool),
+    Earlier(cuts::Ask),
 }
 
 /// Pieces by row.
@@ -286,6 +302,10 @@ pub struct Together {
     jobs: Vec<(JobId, String)>,
     saving: Option<Saving>,
     asks: Vec<Ask>,
+    /// "Place next to earlier cuts" for the ticked designs.
+    earlier: Option<EarlierBox>,
+    /// Which of several sheets it is about.
+    about: Option<SheetKey>,
     /// How high the foot was drawn last.
     height: f32,
 }
@@ -374,6 +394,8 @@ impl Together {
         Some(SheetView {
             shown,
             look: self.look(),
+            earlier: (self.shown.as_ref()).and_then(|p| p.earlier.as_ref()?.drawn.as_ref()),
+            mat: self.no_room_next().then(|| self.first_mat()).flatten(),
             old: !self.fresh(),
         })
     }
@@ -397,6 +419,7 @@ impl Together {
                 got.push(Packed {
                     number: *number,
                     wants: Vec::new(),
+                    earlier: None,
                     made: Err(CRASHED.into()),
                 });
                 false
@@ -474,10 +497,14 @@ impl Together {
         let (tx, rx) = mpsc::channel();
         self.packing.push((number, rx));
         Some(Box::new(move || {
-            let made = catch_unwind(AssertUnwindSafe(|| pack(&apart, &dir, &key, &known)));
+            let mut earlier = None;
+            let made = catch_unwind(AssertUnwindSafe(|| {
+                pack(&apart, &dir, &key, &known, &mut earlier)
+            }));
             let _ = tx.send(Packed {
                 number,
                 wants: key.wants,
+                earlier,
                 made: made.unwrap_or_else(|_| Err(CRASHED.into())),
             });
             ctx.request_repaint();
@@ -578,7 +605,9 @@ impl FlatCraftApp {
         let quits = self.ui.closing || self.ui.quit_after_stop.is_some();
         self.end_joined_jobs(if quits { Until::Quits } else { Until::Later });
         self.end_saved_sheet();
+        self.earlier_again(ctx);
         self.follow_ticks(ctx);
+        self.follow_earlier(ctx);
         self.go_on_after_answer(ctx);
     }
 
@@ -641,6 +670,7 @@ impl FlatCraftApp {
             tg.shown = Some(Arc::new(Packed {
                 number: tg.asked,
                 wants: Vec::new(),
+                earlier: None,
                 made: Err(format!(
                     "FlatCraft can't pack these designs right now: {e}."
                 )),
@@ -741,6 +771,10 @@ impl FlatCraftApp {
                     tg.view = true;
                     let kept = self.keep_setting(|p| p.cut_list_turn = on);
                     self.ui.jobs.together.unsaved.1 = (!kept).then_some(on);
+                }
+                Ask::Earlier(ask) => {
+                    tg.view = true;
+                    self.ask_earlier(ctx, ask);
                 }
                 Ask::Go(go) => self.together_click(ctx, go),
                 Ask::Layout => self.sheet_in_layout(ctx),
@@ -851,6 +885,9 @@ impl FlatCraftApp {
         let Ok(made) = &packed.made else {
             return;
         };
+        if self.earlier_changed(&packed, EARLIER_CHANGED) {
+            return;
+        }
         let designs = Self::on_sheet(&packed, made);
         let name = send::job_name(&designs);
         let id = send::queue(
@@ -894,6 +931,9 @@ impl FlatCraftApp {
         let Ok(made) = &packed.made else {
             return;
         };
+        if self.earlier_changed(&packed, EARLIER_CHANGED_FILE) {
+            return;
+        }
         self.ui.jobs.together.saving = Some(Saving {
             before: self.file_save.saved,
             wanted: counts(&packed.wants),

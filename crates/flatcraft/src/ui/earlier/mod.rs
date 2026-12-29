@@ -1,6 +1,6 @@
-//! "Place next to earlier cuts": the box under Material ([`rows`]), the
-//! picker of the jobs on the sheet ([`pick`]) and the grey cuts on the mat
-//! ([`paint`]).
+//! "Place next to earlier cuts": the box under Material ([`rows`]) and at the
+//! foot of the cut list ([`box_ui`]), the picker of the jobs on the sheet
+//! ([`pick`]) and the grey cuts on the mat ([`paint`]).
 //!
 //! What it means is said by the engine ([`flatcraft_engine::earlier`]). The
 //! window reads the files with the outlines on a thread and hands them in
@@ -13,12 +13,12 @@ use std::time::Instant;
 
 use egui::{Align, Color32, Layout, Pos2, RichText, Stroke, Ui, vec2};
 use flatcraft_core::colour;
-use flatcraft_core::document::{Mirror, ObjectId};
+use flatcraft_core::document::{Mirror, ObjectId, Step};
 use flatcraft_core::geometry::FillRule;
 use flatcraft_core::numexpr::Field;
 use flatcraft_engine::cut_list::sheet::GAP_MM;
 use flatcraft_engine::cutlog::CutLog;
-use flatcraft_engine::earlier::around::{self, Found, PLACE};
+use flatcraft_engine::earlier::around::{self, ByObject, Found, PLACE};
 use flatcraft_engine::earlier::{self as engine, Ghosts, Known, Reading, Sheet, SheetKey};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::session::{DocState, Session};
@@ -187,7 +187,9 @@ pub struct Place {
     pub machine: String,
     pub mat: String,
     pub material: String,
-    media: canvas::MediaDraw,
+    pub(in crate::ui) media: canvas::MediaDraw,
+    /// It is the sheet of designs of the cut list, not of the open one.
+    pub(in crate::ui) of_list: bool,
 }
 
 impl Place {
@@ -200,6 +202,7 @@ impl Place {
             material: (snap.material.as_ref())
                 .map_or_else(|| sheet.key.material_id.clone(), |m| m.name.clone()),
             media: canvas::media_of(snap),
+            of_list: false,
         }
     }
 
@@ -230,12 +233,24 @@ fn sheet_name(material: &str, key: &SheetKey) -> String {
     }
 }
 
+/// The name of the material of the sheet `key`, which `steps` are cut from.
+pub(in crate::ui) fn material_of<'a>(
+    s: &Session,
+    mut steps: impl Iterator<Item = &'a Step>,
+    key: &SheetKey,
+) -> String {
+    let step = steps.find(|step| step.material_id == key.material_id);
+    let material = step.and_then(|step| s.step_material(step));
+    material.map_or_else(|| key.material_id.clone(), |m| m.name.clone())
+}
+
 /// The ticks that "Use" sets, once a thread has read what they need.
 #[derive(Debug)]
 struct Using {
     ticks: pick::Ticks,
     key: SheetKey,
-    doc_id: u64,
+    /// As [`pick::Picker::doc_id`].
+    doc_id: Option<u64>,
     task: Option<Task<engine::Picked>>,
 }
 
@@ -276,6 +291,7 @@ struct Lies {
     each: Vec<(SheetKey, String, Found)>,
     /// Layout has something at another place than the cut.
     elsewhere: Option<Mirror>,
+    by_object: Option<Arc<ByObject>>,
 }
 
 /// What [`Lies`] was worked out for: the document, its revision, those of
@@ -320,28 +336,11 @@ impl EarlierUi {
             Ok(keys) => keys,
             Err(why) => return View { sheet: Err(why) },
         };
-        let key = keys[0].clone();
-        let now = engine::sheet(s, &key);
-        let machine = s.machines.get(&key.machine);
-        let mut view = SheetView {
-            machine: machine.map_or_else(String::new, |m| m.name.clone()),
-            several: keys.len() > 1,
-            drawn: Vec::new(),
-            lies: None,
-            unread: false,
-            failed: self.failed,
-            looking: self.picker.as_ref().is_some_and(|p| !p.shows()),
-            nothing: false,
-            not_looked: self.not_looked.as_ref() == Some(&key),
-            now,
-            key,
-        };
+        let mut view = self.sheet_view(s, keys[0].clone(), keys.len() > 1);
+        view.failed = self.failed;
         if !view.now.on {
             return View { sheet: Ok(view) };
         }
-        let log = s.cut_log();
-        let none = |(key, at): &(SheetKey, Arc<CutLog>)| *key == view.key && Arc::ptr_eq(at, &log);
-        view.nothing = self.nothing.as_ref().is_some_and(none);
         let read = |key: &SheetKey| {
             let ticks = engine::sheet(s, key).jobs;
             (key.clone(), ticks, engine::known(s, key))
@@ -377,6 +376,29 @@ impl EarlierUi {
         View { sheet: Ok(view) }
     }
 
+    /// What the box shows of the sheet `key`, without how a design lies to it.
+    /// Quick, as [`Self::view`].
+    pub(in crate::ui) fn sheet_view(&self, s: &Session, key: SheetKey, several: bool) -> SheetView {
+        let now = engine::sheet(s, &key);
+        let machine = s.machines.get(&key.machine);
+        let nothing = |(of, at): &(SheetKey, Arc<CutLog>)| {
+            now.on && *of == key && Arc::ptr_eq(at, &s.cut_log())
+        };
+        SheetView {
+            machine: machine.map_or_else(String::new, |m| m.name.clone()),
+            several,
+            drawn: Vec::new(),
+            lies: None,
+            unread: false,
+            failed: false,
+            looking: self.picker.as_ref().is_some_and(|p| !p.shows()),
+            nothing: self.nothing.as_ref().is_some_and(nothing),
+            not_looked: self.not_looked.as_ref() == Some(&key),
+            now,
+            key,
+        }
+    }
+
     /// Paints the earlier cuts of `view` on a mat of the colour `mat`.
     pub(in crate::ui) fn paint(
         &mut self,
@@ -396,13 +418,8 @@ impl Lies {
     /// `keys` as [`engine::sheets`] has them, `all` as [`around::found`].
     fn of(s: &Session, st: &DocState, keys: &[SheetKey], all: Found) -> Self {
         let mut each = around::found_on_each(s, st);
-        let name = |key: &SheetKey| {
-            let mut steps = st.document.job.steps.iter();
-            let step = steps.find(|step| step.material_id == key.material_id);
-            let material = step.and_then(|step| s.step_material(step));
-            let material = material.map_or_else(|| key.material_id.clone(), |m| m.name.clone());
-            sheet_name(&material, key)
-        };
+        let name =
+            |key: &SheetKey| sheet_name(&material_of(s, st.document.job.steps.iter(), key), key);
         let one = |key: &SheetKey| {
             let i = each.iter().position(|(k, _)| k == key)?;
             let (key, found) = each.swap_remove(i);
@@ -413,6 +430,7 @@ impl Lies {
             each: keys.iter().filter_map(one).collect(),
             all: Arc::new(all),
             elsewhere: around::cut_elsewhere(s, st),
+            by_object: ByObject::of(s, st).map(Arc::new),
         }
     }
 
@@ -486,6 +504,12 @@ impl View {
     /// How the design lies to the earlier cuts.
     pub fn found(&self) -> Option<Arc<Found>> {
         self.lies().map(|l| Arc::clone(&l.all))
+    }
+
+    /// What a preview needs to go around the earlier cuts; `None` while there
+    /// are none.
+    pub(in crate::ui) fn by_object(&self) -> Option<&Arc<ByObject>> {
+        self.lies()?.by_object.as_ref()
     }
 
     /// What Prepare says over its canvas, a line each.
@@ -643,7 +667,6 @@ pub(in crate::ui) fn lies_elsewhere(snap: &Snapshot) -> Option<&'static str> {
 /// The box under Material: the tick, and while it is on the ticked jobs, the
 /// distance and what is to say.
 pub(in crate::ui) fn rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let ask = |actions: &mut Vec<Action>, ask| actions.push(Action::Earlier(ask));
     let sheet = match &snap.earlier.sheet {
         Ok(sheet) => sheet,
         Err(why) => {
@@ -651,11 +674,42 @@ pub(in crate::ui) fn rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mu
             return;
         }
     };
-    let place = || Box::new(Place::of(snap, sheet));
-    let on = sheet.now.on;
-    if !on {
-        if blocks::switch_row(ui, TICK, TICK_CARD, false, None).clicked() {
-            ask(actions, Ask::Switch(place(), true));
+    let place = Place::of(snap, sheet);
+    let about = About {
+        sheet,
+        place: &place,
+        why: None,
+    };
+    let mut asks = Vec::new();
+    let which = |ui: &mut Ui| which_sheet(ui, t, &place);
+    let below = |ui: &mut Ui| warnings(ui, snap, sheet, t, actions);
+    box_ui(ui, t, &about, &mut asks, which, below);
+    actions.extend(asks.into_iter().map(Action::Earlier));
+}
+
+/// What [`box_ui`] is about.
+pub(in crate::ui) struct About<'a> {
+    pub sheet: &'a SheetView,
+    pub place: &'a Place,
+    /// Why nothing of it can be changed now.
+    pub why: Option<&'a str>,
+}
+
+/// The box: the tick, and while it is on the ticked jobs, the distance and
+/// "New sheet". `which` says which of several sheets it is about, and `below`
+/// adds what there is to say.
+pub(in crate::ui) fn box_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    about: &About<'_>,
+    asks: &mut Vec<Ask>,
+    which: impl FnOnce(&mut Ui),
+    below: impl FnOnce(&mut Ui),
+) {
+    let About { sheet, place, why } = *about;
+    if !sheet.now.on {
+        if blocks::switch_row(ui, TICK, TICK_CARD, false, why).clicked() {
+            asks.push(Ask::Switch(Box::new(place.clone()), true));
         }
         return;
     }
@@ -670,8 +724,8 @@ pub(in crate::ui) fn rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mu
         ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if blocks::switch_row(ui, TICK, TICK_CARD, true, None).clicked() {
-                ask(actions, Ask::Switch(place(), false));
+            if blocks::switch_row(ui, TICK, TICK_CARD, true, why).clicked() {
+                asks.push(Ask::Switch(Box::new(place.clone()), false));
             }
             // Under the words of the tick.
             let indent = metrics::CONTROL + metrics::SPACE_4;
@@ -681,10 +735,10 @@ pub(in crate::ui) fn rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mu
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width() - metrics::SPACE_4);
                     if sheet.several {
-                        which_sheet(ui, t, &place());
+                        which(ui);
                     }
-                    settings(ui, sheet, &place, t, actions);
-                    warnings(ui, snap, sheet, t, actions);
+                    settings(ui, about, t, asks);
+                    below(ui);
                 });
             });
         });
@@ -696,20 +750,25 @@ fn which_sheet(ui: &mut Ui, t: &Tokens, place: &Place) {
     let what = format!("Sheet: {}", place.sheet());
     let hint = "This design is cut from more than one sheet. Each has its own ticks. This is the sheet of the step you work on: pick another step to see its sheet.";
     line(ui, |ui| {
-        if let Some(c) = place.key.colour {
-            let size = egui::Vec2::splat(metrics::MARKER_W);
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            super::jobs::panel::paint_square(ui, t, c, rect);
-            ui.add_space(metrics::SPACE_4);
-        }
+        square(ui, t, &place.key);
         let text = RichText::new(&what).color(t.text_dim);
         let r = ui.add(egui::Label::new(text).selectable(false).truncate());
         card(&r, &what, hint, None, false);
     });
 }
 
+/// The square in the colour of the sheet `key`, when it has one.
+pub(in crate::ui) fn square(ui: &mut Ui, t: &Tokens, key: &SheetKey) {
+    if let Some(c) = key.colour {
+        let size = egui::Vec2::splat(metrics::MARKER_W);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        super::jobs::panel::paint_square(ui, t, c, rect);
+        ui.add_space(metrics::SPACE_4);
+    }
+}
+
 /// A row as high as the others of the panel.
-fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(in crate::ui) fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let size = vec2(ui.available_width(), metrics::ROW);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(size);
@@ -734,27 +793,26 @@ fn row<R>(ui: &mut Ui, text: &str, ink: Color32, end: impl FnOnce(&mut Ui) -> R)
     })
 }
 
-fn settings(
-    ui: &mut Ui,
-    sheet: &SheetView,
-    place: &impl Fn() -> Box<Place>,
-    t: &Tokens,
-    actions: &mut Vec<Action>,
-) {
-    let mut ask = |ask| actions.push(Action::Earlier(ask));
+fn settings(ui: &mut Ui, about: &About<'_>, t: &Tokens, asks: &mut Vec<Ask>) {
+    let About {
+        sheet,
+        place,
+        why: blocked,
+    } = *about;
     let says = match () {
         () if sheet.looking => LOOKING.to_string(),
         () if sheet.unread && !sheet.failed => READING.to_string(),
         () => on_this_sheet(sheet.now.jobs.len()),
     };
-    let why = (sheet.nothing && sheet.now.jobs.is_empty()).then(|| place().nothing());
+    let why = (sheet.nothing && sheet.now.jobs.is_empty()).then(|| place.nothing());
     let picked = row(ui, &says, t.text, |ui| {
+        let why = blocked.or(why.as_deref());
         let r = ui.add_enabled(why.is_none(), egui::Button::new(PICK));
-        card(&r, PICK, PICK_CARD, why.as_deref(), false);
+        card(&r, PICK, PICK_CARD, why, false);
         r.clicked()
     });
     if picked {
-        ask(Ask::Pick(place()));
+        asks.push(Ask::Pick(Box::new(place.clone())));
     }
     if let Some(why) = &why {
         blocks::note(ui, why, t.text_dim);
@@ -786,26 +844,32 @@ fn settings(
         let unit = p.layout_no_wrap(spec.unit.into(), font, t.text).size().x;
         let used = spec.width + metrics::SPACE_4 + unit;
         ui.add_space((ui.available_width() - used).max(0.0));
-        let (r, typed) = calc::number(ui, "flatcraft-earlier-gap", true, &mut mm, &spec);
+        let (r, typed) = calc::number(
+            ui,
+            "flatcraft-earlier-gap",
+            blocked.is_none(),
+            &mut mm,
+            &spec,
+        );
         set_name(ui, &r, DISTANCE);
-        card(&r, DISTANCE, DISTANCE_CARD, None, false);
+        card(&r, DISTANCE, DISTANCE_CARD, blocked, false);
         changed = typed;
     });
     if changed {
-        ask(Ask::Distance(sheet.key.clone(), mm));
+        asks.push(Ask::Distance(sheet.key.clone(), mm));
     }
-    let nothing = sheet.now.jobs.is_empty().then_some(NEW_SHEET_WHY);
+    let nothing = blocked.or(sheet.now.jobs.is_empty().then_some(NEW_SHEET_WHY));
     let fresh = line(ui, |ui| {
         let r = ui.add_enabled(nothing.is_none(), egui::Button::new(NEW_SHEET));
         let what = match sheet.several {
-            true => format!("{NEW_SHEET_CARD} Only this one: {}.", place().sheet()),
+            true => format!("{NEW_SHEET_CARD} Only this one: {}.", place.sheet()),
             false => NEW_SHEET_CARD.to_string(),
         };
         card(&r, NEW_SHEET, &what, nothing, false);
         r.clicked()
     });
     if fresh {
-        ask(Ask::NewSheet(sheet.key.clone()));
+        asks.push(Ask::NewSheet(sheet.key.clone()));
     }
 }
 
@@ -949,7 +1013,7 @@ impl FlatCraftApp {
             let set = engine::set_jobs(&mut s, picked);
             drop(s);
             match set {
-                Ok(()) => self.ui.earlier.place = Some(using.doc_id),
+                Ok(()) => self.ui.earlier.place = using.doc_id,
                 Err(why) => self.toast(Toast::error(why)),
             }
             return;
@@ -979,6 +1043,7 @@ impl FlatCraftApp {
         match (done, place) {
             (Err(why), _) => self.toast(Toast::error(why)),
             (Ok(()), Some(place)) => {
+                let doc_id = (!place.of_list).then_some(doc_id);
                 let e = &mut self.ui.earlier;
                 e.again = true;
                 e.not_looked = None;

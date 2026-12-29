@@ -4,12 +4,14 @@
 //! command with its arguments, the same that agents get over MCP.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
 use flatcraft_core::colour::{parse_hex, same, to_hex};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::commands::arrange::NO_ROOM;
+use flatcraft_engine::earlier::around::ByObject;
 use flatcraft_engine::job::JobInput;
 use flatcraft_engine::placement;
 use flatcraft_engine::report::{self, Issue, Report, Severity};
@@ -231,6 +233,8 @@ pub struct ImportCard {
     /// [`ImportCard::beside`] is not worked out for the last checks yet
     /// (a new object's shape may still be on the worker).
     beside_stale: bool,
+    /// The earlier cuts it was worked out with.
+    earlier: Option<Arc<ByObject>>,
     /// The job input the checks ran on.
     key: Option<JobInput>,
     /// The checks ran again after the document changed and found parts
@@ -307,6 +311,7 @@ impl ImportCard {
             beside_ids,
             beside_send: Vec::new(),
             beside_stale: false,
+            earlier: None,
             key: None,
             wants_fixes: false,
             offered: colours.is_some(),
@@ -550,6 +555,12 @@ impl ImportCard {
             self.key = Some(input.clone());
             self.beside_stale = true;
         }
+        // Ticked jobs are no part of the design.
+        let earlier = snap.earlier.by_object();
+        if earlier.map(Arc::as_ptr) != self.earlier.as_ref().map(Arc::as_ptr) {
+            self.earlier = earlier.cloned();
+            self.beside_stale = true;
+        }
         if !self.beside_stale {
             return;
         }
@@ -662,6 +673,19 @@ fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside
         .map(|(outline, _)| *outline)
         .collect();
     moving.extend(follows);
+    let earlier = snap.earlier.by_object();
+    if earlier.is_some() {
+        // A bridge follows the objects it holds: it is not in their way.
+        let held = |b: &flatcraft_core::bridge::Bridge| {
+            !b.hosts.is_empty() && b.hosts.iter().all(|h| moving.contains(&h.0))
+        };
+        let bridges = snap
+            .objects
+            .iter()
+            .filter(|o| o.bridge.as_ref().is_some_and(held));
+        let bridges: Vec<u64> = bridges.map(|o| o.id).collect();
+        moving.extend(bridges);
+    }
     let mut objects = Vec::with_capacity(snap.objects.len());
     for o in &snap.objects {
         let b = o.arrange_bounds();
@@ -674,10 +698,12 @@ fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside
         return Some(None);
     };
     let moving: Vec<ObjectId> = moving.into_iter().map(ObjectId).collect();
-    Some(Some((
-        placement::beside_boxes(&snap.tree, &objects, &moving),
-        area,
-    )))
+    let mut beside = placement::beside_boxes(&snap.tree, &objects, &moving);
+    if let Some(earlier) = earlier {
+        let ids: Vec<ObjectId> = ids.iter().map(|id| ObjectId(*id)).collect();
+        earlier.beside(&mut beside, &ids);
+    }
+    Some(Some((beside, area)))
 }
 
 /// What a fix's button runs: exactly the fix's registry command with its

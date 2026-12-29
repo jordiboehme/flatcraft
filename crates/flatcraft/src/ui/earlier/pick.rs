@@ -32,6 +32,8 @@ pub const NONE_CARD: &str =
     "Unticks all jobs. Nothing counts before you press the button on the right.";
 pub const NONE_WHY: &str = "No job is ticked.";
 pub const USE_CARD: &str = "Ticks these jobs for this sheet. When the design lies on one of them, it moves to the nearest free spot as one block.";
+/// The same for the designs of the cut list.
+pub const USE_LIST_CARD: &str = "Ticks these jobs for this sheet. FlatCraft packs the ticked designs of the cut list around them.";
 pub const CANCEL_CARD: &str = "Closes the list. The ticks stay as they were.";
 pub const ROW_CARD: &str = "Tick it when it is on the sheet that is on the mat now.";
 pub const STOPPED: &str = "Stopped partway. The whole outline is kept free.";
@@ -151,8 +153,8 @@ pub enum Answer {
 /// The open picker.
 pub struct Picker {
     pub place: Place,
-    /// The document that moves when "Use" is pressed.
-    pub doc_id: u64,
+    /// The document that moves when "Use" is pressed; none for the cut list.
+    pub doc_id: Option<u64>,
     pub ticks: Ticks,
     /// The jobs to pick from, once a thread read them.
     offers: Option<Vec<Offer>>,
@@ -180,7 +182,7 @@ impl std::fmt::Debug for Picker {
 }
 
 impl Picker {
-    pub(super) fn new(place: Place, doc_id: u64) -> Self {
+    pub(super) fn new(place: Place, doc_id: Option<u64>) -> Self {
         Self {
             place,
             doc_id,
@@ -313,7 +315,10 @@ impl Picker {
             ))
             .without_badge()
             .primary(use_label(n))
-            .primary_hint(USE_CARD)
+            .primary_hint(match self.doc_id {
+                Some(_) => USE_CARD,
+                None => USE_LIST_CARD,
+            })
             .secondary(NONE, false)
             .secondary_hint(NONE_CARD)
             .secondary_blocked((n == 0).then(|| NONE_WHY.to_string()))
