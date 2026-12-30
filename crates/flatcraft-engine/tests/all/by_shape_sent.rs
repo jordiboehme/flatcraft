@@ -35,7 +35,9 @@ fn lines_in(path: &Path) -> Vec<Vec<Point>> {
             continue;
         }
         let n: Vec<f64> = rest.split(',').map(|t| t.parse().unwrap()).collect();
-        let points = n.chunks(2).map(|p| Point::new(UNIT_MM * p[1], UNIT_MM * p[0]));
+        let points = n
+            .chunks(2)
+            .map(|p| Point::new(UNIT_MM * p[1], UNIT_MM * p[0]));
         match head {
             "M" => lines.push(points.collect()),
             _ => lines.last_mut().unwrap().extend(points),
@@ -101,12 +103,18 @@ fn check(shop: &Shop, path: &Path, spacing: f64) -> Vec<Vec<Point>> {
         let off = [o.x0 - b.x0, o.y0 - b.y0, o.x1 - b.x1, o.y1 - b.y1];
         off.iter().all(|d| d.abs() < ROUNDED_MM)
     };
-    let outer = |o: &Rect| there.iter().position(|b| same(o, b)).expect("one is missing");
+    let outer = |o: &Rect| {
+        there
+            .iter()
+            .position(|b| same(o, b))
+            .expect("one is missing")
+    };
     let outer: Vec<usize> = boxes.iter().map(outer).collect();
     let mut pieces: Vec<Vec<&[Point]>> = outer.iter().map(|n| vec![&lines[*n][..]]).collect();
     for (n, line) in lines.iter().enumerate().filter(|(n, _)| !outer.contains(n)) {
         let own = pieces.iter_mut().find(|p| holds(p[0], line[0]));
-        own.unwrap_or_else(|| panic!("{:?} is of no object", there[n])).push(line);
+        own.unwrap_or_else(|| panic!("{:?} is of no object", there[n]))
+            .push(line);
     }
     for (n, a) in pieces.iter().enumerate() {
         for b in &pieces[n + 1..] {
@@ -135,7 +143,8 @@ fn open(shop: &mut Shop, preset: &str, media: &str, factor: f64) {
 
 /// Arranges the stickers by shape, `spacing` apart, once or as a group.
 fn arrange(shop: &mut Shop, once: bool, spacing: f64, frame: Value) {
-    let mut p = json!({ "ids": all(shop), "spacing_mm": spacing, "fit": "shapes", "allow_turning": true });
+    let mut p =
+        json!({ "ids": all(shop), "spacing_mm": spacing, "fit": "shapes", "allow_turning": true });
     let done = match once {
         true => shop.run("arrange.auto", p),
         false => {
@@ -155,7 +164,11 @@ fn stickers_beside_an_earlier_cut_are_all_in_the_file() {
     shop.s
         .use_transports(Box::new(crate::stored_jobs::Ends::default()));
     values(&mut shop, 1);
-    shop.shape("earlier", [20.0, 20.0, 120.0, 90.0], &cee(120.0, 90.0, 15.0));
+    shop.shape(
+        "earlier",
+        [20.0, 20.0, 120.0, 90.0],
+        &cee(120.0, 90.0, 15.0),
+    );
     let save = |shop: &mut Shop, name: &str| {
         let path = shop.d.out.path().join(name);
         shop.run("job.save_file", json!({ "path": path }));
@@ -176,7 +189,10 @@ fn stickers_beside_an_earlier_cut_are_all_in_the_file() {
         for line in &lines {
             for cut in &earlier {
                 let gap = apart(line, cut);
-                assert!(gap >= distance - ROUNDED_MM, "{gap} mm from the earlier cut");
+                assert!(
+                    gap >= distance - ROUNDED_MM,
+                    "{gap} mm from the earlier cut"
+                );
                 assert!(!holds(cut, line[0]) && !holds(line, cut[0]));
             }
         }

@@ -2122,6 +2122,7 @@ fn rows_in(s: &SharedSession, g: u64, frame: kurbo::Rect) -> (usize, bool) {
         frame,
         knife,
         &Default::default(),
+        &Default::default(),
     );
     let mut tops: Vec<f64> = a.places.iter().map(|p| p.at.y0).collect();
     tops.sort_by(f64::total_cmp);
@@ -2296,6 +2297,7 @@ fn auto_groups(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
             &Default::default(),
         )
     };
@@ -2513,6 +2515,7 @@ fn auto_copy(theme: Theme) {
             flatcraft_core::document::ObjectId(g),
             a.frame,
             knife,
+            &Default::default(),
             &Default::default(),
         )
     };
