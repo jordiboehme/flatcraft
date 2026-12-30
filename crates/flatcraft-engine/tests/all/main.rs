@@ -10,6 +10,7 @@ mod auto_arrange;
 mod auto_copy;
 mod auto_group;
 mod basic_shapes;
+mod begun;
 mod benchmarks;
 mod blade_question;
 mod bridges;

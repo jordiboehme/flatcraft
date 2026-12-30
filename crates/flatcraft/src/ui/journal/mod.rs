@@ -1150,7 +1150,10 @@ fn end_of(e: &CutEntry, t: &Tokens) -> (&'static str, egui::Color32, Option<Stri
         return (save_file::SAVED, t.text, Some(SAVED_CARD.into()));
     }
     let kind = log_view::end_kind(e);
-    let word = end_word(kind);
+    let word = match &e.end {
+        Some(end) if end.is_unknown() => jobs::END_UNKNOWN,
+        _ => end_word(kind),
+    };
     match (&e.end, kind) {
         (Some(JobEnd::Failed { reason }), _) => (word, t.warn_text, Some(reason.clone())),
         (_, EndKind::CancelledAtPlotter) => (

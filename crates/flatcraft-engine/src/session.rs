@@ -1030,6 +1030,9 @@ pub struct Session {
     /// The hands that were removed since this session began: the documents
     /// open then may still hold an older name of one.
     hands_gone: Vec<crate::handwriting::hands::Gone>,
+    /// What the person has to know about jobs that FlatCraft did not see the
+    /// end of ([`crate::begun::take_in`]), until it is shown.
+    begun_warning: Option<String>,
     /// The last warning about a broken or unreadable preferences file that
     /// nobody showed yet (see [`Session::take_prefs_warning`]).
     prefs_warning: Option<String>,
@@ -1238,6 +1241,8 @@ impl Session {
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
         let arranged_materials = (materials.revision, prefs.default_material.clone());
+        // Before the machines are read: it ticks the jobs it finds.
+        let begun_warning = crate::begun::take_in(&config_dir);
         let (machines, unread) = Machines::load_reporting(&config_dir);
         let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
         machines_watch.started_with(&config_dir, unread.as_ref());
@@ -1274,6 +1279,7 @@ impl Session {
             agents_off: false,
             hand_not_stored: None,
             hands_gone: Vec::new(),
+            begun_warning,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
@@ -1358,6 +1364,7 @@ impl Session {
             agents_off: false,
             hand_not_stored: None,
             hands_gone: self.hands_gone.clone(),
+            begun_warning: None,
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
@@ -1826,9 +1833,12 @@ impl Session {
     }
 
     /// The warning about a broken or unreadable preferences file that was
-    /// not shown yet, if any. The window shows it as a toast.
+    /// not shown yet, if any. The window shows it as a toast. What the start
+    /// found about a cut comes first.
     pub fn take_prefs_warning(&mut self) -> Option<String> {
-        self.prefs_warning.take()
+        self.begun_warning
+            .take()
+            .or_else(|| self.prefs_warning.take())
     }
 
     /// [`refresh_prefs`](Self::refresh_prefs) without waiting for the next

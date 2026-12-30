@@ -117,6 +117,8 @@ fn fake(script: Vec<FakeEvent>) -> Rig {
 struct Ctl {
     progress: Vec<f64>,
     checkpoints: usize,
+    /// How many reports of progress there were at each "it begins".
+    begun: Vec<usize>,
     /// Every change of the watch after `H`.
     watched: Vec<EndWatch>,
     /// The checkpoint (counted from 1) that answers Stop, and every later one.
@@ -142,6 +144,9 @@ impl RunControl for Ctl {
             Some(n) if self.checkpoints >= n => Checkpoint::Stop,
             _ => Checkpoint::Go,
         }
+    }
+    fn begins(&mut self) {
+        self.begun.push(self.progress.len());
     }
     fn watching(&mut self, w: EndWatch) {
         self.watched.push(w);
@@ -197,6 +202,20 @@ fn progress_reaches_one() {
     assert_eq!(ctl.progress.len(), 3, "one report per job write");
     assert!(ctl.progress.windows(2).all(|w| w[0] < w[1]));
     assert_eq!(*ctl.progress.last().unwrap(), 1.0);
+}
+
+/// Once, before the first bytes, and never for a job that sends none.
+#[test]
+fn the_control_hears_that_the_job_begins() {
+    let mut r = fake(vec![FakeEvent::status("0"); 4]);
+    let mut ctl = Ctl::default();
+    send(&mut r, &c4_job(60), &mut ByteLog::new(), &mut ctl).unwrap();
+    assert_eq!((ctl.begun, ctl.progress.len()), (vec![0], 3));
+
+    let mut r = fake(vec![FakeEvent::status("2")]);
+    let mut ctl = Ctl::default();
+    send(&mut r, &c4_job(60), &mut ByteLog::new(), &mut ctl).unwrap_err();
+    assert!(ctl.begun.is_empty());
 }
 
 #[test]

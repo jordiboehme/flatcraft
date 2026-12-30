@@ -608,6 +608,10 @@ impl RunControl for WatchMarks<'_> {
         self.inner.checkpoint()
     }
 
+    fn begins(&mut self) {
+        self.inner.begins();
+    }
+
     fn watching(&mut self, w: EndWatch) {
         // A send-only cutter never gets an Eject mark: its power-cycle
         // mark stays until the step ends ([`step_marks`]).

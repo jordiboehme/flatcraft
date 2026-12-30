@@ -27,6 +27,7 @@
 
 use egui::{RichText, Ui};
 use flatcraft_engine::cut_list::CutDesign;
+use flatcraft_engine::cutlog::CLOSED_WHILE_CUT;
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::state::{CheckReason, JobPhase, JobState, JobView, StepState};
 
@@ -36,8 +37,8 @@ use super::tree::{
     Earlier, End, Group, JobRow, RowKey, Source, StepRow, Swatch, mark_text, size_text,
 };
 use super::{
-    Ask, CANCELLED_AT_PLOTTER, DONE, FAILED, JobsState, MISSING, NOT_QUEUED, NOT_RATED, Pick, RATE,
-    RATE_HINT, STOPPED, again, cancelled_card, is_open,
+    Ask, CANCELLED_AT_PLOTTER, DONE, END_UNKNOWN, FAILED, JobsState, MISSING, NOT_QUEUED,
+    NOT_RATED, Pick, RATE, RATE_HINT, STOPPED, again, cancelled_card, is_open,
 };
 use crate::ui::frame::FrameCx;
 use crate::ui::groups::{self, card};
@@ -207,6 +208,7 @@ pub fn state_word(row: &JobRow) -> (String, bool) {
         End::Active => PREPARING,
         End::Done if row.saved => save_file::SAVED,
         End::Done => DONE,
+        End::Failed(why) if why == CLOSED_WHILE_CUT => END_UNKNOWN,
         End::Failed(_) => FAILED,
         End::Stopped => STOPPED,
         End::CancelledAtPlotter => CANCELLED_AT_PLOTTER,

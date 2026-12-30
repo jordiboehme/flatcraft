@@ -376,6 +376,32 @@ fn pick_lists_newest_first_with_pictures() {
     assert_eq!(ticked(&w.s), [ids[3].clone()]);
 }
 
+/// The row and the card of a job that FlatCraft did not see the end of.
+#[test]
+fn pick_says_that_the_end_of_a_job_is_not_known() {
+    use flatcraft_engine::cutlog::CLOSED_WHILE_CUT;
+    let (mut w, _) = window(|s, _| {
+        let ends = bench_ends(s);
+        ends.next(Err(TransportError::Io(CLOSED_WHILE_CUT.into())));
+        job(s, "Moon", FOX)
+    });
+    w.press(ui::TICK);
+    assert!(w.says(CLOSED_WHILE_CUT));
+    assert!(!w.says(pick::FAILED));
+    // All of it can be read, and it stays inside the row.
+    let row = w.row("Moon").rect();
+    let painted = crate::common::painted(&w.h);
+    let said = painted.iter().find_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text() == CLOSED_WHILE_CUT => Some(t),
+        _ => None,
+    });
+    let said = said.unwrap();
+    assert!(!said.galley.elided);
+    let at = said.galley.rect.translate(said.pos.to_vec2());
+    assert!(row.contains_rect(at), "{at:?} in {row:?}");
+    assert!(!w.row("Moon").accesskit_node().is_disabled());
+}
+
 /// A second bench on the same machine list only swaps the transport.
 fn bench_ends(s: &SharedSession) -> jobs::Ends {
     let ends = jobs::Ends::default();

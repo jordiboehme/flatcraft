@@ -561,9 +561,9 @@ fn a_closed_stderr_never_spoils_the_end_of_a_job() {
     assert!(view.cut_log_error.is_some());
 }
 
-/// Nothing would name the file.
+/// Its note names the file until the next start takes it into the log.
 #[test]
-fn a_job_that_is_not_in_the_log_leaves_none() {
+fn a_job_that_is_not_in_the_log_keeps_its_note() {
     let d = dirs();
     let (s, _) = workshop(&d);
     let log = d.config.path().join(cutlog::FILE);
@@ -572,7 +572,11 @@ fn a_job_that_is_not_in_the_log_leaves_none() {
     assert!(view.cut_log_error.is_some());
     std::fs::remove_dir(&log).unwrap();
     let last = one_more(&d, &s);
-    assert_eq!(names(&d), [format!("{last}.fcoutline")]);
+    let noted = view.entry_id;
+    let note = flatcraft_engine::begun::path(d.config.path(), &noted).unwrap();
+    assert!(note.exists());
+    let both = [noted, last].map(|id| format!("{id}.fcoutline"));
+    assert_eq!(names(&d), both);
 }
 
 #[cfg(unix)]

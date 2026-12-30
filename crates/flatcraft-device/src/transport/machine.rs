@@ -261,6 +261,8 @@ fn refused(
 ///   there and goes to the driver.
 /// - Each time the driver's `end_watch()` changes to a new value, the
 ///   control hears it through [`RunControl::watching`].
+/// - Right before the first job bytes the control hears it through
+///   [`RunControl::begins`].
 /// - After a stop or a failed write or read, no call reaches the link
 ///   again, and only `Done`, `CancelledAtPlotter` or `Refused` may follow.
 fn drive(
@@ -280,6 +282,8 @@ fn drive(
     let mut plain: Option<String> = None;
     // The last end_watch() the control heard of.
     let mut watched = None;
+    // The control heard that the first job bytes go out.
+    let mut begun = false;
     loop {
         if !stopped && failure.is_none() && ctl.checkpoint() == Checkpoint::Stop {
             driver.stop();
@@ -302,17 +306,23 @@ fn drive(
             return Err(needs_reset(LOOP_GUARD));
         }
         match step {
-            Step::Write(bytes) => match link.write(&bytes, WRITE_TIMEOUT) {
-                Ok(()) => {
-                    log.push(Dir::Out, &bytes);
-                    ctl.progress(driver.progress());
+            Step::Write(bytes) => {
+                if !begun {
+                    begun = true;
+                    ctl.begins();
                 }
-                Err(e) => {
-                    driver.link_failed(&e);
-                    failure = Some(write_failure(&e));
-                    log_failed_write(log, &bytes, &e);
+                match link.write(&bytes, WRITE_TIMEOUT) {
+                    Ok(()) => {
+                        log.push(Dir::Out, &bytes);
+                        ctl.progress(driver.progress());
+                    }
+                    Err(e) => {
+                        driver.link_failed(&e);
+                        failure = Some(write_failure(&e));
+                        log_failed_write(log, &bytes, &e);
+                    }
                 }
-            },
+            }
             Step::AskStatus => {
                 pending.clear();
                 match drain(link, DRAIN, DRAIN_READS_MAX) {
