@@ -259,34 +259,18 @@ fn controls(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 fn button(ui: &mut Ui, label: &str, card: &str, why: Option<&str>) -> bool {
-    add_button(ui, egui::Button::new(label), label, card, why)
-}
-
-fn add_button(
-    ui: &mut Ui,
-    button: egui::Button<'_>,
-    label: &str,
-    card: &str,
-    why: Option<&str>,
-) -> bool {
-    let r = ui.add_enabled(why.is_none(), button);
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
     groups::card(&r, label, card, why, false);
     r.clicked()
 }
 
-/// The question with its four answers. The angle somebody said already is
-/// marked: one click gives the blade the offset for it.
+/// The question with its four answers.
 fn pick(ui: &mut Ui, t: &Tokens, q: &BladeQuestion, why: Option<&str>) -> Option<Answer> {
     text(ui, t, WHY_IT_MATTERS);
     let mut answer = None;
     controls(ui, |ui| {
         for angle in [45.0, 60.0] {
-            let label = angle_label(angle);
-            let mut b = egui::Button::new(&label);
-            if q.angle_deg == Some(angle) {
-                b = b.selected(true);
-            }
-            if add_button(ui, b, &label, &angle_card(q, angle), why) {
+            if button(ui, &angle_label(angle), &angle_card(q, angle), why) {
                 if q.named(angle).is_some() {
                     answer = Some(Answer::Angle(angle, None));
                 } else {

@@ -461,19 +461,13 @@ fn a_silhouette_shows_no_card() {
     assert_eq!(offset(&s, &id), Some(0.45));
 }
 
-fn ready(h: &AppHarness, angle: &str) -> bool {
-    let button = h.get_by_role_and_label(Role::Button, angle);
-    button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-}
-
 /// "Add tool..." asks for the angle of the blade that is in the machine. That
-/// sets no offset, so the question stays, with that answer ready.
+/// sets no offset, so the question stays.
 #[test]
 fn an_angle_said_in_the_dialog_is_one_click_from_its_offset() {
     let dir = tempfile::tempdir().unwrap();
     let (s, id) = garage(&dir, JINKA);
     let mut h = machines(&dir, &s, &id);
-    assert!(!ready(&h, "45°") && !ready(&h, "60°"));
     click(&mut h, "Add tool...");
     let there = "The blade in the machine now: 45°";
     h.get_by_role_and_label(Role::RadioButton, there).click();
@@ -485,7 +479,6 @@ fn an_angle_said_in_the_dialog_is_one_click_from_its_offset() {
     for at in [Workspace::Prepare, Workspace::Machines] {
         go(&mut h, at);
         assert_eq!(count(&h, ASKS), 1, "{at:?}");
-        assert!(ready(&h, "45°") && !ready(&h, "60°"), "{at:?}");
     }
     // The field of the tool says what is known.
     show_the_blade(&mut h, &s, &id);
@@ -1037,7 +1030,6 @@ fn the_texts_are_plain() {
         offset_mm: 0.23,
         at_45: Some(0.38),
         at_60: None,
-        angle_deg: Some(45.0),
     };
     let unknown = |again| BladeOfJob::NotKnown {
         name: "Garage".into(),

@@ -40,9 +40,6 @@ pub struct BladeQuestion {
     /// The offsets the blade files name for 45 and for 60 degrees here, mm.
     pub at_45: Option<f64>,
     pub at_60: Option<f64>,
-    /// The angle somebody said already, while the blade is steered with
-    /// another offset than the blade files name for it.
-    pub angle_deg: Option<f64>,
 }
 
 impl BladeQuestion {
@@ -229,7 +226,6 @@ impl Session {
             offset_mm: steered_mm(&preset)?,
             at_45: self.named_offset(&m.profile_id, 45.0),
             at_60: self.named_offset(&m.profile_id, 60.0),
-            angle_deg: m.blade_tool().and_then(|t| t.angle_deg),
         })
     }
 
