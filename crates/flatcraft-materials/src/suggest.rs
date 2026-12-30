@@ -31,6 +31,16 @@ impl Confidence {
     }
 }
 
+/// Why there is no working range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoRange {
+    /// Some of the rated cuts contradict each other.
+    CutsDisagree,
+    /// The rated cuts say too little.
+    TooFewCuts,
+}
+
 /// The cuts of the pool: all that count, the person's own among them, and
 /// the ones the person left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -48,10 +58,14 @@ pub struct Suggestion {
     pub force: u8,
     pub passes: u32,
     pub blade_depth: Option<u8>,
-    /// The working range in machine units, both ends included. When the cuts
-    /// disagree so much that no force has an even chance of working, there is
-    /// no range: it is the suggestion alone and `wide` is set.
+    /// The working range in machine units, both ends included, with every
+    /// force that worked for the person. It is the suggestion alone while
+    /// there is none (`no_range`).
     pub range: (u8, u8),
+    /// Set while no force has an even chance of working and none worked for
+    /// the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_range: Option<NoRange>,
     pub grams: f64,
     pub speed_mm_s: Option<f64>,
     pub confidence: Confidence,
@@ -87,52 +101,88 @@ fn rated(o: &Observation) -> bool {
     !o.hidden && o.weight > 0.0 && o.result != CutResult::Other
 }
 
+/// Two places closer than this are the same force.
+const SAME_X: f64 = 1e-9;
+
+/// The two cannot both be true of one blade: of a higher force that did not
+/// go through and a lower one that worked or went too deep, or of one that
+/// worked and a lower one that went too deep.
+fn contradict(a: &Observation, b: &Observation) -> bool {
+    let (ra, rb) = (result_rank(a.result), result_rank(b.result));
+    let (less, more) = if ra < rb { (a, b) } else { (b, a) };
+    ra != rb && more.x <= less.x + SAME_X
+}
+
 /// What the person's own ratings leave of the forces of a machine, as places
 /// in its list of forces, both ends included.
 struct OwnBounds {
-    /// Where the suggestion may lie.
-    force: (usize, usize),
     /// Above the highest force that did not go through and below the lowest
     /// that went too deep: where the working range may lie.
     range: (usize, usize),
+    /// From the lowest to the highest force that worked.
+    worked: Option<(usize, usize)>,
 }
 
-/// The bounds `own` sets on the forces `xs` (ln grams, rising):
+impl OwnBounds {
+    /// Where the suggestion may lie.
+    fn force(&self) -> (usize, usize) {
+        self.worked.unwrap_or(self.range)
+    }
+}
+
+/// The ratings of `own`, the oldest record first, that set bounds at the
+/// speed `speed`:
 ///
-/// - below the lowest force rated too deep;
-/// - above the highest force rated not through;
-/// - when something was rated good, from the lowest to the highest good
-///   force, which lies inside the two others.
-///
-/// Ratings that contradict each other (not through at or above a force that
-/// worked or went too deep, too deep at or below one that worked) set no
-/// bound: the fit weighs them.
-fn own_bounds(own: &[&Observation], xs: &[f64]) -> OwnBounds {
-    const NOISE: f64 = 1e-9;
+/// - for each result those at that speed, and those at every other speed
+///   only when there is none (the fit takes no notice of the speed);
+/// - of two that contradict each other the one at that speed, and of two at
+///   the same force the later one;
+/// - none of two others that contradict each other: the fit weighs them.
+fn that_bind<'a>(own: &[&'a Observation], speed: u8) -> Vec<&'a Observation> {
+    let at_speed = |o: &Observation| o.raw.speed == speed;
+    let mut left: Vec<&Observation> = (own.iter())
+        .filter(|o| {
+            let same_side = |p: &&&Observation| p.result == o.result;
+            at_speed(o) || !own.iter().filter(same_side).any(|p| at_speed(p))
+        })
+        .copied()
+        .collect();
+    // Later ones last; those of one day stay in the order of the log.
+    left.sort_by(|a, b| b.age_days.total_cmp(&a.age_days));
+    let without = |all: &[&'a Observation], loses: &dyn Fn(usize, usize) -> bool| {
+        let beaten = |i: usize| (0..all.len()).any(|k| contradict(all[i], all[k]) && loses(i, k));
+        let kept = (0..all.len()).filter(|i| !beaten(*i));
+        kept.map(|i| all[i]).collect::<Vec<_>>()
+    };
+    let left = without(&left, &|i, k| !at_speed(left[i]) && at_speed(left[k]));
+    let same = |i: usize, k: usize| (left[i].x - left[k].x).abs() <= SAME_X;
+    let left = without(&left, &|i, k| same(i, k) && i < k);
+    without(&left, &|_, _| true)
+}
+
+/// The bounds that `own` sets on the forces `xs` (ln grams, rising) at the
+/// speed `speed`: below the lowest force rated too deep, above the highest
+/// rated not through, and at what worked.
+fn own_bounds(own: &[&Observation], speed: u8, xs: &[f64]) -> OwnBounds {
+    let own = that_bind(own, speed);
     let last = xs.len() - 1;
     let of = |r: CutResult| own.iter().filter(move |o| o.result == r).map(|o| o.x);
-    let lowest = |r| of(r).fold(f64::INFINITY, f64::min);
-    let highest = |r| of(r).fold(f64::NEG_INFINITY, f64::max);
-    let (deep, shallow) = (lowest(CutResult::TooDeep), highest(CutResult::TooShallow));
-    let good = (lowest(CutResult::Worked), highest(CutResult::Worked));
-    let shallow_holds = shallow < good.0.min(deep) - NOISE;
-    let deep_holds = deep > good.1.max(shallow) + NOISE;
-
+    let lowest = |r| of(r).reduce(f64::min);
+    let highest = |r| of(r).reduce(f64::max);
     // The end of the machine when no force is beyond.
-    let above = |x: f64| xs.iter().position(|v| *v > x + NOISE).unwrap_or(last);
-    let below = |x: f64| xs.iter().rposition(|v| *v < x - NOISE).unwrap_or(0);
-    let lo = if shallow_holds { above(shallow) } else { 0 };
-    let hi = if deep_holds { below(deep) } else { last };
-    // Two forces next to each other: one of the two.
-    let range = (lo.min(hi), hi.max(lo));
-    let worked = good.0 <= good.1 && shallow_holds && deep_holds;
-    let force = if worked {
-        let (a, b) = (above(good.0 - 2.0 * NOISE), below(good.1 + 2.0 * NOISE));
-        (a.min(b), a.max(b))
-    } else {
-        range
-    };
-    OwnBounds { force, range }
+    let above = |x: f64| xs.iter().position(|v| *v > x + SAME_X).unwrap_or(last);
+    let below = |x: f64| xs.iter().rposition(|v| *v < x - SAME_X).unwrap_or(0);
+    let lo = highest(CutResult::TooShallow).map_or(0, above);
+    let hi = lowest(CutResult::TooDeep).map_or(last, below);
+    let good = lowest(CutResult::Worked).zip(highest(CutResult::Worked));
+    OwnBounds {
+        // Two forces next to each other: one of the two.
+        range: (lo.min(hi), hi.max(lo)),
+        worked: good.map(|(a, b)| {
+            let (a, b) = (above(a - 2.0 * SAME_X), below(b + 2.0 * SAME_X));
+            (a.min(b), a.max(b))
+        }),
+    }
 }
 
 /// The lowest-cost candidate from `from` to `to`; ties go to the lower one.
@@ -148,7 +198,8 @@ fn argmin(post: &Posterior, xs: &[f64], (from, to): (usize, usize)) -> usize {
 }
 
 /// The connected run around `best` where the chance of working is high
-/// enough; none when even `best` is below `RANGE_ABS` (the cuts disagree).
+/// enough; none when even `best` is below `RANGE_ABS` (the cuts disagree, or
+/// say something far from what was expected).
 fn walk(post: &Posterior, xs: &[f64], best: usize) -> Option<(usize, usize)> {
     let at = post.p_w(xs[best]);
     if at < RANGE_ABS {
@@ -274,33 +325,34 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
         }
     };
 
-    let (force, range, shown_range, grams, width, t, clip, unit_of) = match input.force {
+    let (force, range, shown_range, worked, grams, width, t, clip, unit_of) = match input.force {
         Some(m) => {
             let [lo, hi] = m.range;
             let g = |u: u8| m.forward(f64::from(u)).value;
             let xs: Vec<f64> = (lo..=hi).map(|u| g(u).ln()).collect();
-            // The fit takes no notice of the speed, so only what the person
-            // cut on this model at the speed of the suggestion sets bounds.
+            // Only what the person cut on this model sets bounds.
             let own: Vec<&Observation> = rated_cuts
                 .iter()
-                .filter(|o| o.own && o.machine == input.model && o.raw.speed == speed)
+                .filter(|o| o.own && o.machine == input.model)
                 .copied()
                 .collect();
-            let bounds = own_bounds(&own, &xs);
+            let bounds = own_bounds(&own, speed, &xs);
             let best = match guard {
                 Some(s) => usize::from(s.force.clamp(lo, hi) - lo),
-                None => argmin(&post, &xs, bounds.force),
+                None => argmin(&post, &xs, bounds.force()),
             };
             let run = walk(&post, &xs, best);
             let (a, b) = run.unwrap_or((best, best));
             let unit = |i: usize| lo + i as u8;
             let u = unit(best);
             let range = (unit(a), unit(b));
-            // No force the person rated too deep or not through reads as a
-            // working one. How sure the suggestion is comes from the fit.
+            // Every force that worked for the person reads as a working one,
+            // and none they rated too deep or not through. How sure the
+            // suggestion is comes from the fit.
+            let good = bounds.worked.unwrap_or((best, best));
             let shown_range = (
-                unit(a.max(bounds.range.0).min(best)),
-                unit(b.min(bounds.range.1).max(best)),
+                unit(a.min(good.0).max(bounds.range.0).min(best)),
+                unit(b.max(good.1).min(bounds.range.1).max(best)),
             );
             let half = T_UNITS / 2;
             let t = (T_REL * g(u))
@@ -327,6 +379,7 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
                 u,
                 range,
                 shown_range,
+                bounds.worked.is_some(),
                 g(u),
                 run.map_or(f64::INFINITY, |_| g(range.1) - g(range.0)),
                 t,
@@ -348,6 +401,7 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
                 force,
                 (force, force),
                 (force, force),
+                false,
                 grams,
                 run.map_or(f64::INFINITY, |(a, b)| xs[b].exp() - xs[a].exp()),
                 T_REL * grams,
@@ -400,12 +454,23 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
         }
     };
 
+    let no_range = (width.is_infinite() && !worked).then(|| {
+        let mut pairs = (rated_cuts.iter().enumerate())
+            .flat_map(|(i, a)| rated_cuts[..i].iter().map(move |b| (a, b)));
+        if pairs.any(|(a, b)| contradict(a, b)) {
+            NoRange::CutsDisagree
+        } else {
+            NoRange::TooFewCuts
+        }
+    });
+
     Some(Suggestion {
         speed,
         force,
         passes: input.key.passes,
         blade_depth: input.key.depth,
         range: shown_range,
+        no_range,
         grams,
         speed_mm_s,
         confidence,

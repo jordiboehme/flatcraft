@@ -17,7 +17,7 @@ use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::record::CutResult;
 use flatcraft_materials::resolved::NO_DATA;
 use flatcraft_materials::setting::SettingState;
-use flatcraft_materials::suggest::{Confidence, Suggestion};
+use flatcraft_materials::suggest::{Confidence, NoRange, Suggestion};
 use flatcraft_materials::{MaterialProfile, ValueSource};
 use serde_json::{Value, json};
 
@@ -728,13 +728,26 @@ fn old_cuts_of_a_switched_machine_are_of_the_old_model() {
 /// The suggestion for `material` on a Cameo 2 after ladder squares at the
 /// given speed and force.
 fn after_a_ladder(material: &str, cap: u8, squares: &[((u8, u8), &str)]) -> Suggestion {
+    let cuts: Vec<_> = squares.iter().map(|(v, r)| (*v, *r, NOW)).collect();
+    after_cuts(material, cap, &cuts)
+}
+
+/// A day of the cuts of today, and one long ago: such a cut weighs less.
+const NOW: &str = "2026-12-01T10:00:00Z";
+const LONG_AGO: &str = "2025-01-10T10:00:00Z";
+
+/// As [`after_a_ladder`], for cuts of different days.
+fn after_cuts(material: &str, cap: u8, squares: &[((u8, u8), &str, &str)]) -> Suggestion {
     let d = dirs();
     let (_, m) = with_machine(&d, CAMEO_2);
     let is = json!({ "blade_depth": cap });
     let lines: Vec<Value> = (squares.iter().enumerate())
-        .map(|(i, (values, result))| {
+        .map(|(i, (values, result, at))| {
             let id = format!("r{i}");
-            rated(&is, (&id, &m.0, material), "ladder", *values, result)
+            let mut line = rated(&is, (&id, &m.0, material), "ladder", *values, result);
+            line["local"]["at"] = (*at).into();
+            line["record"]["date"] = at[..7].into();
+            line
         })
         .collect();
     write_log(&d, &lines);
@@ -796,6 +809,107 @@ fn several_ratings_of_yours_bound_the_suggestion_together() {
     // Too deep at 9 and not through at 12 cannot both be true.
     let fit = paper(&[(9, "too_deep"), (12, "too_shallow")]);
     assert!((1..=33).contains(&fit), "{fit}");
+}
+
+/// Ratings at another speed count while there is none at the speed of the
+/// suggestion: 0.6.0 starts some materials faster than 0.5.0 did.
+#[test]
+fn ratings_at_another_speed_count_too() {
+    let paper = |cuts: &[((u8, u8), &str, &str)]| after_cuts(PAPER, 2, cuts).force;
+    let card = |values, result, at| {
+        let s = after_cuts("cardstock-light", 3, &[(values, result, at)]);
+        assert_eq!(s.speed, 4, "the start speed");
+        s.force
+    };
+    let ladder = [
+        ((5, 8), "too_shallow", NOW),
+        ((5, 10), "too_deep", NOW),
+        ((5, 12), "too_deep", NOW),
+    ];
+    assert_eq!(paper(&ladder), 9);
+    for at in [NOW, LONG_AGO] {
+        assert!(card((3, 12), "too_deep", at) <= 11, "{at}");
+        assert!(card((3, 6), "too_deep", at) <= 5, "{at}");
+        assert!(card((3, 30), "too_shallow", at) >= 31, "{at}");
+    }
+    assert!(paper(&[((5, 5), "too_deep", NOW)]) <= 4);
+}
+
+/// Each side goes by the cuts at the speed of the suggestion when it has
+/// some.
+#[test]
+fn a_cut_at_the_new_speed_beats_an_older_one_at_the_old_speed() {
+    let paper = |cuts: &[((u8, u8), &str, &str)]| {
+        let s = after_cuts(PAPER, 2, cuts);
+        assert_eq!(s.speed, 10);
+        s.force
+    };
+    // The same side: 8 was too deep at the old speed, 12 is now.
+    let deep = [
+        ((5, 8), "too_deep", LONG_AGO),
+        ((10, 10), "too_shallow", NOW),
+        ((10, 12), "too_deep", NOW),
+    ];
+    assert_eq!(paper(&deep), 11);
+    // Two sides that contradict each other.
+    let sides = [
+        ((5, 17), "too_shallow", LONG_AGO),
+        ((10, 12), "too_deep", NOW),
+    ];
+    assert!(paper(&sides) <= 11);
+    let good = [((5, 11), "too_deep", LONG_AGO), ((10, 13), "worked", NOW)];
+    assert_eq!(paper(&good), 13);
+}
+
+/// Of two ratings of the same force the later one counts, and what does not
+/// contradict it still holds.
+#[test]
+fn a_contradiction_drops_only_what_contradicts() {
+    let paper = |cuts: &[((u8, u8), &str, &str)]| after_cuts(PAPER, 2, cuts);
+    let sharp = paper(&[
+        ((10, 15), "worked", LONG_AGO),
+        ((10, 15), "too_deep", NOW),
+        ((10, 13), "worked", NOW),
+    ]);
+    assert!([13, 14].contains(&sharp.force), "{sharp:?}");
+    assert!(sharp.range.1 < 15, "{sharp:?}");
+    // Whatever stands first in the log.
+    let turned = paper(&[
+        ((10, 13), "worked", NOW),
+        ((10, 15), "too_deep", NOW),
+        ((10, 15), "worked", LONG_AGO),
+    ]);
+    assert_eq!((turned.force, turned.range), (sharp.force, sharp.range));
+    // Worked, then too deep at the same force, on one day.
+    let deep = paper(&[((10, 12), "worked", NOW), ((10, 12), "too_deep", NOW)]);
+    assert!(deep.force <= 11 && deep.range.1 <= 11, "{deep:?}");
+    // 9 and 12 contradict each other. 6 and 14 do not.
+    let both = paper(&[
+        ((10, 6), "too_shallow", NOW),
+        ((10, 9), "too_deep", NOW),
+        ((10, 12), "too_shallow", NOW),
+        ((10, 14), "too_deep", NOW),
+    ]);
+    assert!((7..=13).contains(&both.force), "{both:?}");
+    assert!(both.range.0 >= 7 && both.range.1 <= 13, "{both:?}");
+}
+
+/// The range has every force that worked, also far from the start value.
+#[test]
+fn the_range_has_the_forces_that_worked() {
+    let paper = |cuts: &[((u8, u8), &str, &str)]| after_cuts(PAPER, 2, cuts);
+    for force in [4, 25] {
+        let s = paper(&[((10, force), "worked", NOW)]);
+        assert_eq!((s.force, s.no_range), (force, None));
+    }
+    let two = paper(&[((10, 5), "worked", NOW), ((10, 25), "worked", NOW)]);
+    assert!(two.range.0 <= 5 && two.range.1 >= 25, "{two:?}");
+    // Without one there may be no range, and the reason is the true one.
+    let deep = [((10, 9), "too_deep", NOW), ((10, 12), "too_deep", NOW)];
+    assert_eq!(paper(&deep).no_range, Some(NoRange::TooFewCuts));
+    let both = [((10, 9), "too_deep", NOW), ((10, 12), "too_shallow", NOW)];
+    let both = paper(&both);
+    assert_eq!(both.no_range, Some(NoRange::CutsDisagree), "{both:?}");
 }
 
 /// A pen step without numbers of its own, as the arrow of 0.5.0 and

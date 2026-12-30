@@ -890,6 +890,11 @@ fn save_setting(s: &SharedSession, material: &str, force: u8) {
 
 /// A result of copy paper at `force` that went `through`.
 fn add_paper(s: &SharedSession, force: u8, through: Through) {
+    add_paper_at(s, None, force, through);
+}
+
+/// As [`add_paper`], with the blade cap at `cap`.
+fn add_paper_at(s: &SharedSession, cap: Option<u8>, force: u8, through: Through) {
     let machine = file_output(s);
     s.lock()
         .unwrap()
@@ -897,7 +902,7 @@ fn add_paper(s: &SharedSession, force: u8, through: Through) {
             material: "copy-paper".into(),
             machine,
             blade: None,
-            blade_depth: None,
+            blade_depth: cap,
             speed: 5,
             force,
             passes: 1,
@@ -1320,6 +1325,47 @@ fn narrow_it_down_is_dimmed_until_a_rated_wide_ladder() {
     assert_eq!(o.test_pattern.as_ref().unwrap().ladder.step, 1);
 }
 
+/// The range line of copy paper after `ratings` (force, how it went).
+fn range_line(ratings: &[(u8, Through)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for (force, through) in ratings {
+        add_paper_at(&s, Some(2), *force, *through);
+    }
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let value = |n: egui_kittest::Node| n.accesskit_node().value().unwrap_or_default();
+    let mut lines: Vec<String> = ["Works ", "No working range"]
+        .iter()
+        .flat_map(|t| h.query_all_by_label_contains(t).map(value))
+        .filter(|l| l.starts_with("Works ") || l.starts_with("No working range"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines.remove(0)
+}
+
+/// One good cut disagrees with nothing: the range shows the force that
+/// worked, and nothing says that the cuts do not agree.
+#[test]
+fn one_good_cut_never_disagrees() {
+    for force in [1, 3, 5] {
+        let line = range_line(&[(force, Through::Yes)]);
+        assert_eq!(line, format!("Works at about {force}."));
+    }
+    assert_eq!(
+        range_line(&[(9, Through::Yes)]),
+        "Works from about 9 to 23."
+    );
+    assert_eq!(
+        range_line(&[(33, Through::Yes)]),
+        "Works from about 12 to 33."
+    );
+    // One that did not go through disagrees with nothing, too.
+    let line = range_line(&[(33, Through::No)]);
+    assert_eq!(line, "No working range yet: too few cuts so far.");
+}
+
 #[test]
 fn own_contradictions_are_named() {
     let dir = tempfile::tempdir().unwrap();
@@ -1555,6 +1601,7 @@ fn every_detail_action_has_its_card() {
         text::NARROW_RANGE_NARROW,
         text::NARROW_EDGE_DONE,
         text::NO_RANGE,
+        text::NO_RANGE_YET,
         engine_materials::LADDER_NEEDS_MACHINE,
         engine_materials::BUILT_IN,
         engine_materials::ALREADY_YOURS,

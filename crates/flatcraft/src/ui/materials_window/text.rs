@@ -222,9 +222,13 @@ pub const SUGGESTS_TITLE: &str = "FlatCraft suggests";
 pub const SUGGESTION_HINT: &str = "What FlatCraft would pick from all it knows: your cuts, reports and the starting guess. A little on the gentle side, because a re-cut is cheaper than a sliced backing sheet.";
 /// The range line and its card.
 pub fn range(lo: &str, hi: &str) -> String {
+    if lo == hi {
+        return format!("Works at about {lo}.");
+    }
     format!("Works from about {lo} to {hi}.")
 }
 pub const NO_RANGE: &str = "No working range yet: the cuts do not agree.";
+pub const NO_RANGE_YET: &str = "No working range yet: too few cuts so far.";
 pub const RANGE_HINT: &str = "The forces that should cut it cleanly, from what FlatCraft knows. Inside it, lower is gentler on the backing sheet and the blade.";
 /// The confidence line: "Dialled in · 12 cuts, 5 yours".
 pub fn confidence(word: &str, cuts: usize, yours: usize) -> String {

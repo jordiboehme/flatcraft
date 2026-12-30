@@ -83,6 +83,7 @@ fn at_grams(grams: f64, result: CutResult, w: f64, file: Option<&str>) -> Observ
         speed_mm_s: Some(50.0),
         result,
         weight: w,
+        age_days: 0.0,
         own: file.is_none(),
         source,
         raw: raw(5, result),
@@ -301,8 +302,9 @@ fn a_rated_step_one_ladder_at_four_is_narrow_enough() {
         .collect();
     let s = run(&pool(cuts), &prior_at(4), Some(&start(4))).unwrap();
     assert_eq!(s.force, 4);
-    assert_eq!(s.range, (3, 4));
-    // Width 28 g - 21 g = 7 g, T = max(0.3 * 28, 35 - 21) = 14 g.
+    assert_eq!(s.range, (3, 5));
+    // Every force that worked is in it. The fit alone ends at 4:
+    // width 28 g - 21 g = 7 g, T = max(0.3 * 28, 35 - 21) = 14 g.
     assert!(!s.wide);
     assert_eq!(s.confidence, Confidence::DialledIn);
     assert_eq!(s.confidence.word(), "Dialled in");
@@ -393,20 +395,20 @@ fn a_product_of_a_well_measured_type_stays_near_it_with_two_cuts() {
     assert!(f2.abs_diff(type_force) <= 2, "type {type_force}, f2 {f2}");
 }
 
-/// A cut binds the suggestion only when it is the person's own, on the same
-/// model and at the speed of the suggestion. A light one shows it: the fit
-/// alone stays at the start.
+/// A cut binds the suggestion only when it is the person's own and on the
+/// same model. A light one shows it: the fit alone stays at the start.
 #[test]
-fn only_an_own_cut_of_the_same_model_and_speed_binds() {
+fn only_an_own_cut_of_the_same_model_binds() {
     let force = |o: Observation| force_of(&pool(vec![o]), &prior_at(10), Some(&start(10)));
     let deep = || obs(10, CutResult::TooDeep, 0.01);
     assert!(force(deep()) < 10);
     let mut slower = deep();
     slower.raw.speed = 3;
+    assert!(force(slower) < 10, "no cut at the speed of the suggestion");
     let mut elsewhere = deep();
     elsewhere.machine = PLOTTER.into();
     let theirs = report(10, CutResult::TooDeep, 0.01, "r/1");
-    for o in [slower, elsewhere, theirs] {
+    for o in [elsewhere, theirs] {
         assert_eq!(force(o.clone()), 10, "{o:?}");
     }
 }
