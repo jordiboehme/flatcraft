@@ -157,6 +157,7 @@ pub(crate) fn reply(job: &FrozenJob, saved: &Saved) -> Value {
             "step_id": s.step.id.0,
             "step": s.step.name,
             "material": s.material,
+            "panel": s.panel,
             "material_colour": s.step.material_colour.map(to_hex),
             "tool": s.tool.tool(),
             "tool_name": s.tool.name(),

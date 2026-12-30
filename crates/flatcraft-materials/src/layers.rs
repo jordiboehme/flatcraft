@@ -169,16 +169,11 @@ impl Materials {
         })
     }
 
-    /// Everything the type `type_id` says about panels.
-    pub fn panels_of(&self, type_id: &str) -> &[Panel] {
-        self.find_type(type_id).map_or(&[], |(t, _)| &t.panel)
-    }
-
     /// What to set on the panel of a cutter with the plotter profile
     /// `profile`, for the type `type_id`.
     pub fn panel_of(&self, type_id: &str, profile: &str) -> Option<&Panel> {
         let is_for = |p: &&Panel| p.profiles.iter().any(|id| id == profile);
-        self.panels_of(type_id).iter().find(is_for)
+        self.find_type(type_id)?.0.panel.iter().find(is_for)
     }
 
     /// True for a plotter profile whose force is set on its panel in grams:

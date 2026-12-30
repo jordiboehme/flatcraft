@@ -109,6 +109,12 @@ fn own_presets_have_the_line_of_the_cutter_they_come_from() {
         assert_eq!(line(&s, PAPER, id).as_deref(), Some(UNKNOWN), "{id}");
     }
     assert_eq!(line(&s, VINYL, "my-skycut"), None);
+    // The simulator of an own preset imitates it, line and all.
+    let simulator = |of: &str| line(&s, VINYL, &simulator_id(of));
+    for id in ["my-jinka", "my-other-jinka"] {
+        assert_eq!(simulator(id).as_deref(), Some(VINYL_LINE), "{id}");
+    }
+    assert_eq!(simulator("my-skycut"), None);
     let without = "Set on the panel: about 70 g. Let the blade stick out 0.15 mm.";
     assert_eq!(line(&s, VINYL, "my-vevor").as_deref(), Some(without));
     assert_eq!(line(&s, PAPER, "my-vevor").as_deref(), Some(UNKNOWN));
@@ -126,25 +132,83 @@ fn own_materials_have_the_line_of_their_type() {
         new_kind,
         cleared: Default::default(),
     };
+    let kind = s.new_material(new("My own kind", VINYL, true)).unwrap();
     let ids = [
         s.new_material(new("My vinyl", VINYL, false)).unwrap(),
-        s.new_material(new("My own kind", VINYL, true)).unwrap(),
         s.copy_material(VINYL).unwrap(),
         s.copy_material("orafol-oracal-651-eu").unwrap(),
     ];
-    // An own kind keeps its values when it is edited.
-    let edited = new("My better kind", VINYL, true);
-    s.edit_material(&ids[1], edited).unwrap();
     for id in ids {
         assert_eq!(line(&s, &id, JINKA).as_deref(), Some(VINYL_LINE), "{id}");
         assert_eq!(line(&s, &id, "silhouette-cameo-2"), None, "{id}");
     }
-    let paper = s.new_material(new("My paper", PAPER, true)).unwrap();
-    assert_eq!(line(&s, &paper, JINKA).as_deref(), Some(UNKNOWN));
-    // A file without values keeps the shape an older FlatCraft reads.
+    // Nothing says what an own kind was made from, so it has no value.
+    let unknown = |s: &Session| assert_eq!(line(s, &kind, JINKA).as_deref(), Some(UNKNOWN));
+    unknown(&s);
+    s.edit_material(&kind, new("My better kind", VINYL, true))
+        .unwrap();
+    unknown(&s);
+}
+
+/// 0.5.0 refuses a file with a word it does not know: what FlatCraft writes
+/// for an own kind has only the words of then.
+#[test]
+fn an_own_kind_still_loads_in_0_5_0() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Type050 {
+        id: String,
+        name: String,
+        group: toml::Value,
+        aliases: Vec<String>,
+        cut_intent: String,
+        thickness_um: Option<toml::Value>,
+        grammage_gsm: Option<toml::Value>,
+        backing: bool,
+        cut_from_back: bool,
+        mat_tack: toml::Value,
+        overcut_mm: f64,
+        corner_mode: toml::Value,
+        min_radius_mm: Option<f64>,
+        track_enhancing: bool,
+        reverse_alternate_passes: bool,
+        tips: String,
+        start: Vec<Start050>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Start050 {
+        machine: String,
+        blade: String,
+        blade_depth: Option<u8>,
+        speed: u8,
+        force: u8,
+        passes: u32,
+        source: String,
+    }
+    let d = dirs();
+    let mut s = session(&d);
+    let new = |name: &str| NewMaterial {
+        name: name.into(),
+        brand: None,
+        type_id: VINYL.into(),
+        facts: FactsOverride::default(),
+        new_kind: true,
+        cleared: Default::default(),
+    };
+    let id = s.new_material(new("My own kind")).unwrap();
     let types = d.config.path().join(flatcraft_materials::own::OWN_DIR);
-    let text = std::fs::read_to_string(types.join(format!("types/{paper}.toml")));
-    assert!(!text.unwrap().contains("panel"));
+    let file = types.join(format!("types/{id}.toml"));
+    let loads = || {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let t: Type050 = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!t.start.is_empty());
+    };
+    loads();
+    s.edit_material(&id, new("My better kind")).unwrap();
+    loads();
 }
 
 /// "Start with the test cut." is true: it needs no force from FlatCraft
@@ -199,6 +263,83 @@ fn materials_get_has_the_line() {
     assert_eq!(get(JINKA, VINYL), json!(VINYL_LINE));
     assert_eq!(get(JINKA, PAPER), json!(UNKNOWN));
     assert_eq!(get("silhouette-cameo-2", VINYL), Value::Null);
+}
+
+/// A job that writes a file asks nothing, so its reply says what to set.
+#[test]
+fn a_job_that_writes_a_file_says_what_to_set() {
+    let d = dirs();
+    let file = "transport = { File = { extension = \"plt\" } }";
+    preset(&d, "my-jinka", JINKA, file);
+    let mut s = session(&d);
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_plotter", json!({ "id": "my-jinka" }));
+    for (material, says) in [(VINYL, VINYL_LINE), (PAPER, UNKNOWN)] {
+        run(&mut s, "job.set_material", json!({ "id": material }));
+        let sent = run(&mut s, "job.send", json!({}));
+        assert_eq!(sent["state"], json!("done"), "{sent}");
+        assert_eq!(sent["panel"], json!([says]), "{sent}");
+    }
+    // So does the reply of a job saved for a stick.
+    let info = s.profiles.plotters().into_iter().find(|p| p.id == JINKA);
+    let jinka = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    let path = d.out.path().join("by-hand.plt");
+    let params = json!({ "path": path, "machine_id": jinka.0 });
+    let saved = run(&mut s, "job.save_file", params);
+    assert_eq!(saved["files"][0]["panel"], json!(UNKNOWN), "{saved}");
+    // Another plotter has nothing to set, and a pen needs no force from it.
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    assert!(run(&mut s, "job.send", json!({})).get("panel").is_none());
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "blade" }));
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "file-output-hpgl" }),
+    );
+    assert!(run(&mut s, "job.send", json!({})).get("panel").is_none());
+}
+
+/// Steps with different values say which is which.
+#[test]
+fn a_file_of_several_steps_names_them() {
+    let d = dirs();
+    let file = "transport = { File = { extension = \"plt\" } }";
+    preset(&d, "my-jinka", JINKA, file);
+    let mut s = session(&d);
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_plotter", json!({ "id": "my-jinka" }));
+    run(&mut s, "job.set_material", json!({ "id": VINYL }));
+    let second = run(&mut s, "steps.add", json!({ "name": "Paper" }))["id"].clone();
+    let other = import_svg(&mut s, "other", SQUARE);
+    let to = json!({ "ids": [other], "step": second });
+    run(&mut s, "object.set_step", to);
+    let mut send = |material: &str| {
+        let set = json!({ "id": second, "material_id": material });
+        run(&mut s, "steps.set", set);
+        run(&mut s, "job.send", json!({}))["panel"].clone()
+    };
+    assert_eq!(send(VINYL), json!([VINYL_LINE]));
+    let each = [format!("Step 1: {VINYL_LINE}"), format!("Paper: {UNKNOWN}")];
+    assert_eq!(send(PAPER), json!(each));
+}
+
+/// Agents read what the numbers are and are not.
+#[test]
+fn the_texts_for_agents_are_true() {
+    let text = |id: &str| flatcraft_engine::registry::get(id).unwrap().description();
+    let get = text("materials.get");
+    assert!(
+        get.contains(
+            "On an HPGL cutter: the values of the machines named in them, only to compare"
+        )
+    );
+    let job = text("jobs.get");
+    assert!(job.contains("Copy paper: speed 10, force 15, 1 pass, blade 2 (suggestion)"));
+    assert!(
+        job.contains("null on every other machine, a Skycut and File Output too, and for a pen")
+    );
+    assert!(text("job.send").contains("panel (only there on a cutter whose panel sets the force"));
 }
 
 /// The cards say what a word means and start with a test cut, and no text
