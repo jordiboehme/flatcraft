@@ -28,6 +28,7 @@
 //! Every change runs the registry command the ribbon, the context menu or
 //! the import report runs, so it is one step to undo.
 
+use crate::ui::groups::{with_more, with_note};
 use egui::{Response, RichText, Ui, vec2};
 use flatcraft_core::document::{CutMode, KeepMode, StrokeMode};
 use flatcraft_engine::job::JobInput;
@@ -291,7 +292,7 @@ pub const STATUS_CARD: &str =
 pub const ALIGN_TO_AREA: &str = "Align to the cutting area";
 
 /// The cards of the sections.
-pub const CUT_CARD: &str = "Which lines of the selected objects are cut or drawn, and which side of a cut you keep. Each change is one step to undo.";
+pub const CUT_CARD: &str = "Which lines are cut or drawn, and which side of a cut you keep.\nEach change is one step to undo.";
 pub const POSITION_CARD: &str = "Where the selection sits on the mat and how big it is: the same fields as Position and size in the ribbon.\nType a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
 pub const POSITION_INSIDE_CARD: &str = "Where the picked shapes sit on the mat and how big they are: the same fields as Position and size in the ribbon.\nType a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
 pub const ARRANGE_CARD: &str = "Lines the objects up, spaces them evenly, puts them in front of or behind others, or groups them so they act as one.";
@@ -299,10 +300,11 @@ pub const SOURCE_CARD: &str = "The file the objects were imported from.\nFlatCra
 pub const HINTS_CARD: &str = "What FlatCraft noticed about these objects before you cut: things that will not cut well, and objects very close to or over each other.\nA button fixes it, Ignore keeps it the way it is.";
 
 /// The card of the Overcut row.
-pub const OVERCUT_CARD: &str = "How far the blade runs past the start of a closed shape, so the cut closes and the piece comes out.\nRaise it when a shape still hangs on; lower it, or set 0, when a small tail shows. Material takes the overcut your material has. From 0 to 5 mm.";
+pub const OVERCUT_CARD: &str = "How far the blade runs past the start of a closed shape, so the cut closes.\nRaise it when a shape still hangs on; lower it, or set 0, when a small tail shows. Material takes the overcut your material has. From 0 to 5 mm.";
 
 /// The Overcut card's note when the selected objects differ.
-pub const OVERCUT_MIXED: &str = "The selected objects have different overcuts. The field shows the first one's; a typed value sets all of them.";
+pub const OVERCUT_MIXED: &str =
+    "The objects differ: the field shows the first one's, a new value sets all.";
 
 /// Why Strokes is dimmed for a text.
 pub const TEXT_STROKES: &str = "A text is cut once around its letters, or along their centre lines when it is drawn as Centre line, so there are no strokes to choose.";
@@ -413,14 +415,23 @@ pub fn count_units(snap: &Snapshot, units: &[u64]) -> String {
 pub const HEADING_CARD: &str = "What the panel below changes: the selected objects. Click the job line above to see the job instead.";
 
 /// The card of the heading inside an object.
-pub const HEADING_INSIDE_CARD: &str = "You are inside this object. Shape and Shape position and size change the picked shapes; Lines, Source and Hints change the whole object.\nClick the job line above to see the job instead.";
+pub const HEADING_INSIDE_CARD: &str = "You are inside this object: some sections change only the picked shapes, the others the whole object.\nShape and Shape position and size change the picked shapes. Lines, Source and Hints change the whole object. Click the job line above to see the job instead.";
 
-/// The sentence on linked copies in the heading's and the sections'
-/// cards, when the selection has some.
-pub fn linked_note(snap: &Snapshot) -> Option<String> {
-    snap.linked_reach().map(|n| {
-        format!("Linked copies share the cut options, the keep mode and the scale: a change here applies to all {n} linked copies.\nUnlink a copy in Arrange to change it alone.")
-    })
+/// What the heading's and the sections' cards say at once about linked
+/// copies, when the selection has some: `what` of it they share.
+pub fn linked_note(snap: &Snapshot, what: &str) -> Option<String> {
+    (snap.linked_reach()).map(|n| format!("{what} applies to all {n} linked copies."))
+}
+/// More about them, in the rest.
+pub const LINKED_MORE: &str =
+    "Linked copies share this. Unlink a copy in Arrange to change it alone.";
+
+/// `card` with both of them.
+fn with_linked(card: &str, snap: &Snapshot, what: &str) -> String {
+    match linked_note(snap, what) {
+        Some(n) => with_note(&with_more(card, LINKED_MORE), &format!(" {n}")),
+        None => card.to_string(),
+    }
 }
 
 /// The object inspector: the heading and its sections.
@@ -438,10 +449,7 @@ pub(in crate::ui) fn panel(
     } else {
         HEADING_CARD
     };
-    let card = match linked_note(snap) {
-        Some(n) => crate::ui::groups::with_note(base, &format!(" {n}")),
-        None => base.to_string(),
-    };
+    let card = with_linked(base, snap, "A new cut option, keep mode or scale");
     blocks::heading(ui, &title, &sub, &card);
     // Inside an object with shapes picked: the picked shapes come first.
     if let Some((v, _)) = super::super::inside::picks(snap) {
@@ -523,40 +531,53 @@ fn cut_objects(snap: &Snapshot) -> impl Iterator<Item = &ObjView> {
 /// The Lines summary's note when nothing of a selected object is cut.
 pub const NOTHING_CUT_NOTE: &str = "nothing cut";
 
-/// Why nothing of each selected object is cut (see `Snapshot::nothing_cut`),
-/// with its name when several are selected.
-fn nothing_cut(snap: &Snapshot) -> Vec<String> {
-    let many = snap.selection.len() > 1;
+/// The selected objects of which nothing is cut, each with its name and why
+/// (see `Snapshot::nothing_cut`).
+fn nothing_cut(snap: &Snapshot) -> Vec<(&str, &str)> {
     snap.selected()
-        .filter_map(|o| {
-            let why = snap.nothing_cut.get(&o.id)?;
-            Some(if many {
-                format!("'{}': {why}", o.name)
-            } else {
-                why.clone()
-            })
-        })
+        .filter_map(|o| Some((o.name.as_str(), snap.nothing_cut.get(&o.id)?.as_str())))
         .collect()
 }
 
-fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let mut card = match linked_note(snap) {
-        Some(n) => crate::ui::groups::with_note(CUT_CARD, &format!(" {n}")),
-        None => CUT_CARD.to_string(),
+/// The card of the Lines section. When nothing of an object is cut it says
+/// so first and why; what to do about it is the rest. With several objects
+/// selected the reasons are on their own cards in the Objects list.
+fn cut_card(snap: &Snapshot) -> String {
+    use super::super::cutview::FAINT_TITLE;
+    let nothing = nothing_cut(snap);
+    let (says, how) = match nothing.as_slice() {
+        [] => return with_linked(CUT_CARD, snap, "A change here"),
+        [(_, why)] if snap.selection.len() == 1 => {
+            // What to do is the last sentence of each reason.
+            let (why, how) = why.rsplit_once(". ").unwrap_or((why, ""));
+            (format!("{FAINT_TITLE}. {why}."), how.to_string())
+        }
+        [(name, _)] => (
+            format!("Nothing of '{name}' is cut."),
+            "Its card in the Objects list says why.".into(),
+        ),
+        all => (
+            format!("Nothing of {} of these objects is cut.", all.len()),
+            "Their cards in the Objects list say why.".into(),
+        ),
     };
-    let why = nothing_cut(snap);
-    if !why.is_empty() {
-        let faint = super::super::cutview::FAINT_TITLE;
-        let why = format!("{faint}. {} ", why.join(" "));
-        card = crate::ui::groups::with_note("", &why) + &card;
+    let (short, rest) = crate::ui::groups::parts(CUT_CARD);
+    let rest = format!("{how} {}", rest.unwrap_or_default());
+    let mut card = format!("{short}\n{}", rest.trim());
+    if let Some(linked) = linked_note(snap, "A change here") {
+        card = with_more(&card, &linked);
     }
+    with_note("", &format!("{says} ")) + &card
+}
+
+fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     // The lengths of the line style wait under Advanced.
     let mut more = Vec::new();
     blocks::section(
         ui,
         CUT,
         "Lines",
-        &card,
+        &cut_card(snap),
         &cut_summary(snap),
         true,
         |ui| cut_body(ui, st, snap, actions),
@@ -1093,10 +1114,7 @@ fn position(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         ui,
         POSITION,
         title,
-        &match linked_note(snap) {
-            Some(n) => crate::ui::groups::with_note(card, &format!(" {n}")),
-            None => card.to_string(),
-        },
+        &with_linked(card, snap, "A new size"),
         &summary,
         false,
         |ui| {

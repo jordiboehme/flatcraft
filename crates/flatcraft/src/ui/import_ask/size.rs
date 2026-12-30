@@ -190,22 +190,29 @@ fn unlikely_text(why: Unlikely) -> &'static str {
 /// against the other one. It is probably the wrong one only when nothing is
 /// against the other: else FlatCraft may have picked this one itself.
 fn choice_card(size: &str, why: Option<Unlikely>, other: Option<Unlikely>) -> String {
-    let more = match why.filter(|_| other.is_some()) {
-        Some(Unlikely::LargerThanYour(Sheet::Mat)) => {
-            " It does not fit on your mat. You can make it smaller after the import, or cut it on a larger mat.".into()
-        }
-        Some(Unlikely::LargerThanYour(Sheet::Roll)) => {
-            // Too long for one roll is too long for every roll.
-            " It is wider or longer than your roll. You can make it smaller after the import.".into()
-        }
-        Some(Unlikely::VerySmall) => format!(
-            " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing. You can make it larger after the import."
+    // What is against it shows at once, what to do about it is the rest.
+    let (note, how) = match why.filter(|_| other.is_some()) {
+        Some(Unlikely::LargerThanYour(Sheet::Mat)) => (
+            " It does not fit on your mat.".into(),
+            " You can make it smaller after the import, or cut it on a larger mat.",
         ),
-        None => wrong_one(why),
+        Some(Unlikely::LargerThanYour(Sheet::Roll)) => (
+            // Too long for one roll is too long for every roll.
+            " It is wider or longer than your roll.".into(),
+            " You can make it smaller after the import.",
+        ),
+        Some(Unlikely::VerySmall) => (
+            format!(
+                " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing."
+            ),
+            " You can make it larger after the import.",
+        ),
+        None => (wrong_one(why), ""),
     };
-    format!(
-        "{WHY_ASK} Pick this when the drawing should be {size}.{more} The wrong one is 25.4 times too large or too small."
-    )
+    let card = format!(
+        "Imports the drawing as {size}.\n{WHY_ASK}{how} The wrong one is 25.4 times too large or too small."
+    );
+    crate::ui::groups::with_note(&card, &note)
 }
 
 /// Why a size is probably the wrong one of the two.
@@ -219,7 +226,7 @@ fn wrong_one(why: Option<Unlikely>) -> String {
             " It would be wider or longer than your roll, so this is probably the wrong one.".into()
         }
         Some(Unlikely::VerySmall) => format!(
-            " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing, so this is probably the wrong one."
+            " That is under {VERY_SMALL_MM} mm on its longer side, very small for a whole drawing, so probably the wrong one."
         ),
     }
 }

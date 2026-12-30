@@ -2682,7 +2682,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.move",
         "dy_mm",
-        "How far the selection moves down. A minus number moves it up. With Copy on, each copy sits this far from the one before.",
+        "How far the selection moves down. A minus number moves it up.\nWith Copy on, each copy sits this far from the one before.",
     ),
     (
         "object.duplicate",

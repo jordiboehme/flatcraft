@@ -152,6 +152,37 @@ pub fn by_sentence(text: &str) -> String {
     if text.split_whitespace().count() <= SHORT_WORDS {
         return text;
     }
+    match last_sentence(&text, SHORT_WORDS) {
+        Some((before, " ", after)) => format!("{before}\n{after}"),
+        Some((before, _, after)) => format!("{before}\n{KEPT}{after}"),
+        None => text,
+    }
+}
+
+/// The most words of one note: what [`with_state`] puts into one.
+pub const NOTE_WORDS: usize = 20;
+
+/// `text` with the sentences `state` of the engine as notes, each with as
+/// many whole sentences as [`NOTE_WORDS`] allow, the first one behind two
+/// line breaks.
+pub fn with_state(text: &str, state: &str) -> String {
+    let state = kept(state.trim());
+    let (mut text, mut rest, mut gap) = (text.to_string(), state.as_str(), "\n\n");
+    while !rest.is_empty() {
+        let fits = rest.split_whitespace().count() <= NOTE_WORDS;
+        let (now, later) = match last_sentence(rest, NOTE_WORDS).filter(|_| !fits) {
+            Some((before, _, after)) => (before, after),
+            None => (rest, ""),
+        };
+        text = with_note(&text, &format!("{gap}{now}"));
+        (rest, gap) = (later, " ");
+    }
+    text
+}
+
+/// `text` split after its last whole sentence that ends within `most` words:
+/// what is before the gap, the gap and what is after it.
+fn last_sentence(text: &str, most: usize) -> Option<(&str, &str, &str)> {
     // "e.g." and "Rate..." end no sentence, "0.5." and "v0.5.0." do.
     let ends = |word: &str| {
         let word = word.trim_end_matches(['"', '\'', ')']);
@@ -162,22 +193,16 @@ pub fn by_sentence(text: &str) -> String {
         let rest = rest.trim_start_matches(['"', '\'', '(']);
         rest.starts_with(|c: char| c.is_uppercase() || is_digit(c))
     };
-    let short = text
-        .match_indices([' ', KEPT])
+    text.match_indices([' ', KEPT])
         .map(|(at, gap)| (&text[..at], gap, &text[at + gap.len()..]))
-        .take_while(|(before, ..)| before.split_whitespace().count() <= SHORT_WORDS)
+        .take_while(|(before, ..)| before.split_whitespace().count() <= most)
         .filter(|(before, gap, after)| {
             // Of several breaks the first one counts, the others stay.
             !before.ends_with(char::is_whitespace)
                 && before.split_whitespace().next_back().is_some_and(ends)
                 && (!gap.starts_with(' ') || starts(after))
         })
-        .last();
-    match short {
-        Some((before, " ", after)) => format!("{before}\n{after}"),
-        Some((before, _, after)) => format!("{before}\n{KEPT}{after}"),
-        None => text,
-    }
+        .last()
 }
 
 fn is_digit(c: char) -> bool {
@@ -352,12 +377,10 @@ fn card_log_id() -> Id {
     Id::unique("flatcraft-cards-log")
 }
 
-/// Collects the cards from now on. Only a test asks for it.
+/// Collects the cards in `log` from now on. Only a test asks for it.
 #[doc(hidden)]
-pub fn log_cards(ctx: &egui::Context) -> CardLog {
-    let log = CardLog::default();
-    ctx.data_mut(|d| d.insert_temp(card_log_id(), log.clone()));
-    log
+pub fn log_cards(ctx: &egui::Context, log: CardLog) {
+    ctx.data_mut(|d| d.insert_temp(card_log_id(), log));
 }
 
 /// The one way a hover card is drawn. A text with a rest starts with its

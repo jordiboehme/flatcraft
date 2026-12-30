@@ -34,6 +34,7 @@ use super::{Action, lock};
 pub const SIMULATING: &str = "Simulating...";
 
 /// The hover card of that note.
+pub const SIMULATING_NOTE: &str = "FlatCraft is running the knife over your latest change.";
 pub const SIMULATING_CARD: &str = "FlatCraft is running the knife over your latest change. The faded lines are the simulation before it. Everything else keeps working meanwhile.";
 
 /// The note on the canvas in firmware mode.
@@ -1338,10 +1339,8 @@ pub fn spot_name(i: usize) -> String {
 }
 
 fn spot_card(spot: &SpotView) -> String {
-    format!(
-        "{} A click centres the view here and zooms in.",
-        spot.note.trim()
-    )
+    super::groups::with_note("", &format!("{} ", spot.note.trim()))
+        + "A click centres the view here and zooms in."
 }
 
 /// The view moved so `at` sits in the middle of `rect`, zoomed in to at
@@ -1986,7 +1985,7 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
             ui,
             id,
             title,
-            &crate::ui::groups::with_note(card, &format!(" {SIMULATING_CARD}")),
+            &crate::ui::groups::with_note(card, &format!(" {SIMULATING_NOTE}")),
             "...",
             true,
             |ui| match id {

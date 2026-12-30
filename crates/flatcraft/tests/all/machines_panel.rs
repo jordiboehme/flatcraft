@@ -321,7 +321,7 @@ fn the_indicator_counts_running_and_waiting_jobs() {
     h.get_by_role_and_label(Role::Button, &label).hover();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains("picked. It waits for you")
+        h.query_all_by_label_contains("picked, the job that waits for you")
             .next()
             .is_some(),
         "the indicator's hover card shows"
@@ -629,6 +629,17 @@ fn a_not_connected_machine_shows_greyed_with_last_used() {
     assert_eq!(meta, "Not connected, last used 2 days ago");
     h.get_by_label(&meta);
     assert_eq!(panel::not_connected(None), "Not connected, never used");
+    // Its card has a rest, so it starts with what to do.
+    let cards = common::cards::drawn(&h.ctx);
+    let (_, card) = (cards.iter())
+        .find(|(title, _)| title == "Not connected")
+        .expect("its card");
+    let (short, rest) = flatcraft::ui::groups::parts(card);
+    assert!(
+        short.ends_with("Plug the plotter in and switch it on."),
+        "{card}"
+    );
+    assert!(rest.is_some_and(|r| r.starts_with("FlatCraft looks every two seconds")));
     // Greyed: its name and its tag in the dimmed text colour.
     let t = app(&h).tokens;
     let shown = texts(&h);

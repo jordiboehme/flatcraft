@@ -522,17 +522,20 @@ pub const START_CARD: &str = "Moves the whole job to the corner of the roll wher
 /// The project's own distance, in the Machine group's list.
 pub const START_GAP: &str = "Distance from the edge";
 
-/// Its card; `default` is the distance of Settings ("5 mm").
-pub fn start_gap_card(default: &str) -> String {
+/// Its card; `default` is the distance of Settings ("5 mm"). Where FlatCraft
+/// steers the blade, `ahead` is how far in the design lies with 0
+/// ("0.28 mm").
+pub fn start_gap_card(default: &str, ahead: Option<&str>) -> String {
+    let zero = match ahead {
+        Some(ahead) => format!(
+            "With 0 the design still lies {ahead} in, as the knife holder runs a little ahead of the tip."
+        ),
+        None => "0 starts right at the origin.".into(),
+    };
     format!(
-        "How much room stays between the edge of the roll and the first cut.\nEmpty takes {default}, your default from Settings > Jobs. 0 starts right at the origin. More room only goes along the feed."
+        "How much room stays between the edge of the roll and the first cut.\nEmpty takes {default}, your default from Settings > Jobs. {zero} More room only goes along the feed."
     )
 }
-
-/// Added to the card where FlatCraft steers the blade; `{ahead}` is a
-/// length ("0.28 mm").
-pub const START_GAP_AHEAD: &str =
-    "The knife holder runs a little ahead of the tip, so with 0 the design still lies {ahead} in.";
 
 /// Why the distance is dimmed while the switch is off.
 pub const START_GAP_OFF: &str =
@@ -541,7 +544,7 @@ pub const START_GAP_OFF: &str =
 /// Added to the card when the job leaves less room than wanted.
 pub fn start_gap_smaller(wanted: &str, along: &str, across: &str) -> String {
     format!(
-        "There is no room for {wanted} with this job. The first cut lies {along} from the start of the roll and {across} from its side."
+        "No room for {wanted}: the first cut lies {along} from the start and {across} from the side."
     )
 }
 
@@ -620,7 +623,15 @@ fn start_why(snap: &Snapshot) -> Option<String> {
 /// The switch's card, with what keeps the job where it is.
 pub(super) fn start_card(snap: &Snapshot) -> String {
     match snap.start_stay {
-        Some(stay @ (Stay::Nothing | Stay::TooLarge(_))) => {
+        Some(stay @ Stay::TooLarge(large)) => {
+            // By how much shows at once, what to do is the rest. The sizes
+            // are in the hint of the Plan panel.
+            let why = stay.why().unwrap_or_default();
+            let too = why.split_once(". ").map_or(why.as_str(), |(too, _)| too);
+            let card = groups::with_more(START_CARD, &large.advice());
+            groups::with_note(&card, &format!("\n\n{too}."))
+        }
+        Some(stay @ Stay::Nothing) => {
             let why = stay.why().unwrap_or_default();
             groups::with_note(START_CARD, &format!("\n\n{why}"))
         }
@@ -649,7 +660,9 @@ fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
     let mm = |v: f64| format!("{} mm", super::tools::trim_number(v));
     let default = f64::from_bits(snap.roll_gap);
     let own = snap.job.start_gap_mm;
-    let mut card = start_gap_card(&mm(default));
+    let ahead =
+        (snap.place.start.as_ref()).and_then(|s| (s.ahead_mm > 0.0).then(|| mm(s.ahead_mm)));
+    let mut card = start_gap_card(&mm(default), ahead.as_deref());
     if let Some(start) = &snap.place.start {
         let (along, across) = wanted(&snap.job, default);
         // The one of the two that did not fit.
@@ -658,10 +671,6 @@ fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
         if let Some(missed) = missed {
             let real = start_gap_smaller(&mm(missed), &mm(start.along_mm), &mm(start.across_mm));
             card = crate::ui::groups::with_note(&card, &format!(" {real}"));
-        }
-        if start.ahead_mm > 0.0 {
-            let ahead = START_GAP_AHEAD.replace("{ahead}", &mm(start.ahead_mm));
-            card = crate::ui::groups::with_note(&card, &format!(" {ahead}"));
         }
     }
     let card = calc::with_hint(&card, Kind::Length);
@@ -843,13 +852,13 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
     };
     if let Some(own) = design_preset(m, snap) {
         let own = groups::kept(own);
-        return format!(
-            "Your machine {name}. This design writes its file with the plotter preset {own}.{saves} Pick the machine to go back to {preset}."
-        );
+        let card = format!("Your machine {name}. Pick it to go back to its preset {preset}.");
+        let now = format!(" This design writes its file with the plotter preset {own}.");
+        return groups::with_note(&groups::with_note(&card, &now), &saves);
     }
-    format!(
-        "Your machine {name}. It uses the plotter preset {preset}.{saves} Pick it and this job goes there."
-    )
+    let card = format!("Your machine {name}. Pick it and this job goes there.");
+    let now = format!(" It uses the plotter preset {preset}.");
+    groups::with_note(&groups::with_note(&card, &now), &saves)
 }
 
 /// The preset of the design that machine `m` writes its file with, by its

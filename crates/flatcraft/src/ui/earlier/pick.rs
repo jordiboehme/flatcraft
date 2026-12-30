@@ -438,7 +438,7 @@ impl Picker {
             JobEnd::Failed { reason } => format!("{date}\n{ends}\n{reason}\n\n"),
             _ => format!("{date}\n{ends}\n\n"),
         };
-        let what = crate::ui::groups::kept(&what) + ROW_CARD;
+        let what = crate::ui::groups::with_note("", &what) + ROW_CARD;
         card(&r, &job, &what, why.map(String::as_str), true);
         // Enter is for the button of the dialog.
         let enter = ui.input(|i| i.key_pressed(Key::Enter));

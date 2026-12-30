@@ -797,11 +797,11 @@ fn the_bar_texts_are_as_written() {
         [
             (
                 "Find",
-                "Find jobs by their name, material, machine or your notes, and choose which list you see."
+                "Finds jobs by their name, material, machine or your notes, and chooses which list you see."
             ),
             (
                 "Filter",
-                "Show only some jobs: of a time, a machine, a material, or by how it went."
+                "Shows only some jobs: of a time, a machine, a material, or by how it went."
             ),
             ("Picked", "What to do with the jobs you picked in the list."),
         ]
@@ -868,7 +868,7 @@ fn the_bar_texts_are_as_written() {
     );
     assert_eq!(
         jn::SORT_CARD,
-        "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts."
+        "A click sorts by this column, another one reverses it. Newest first is where it starts."
     );
     assert_eq!(jn::PARTLY_READ, "Some of the journal could not be read.");
     assert_eq!(jn::PARTLY_READ_LEAD, "These parts were skipped:");

@@ -7211,7 +7211,7 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
 /// The cards of the unsaved-changes dialog's buttons.
 pub const SAVE_HINT: &str = "Saves the changes to the project file, then goes on.";
 pub const DONT_SAVE_HINT: &str =
-    "Throw away the changes since the last save and go on. This cannot be undone.";
+    "Throws away the changes since the last save and goes on. This cannot be undone.";
 pub const KEEP_OPEN_HINT: &str = "Stops here and keeps the document open with its changes.";
 /// One more line in the save question: words that no save keeps.
 pub const WORDS_NOT_SAVED: &str =

@@ -291,11 +291,15 @@ fn alone(check: StartCheck, keyboard: bool) -> DialogHarness {
 fn in_quiet(check: StartCheck, keyboard: bool) -> DialogHarness {
     let mut sc = StartChecks::default();
     sc.cards.push(check);
+    let watch = common::cards::Watch::default();
+    let cards = watch.started();
     let mut h = Harness::builder()
         .with_size([900.0, 900.0])
         .with_context_setup(flatcraft::ui::fonts::install)
         .build_ui_state(
-            |ui, st: &mut Alone| {
+            move |ui, st: &mut Alone| {
+                // Checks the hover cards when the window is dropped.
+                let _ = &watch;
                 let t = Tokens::dark();
                 ui.set_max_width(flatcraft::ui::metrics::JOBS_PANEL_W);
                 let job = st.sc.cards[0].job;
@@ -310,6 +314,7 @@ fn in_quiet(check: StartCheck, keyboard: bool) -> DialogHarness {
                 answers: Vec::new(),
             },
         );
+    cards.on(&h.ctx);
     h.run(); // run: the card alone, no workers to wait for
     h
 }
@@ -2782,9 +2787,10 @@ fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarnes
     test_machine(&s);
     set_step(&s, json!({ "speed": 3, "force": 18, "passes": 1 }));
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
+    let long = "A folder with a rather long name for all the projects";
     let deep = dir
         .path()
-        .join("A folder with a rather long name for all the projects")
+        .join(long)
         .join("Cards and stickers for the summer fair this year")
         .join("Projects");
     std::fs::create_dir_all(&deep).unwrap();
@@ -2800,6 +2806,7 @@ fn crowded_check(size: [f32; 2]) -> (tempfile::TempDir, SharedSession, AppHarnes
     let mut h = common::harness_sized(&dir, s.clone(), size, 8, move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
+    common::cards::long_name(&h.ctx, long);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")

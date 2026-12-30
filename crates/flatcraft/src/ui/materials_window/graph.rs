@@ -356,6 +356,8 @@ pub fn hover_text(cut: &CutPoint, machine_short: &str) -> String {
     } else {
         format!("Report, {model}: {result}.")
     };
+    // The values are a note, they show at once.
+    let what = std::mem::take(&mut s);
     s.push_str(&format!(
         " {model}: speed {}, force {}",
         cut.raw.speed, cut.raw.force
@@ -395,7 +397,7 @@ pub fn hover_text(cut: &CutPoint, machine_short: &str) -> String {
             " Translated through measured anchors."
         });
     }
-    s
+    crate::ui::groups::with_note(&crate::ui::groups::kept(&what), &s)
 }
 
 // ---------------------------------------------------------------- state
@@ -810,8 +812,9 @@ fn marks_of(d: &Detail, conv: Option<&Conv>, units: Units) -> (Vec<Placed>, usiz
             unplaced += 1;
             continue;
         };
-        let label = hover_text(c, short);
-        let mut hint = label.clone();
+        let card = hover_text(c, short);
+        let label = crate::ui::groups::full(&card);
+        let mut hint = card;
         if c.hidden {
             hint = crate::ui::groups::with_note(&hint, &format!(" {}", text::POINT_HIDDEN));
         } else if !c.in_pool {
@@ -1322,5 +1325,5 @@ pub(super) fn show(
 /// `label`), then what Start here is. The mark itself is labelled only
 /// "Start here".
 pub fn start_here_hint(label: &str) -> String {
-    format!("{label}. {}", text::START_HERE_HINT)
+    crate::ui::groups::with_note(text::START_HERE_HINT, &format!("\n\n{label}."))
 }

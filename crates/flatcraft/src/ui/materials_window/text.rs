@@ -45,7 +45,7 @@ pub const UNITS_HINT: &str =
     "Your machine's own numbers, or grams and mm/s to compare across machines.";
 /// The card of an empty value cell on such a machine.
 pub const EXPORT_NO_VALUES: &str = UNITS_EXPORT_WHY;
-pub const UNITS_EXPORT_WHY: &str = "This machine cuts from its own app, so FlatCraft has no speed or force values for it. Pick a machine FlatCraft cuts with to see them.";
+pub const UNITS_EXPORT_WHY: &str = "This machine cuts from its own app, so FlatCraft has no speed or force for it. Pick a machine FlatCraft cuts with to see them.";
 /// The Units choice in grams and mm/s.
 pub const GRAMS: &str = "g and mm/s";
 /// The Units choice in the machine's numbers when the machine has no
@@ -336,8 +336,7 @@ fn either<'a>(
     super::super::materials::test_button(room, button(here), button(new))
 }
 pub const ADD_RESULT: &str = "Add a result...";
-pub const ADD_RESULT_HINT: &str =
-    "Write down a cut you made on your machine with another app. It counts as your own experience.";
+pub const ADD_RESULT_HINT: &str = "Writes down a cut you made on your machine with another app. It counts as your own experience.";
 pub const COPY: &str = "Make my own copy";
 pub const COPY_HINT: &str = "Makes a material of your own from this one, to change its facts.\nIt borrows FlatCraft's numbers from the original until your own cuts say more.";
 pub const EDIT: &str = "Edit...";
@@ -559,7 +558,7 @@ pub fn axis_machine_force(short: &str, word: &str) -> String {
 }
 pub fn axis_machine_force_hint(short: &str, word: &str) -> String {
     format!(
-        "The same {word} in the {short}'s own numbers, the ones the job sets. Switch Units to g and mm/s to hide them and compare machines."
+        "The same {word} in the {short}'s own numbers, the ones the job sets.\nSwitch Units to g and mm/s to hide them and compare machines."
     )
 }
 /// "Cameo 2 speed": the machine's own numbers on the top.
@@ -661,7 +660,7 @@ pub const FORM_FROM_BACK: &str = "Cut from the back";
 /// The same word as the plotter preset's box (Machines, Presets).
 pub const FORM_STEADY: &str = "Steady feed";
 /// Added to the Steady feed card.
-pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1. Like a good bassline, you notice it most on the long runs.";
+pub const FORM_STEADY_HINT: &str = "FlatCraft sends it on the Cameo 1, Cameo 2 and Portrait 1.";
 pub const FORM_NEW_KIND: &str = "This is a new kind of material, not a brand product";
 pub const FORM_NEW_KIND_HINT: &str = "Tick it for a material that is no brand product, like a paper you make yourself.\nIt becomes a type of its own and starts from the closest type's values.";
 pub const FORM_SAVE: &str = "Save material";

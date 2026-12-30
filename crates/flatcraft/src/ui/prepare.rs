@@ -4204,7 +4204,8 @@ fn pills(
                     ui.allocate_ui_with_layout(size, row, |ui| {
                         let r = ui.add(egui::Label::new(text.as_str()).wrap());
                         let title = flatcraft_engine::report::Code::JobTooLarge.title();
-                        super::groups::card(&r, title, &t.hint(), None, false);
+                        let card = super::groups::by_sentence(&t.hint());
+                        super::groups::card(&r, title, &card, None, false);
                     });
                 });
             }

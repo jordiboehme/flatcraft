@@ -371,7 +371,7 @@ fn the_distance_moves_the_line_away() {
 
 #[test]
 fn zero_is_shown_where_it_is_cut() {
-    let ahead = "with 0 the design still lies 0.28 mm in.";
+    let ahead = "With 0 the design still lies 0.28 mm in";
     let dir = tempfile::tempdir().unwrap();
     let s = jinka(&dir);
     let id = rect_at(&s, 90.0, 100.0, 20.0, 20.0);

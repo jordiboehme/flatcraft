@@ -95,7 +95,7 @@ const OUTLINE_CHOICE: &str = "Cuts around each letter, for vinyl and stencils.";
 const CENTRE_CHOICE: &str = "Draws one line through the middle of each stroke, for a pen.";
 
 /// The sentence of a number row's card while the texts differ.
-pub const MIXED_CARD: &str = "The selected texts have different values here, so the field is empty. A typed value sets it for all of them.";
+pub const MIXED_CARD: &str = "The texts have different values here, so the field is empty. A typed value sets it for all of them.";
 
 /// Why a row is dimmed.
 pub const CENTRE_ONLY: &str =

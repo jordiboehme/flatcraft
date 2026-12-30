@@ -1,6 +1,7 @@
 //! The pages of a file: the field that names them ("1-3, 7-8") and the
 //! picture of each with its tick.
 
+use crate::ui::groups::with_note;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
 use flatcraft_engine::import_look::PageLook;
 
@@ -216,6 +217,12 @@ pub fn longer_side(size_mm: [f64; 2]) -> f32 {
     r.width().max(r.height())
 }
 
+/// The card of a page.
+const PAGE_CARD: &str = "A click picks this page or leaves it out.\nA click with Shift picks all pages from the last click to this one.";
+/// Added to it when FlatCraft could not draw the page.
+const BROKEN_NOTE: &str =
+    " Something went wrong while I drew its picture. You can still import it.";
+
 /// How a page is shown.
 pub struct Cell<'a> {
     /// Its name for a screen reader.
@@ -238,13 +245,11 @@ pub fn cell(ui: &mut Ui, at: Pos2, page: &Page, cell: &Cell<'_>, t: &Tokens) -> 
     });
     let title = format!("Page {}", page.number);
     let mut what = match page.size() {
-        Some(size) => format!(
-            "{size}. A click picks this page or leaves it out. A click with Shift picks all pages from the last click to this one."
-        ),
+        Some(size) => with_note(PAGE_CARD, &format!(" It is {size}.")),
         None => "I cannot tell the size of this page.".into(),
     };
     if matches!(page.pic, Pic::Broken) && can {
-        what.push_str(" Something went wrong while I drew its picture. You can still import it.");
+        what = with_note(&what, BROKEN_NOTE);
     }
     card(
         &r,

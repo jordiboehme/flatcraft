@@ -204,7 +204,7 @@ pub fn material_colour_name(name: &str) -> String {
 }
 
 /// The card of Rename in the heading menu.
-pub const STEP_RENAME_CARD: &str = "Give the step a name that says what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
+pub const STEP_RENAME_CARD: &str = "Gives the step a name that says what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
 /// The card of Add step after in the heading menu.
 pub const ADD_STEP_AFTER_CARD: &str = "Adds a new step right after this one and makes it active. It starts with this step's material and settings.";
 /// The card of Remove step in the heading menu.
@@ -1138,19 +1138,23 @@ pub const NOTES_SECTION: &str = "left.notes";
 /// At most this share of the panel's height goes to the open Notes; the
 /// rest scrolls inside them, so the list keeps its room.
 const NOTES_MAX_SHARE: f32 = 0.45;
-/// The longest summary the folded Notes header (and its card) holds.
+/// The most words and letters of the notes in the folded Notes header and
+/// on its card: more is in the section itself.
+const NOTES_SUMMARY_WORDS: usize = 19;
 const NOTES_SUMMARY_MAX: usize = 400;
 
 /// What the folded Notes header shows: the notes on one line (the header
-/// cuts it short, the card holds it), else the description, else nothing.
+/// cuts it shorter still), else the description, else nothing.
 pub fn notes_summary(notes: &str, description: &str) -> String {
     let text = if notes.trim().is_empty() {
         description
     } else {
         notes
     };
-    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > NOTES_SUMMARY_MAX {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let some = &words[..words.len().min(NOTES_SUMMARY_WORDS)];
+    let one = some.join(" ");
+    if some.len() < words.len() || one.chars().count() > NOTES_SUMMARY_MAX {
         let cut: String = one.chars().take(NOTES_SUMMARY_MAX).collect();
         format!("{cut}...")
     } else {
@@ -1308,7 +1312,7 @@ static LIST_KEYS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| list_keys_hint(super::help::Os::CURRENT));
 
 /// The group row's sentence on changing one member.
-pub const GROUP_MEMBER_HINT: &str = "A double-click on the mat changes one member.";
+pub const GROUP_MEMBER_HINT: &str = "A double-click on the mat picks one member.";
 
 /// The card of the mark on a row whose file changed.
 pub const SOURCE_CHANGED_CARD: &str = "The file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";

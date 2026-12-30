@@ -832,16 +832,11 @@ fn the_test_cut_card_waits_in_cut() {
     job_panel(&mut h, &s);
     // Prepare stays calm: no card, the Material row's card says it waits.
     assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
-    let ctx = h.ctx.clone();
-    let name = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
-        .material
-        .expect("a material")
-        .name;
     assert!(card_says(
         &mut h,
         Role::ComboBox,
         "Material",
-        &materials::test_cut_note(&name)
+        materials::TEST_CUT_NOTE
     ));
     to_cut(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);

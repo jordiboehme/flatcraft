@@ -487,7 +487,7 @@ fn the_folded_objects_rail_says_filtered() {
     assert!(name.contains(rails::FILTERED), "{name}");
     let sum = rails::objects_summary_filtered(&snap(&mut h), "circ");
     assert_eq!(sum.parts[1], rails::FILTERED, "right after the count");
-    assert!(rails::filtered_card("circ").contains("\"circ\""));
+    assert!(rails::filtered_note("circ").contains("\"circ\""));
     // Its card explains it.
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);

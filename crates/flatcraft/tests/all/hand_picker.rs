@@ -330,7 +330,8 @@ fn a_new_handwriting_says_when_its_pick_is_gone() {
     d.remove("Jon");
     assert_eq!(d.hand(), "Jon (not on this computer)");
     assert!(d.has(PICK_GONE) && !d.has(NOT_HERE));
-    assert!(d.card_says(HAND, &PICK_GONE_CARD.replace("{link}", TAKE_BACK)));
+    assert!(d.card_says(HAND, &PICK_GONE_CARD.replace("{name}", "Jon")));
+    assert!(d.card_says(HAND, &PICK_GONE_HOW.replace("{link}", TAKE_BACK)));
     d.dimmed(APPLY, NO_HAND);
     d.click(TAKE_BACK);
     d.h.step();
@@ -390,7 +391,7 @@ fn a_pick_can_be_taken_back_alone() {
     assert!(d.card_says(TAKE_BACK, TAKE_BACK_CARD));
     d.remove("Jon");
     assert_eq!(d.hand(), "Jon (not on this computer)");
-    assert!(d.has(PICK_GONE) && !d.card_says(HAND, NOT_HERE_CARD));
+    assert!(d.has(PICK_GONE) && !d.card_says(HAND, NOT_HERE_HOW));
     d.click(TAKE_BACK);
     d.h.step();
     assert_eq!(d.hand(), "Marta (not on this computer)");
@@ -418,7 +419,7 @@ fn a_gone_hand_that_nobody_picked_is_not_called_a_pick() {
     assert_eq!(d.hand(), "Marta (not on this computer)");
     assert!(d.has("This hand is not on this computer any more."));
     assert!(!d.card_says(HAND, "picked it"));
-    let way = "\"Take back the hand\" forgets it here, and your words stay.";
+    let way = "\"Take back the hand\" forgets it, your words stay.";
     assert!(d.card_says(HAND, way));
 }
 
@@ -434,7 +435,7 @@ fn several_say_what_is_true_of_a_gone_hand() {
     d.select(&[b, c]);
     d.pick("Jon");
     d.remove("Jon");
-    let way = "\"Discard changes\" forgets it here, and your words stay.";
+    let way = "\"Discard changes\" forgets it, your words stay.";
     assert!(d.has(DISCARD) && d.card_says(HAND, way));
     assert!(!d.card_says(HAND, TAKE_BACK));
     d.click(DISCARD);
@@ -442,7 +443,7 @@ fn several_say_what_is_true_of_a_gone_hand() {
     d.pick("Marta");
     d.remove("Marta");
     assert_eq!(d.hand(), "Marta (not on this computer)");
-    assert!(d.has(NOT_HERE) && d.card_says(HAND, NOT_HERE_CARD));
+    assert!(d.has(NOT_HERE) && d.card_says(HAND, NOT_HERE_HOW));
 }
 
 /// The cards say what happens in each case.
@@ -929,11 +930,12 @@ fn the_card_explains_a_hand() {
     d.card_by("Marta", &["ab"]);
     assert!(d.card_says(HAND, HAND_CARD));
     d.remove("Marta");
-    assert!(d.card_says(HAND, NOT_HERE_CARD));
+    assert!(d.card_says(HAND, NOT_HERE_HOW));
     // A long name fits only there.
     let long = "Grandma from the house at the end of the long road up north";
+    common::cards::long_name(&d.h.ctx, long);
     d.hands(&[long]);
     d.card_by(long, &["ab"]);
     d.remove(long);
-    assert!(d.card_says(HAND, &format!("{long} (not on this computer)")));
+    assert!(d.card_says(HAND, &NOT_HERE_CARD.replace("{name}", long)));
 }

@@ -26,7 +26,7 @@ use super::{calc, metrics};
 pub const HOLD_AFTER: f64 = 0.4;
 pub const HOLD_EVERY: f64 = 0.06;
 
-pub const FIELD_CARD: &str = "Click it and type a number, then press Enter. Escape brings the old number back. The Up and Down keys count too.";
+pub const FIELD_CARD: &str = "A click lets you type a number, and Enter keeps it. Escape brings the old number back. The Up and Down keys count too.";
 pub const FEWER_CARD: &str = "One less. Hold it to keep counting down.";
 pub const MORE_CARD: &str = "One more. Hold it to keep counting up.";
 

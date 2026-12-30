@@ -4345,6 +4345,7 @@ fn the_line_names_the_step_and_the_design() {
     // A saved design has its file's name; a long one is cut, and whole in
     // the card.
     let long = "Felt coasters for the long table in the garden house ".repeat(4);
+    common::cards::long_name(&h.ctx, long.trim());
     let path = dir.path().join(format!("{}.flatcraft", long.trim()));
     run_cmd(&s, "project.save", json!({ "path": path }));
     for view in [mw::View::List, mw::View::Graph] {

@@ -236,7 +236,8 @@ fn row_ui(
                 // says why 0.1.0 jobs are not rated, not that it did not
                 // finish.
                 if let Some(why) = not_rated_why(e) {
-                    card(&r, jobs::NOT_RATED, why, None, false);
+                    let why = crate::ui::groups::by_sentence(why);
+                    card(&r, jobs::NOT_RATED, &why, None, false);
                 }
             }
         });

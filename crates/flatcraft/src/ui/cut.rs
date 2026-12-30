@@ -1736,7 +1736,8 @@ pub const NOTHING_TIME_CARD: &str =
     "This step has no time: it has nothing to send. Pick it to see why.";
 
 /// Why a step has no time: its plan has a problem.
-pub const FAILED_TIME_CARD: &str = "This step's plan has a problem, so the job cannot go out yet. Pick it: its cards say what to do.";
+pub const FAILED_TIME_CARD: &str =
+    "Its plan has a problem, so the job cannot go out yet. Pick it: its cards say what to do.";
 
 /// The time of a step whose plan has a problem.
 pub const FAILED_TIME: &str = "Problem";
@@ -2031,7 +2032,7 @@ pub(crate) fn cut_panel(
 
 /// Why the plotter-only parts of the Plan panel (the plan's numbers, the
 /// order and the simulation) are dimmed for an export machine.
-pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut and the knife moves itself, so FlatCraft has no plan to show here.";
+pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software, so FlatCraft has no plan to show here.\nThat software plans the cut and the knife moves itself.";
 
 /// The title of the card that says what an export machine writes.
 pub const EXPORT_TITLE: &str = "Written as a file";
@@ -3006,11 +3007,7 @@ pub const RATE_THIS_CUT: &str = "Rate this cut";
 
 /// The card of [`RATE_THIS_CUT`]: what rating does, and which cut it is.
 pub fn rate_this_cut_card(e: &flatcraft_engine::cutlog::CutEntry) -> String {
-    format!(
-        "How did it go? {} The cut: {}.",
-        super::outcome::ASK_HINT,
-        super::outcome::cut_text(e)
-    )
+    super::outcome::ask_card(e)
 }
 
 /// The cut the Plan panel offers to rate for a job in `state` whose cut
@@ -3335,7 +3332,7 @@ fn cut_selected_item(
         .collect();
     let mut card = cut_selected_card(&names);
     if snap.too_large().is_some() {
-        card = crate::ui::groups::with_note(&card, &format!(" {CUT_SELECTED_ALONE}"));
+        card = crate::ui::groups::with_state(&card, CUT_SELECTED_ALONE);
     }
     super::groups::card(&r, CUT_SELECTED, &card, selected.err(), true);
     settings::set_name(ui, &r, CUT_SELECTED);

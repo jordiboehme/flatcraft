@@ -2,6 +2,10 @@
 //! pointer rests (`groups::card`), and the setting for it.
 
 use crate::common;
+use common::cards::{
+    BOTH_WORDS, ENGINE_LONG, ENGINE_NO_REST, MATERIAL_WORDS, NOTE_WORDS, counted, notes, too_long,
+    words,
+};
 use common::{AppHarness, RunPlan, app, harness, import_square, session, to_layout};
 
 use egui::accesskit::{Role, Toggled};
@@ -594,7 +598,7 @@ fn the_add_card_says_what_the_mark_says() {
     for mark in [Untested::Answers, Untested::SendOnly, Untested::Some] {
         assert!(mark.card().starts_with(mark.nobody()), "{mark:?}");
         let card = d::add_card_with("Odd", Some(mark), "");
-        assert!(parts(&card).0.ends_with(mark.nobody()), "{card}");
+        assert!(full(parts(&card).0).ends_with(mark.nobody()), "{card}");
         assert!(card.contains(mark.test()), "{card}");
         assert_eq!(card.contains(d::PANEL_SETS), mark == Untested::SendOnly);
         assert!(full(&card).contains("You can rename it."), "{card}");
@@ -804,94 +808,6 @@ fn a_text_of_the_engine_breaks_after_a_sentence() {
     );
 }
 
-/// The most words of both parts of a card together. The short part has at
-/// most [`groups::SHORT_WORDS`].
-const BOTH_WORDS: usize = 60;
-
-/// A word is what stands between two spaces.
-fn words(text: &str) -> usize {
-    text.split_whitespace().count()
-}
-
-/// The most words of one note: one short sentence about the state now. The
-/// longest one says that the mat is not calibrated yet.
-const NOTE_WORDS: usize = 20;
-
-/// The most words of the short part and its notes together: what shows at
-/// once.
-const NOW_WORDS: usize = groups::SHORT_WORDS + NOTE_WORDS;
-
-/// The most words of a card with the data of a material: its rest has the
-/// tips and what the mat and the backing do.
-const MATERIAL_WORDS: usize = 160;
-
-/// The start of notes that are longer, as they hold data. The card they are
-/// on may have more words at once too.
-const LONG_NOTES: &[&str] = &[
-    // Why the lines of an object are not cut: it names the object and its
-    // outline, and the switch that changes it.
-    "Nothing of this is cut.",
-];
-
-/// The notes of `text`, one by one.
-fn notes(text: &str) -> Vec<&str> {
-    text.split('\u{fdd0}')
-        .skip(1)
-        .map(|n| n.split('\u{fdd1}').next().unwrap_or(n))
-        .collect()
-}
-
-/// The words of the short part of `text` and of both parts, without the
-/// notes: they show at once, and [`NOTE_WORDS`] and [`NOW_WORDS`] count them.
-fn counted(text: &str) -> (usize, usize) {
-    let text = groups::without_notes(text);
-    (words(parts(&text).0), words(&full(&text)))
-}
-
-/// What is too long in `text`, with the count and the limit.
-fn too_long(text: &str) -> Option<String> {
-    let (short, both) = counted(text);
-    let limit = groups::SHORT_WORDS;
-    if short > limit {
-        return Some(format!("short part {short} words, at most {limit}: {text}"));
-    }
-    let limit = match text.starts_with(parts(flatcraft::ui::materials::PICKER_HINT).0) {
-        true => MATERIAL_WORDS,
-        false => BOTH_WORDS,
-    };
-    if both > limit {
-        return Some(format!("{both} words, at most {limit}: {text}"));
-    }
-    let notes = notes(text);
-    let named = |n: &&str| LONG_NOTES.iter().any(|l| n.trim_start().starts_with(l));
-    if let Some(n) = (notes.iter()).find(|n| words(n) > NOTE_WORDS && !named(n)) {
-        let n = words(n);
-        return Some(format!("a note of {n} words, at most {NOTE_WORDS}: {text}"));
-    }
-    if notes.iter().any(named) {
-        return None;
-    }
-    let now = words(parts(text).0);
-    (now > NOW_WORDS).then(|| format!("{now} words at once, at most {NOW_WORDS}: {text}"))
-}
-
-/// The start of texts of the engine whose first sentence is longer than a
-/// short part. Agents read these texts too, so their words stay.
-const ENGINE_NO_REST: &[&str] = &[
-    "Where the shapes of a merged outline touch",
-    "Two 25 mm squares: the left one (the right one",
-    "Adds a test pattern with the peel test only (two",
-    "Sets the strategy of this document to Outlines last:",
-    "Install the font, restart FlatCraft and reload the file,",
-];
-
-/// The start of texts of the engine with more words than a card has.
-const ENGINE_LONG: &[&str] = &[
-    "Both edges of such a thin strip lie inside",
-    "Both edges of a part that is left out",
-    "Where the shapes of a merged outline touch",
-];
-
 /// The start of long texts in the files of [`engine_texts`] that are no
 /// cards: they are messages, which show on the screen as they are, or parts
 /// of a longer text. The whole text is among the cards of a real report.
@@ -900,14 +816,28 @@ const ENGINE_NO_CARDS: &[&str] = &[
     " The Outlines last strategy cuts every outline",
     "Put the peel test (two {} squares",
     "do the squares peel off the backing cleanly",
+    "your plotter corrects the corners itself, so the blade offset",
+    "FlatCraft does not steer the blade on this plotter, so",
 ];
 
-/// Every text written out in the engine's report and in its help for a bad
-/// cut, with `{}` where a value goes in: the hints and what the buttons do
-/// show as cards.
+/// Every text written out in the files of the engine whose texts show as
+/// cards, with `{}` where a value goes in: the hints of the report and of
+/// the help for a bad cut and what their buttons do, why a job is not rated,
+/// why a job cannot start at the origin, the notes on handwriting, on
+/// materials and on the tool of a step, and the test patterns.
 fn engine_texts() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../flatcraft-engine/src");
-    ["report.rs", "troubleshoot.rs"]
+    let files = [
+        "report.rs",
+        "troubleshoot.rs",
+        "cutlog.rs",
+        "start.rs",
+        "handwriting/mod.rs",
+        "materials.rs",
+        "patterns/mod.rs",
+        "step_tools.rs",
+    ];
+    files
         .iter()
         .flat_map(|f| written(&std::fs::read_to_string(root.join(f)).unwrap()))
         .collect()
@@ -1016,7 +946,7 @@ fn engine_cards() -> Vec<String> {
 
 /// The texts of the engine that show as cards: a card breaks them after a
 /// sentence, and only the ones named above are longer than a card of the
-/// app. It looks at every text of the two files that write such texts and at
+/// app. It looks at every text of the files that write such texts and at
 /// the cards of real reports, where values and other texts are put in.
 #[test]
 fn the_texts_of_the_engine_have_a_short_part() {
@@ -1093,10 +1023,6 @@ const NO_CARDS: &[(&str, &str)] = &[
         "FlatCraft hit an internal error while it planned this",
     ),
     ("cut.rs", "This machine writes a file for another app, and"),
-    (
-        "cut.rs",
-        "This machine writes a file for other cutting software.",
-    ),
     ("cut_bar.rs", "This step draws with a pen: it draws every"),
     (
         "cut_bar.rs",
@@ -1106,8 +1032,8 @@ const NO_CARDS: &[(&str, &str)] = &[
         "cut_bar.rs",
         "FlatCraft sends no speed to this cutter, so it",
     ),
-    ("cutview.rs", "Objects in front of it cover all of it,"),
-    ("cutview.rs", "It has nothing to cut around: no filled area"),
+    ("cutview.rs", "Objects in front of it cover all of it."),
+    ("cutview.rs", "It has nothing to cut around: no fill and"),
     (
         "cutview.rs",
         "All of its filled shapes are thinner than {},",
@@ -1228,10 +1154,6 @@ const NO_CARDS: &[(&str, &str)] = &[
     ),
     (
         "materials_window/text.rs",
-        "This machine cuts from its own app, so FlatCraft",
-    ),
-    (
-        "materials_window/text.rs",
         "These numbers are for the {shown}, and this step",
     ),
     (
@@ -1338,6 +1260,8 @@ const NO_CARDS: &[(&str, &str)] = &[
 /// The texts a file writes out, up to its unit tests, as the program reads
 /// them.
 fn written(src: &str) -> Vec<String> {
+    // Windows may check the files out with its own line ends.
+    let src = src.replace('\r', "");
     let src = src.split("\n#[cfg(test)]\nmod ").next().unwrap();
     let mut out = Vec::new();
     let mut rest = src;
@@ -1413,11 +1337,53 @@ fn ui_files() -> Vec<(String, String)> {
 fn the_guard_reads_the_texts_of_a_file() {
     let src = "// \"no\"\nconst A: &str = \"one\\ntwo \\\"x\\\"\";\nfn f<'a>(c: char) { c == '\"'; \"a \\\n    b\" }\n#[cfg(test)]\nmod t { \"no\" }";
     assert_eq!(written(src), ["one\ntwo \"x\"", "a b"]);
+    assert_eq!(written(&src.replace('\n', "\r\n")), written(src));
     let many = |n: usize| "word ".repeat(n);
     assert_eq!(too_long(&many(25)), None);
     assert!(too_long(&many(26)).unwrap().contains("26 words"));
     assert_eq!(too_long(&format!("{}\n{}", many(25), many(35))), None);
     assert!(too_long(&format!("{}\n{}", many(25), many(36))).is_some());
+}
+
+/// A window whose card is too long fails its test when it goes, and says
+/// which card. A long name a test picked on purpose counts as one word, and
+/// a test that fails already keeps its own message.
+#[test]
+fn a_window_checks_its_cards_when_it_goes() {
+    use common::cards::{Watch, long_name};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let window = |text: String, name: Option<&str>, fails: bool| {
+        let name = name.map(str::to_string);
+        let run = AssertUnwindSafe(move || {
+            let watch = Watch::default();
+            let cards = watch.started();
+            let mut h = bench(middle(), true, move |r| {
+                let _ = &watch;
+                groups::card(r, TITLE, &text, None, false);
+            });
+            cards.on(&h.ctx);
+            if let Some(name) = name {
+                long_name(&h.ctx, &name);
+            }
+            h.step();
+            assert!(!fails, "the real failure");
+        });
+        let e = catch_unwind(run).err()?;
+        Some(match e.downcast_ref::<String>() {
+            Some(s) => s.clone(),
+            None => e.downcast_ref::<&str>().expect("a text").to_string(),
+        })
+    };
+    assert_eq!(window(text(), None, false), None);
+    let name = "word ".repeat(30);
+    let long = format!("Opens {}.", name.trim());
+    let says = window(long.clone(), None, false).expect("a failure");
+    for part in ["1 hover cards", "a short part of 31 words", TITLE, &long] {
+        assert!(says.contains(part), "{part}: {says}");
+    }
+    assert_eq!(window(long.clone(), Some(name.trim()), false), None);
+    let real = window(long, None, true).expect("a failure");
+    assert_eq!(real, "the real failure");
 }
 
 /// Every text written out in the window's files: the short part and the
@@ -1516,7 +1482,6 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
         }
     }
     let mut h = common::harness_sized(&dir, s.clone(), [1500.0, 1400.0], 8, |a| a);
-    let log = groups::log_cards(&h.ctx);
     to_layout(&mut h);
     let show = |h: &mut AppHarness| {
         h.run_plan();
@@ -1588,63 +1553,7 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
         common::app_mut(&mut h).ui.workspace = workspace;
         show(&mut h);
     }
-    log.lock().unwrap().clone()
-}
-
-/// The cards the window puts together out of several texts or with names,
-/// for every state a test window cannot reach.
-fn cards_with_names() -> Vec<(&'static str, String)> {
-    use flatcraft::ui::{Workspace, devices, jobs, materials, objects, samples, switcher};
-    use flatcraft::ui::{manage_machines, profiles_window, simulate, step_tool};
-    let mut out = vec![
-        ("not graded", simulate::NOT_GRADED_CARD.to_string()),
-        ("last blade", step_tool::last_in_card("60\u{b0} blade")),
-        ("keep for the pen", step_tool::keep_card("Fineliner 0.4")),
-        ("group row", objects::group_row_card()),
-        ("object row", objects::object_row_card()),
-        ("job again", jobs::again::run_card(None, false)),
-        ("step again", jobs::again::run_card(None, true)),
-        ("which cutter", devices::pick_model_card(false)),
-        ("which cutter, CH554", devices::pick_model_card(true)),
-        ("not on Linux", devices::not_connected_card(false)),
-        ("one waits", switcher::marker_card(Workspace::Machines, 1)),
-        ("more wait", switcher::marker_card(Workspace::Machines, 12)),
-    ];
-    for yes in [false, true] {
-        let length = flatcraft_core::numexpr::Kind::Length;
-        let offset = profiles_window::offset_card(yes);
-        out.push(("offset", flatcraft::ui::calc::with_hint(&offset, length)));
-        out.push(("knife", profiles_window::knife_card(yes)));
-        out.push(("corners", profiles_window::corner_card(yes, false)));
-        out.push(("corners, stored", profiles_window::corner_card(yes, true)));
-    }
-    for untested in [None, Some(false), Some(true)] {
-        let untested = untested.map(devices::Untested::of);
-        let name = "Skycut / Monoprice MakerCraft";
-        out.push((
-            "row",
-            manage_machines::row_card("Plotter over USB", name, untested),
-        ));
-        let card = devices::add_card_with("Silhouette Cameo 4 Pro", untested, "");
-        out.push(("add", card));
-    }
-    let skycut = devices::add_card_with(
-        "Skycut / Monoprice MakerCraft",
-        Some(devices::Untested::SendOnly),
-        devices::SKYCUT_WIDER,
-    );
-    out.push(("add a Skycut", skycut));
-    for backing in [false, true] {
-        for values in [false, true] {
-            let card = materials::test_cut_text("Oracal 651 Intermediate Vinyl", backing, values);
-            out.push(("test cut", card));
-        }
-    }
-    for sample in samples::ROWS.iter().flat_map(|r| r.samples) {
-        out.push((sample.title, sample.hint()));
-        out.extend(sample.files.iter().map(|f| (f.id, sample.choice_hint(f))));
-    }
-    out
+    common::cards::drawn(&h.ctx)
 }
 
 /// The card of a material in the picker, for every built-in material on every
@@ -1752,8 +1661,17 @@ fn no_card_put_together_is_too_long() {
         let (title, card) = panel_card(line);
         check(title, card);
     }
-    for (title, text) in cards_with_names() {
-        check(title, &text);
+    // The states no test draws.
+    for backing in [false, true] {
+        for values in [false, true] {
+            let card = flatcraft::ui::materials::test_cut_text("Copy paper", backing, values);
+            check("Test cut", &card);
+        }
+    }
+    for waiting in [1, 12] {
+        let card =
+            flatcraft::ui::switcher::marker_card(flatcraft::ui::Workspace::Machines, waiting);
+        check("Machines", &card);
     }
     // On Linux it ends in the lines of the udev rule and a command, which
     // are longer than a card and cannot be shorter. Only its rest is: what
@@ -1770,6 +1688,7 @@ fn no_card_put_together_is_too_long() {
         parts(&linux).0,
         parts(&flatcraft::ui::devices::not_connected_card(false)).0
     );
+    // Its window checks them itself, like every other one.
     let drawn = drawn_cards();
     println!("{} cards drawn", drawn.len());
     for g in GROUPS {
@@ -1777,17 +1696,6 @@ fn no_card_put_together_is_too_long() {
     }
     for t in TOOLS {
         check(t.title, t.description);
-    }
-    for (title, text) in &drawn {
-        check(title, text);
-    }
-    let mut now: Vec<_> = drawn
-        .iter()
-        .map(|(t, c)| (words(parts(c).0), t, c))
-        .collect();
-    now.sort();
-    for (n, title, card) in now.iter().rev().take(40) {
-        println!("at once {n}: {title}: {}", parts(card).0);
     }
     println!(
         "longest short part {}, longest card {}",

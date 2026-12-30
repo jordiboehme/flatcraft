@@ -84,7 +84,8 @@ pub const COL_RATING: &str = "Rating";
 pub const SORTED_DOWN: &str = "Sorted descending";
 pub const SORTED_UP: &str = "Sorted ascending";
 /// The card of each column head.
-pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
+pub const SORT_CARD: &str =
+    "A click sorts by this column, another one reverses it. Newest first is where it starts.";
 /// What the table says when jobs are there but none passes the search
 /// and the filters.
 pub const NONE_MATCH: &str = "No job matches. Press Clear filters to see every job again.";

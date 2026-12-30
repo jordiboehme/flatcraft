@@ -306,7 +306,7 @@ pub fn backing_text(backing: bool) -> &'static str {
 pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is mirrored (flipped left to right): it reads right once ironed on. Prepare asks how.";
 
 /// The hint for a material never cut.
-pub const NEVER_CUT_TEXT: &str = "You have not cut it on this computer yet: start with a test cut.";
+pub const NEVER_CUT_TEXT: &str = "Never cut on this computer: start with a test cut.";
 
 /// What the blade number of [`values_text`] is.
 const BLADE_IS: &str = " (the number you turn the blade cap to by hand)";
@@ -361,15 +361,18 @@ pub fn entry_text(c: &MaterialCard) -> String {
 /// The card of the picker while `c` is picked: its name, its values and what
 /// to watch out for show at once, all else is the rest.
 pub fn picked_text(c: &MaterialCard) -> String {
-    use super::groups::{kept, with_note};
+    use super::groups::{kept, with_state};
     let (values, now, mut rest) = at_once(c);
     let short = values.replace(BLADE_IS, "");
     if short != values {
         rest.insert(0, BLADE_CAP.to_string());
     }
     let rest: String = rest.iter().map(|p| format!("\n\n{p}")).collect();
-    let text = format!("{PICKER_PICKED}{}", kept(&rest));
-    let text = with_note(&text, &format!("\n\n{}: {short}", c.name));
+    // With a warning about the values there is room for the first words.
+    let warned = c.profile.as_ref().is_some_and(|m| m.clip.is_some());
+    let head = if warned { PICKER_WARNED } else { PICKER_PICKED };
+    let text = format!("{head}{}", kept(&rest));
+    let text = with_state(&text, &format!("{}: {short}", c.name));
     with_warnings(text, &now)
 }
 
@@ -445,9 +448,11 @@ pub fn group_hint(g: MaterialGroup) -> &'static str {
 
 /// The card of the picker with the values of the picked material on it
 /// ([`picked_text`]): no need to look for them in the list.
-const PICKER_PICKED: &str = "What you cut. It sets the speed, force and passes.\nThey are your own setting that worked, else FlatCraft's suggestion.";
+const PICKER_PICKED: &str = "What you cut. It sets the speed, force and passes.\nThey come from your own setting that worked, else from FlatCraft's suggestion.";
+/// The same while a warning about its values has to show at once, too.
+const PICKER_WARNED: &str = "What you cut.\nIt sets the speed, force and passes. They come from your own setting that worked, else from FlatCraft's suggestion.";
 /// The card of the picker itself.
-pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes.\nThey are your own setting that worked, else FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
+pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes.\nThey come from your own setting that worked, else from FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
 
 /// What the person picked in a material picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -846,10 +851,15 @@ pub fn test_cut_due(ctx: &egui::Context, snap: &Snapshot) -> bool {
 
 /// The line the Job card's Material row adds to its card while a test cut
 /// is due: the card itself is in the Plan panel only, so Layout stays calm.
-pub fn test_cut_note(name: &str) -> String {
-    format!(
-        "First time on {name}? The Plan panel offers a test cut, so you can check the values before the design."
-    )
+pub const TEST_CUT_NOTE: &str = "Never cut on this computer: the Plan panel has a test cut.";
+
+/// `card` with [`TEST_CUT_NOTE`], in place of the sentence that asks for a
+/// test cut when it has that already.
+pub fn with_test_cut(card: &str) -> String {
+    if card.contains(NEVER_CUT_TEXT) {
+        return card.replace(NEVER_CUT_TEXT, TEST_CUT_NOTE);
+    }
+    super::groups::with_note(card, &format!("\n\n{TEST_CUT_NOTE}"))
 }
 
 /// "Start with a test cut" in the Plan panel, for a material the cut log has never
@@ -1189,7 +1199,7 @@ pub fn left_out_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         ui,
         t,
         None,
-        Some((LEFT_OUT_TITLE, &text)),
+        Some((LEFT_OUT_TITLE, &super::groups::by_sentence(&text))),
         &text,
         &[],
         None,

@@ -40,7 +40,7 @@ pub const USE_PEN: &str = "Use the pen's";
 /// The button that stores the step's values as the pen's.
 pub const KEEP: &str = "Keep for this pen";
 
-const BLADE_LIST_CARD: &str = "Which blade of this machine cuts this step. Pick one when a material needs a certain blade.\nThe start check asks you to put it in. Automatic takes the one this material was last cut well with, else the one that was last in the machine. Add or change blades on the Machine tab.";
+const BLADE_LIST_CARD: &str = "Which blade of this machine cuts this step.\nPick one when a material needs a certain blade. The start check asks you to put it in. Automatic takes the one this material was last cut well with, else the one that was last in the machine. Add or change blades on the Machine tab.";
 const PEN_LIST_CARD: &str = "Which pen of this machine draws this step. Picking a pen gives the step its speed and force.\nAnother pen is for a pen that is not in the list. Add or change pens on the Machine tab.";
 const ANOTHER_PEN_CARD: &str = "Draws with any pen: the step keeps its speed and force, and the start check asks for no certain pen.\nUse it for a pen that is not in the list.";
 
@@ -153,15 +153,16 @@ impl ToolFacts {
                     None => t.name.clone(),
                 };
                 let mut card = if pen {
-                    let mut card = format!("Draws this step with {}", t.name);
+                    let name = super::groups::kept(&t.name);
+                    let mut card = format!("Draws this step with {name}");
                     if let (Some(speed), Some(force)) = t.pen_values(plotter) {
                         card += &format!(", at speed {speed} and force {force}");
                     }
-                    card + ". Use it for lines that need this pen."
+                    card + ".\nUse it for lines that need this pen."
                 } else {
                     format!(
-                        "Cuts this step with the {}. Use it when the material needs this blade.",
-                        t.name
+                        "Cuts this step with the {}.\nUse it when the material needs this blade.",
+                        super::groups::kept(&t.name)
                     )
                 };
                 card += if here {
@@ -347,7 +348,7 @@ impl ToolFacts {
         } else {
             BLADE_LIST_CARD
         };
-        groups::with_note(card, &format!("\n\n{}", self.why))
+        groups::with_state(card, &self.why)
     }
 }
 
@@ -491,8 +492,8 @@ pub fn lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>
     blocks::buttons_line(ui, |ui| {
         let r = ui.button(USE_PEN);
         let card = format!(
-            "Writes the speed and force of {} into this step, in one undo step. Use it when this step should draw as the pen does.",
-            pen.name
+            "Writes the speed and force of {} into this step, in one undo step.\nUse it when this step should draw as the pen does.",
+            groups::kept(&pen.name)
         );
         groups::card(&r, USE_PEN, &card, None, false);
         if r.clicked() {

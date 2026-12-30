@@ -52,7 +52,7 @@ const NAME: &str = "Name";
 pub const TOOL_NAME: &str = "Tool name";
 const NAME_HINT: &str = "What FlatCraft calls this tool, for example on the start check. Press Enter to keep a new name.\nTwo tools of a machine cannot share a name.";
 pub const OFFSET: &str = "Offset (mm)";
-const OFFSET_HINT: &str = "The offset is how far the tip of the blade trails behind its middle. With the wrong value small circles do not close.";
+const OFFSET_HINT: &str = "How far the tip of the blade trails behind its middle. With the wrong value small circles do not close.";
 /// More of it for a blade without an offset of its own.
 const PRESET_HINT: &str = "Until you type one, this blade takes the offset of the plotter preset.";
 pub const FIRMWARE_OFFSET: &str =

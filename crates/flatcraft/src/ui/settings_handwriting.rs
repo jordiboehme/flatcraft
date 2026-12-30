@@ -48,7 +48,7 @@ pub const BUILT_IN_BROKEN_CARD: &str = "Nothing can be written with the built-in
 
 /// The title of the card of a name.
 pub const NAME_CARD_TITLE: &str = "Name of the hand";
-pub const NAME_CARD: &str = "{name}: you find this hand by its name when you pick one for a handwriting. The name came from the file, and Rename changes it.";
+pub const NAME_CARD: &str = "You find {name} by this name when you pick a hand for a handwriting.\nThe name came from the file, and Rename changes it.";
 pub const RESULT_TITLE: &str = "Result of the check";
 pub const RESULT_CARD: &str = "FlatCraft wrote test words with this hand and tried to read them again. The built-in hand gets about 2 of 3.\nThe check learned on other people's writing, so misses are normal and say nothing against your hand.";
 pub const NO_RESULT: &str = "The result of the check is not known";

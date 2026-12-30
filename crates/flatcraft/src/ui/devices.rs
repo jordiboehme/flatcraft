@@ -183,7 +183,8 @@ pub fn add_card_with(name: &str, untested: Option<Untested>, more: &str) -> Stri
     if let Some(u) = untested {
         let (short, rest) = parts(&text);
         let rest = rest.unwrap_or_default();
-        text = format!("{short} {}\n{rest} {}", u.nobody(), u.test());
+        text = format!("{short}\n{rest} {}", u.test());
+        text = super::groups::with_note(&text, &format!(" {}", u.nobody()));
     }
     match (more, untested) {
         ("", Some(Untested::SendOnly)) => with_more(&text, PANEL_SETS),

@@ -130,7 +130,7 @@ fn the_page_lists_every_hand() {
         ("Remove Jon", REMOVE_CARD),
         ("Sample: Jon", SAMPLE_CARD),
         ("1 of 60 test words could be read", RESULT_CARD),
-        ("Jon", "Jon: you find this hand by its name"),
+        ("Jon", "You find Jon by this name"),
         (ADD, ADD_CARD),
         (HOW_TO, HOW_TO_CARD),
     ] {

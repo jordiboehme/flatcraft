@@ -60,12 +60,12 @@ pub fn blade_card(b: &Blade) -> String {
     );
     if let Some(shank) = b.shank_mm {
         text += &format!(
-            " It is {} mm thick at its shank, the round part that goes into the holder. Your holder has to take that.",
+            " Its shank is {} mm thick, and your holder has to take that.\nThe shank is the round part that goes into the holder.",
             millimetres(shank)
         );
     }
     if let Some(note) = &b.note {
-        text += &format!(" {note}");
+        text = crate::ui::groups::with_more(&text, note);
     }
     text
 }

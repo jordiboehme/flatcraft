@@ -944,7 +944,7 @@ fn cut_hint(c: &CutPoint) -> String {
     if !c.in_pool {
         s.push_str(" With another blade setting or another number of passes than the suggestion.");
     }
-    crate::ui::groups::with_note(text::CUT_HINT, &s)
+    crate::ui::groups::with_state(text::CUT_HINT, &s)
 }
 
 /// The button `r` of a row that names its thing by an id. A click of the

@@ -57,11 +57,10 @@ pub fn job_line_card(s: &JobSummary) -> String {
     } else {
         "Nothing is selected, so the Job panel is right below. Select objects to choose what is cut of them; then a click shows the job."
     };
-    format!(
-        "What this job uses: {}. {}.\n{back} The job is the plotter, the mat, the material and the order of the cut.",
-        groups::kept(&s.text()),
-        s.dot.label()
-    )
+    let card =
+        format!("The job: its plotter, its material, its mat and the order of the cut.\n{back}");
+    let card = groups::with_note(&card, &format!("\n\nNow: {}.", s.text()));
+    groups::with_note(&card, &format!(" {}.", s.dot.label()))
 }
 
 /// The height of the job line: one panel row.
@@ -696,8 +695,10 @@ fn header_row(
         "A click opens it."
     };
     let mut text = groups::with_more(card, what);
-    if !summary.is_empty() {
-        text = groups::with_note(&text, &format!("\n\nNow: {summary}."));
+    // "..." waits for a run, and the card says so already.
+    if !summary.is_empty() && summary != "..." {
+        let dot = if summary.ends_with("...") { "" } else { "." };
+        text = groups::with_note(&text, &format!("\n\nNow: {summary}{dot}"));
     }
     groups::card(&resp, title, &text, None, false);
     open
@@ -974,8 +975,8 @@ pub fn row_dimmed(
         Some(s) if s.changed => groups::with_note(
             card,
             &format!(
-                " Changed: {} says {}. The orange dot marks this, and the arrow puts {} back.",
-                s.label, s.value, s.value
+                " Changed: {} says {}. The arrow puts it back.",
+                s.label, s.value
             ),
         ),
         Some(s) => groups::with_note(
@@ -1234,7 +1235,7 @@ pub fn heading(ui: &mut Ui, title: &str, subtitle: &str, card: &str) -> Response
     let text = if subtitle.is_empty() {
         card.to_string()
     } else {
-        groups::kept(&format!("{title} · {subtitle}.\n\n")) + card
+        groups::with_note("", &format!("{title} · {subtitle}.\n\n")) + card
     };
     groups::card(&resp, title, &text, None, false);
     resp

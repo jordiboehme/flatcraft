@@ -91,18 +91,23 @@ pub const HAND_NEW_CARD: &str = "A hand is a way of writing that a small network
 /// What the row says when the hand is not in the list.
 pub const NOT_ON_THIS_COMPUTER: &str = "{name} (not on this computer)";
 pub const NOT_KNOWN_NAME: &str = "Not known";
-/// The line under the row then, and the card.
+/// The line under the row then, and what the card says at once.
 pub const NOT_HERE: &str = "This hand is not on this computer. The lines keep their look.";
-pub const NOT_HERE_CARD: &str = "The hand that wrote these lines is not here. The lines keep their look. For new words add it in Settings, or pick another one.\nAnother computer has it, or it was removed here. You can still change the size, spacing and side of the lines.";
+pub const NOT_HERE_CARD: &str = "{name} is not on this computer. The lines keep their look.";
+/// What to do then, in the rest of the card.
+pub const NOT_HERE_HOW: &str = "For new words pick another hand, or add this one in Settings.";
 pub const NOT_KNOWN: &str = "Nobody noted which hand wrote these lines. They keep their look.";
-pub const NOT_KNOWN_CARD: &str = "No hand on this computer fits these lines for sure. They keep their look. For new words pick a hand.\nThey are from before FlatCraft kept the hand of each handwriting. You can still change their size, spacing and side.";
+pub const NOT_KNOWN_HOW: &str =
+    "No hand on this computer fits them for sure. For new words pick one.";
 
 /// The same for a hand that wrote nothing here yet: it was picked, or a new
 /// handwriting began with it.
 pub const PICK_GONE: &str = "This hand is not on this computer any more.";
+pub const PICK_GONE_CARD: &str = "{name} is not on this computer any more.";
 /// `{link}` is the link that forgets it: [`TAKE_BACK`], or [`DISCARD`] with
 /// several.
-pub const PICK_GONE_CARD: &str = "Pick another hand, or add this one again in Settings. \"{link}\" forgets it here, and your words stay.";
+pub const PICK_GONE_HOW: &str =
+    "Pick another hand, or add it again in Settings. \"{link}\" forgets it, your words stay.";
 /// Under the row: forgets only this hand.
 pub const TAKE_BACK: &str = "Take back the hand";
 pub const TAKE_BACK_CARD: &str = "Forgets only this hand. Your words and the other settings stay.";
@@ -581,19 +586,30 @@ fn hand_row(
         Some(Whose::NotHere(name)) => (
             NOT_ON_THIS_COMPUTER.replace("{name}", name),
             Some(match row.picked {
-                Some(link) => (PICK_GONE, PICK_GONE_CARD.replace("{link}", link)),
-                None => (NOT_HERE, NOT_HERE_CARD.into()),
+                Some(link) => (
+                    PICK_GONE,
+                    PICK_GONE_CARD.replace("{name}", name),
+                    PICK_GONE_HOW.replace("{link}", link),
+                ),
+                None => (
+                    NOT_HERE,
+                    NOT_HERE_CARD.replace("{name}", name),
+                    NOT_HERE_HOW.into(),
+                ),
             }),
         ),
         Some(Whose::NotKnown) => (
             NOT_KNOWN_NAME.into(),
-            Some((NOT_KNOWN, NOT_KNOWN_CARD.into())),
+            Some((NOT_KNOWN, NOT_KNOWN.into(), NOT_KNOWN_HOW.into())),
         ),
     };
     let about = if row.new { HAND_NEW_CARD } else { HAND_CARD };
     let card = match &lost {
         // The button may cut the name.
-        Some((_, card)) => crate::ui::groups::kept(&format!("{label}. {card}\n\n")) + about,
+        Some((_, says, how)) => {
+            let card = crate::ui::groups::with_more(about, how);
+            crate::ui::groups::with_note(&card, &format!("\n\n{says}"))
+        }
         None => about.into(),
     };
     let mut picked = None;
@@ -605,7 +621,7 @@ fn hand_row(
         })
         .inner
     });
-    if let Some((note, _)) = lost {
+    if let Some((note, ..)) = lost {
         // The button may be too narrow for all of it.
         blocks::note(ui, note, t.text_dim);
         ui.add_space(metrics::SPACE_4);

@@ -371,12 +371,12 @@ impl Shown {
     pub fn faint_reason(&self, id: u64) -> String {
         let oid = flatcraft_core::document::ObjectId(id);
         if self.geometry.covered.contains(&oid) {
-            return "Objects in front of it cover all of it, and its line mode is Visible outline, so none of its lines are cut. Move it out from under them, bring it to the front, or pick another line mode.".into();
+            return "Objects in front of it cover all of it. Its line mode is Visible outline, so no line is left: move it out from under them, bring it to the front, or pick another line mode.".into();
         }
         if self.geometry.facts(oid).slivers > 0 {
             return too_thin(self.geometry.min_width_mm);
         }
-        "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines as its Line mode to cut the paths as drawn.".into()
+        "It has nothing to cut around: no fill and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines as its Line mode to cut the paths as drawn.".into()
     }
 }
 
@@ -384,7 +384,7 @@ impl Shown {
 /// `min_width_mm`.
 pub fn too_thin(min_width_mm: f64) -> String {
     format!(
-        "All of its filled shapes are thinner than {}, too thin to cut around, so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
+        "All of its filled shapes are thinner than {}, too thin to cut around. The knife would only tear them, so they are left out: make them wider, or give the path a stroke cut as a centre line.",
         flatcraft_engine::report::mm(min_width_mm)
     )
 }

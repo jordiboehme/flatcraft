@@ -318,13 +318,13 @@ fn waits_card(w: &WaitsFirst) -> String {
         WaitsFirst::Job {
             name, more: false, ..
         } => format!(
-            "Opens Jobs with \"{}\" picked. It waits for you: a start check, a folder to pick, or a pause here or on the plotter.",
+            "Opens Jobs with \"{}\" picked, the job that waits for you.\nIt can be a start check, a folder to pick, or a pause here or on the plotter.",
             super::groups::kept(name)
         ),
         WaitsFirst::Job {
             name, more: true, ..
         } => format!(
-            "Opens Jobs with \"{}\" picked, the job that waits for you the longest. The others are in the same list.",
+            "Opens Jobs with \"{}\" picked, the job that waits for you the longest.\nThe others are in the same list.",
             super::groups::kept(name)
         ),
         WaitsFirst::Machine { name } => format!(
@@ -853,10 +853,7 @@ fn usb_meta(
         ),
         Plug::NotConnected => (
             not_connected(last.as_deref()),
-            Some((
-                "Not connected",
-                super::groups::kept(&super::devices::not_connected_here()),
-            )),
+            Some(("Not connected", super::devices::not_connected_here())),
         ),
     }
 }
@@ -971,7 +968,8 @@ fn job_line_ui(ui: &mut Ui, t: &Tokens, name: &str, j: &JobView, out: &mut Vec<D
                 // The whole line, also when it is cut short, and where a
                 // job paused on the plotter goes on.
                 if paused_on_plotter(j) {
-                    let text = format!("{PAUSED_ON_PLOTTER}\n{SHOW_IN_JOBS_HINT}");
+                    let text = super::groups::with_note("", &format!("{PAUSED_ON_PLOTTER}\n"))
+                        + SHOW_IN_JOBS_HINT;
                     card(&r, &line, &super::groups::kept(&text), None, false);
                 } else {
                     card(&r, &line, SHOW_IN_JOBS_HINT, None, false);

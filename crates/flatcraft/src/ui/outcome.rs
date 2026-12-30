@@ -114,6 +114,10 @@ pub const RATE_A_SQUARE: &str =
     "Rate at least one square of the ladder first, or Cancel and rate it later.";
 /// The card of the Job card's button that opens the question.
 pub const ASK_HINT: &str = "Asks how this cut went: did it go through, and is the backing or mat cut?\nWhat worked on a job FlatCraft wrote for your plotter becomes your setting. An export or an HPGL job changes no setting: the other app or the cutter's own panel sets the force. Answers stay on this computer. Agents read them, only you rate.";
+/// [`ASK_HINT`] with the cut `e` it asks about.
+pub fn ask_card(e: &CutEntry) -> String {
+    super::groups::with_note(ASK_HINT, &format!(" The cut: {}.", cut_text(e)))
+}
 /// The card of Save.
 pub const SAVE_HINT: &str = "Keeps your answers in the cut log on this computer. A step that worked becomes your setting for this material and machine.\nThat counts for jobs FlatCraft wrote for your plotter. The other steps teach it where the material cuts. An export or an HPGL job changes no setting: the other app or the cutter's own panel sets the force.";
 /// The card of Cancel.

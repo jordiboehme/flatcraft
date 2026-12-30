@@ -441,12 +441,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             // the Plan panel; here the Material row's card says so.
             let mut material_card = materials::picker_card(snap);
             if materials::test_cut_due(ui.ctx(), snap) {
-                let name = snap
-                    .material
-                    .as_ref()
-                    .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
-                let note = format!("\n\n{}", materials::test_cut_note(name));
-                material_card = crate::ui::groups::with_note(&material_card, &note);
+                material_card = materials::with_test_cut(&material_card);
             }
             blocks::row(ui, "Material", &material_card, None, |ui| {
                 // The picker, and the button that opens the material in
@@ -1709,7 +1704,7 @@ pub fn back_to_setting_card(s: &YourSetting) -> String {
         values.push_str(&format!(", blade {d}"));
     }
     format!(
-        "Puts your setting back for this step: {values}. It clears the speed, force, passes and blade setting set by hand here, in one undo step."
+        "Puts your setting back for this step, in one undo step: {values}.\nIt clears the speed, force, passes and blade setting set by hand here."
     )
 }
 /// The same without a setting.
@@ -1903,6 +1898,9 @@ pub fn corner_mode_text(c: flatcraft_materials::facts::CornerModeSpec) -> String
     }
 }
 
+/// The card of the "Last time" line, before the cut itself.
+const LAST_TIME_CARD: &str = "Your last cut with this material, from the cut log on this computer.\nA cut you rated comes first, else it is the newest one.";
+
 /// The "Last time with this material" line from the cut log (the newest
 /// rated cut with this material, else the newest), and a button that asks
 /// how the newest cut nobody rated yet went.
@@ -1914,10 +1912,9 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
         super::super::groups::card(
             &r,
             "Last time",
-            &format!(
-                "From the cut log on this computer: the newest cut with {} that you rated, else the newest cut with it. The cut: {}.",
-                crate::ui::groups::kept(&e.material),
-                crate::ui::groups::kept(&outcome::cut_text(e))
+            &groups::with_note(
+                LAST_TIME_CARD,
+                &format!(" It was: {}.", outcome::cut_text(e)),
             ),
             None,
             false,
@@ -1926,16 +1923,7 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
     if let Some(e) = &snap.to_rate {
         let label = outcome::rate_label(e);
         let b = ui.button(&label);
-        super::super::groups::card(
-            &b,
-            &label,
-            &crate::ui::groups::with_note(
-                outcome::ASK_HINT,
-                &format!(" The cut: {}.", outcome::cut_text(e)),
-            ),
-            None,
-            false,
-        );
+        super::super::groups::card(&b, &label, &outcome::ask_card(e), None, false);
         if b.clicked() {
             actions.push(Action::AskOutcome(e.id.clone()));
         }

@@ -1407,7 +1407,7 @@ fn object_overcut_follows_the_material_until_it_is_set() {
     in_inspector(&h, "Overcut (modified)")[0].hover();
     h.run_plan();
     assert!(
-        h.query_by_label_contains("different overcuts").is_some(),
+        h.query_by_label_contains("The objects differ").is_some(),
         "the card says the objects differ"
     );
 }
