@@ -26,6 +26,7 @@
 //! the fill boolean too; for their simple outlines this only normalises
 //! direction and start point.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -2199,9 +2200,11 @@ fn spurs(centre: &[Contour], fill: &[Vec<Contour>], tolerance: f64) -> Vec<BezPa
     if centre.is_empty() || fill.is_empty() {
         return Vec::new();
     }
-    let centre = centre.to_vec();
-    let shapes = fill.to_vec();
-    let edges: Vec<Contour> = fill
+    let centre = for_overlay(centre).into_owned();
+    let shapes: Vec<Vec<Contour>> = (fill.iter())
+        .map(|shape| for_overlay(shape).into_owned())
+        .collect();
+    let edges: Vec<Contour> = shapes
         .iter()
         .flatten()
         .filter_map(|c| {
@@ -2392,6 +2395,7 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
 fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -> Option<Necks> {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+    let shape = &*for_overlay(shape);
     let half = min_width / 2.0;
     if !(half.is_finite() && half > tolerance) || shape.first().is_none_or(|c| c.len() < 3) {
         return None;
@@ -2465,7 +2469,10 @@ fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -
 fn shape_without(shape: &[Contour], cut: &[Contour], tolerance: f64) -> Vec<Vec<Contour>> {
     let mut options = OverlayOptions::<f64>::default();
     options.min_output_area = tolerance * tolerance;
-    let (subj, cut) = (shape.to_vec(), cut.to_vec());
+    let (subj, cut) = (
+        for_overlay(shape).into_owned(),
+        for_overlay(cut).into_owned(),
+    );
     FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
         .overlay(OverlayRule::Difference, OverlayFill::NonZero)
         .into_iter()
@@ -3248,6 +3255,23 @@ fn fill_rule(rule: FillRule) -> OverlayFill {
     }
 }
 
+/// How far from 0,0 a point may be for the overlay code, mm: farther than any
+/// mat, and near enough for it to count with.
+const OVERLAY_MM: f64 = 1e12;
+
+/// `contours` without the points that the overlay code cannot take: one that is
+/// no number would stop the program there. Everything goes through here first.
+pub(crate) fn for_overlay(contours: &[Contour]) -> Cow<'_, [Contour]> {
+    // Also false for a point that is no number.
+    let good = |p: &[f64; 2]| p.iter().all(|v| v.abs() <= OVERLAY_MM);
+    if contours.iter().flatten().all(good) {
+        return Cow::Borrowed(contours);
+    }
+    let rest = |c: &Contour| -> Contour { c.iter().copied().filter(|p| good(p)).collect() };
+    let rest = contours.iter().map(rest);
+    Cow::Owned(rest.filter(|c: &Contour| c.len() > 1).collect())
+}
+
 /// `subj` (and `clip`, if any) united, each under `rule`. The result's
 /// contours are oriented (outer edges one way, holes the other), so a
 /// second boolean may read them with the non-zero rule.
@@ -3257,6 +3281,7 @@ fn boolean(
     rule: OverlayFill,
     tolerance: f64,
 ) -> Vec<Vec<Contour>> {
+    let (subj, clip) = (for_overlay(subj), for_overlay(clip));
     if subj.is_empty() && clip.is_empty() {
         return Vec::new();
     }
@@ -3268,8 +3293,7 @@ fn boolean(
     } else {
         OverlayRule::Union
     };
-    let subj = subj.to_vec();
-    let clip = clip.to_vec();
+    let (subj, clip) = (subj.into_owned(), clip.into_owned());
     FloatOverlay::with_subj_and_clip_custom(&subj, &clip, options, Solver::default())
         .overlay(overlay_rule, rule)
 }
@@ -3342,6 +3366,37 @@ pub(crate) mod tests {
 
     use super::*;
     use kurbo::ParamCurveArclen as _;
+
+    /// A square of 10 mm, and one with a point that is no number, one too far
+    /// away and one with nothing else.
+    pub(crate) fn with_bad_points() -> Vec<Contour> {
+        let square = |x: f64| vec![[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0], [x, 10.0]];
+        let mut all = vec![square(0.0), square(20.0), square(40.0)];
+        all[1].insert(2, [f64::NAN, 5.0]);
+        all[2].insert(0, [5.0, f64::INFINITY]);
+        all[2].push([-1e200, 0.0]);
+        all.push(vec![[f64::NAN; 2]; 3]);
+        all
+    }
+
+    #[test]
+    fn a_point_that_is_no_number_stops_nothing() {
+        let bad = with_bad_points();
+        let good = for_overlay(&bad);
+        assert_eq!(good.len(), 3);
+        assert!(good.iter().all(|c| c.len() == 4), "{good:?}");
+        assert!(matches!(for_overlay(&good), Cow::Borrowed(_)));
+        assert_eq!(boolean(&bad, &[], OverlayFill::NonZero, 0.01).len(), 3);
+        assert_eq!(boolean(&bad, &bad, OverlayFill::NonZero, 0.01).len(), 3);
+        assert!(boolean(&bad[3..], &[], OverlayFill::NonZero, 0.01).is_empty());
+        assert!(shape_without(&bad, &bad, 0.01).is_empty());
+        for shape in bad.chunks(1).chain([&bad[..]]) {
+            for precheck in [false, true] {
+                necks_of(shape, 1.0, 0.01, precheck);
+            }
+            spurs(&bad, &[shape.to_vec()], 0.01);
+        }
+    }
 
     /// The path of [`spine_checked`].
     fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {

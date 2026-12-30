@@ -33,7 +33,7 @@ use kurbo::Rect;
 
 use crate::cutgeom::cross::BoxGrid;
 use crate::cutgeom::hairs::without_hairs;
-use crate::cutgeom::{Contour, CutGeometry};
+use crate::cutgeom::{Contour, CutGeometry, for_overlay};
 use crate::job::JobObject;
 
 /// How far a span is grown to find the kept material it touches, mm.
@@ -63,7 +63,9 @@ pub fn band(points: &[[f64; 2]], width_mm: f64) -> Vec<Contour> {
     if points.len() < 2 || width_mm.is_nan() || width_mm <= 0.0 {
         return Vec::new();
     }
-    let line: Contour = points.to_vec();
+    let Some(line) = for_overlay(&[points.to_vec()]).first().cloned() else {
+        return Vec::new();
+    };
     line.stroke(
         StrokeStyle::new(width_mm).line_join(LineJoin::Round(ARC_STEP)),
         false,
@@ -118,6 +120,7 @@ fn overlay_with(
     rule: OverlayRule,
     fill: FillRule,
 ) -> Vec<Shape> {
+    let (subj, clip) = (&*for_overlay(subj), &*for_overlay(clip));
     if subj.is_empty() && !matches!(rule, OverlayRule::Union | OverlayRule::Xor) {
         return Vec::new();
     }
@@ -148,7 +151,7 @@ pub(crate) fn overlaps(a: &[Contour], b: &[Contour]) -> bool {
 
 /// `shape` grown by `by` mm, with round corners.
 pub(crate) fn grow(shape: &[Contour], by: f64) -> Vec<Contour> {
-    let shape: Shape = shape.to_vec();
+    let shape: Shape = for_overlay(shape).into_owned();
     shape
         .outline(&OutlineStyle::new(by).line_join(LineJoin::Round(ARC_STEP)))
         .into_iter()
@@ -838,6 +841,17 @@ pub(crate) mod tests {
     }
 
     /// The square from `(x0, y0)` to `(x1, y1)`.
+    #[test]
+    fn a_point_that_is_no_number_stops_nothing_here() {
+        let bad = crate::cutgeom::tests::with_bad_points();
+        assert_eq!(overlay(&bad, &[], OverlayRule::Subject).len(), 3);
+        assert_eq!(grow(&bad, 1.0).len(), 3);
+        for line in &bad {
+            band(line, 2.0);
+        }
+        assert!(!band(&bad[1], 2.0).is_empty() && band(&bad[3], 2.0).is_empty());
+    }
+
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> {
         vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
     }
