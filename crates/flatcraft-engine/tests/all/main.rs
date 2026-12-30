@@ -152,6 +152,7 @@ mod step_jobs;
 mod steps;
 mod stored_jobs;
 mod strategy_pref;
+mod stroke_edges;
 mod svg_guard;
 mod test_pattern_object;
 mod test_project;

@@ -2664,41 +2664,192 @@ pub fn hairline_mm(tolerance: f64, min_width: f64) -> f64 {
     min_width.max(tolerance)
 }
 
-/// One rectangle per flattened segment of `path`, `half` to each side, all
-/// wound the same way. kurbo's outline follows parallel curves and has no
-/// joins between smooth segments, so where the stroke is wider than a
-/// curve's radius (a small dot) it leaves a hole that the paint covers.
-/// The bands fill exactly that: everything within `half` of a segment is
-/// paint. Joins and caps still come from kurbo.
+/// One flattened piece of a line, and from each of its ends to the edge of
+/// the stroke, on the left in the shoelace sense.
+struct Piece {
+    a: [f64; 2],
+    b: [f64; 2],
+    side_a: [f64; 2],
+    side_b: [f64; 2],
+}
+
+/// The paint next to each flattened segment of `path`, `half` to each side,
+/// and a triangle in each gap between two of them ([`wedge`]). Together with
+/// kurbo's outline it is the whole stroke: that follows parallel curves, and
+/// where the line turns tighter than `half` they run backwards and leave holes
+/// that the paint covers. All are wound the same way.
+///
+/// The bands are square to the curve and not to its flattened pieces: else they
+/// would reach past a flat end, by more the wider the stroke is.
 fn bands(path: &BezPath, half: f64, tolerance: f64) -> Vec<Contour> {
     let mut out = Vec::new();
-    let mut band = |a: [f64; 2], b: [f64; 2]| {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len = dx.hypot(dy);
-        if len <= 0.0 {
-            return;
-        }
-        let (nx, ny) = (-dy * half / len, dx * half / len);
-        // Counter-clockwise in the shoelace sense for every segment.
-        out.push(vec![
-            [a[0] - nx, a[1] - ny],
-            [b[0] - nx, b[1] - ny],
-            [b[0] + nx, b[1] + ny],
-            [a[0] + nx, a[1] + ny],
-        ]);
-    };
     for sub in subpaths(path.iter()) {
-        let points = sub.points(tolerance);
-        for pair in points.windows(2) {
-            band(pair[0], pair[1]);
+        let pieces = pieces(&sub, half, tolerance);
+        for p in &pieces {
+            let (a, b) = (p.a, p.b);
+            let edge = |s: f64| {
+                let (n, m) = (p.side_a, p.side_b);
+                let (n, m) = ([s * n[0], s * n[1]], [s * m[0], s * m[1]]);
+                (
+                    [a[0] + n[0], a[1] + n[1]],
+                    [b[0] + m[0], b[1] + m[1]],
+                    crossing(a, n, b, m),
+                )
+            };
+            let (left, right) = (edge(1.0), edge(-1.0));
+            if left.2.is_none() && right.2.is_none() {
+                // Counter-clockwise in the shoelace sense for every segment.
+                out.push(vec![right.0, right.1, left.1, left.0]);
+                continue;
+            }
+            for (edge_a, edge_b, crossing) in [left, right] {
+                match crossing {
+                    // The line turns tighter than the stroke is wide here: the
+                    // paint between the two ends has the shape of a bow tie.
+                    Some(at) => {
+                        out.push(counter_clockwise([a, b, at]));
+                        out.push(counter_clockwise([at, edge_b, edge_a]));
+                    }
+                    None => {
+                        out.push(counter_clockwise([a, b, edge_b]));
+                        out.push(counter_clockwise([a, edge_b, edge_a]));
+                    }
+                }
+            }
         }
+        out.extend(pieces.windows(2).filter_map(|w| wedge(&w[0], &w[1])));
         if sub.closed
-            && let (Some(first), Some(last)) = (points.first(), points.last())
+            && let [first, .., last] = &pieces[..]
         {
-            band(*last, *first);
+            out.extend(wedge(last, first));
         }
     }
     out
+}
+
+/// The flattened pieces of `sub`, none without length.
+fn pieces(sub: &Subpath, half: f64, tolerance: f64) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut from = sub.start;
+    let mut add = |from: Point, el: PathEl| {
+        let first = out.len();
+        let mut a = [from.x, from.y];
+        flatcraft_path::flatten::lines([PathEl::MoveTo(from), el], tolerance, |el| {
+            if let PathEl::LineTo(p) = el
+                && a != [p.x, p.y]
+            {
+                let b = [p.x, p.y];
+                let side = beside(a, b, half);
+                out.push(Piece {
+                    a,
+                    b,
+                    side_a: side,
+                    side_b: side,
+                });
+                a = b;
+            }
+        });
+        let points: Vec<Point> = std::iter::once(from).chain(control_points(&el)).collect();
+        let (Some(start), Some(end)) = (points.first(), points.last()) else {
+            return;
+        };
+        // A straight line has the way of its piece already.
+        if points.len() < 3 || first == out.len() {
+            return;
+        }
+        // `side_b` of the one before and `side_a` of the one after are still
+        // those of their pieces when a point is looked at.
+        for i in first + 1..out.len() {
+            if let Some(side) = between(&out[i - 1], &out[i], half) {
+                out[i - 1].side_b = side;
+                out[i].side_a = side;
+            }
+        }
+        if let Some(to) = points.iter().find(|p| *p != start) {
+            out[first].side_a = beside([start.x, start.y], [to.x, to.y], half);
+        }
+        if let (Some(back), Some(last)) = (points.iter().rev().find(|p| *p != end), out.last_mut())
+        {
+            last.side_b = beside([back.x, back.y], [end.x, end.y], half);
+        }
+    };
+    for el in &sub.segments {
+        add(from, *el);
+        from = el.end_point().unwrap_or(from);
+    }
+    if sub.closed {
+        add(from, PathEl::LineTo(sub.start));
+    }
+    out
+}
+
+/// From the point between two pieces of one curve to the edge, square to the
+/// curve: exact on a circle. `None` in a cusp, where the curve turns back.
+fn between(before: &Piece, after: &Piece, half: f64) -> Option<[f64; 2]> {
+    let (n, m) = (before.side_b, after.side_a);
+    if n[0] * m[0] + n[1] * m[1] <= 0.0 {
+        return None;
+    }
+    let length = |p: &Piece| (p.b[0] - p.a[0]).hypot(p.b[1] - p.a[1]);
+    // The shorter piece is nearer to the way of the curve at the point.
+    let (u, v) = (length(after), length(before));
+    let side = [n[0] * u + m[0] * v, n[1] * u + m[1] * v];
+    let len = side[0].hypot(side[1]);
+    Some([side[0] * half / len, side[1] * half / len])
+}
+
+/// From the line from `a` to `b` to its edge, `half` to the left in the
+/// shoelace sense. The points are never the same.
+fn beside(a: [f64; 2], b: [f64; 2], half: f64) -> [f64; 2] {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    [-dy * half / len, dx * half / len]
+}
+
+/// Where the way `n` from `a` and the way `m` from `b` cross, `None` if they do
+/// not.
+fn crossing(a: [f64; 2], n: [f64; 2], b: [f64; 2], m: [f64; 2]) -> Option<[f64; 2]> {
+    let cross = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+    let to = [b[0] - a[0], b[1] - a[1]];
+    let turn = cross(n, m);
+    let (u, v) = (cross(to, m) / turn, cross(to, n) / turn);
+    // Side by side they give no number, and that is in no range.
+    let inside = (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
+    inside.then(|| [a[0] + u * n[0], a[1] + u * n[1]])
+}
+
+/// A triangle wound counter-clockwise in the shoelace sense.
+fn counter_clockwise([a, b, c]: [[f64; 2]; 3]) -> Contour {
+    let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if area < 0.0 {
+        vec![a, c, b]
+    } else {
+        vec![a, b, c]
+    }
+}
+
+/// The gap between the bands of two pieces that follow each other, on the
+/// outside of the turn between them, up to the straight line between their
+/// corners: all of it is paint, whatever the join. `None` where there is no gap,
+/// as between the pieces of one curve, and where the line turns wider than the
+/// stroke, there kurbo's outline is right: a piece is longer than the straight
+/// line between the corners exactly when the radius is larger than half the
+/// stroke.
+fn wedge(before: &Piece, after: &Piece) -> Option<Contour> {
+    let (at, n, m) = (after.a, before.side_b, after.side_a);
+    let gap = (m[0] - n[0]).hypot(m[1] - n[1]);
+    let length = |p: &Piece| (p.b[0] - p.a[0]).hypot(p.b[1] - p.a[1]);
+    if length(before).min(length(after)) >= gap {
+        return None;
+    }
+    // The outside is on the right of a turn to the left.
+    let s = if n[0] * m[1] - n[1] * m[0] > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let corner = |n: [f64; 2]| [at[0] + s * n[0], at[1] + s * n[1]];
+    Some(counter_clockwise([at, corner(n), corner(m)]))
 }
 
 /// One subpath: its start, its drawing segments and whether it is closed.
@@ -2749,6 +2900,17 @@ impl Subpath {
     fn contour(&self, tolerance: f64) -> Option<Contour> {
         Some(self.points(tolerance)).filter(|c| c.len() >= 3)
     }
+}
+
+/// The points of a segment after the one it starts at.
+fn control_points(el: &PathEl) -> impl Iterator<Item = Point> + use<> {
+    let points = match *el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => [Some(p), None, None],
+        PathEl::QuadTo(a, p) => [Some(a), Some(p), None],
+        PathEl::CurveTo(a, b, p) => [Some(a), Some(b), Some(p)],
+        PathEl::ClosePath => [None; 3],
+    };
+    points.into_iter().flatten()
 }
 
 /// The subpaths of `path`. The one place that knows where a subpath ends:
