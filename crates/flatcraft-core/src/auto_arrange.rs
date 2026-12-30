@@ -412,6 +412,25 @@ impl AutoArrange {
 mod tests {
     use super::*;
 
+    /// A new one does not compile here before it is in `ALL`, and none is said
+    /// like another.
+    #[test]
+    fn every_reason_is_in_all_and_is_found_by_its_sentence() {
+        for (n, why) in WhyBoxes::ALL.into_iter().enumerate() {
+            let place = match why {
+                WhyBoxes::NotBetter => 0,
+                WhyBoxes::TooMuchWork => 1,
+                WhyBoxes::Stopped => 2,
+                WhyBoxes::AsOne => 3,
+                WhyBoxes::NearEarlierCuts => 4,
+                WhyBoxes::WeedingNearEarlierCuts => 5,
+            };
+            assert_eq!(place, n);
+            assert_eq!(WhyBoxes::of_said(why.said()), Some(why));
+        }
+        assert_eq!(WhyBoxes::ALL.len(), 6);
+    }
+
     #[test]
     fn a_new_auto_arrange_has_the_spec_defaults() {
         let a = AutoArrange::new(Rect::new(0.0, 0.0, 100.0, 50.0));

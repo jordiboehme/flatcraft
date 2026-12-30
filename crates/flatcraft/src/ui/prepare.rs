@@ -8,7 +8,7 @@
 //! out as [`Action`]s that name the document they were made for.
 
 use crate::ui::metrics;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -591,11 +591,10 @@ pub struct PrepareState {
     pub offset_preview: super::offset_preview::OffsetPreview,
     /// Arrange once by shape while its card is open, and its worker.
     pub shape_preview: super::shape_preview::ShapePreview,
-    /// The document and what Arrange once packed in it by shape last (objects
-    /// and groups).
-    pub packed_by_shape: Option<(u64, BTreeSet<u64>)>,
-    /// What a group by shape saves: worked out once per change.
-    pub group_saved: Option<GroupSaved>,
+    /// What Arrange once packed by shape last in each open project.
+    pub packed_by_shape: BTreeMap<u64, super::shape_preview::Packed>,
+    /// What the shown group by shape saves.
+    pub group_saving: super::group_saving::GroupSaving,
     /// The handwriting that is written now, and its worker.
     pub handwriting: super::handwriting::HandwritingState,
     /// What the canvas drew last frame (tests).
@@ -863,8 +862,8 @@ impl Default for PrepareState {
             stencil_check: Default::default(),
             offset_preview: Default::default(),
             shape_preview: Default::default(),
-            packed_by_shape: None,
-            group_saved: None,
+            packed_by_shape: BTreeMap::new(),
+            group_saving: Default::default(),
             handwriting: Default::default(),
             canvas_drawn: Default::default(),
             all_steps_shown: false,
@@ -1874,9 +1873,9 @@ pub struct Snapshot {
     /// By shape put objects so close that the weed boxes around each of them
     /// run together ([`super::settings::WEED_BOXES_TOGETHER`]).
     pub weed_boxes_together: bool,
-    /// What the Arrange group by shape that is selected whole saves against by
-    /// boxes.
-    pub group_saved: Option<Saved>,
+    /// The Arrange group by shape that is selected whole, and what it saves
+    /// against by boxes; no answer yet while it is worked out.
+    pub group_saved: Option<(u64, Option<Option<Saved>>)>,
     /// The width new bridges get, in mm (preferences, default 2).
     pub bridge_width_mm: f64,
     /// The shape the Shapes button starts: the one used last
@@ -3110,8 +3109,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             true => flatcraft_engine::earlier::around::Around::of(&s, st),
             false => Default::default(),
         };
-        let group_saved =
-            saved_by_group(&mut app.ui.prepare.group_saved, (&s, st), &tree, min_width);
         let frame_preview = frame_live.and_then(|(g, frame)| {
             let a = tree.group(ObjectId(g))?.auto_arrange.as_ref()?;
             let key = (doc_id, g, st.revision());
@@ -3576,7 +3573,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             )),
             auto_fit: arrange::remembered_fit(&arrange::memory_from_prefs(&s.prefs.tool_cards)),
             weed_boxes_together: false,
-            group_saved,
+            group_saved: None,
             bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
             shapes_last: super::shape_tool::last_kind(&s.prefs.tool_cards),
             bridge_chosen: bridge_chosen
@@ -3756,43 +3753,25 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         .collect();
     src.forget(&gone);
     snap.send_rest = app.send_rest(ctx, snap.doc_id);
-    let packed = app.ui.prepare.packed_by_shape.as_ref();
-    snap.weed_boxes_together = packed.is_some_and(|(doc, packed)| {
-        *doc == snap.doc_id && super::shape_preview::weed_boxes_together(&snap, packed)
+    let p = &mut app.ui.prepare;
+    p.packed_by_shape.retain(|id, _| open.contains(id));
+    let packed = p.packed_by_shape.get(&snap.doc_id);
+    snap.weed_boxes_together = packed.is_some_and(|p| p.weed_boxes_together(&snap));
+    p.group_saving.take();
+    snap.group_saved = by_shape_group(&snap).map(|g| {
+        let of = (snap.doc_id, g);
+        (g, p.group_saving.look(ctx, &app.session, of))
     });
     snap
 }
 
-/// A group by shape, by its document, revision and id, and what it saves.
-pub type GroupSaved = ((u64, u64, u64), Option<Saved>);
-
-/// What the one group by shape that is selected whole saves, worked out once
-/// per change of the design.
-fn saved_by_group(
-    cache: &mut Option<GroupSaved>,
-    (s, st): (
-        &flatcraft_engine::Session,
-        &flatcraft_engine::session::DocState,
-    ),
-    tree: &flatcraft_core::nodes::Tree,
-    knife: flatcraft_engine::cutgeom::Knife,
-) -> Option<Saved> {
-    let whole = |g: &&flatcraft_core::nodes::GroupNode| {
-        let leaves = tree.leaves_of(g.id);
-        let by_shape = g.auto_arrange.as_ref().is_some_and(|a| a.by_shape());
-        by_shape && !leaves.is_empty() && leaves.iter().all(|l| st.selection.contains(l))
-    };
-    let g = st.document.groups.iter().find(whole)?.id;
-    let key = (st.id(), st.revision(), g.0);
-    if let Some((of, saved)) = cache
-        && *of == key
-    {
-        return *saved;
-    }
-    let around = flatcraft_engine::earlier::around::Around::of(s, st);
-    let saved = flatcraft_engine::auto_group::shapes::saved(&st.document, g, knife, &around);
-    *cache = Some((key, saved));
-    saved
+/// The group whose section shows, when it lies by shape.
+fn by_shape_group(snap: &Snapshot) -> Option<u64> {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    let g = super::auto_group::whole_alone(snap, &ids)?;
+    let node = snap.tree.group(flatcraft_core::document::ObjectId(g))?;
+    let a = node.auto_arrange.as_ref()?;
+    (a.by_shape() && a.why_boxes.is_none()).then_some(g)
 }
 
 // ---------------------------------------------------------------- sources

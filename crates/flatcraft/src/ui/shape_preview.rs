@@ -8,13 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use flatcraft_core::auto_arrange::WhyBoxes;
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{Document, ObjectId, Tool};
+use flatcraft_core::transform::Transform;
 use flatcraft_engine::CommandError;
-use flatcraft_engine::by_shape::Saved;
 use flatcraft_engine::handwriting::Pace;
 use flatcraft_engine::unlocked::{ArrangePreview, preview_arrange};
 use flatcraft_mcp::SharedSession;
+use flatcraft_path::weed;
 use kurbo::Rect;
 use serde_json::Value;
 
@@ -272,6 +272,12 @@ impl ShapePreview {
         self.taken = Some(remember);
     }
 
+    /// Takes an OK that waits in the project `doc_id` back. True when there was
+    /// one.
+    pub fn take_back(&mut self, doc_id: u64) -> bool {
+        self.wanted().is_some_and(|ask| ask.doc_id == doc_id) && self.taken.take().is_some()
+    }
+
     /// What to store now, with the values to remember.
     pub fn taken(&mut self) -> Option<(Ask, Result<ArrangePreview, CommandError>, Values)> {
         self.done.as_ref()?;
@@ -295,71 +301,71 @@ fn broken() -> CommandError {
     CommandError::Failed("FlatCraft hit an internal error, so nothing was arranged.".into())
 }
 
-/// Whether objects that by shape packed, those in `packed`, lie so close that the
-/// weed boxes around each of them run together: one reaches into the box of
-/// another. The shown step counts, and a whole group is one, as for the weeding.
-pub fn weed_boxes_together(snap: &Snapshot, packed: &BTreeSet<u64>) -> bool {
-    let weed = snap.step().weed;
-    if !weed.weed_box || !weed.per_object {
-        return false;
-    }
-    let tops = snap.tree.top_of_each();
-    let mut units: BTreeMap<u64, Rect> = BTreeMap::new();
-    let cut = |o: &&ObjView| o.is_cut() && !o.is_bridge() && o.step == snap.step().id.0;
-    for o in snap.objects.iter().filter(cut) {
-        let unit = tops.get(&ObjectId(o.id)).map_or(o.id, |g| g.0);
-        if packed.contains(&o.id) || packed.contains(&unit) {
-            let Some(b) = o.bounds() else { continue };
-            let all = units.entry(unit).or_insert(b);
-            *all = all.union(b);
-        }
-    }
-    let mut boxes: Vec<Rect> = units.into_values().collect();
-    boxes.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-    // Boxes that only touch do so by boxes too, without a distance.
-    let reaches = |a: &Rect, b: &Rect| {
-        let both = a.intersect(*b);
-        both.width() > 0.01 && both.height() > 0.01
-    };
-    boxes.iter().enumerate().any(|(n, a)| {
-        let next = boxes[n + 1..].iter().take_while(|b| b.x0 < a.x1);
-        next.into_iter().any(|b| reaches(a, b))
-    })
+/// What Arrange once packed by shape in a project, for the note on weed boxes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Packed {
+    objects: BTreeSet<u64>,
+    spacing_mm: f64,
+    /// How every object of the design lay then.
+    lay: BTreeMap<u64, Transform>,
 }
 
-/// What the card says about a result: what it saves, or why it is by boxes.
-pub fn said(shown: &ArrangePreview) -> Option<String> {
-    match (shown.saved(), shown.why_boxes()) {
-        (Some(saved), _) => Some(saving(&saved)),
-        (None, Some(why)) => Some(why_boxes(why).to_string()),
-        (None, None) => None,
+impl Packed {
+    /// What `reply` says that `arrange.auto` packed in `doc`; `None` when it
+    /// went by boxes.
+    pub fn of(doc: &Document, params: &Value, reply: &Value) -> Option<Self> {
+        if reply["fit_used"] != "shapes" {
+            return None;
+        }
+        let tree = doc.tree();
+        let placed = reply["placed"].as_array()?.iter().filter_map(Value::as_u64);
+        Some(Self {
+            objects: placed
+                .flat_map(|id| tree.leaves_of(ObjectId(id)))
+                .map(|id| id.0)
+                .collect(),
+            spacing_mm: params["spacing_mm"].as_f64()?,
+            lay: doc.objects.iter().map(|o| (o.id.0, o.transform)).collect(),
+        })
     }
-}
 
-/// What by shape saves, in a short sentence.
-pub fn saving(saved: &Saved) -> String {
-    match (saved.more, saved.percent()) {
-        (1, _) => "1 more fits than by boxes.".into(),
-        (0, 0) => "By shape saves almost nothing here.".into(),
-        (0, percent) => format!("{percent} % shorter than by boxes."),
-        (more, _) => format!("{more} more fit than by boxes."),
-    }
-}
-
-/// Why it is by boxes although by shape was picked, in a short sentence.
-pub fn why_boxes(why: WhyBoxes) -> &'static str {
-    match why {
-        WhyBoxes::NotBetter => "By shape saves nothing here.",
-        WhyBoxes::TooMuchWork => "Too many shapes to do this by shape. Arranged by boxes.",
-        WhyBoxes::Stopped => "By shape was stopped. Arranged by boxes.",
-        WhyBoxes::AsOne => {
-            "Mirror is set to Whole layout, so next to earlier cuts this goes by boxes."
+    /// Whether by shape is why weed boxes run together: two become one now, and
+    /// by boxes, at the same distance, each object would have its own. The
+    /// shown step counts, and a whole group is one, as for the weeding.
+    pub fn weed_boxes_together(&self, snap: &Snapshot) -> bool {
+        let step = snap.step();
+        let (weed, margin) = (step.weed, step.weed.margin_mm);
+        // At the edge rounding decides, so nothing is promised there.
+        let own_by_boxes = self.spacing_mm > weed::own_box_from_mm(margin) + 1e-3;
+        if step.tool != Tool::Blade || !weed.weed_box || !weed.per_object || !own_by_boxes {
+            return false;
         }
-        WhyBoxes::NearEarlierCuts => {
-            "By shape comes too near to an earlier cut. Arranged by boxes."
+        let lies = |o: &ObjView| self.lay.get(&o.id) == Some(&o.transform);
+        let still = snap.objects.iter().filter(|o| lies(o)).map(|o| o.id);
+        let still: BTreeSet<u64> = still.collect();
+        if !self.objects.is_subset(&still) {
+            return false;
         }
-        WhyBoxes::WeedingNearEarlierCuts => {
-            "By shape the weeding lines come too near to an earlier cut. Arranged by boxes."
+        let tops = snap.tree.top_of_each();
+        // The bounds of each, and whether by shape put it there.
+        let mut units: BTreeMap<u64, (Rect, bool)> = BTreeMap::new();
+        let cut = |o: &&ObjView| o.is_cut() && !o.is_bridge() && o.step == step.id.0;
+        for o in snap.objects.iter().filter(cut) {
+            // What was moved or came since is not where by shape went by it.
+            let Some(b) = o.bounds().filter(|_| still.contains(&o.id)) else {
+                continue;
+            };
+            let unit = tops.get(&ObjectId(o.id)).map_or(o.id, |g| g.0);
+            let of_it = units.entry(unit).or_insert((b, false));
+            *of_it = (of_it.0.union(b), of_it.1 || self.objects.contains(&o.id));
         }
+        let mut units: Vec<(Rect, bool)> = units.into_values().collect();
+        units.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+        let reach = weed::own_box_from_mm(margin);
+        units.iter().enumerate().any(|(n, (a, packed))| {
+            let next = units[n + 1..].iter();
+            let mut next = next.take_while(|(b, _)| b.x0 < a.x1 + reach);
+            next.any(|(b, too)| (*packed || *too) && weed::is_one_box(*a, *b, margin))
+        })
     }
 }

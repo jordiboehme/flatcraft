@@ -23,7 +23,7 @@ use super::super::calc::{self, Number};
 use super::super::prepare::Snapshot;
 use super::super::settings::set_name;
 use super::super::theme::Tokens;
-use super::super::{Action, auto_group, groups, shape_preview, tools};
+use super::super::{Action, auto_group, fit, groups, offset_preview, tools};
 use super::blocks;
 use super::tool_card;
 
@@ -439,10 +439,10 @@ fn shared_rows(
         (false, true) => Some(GRID_BY_BOXES),
         (false, false) => None,
     };
-    if let Some(f) = super::super::fit::row(ui, (fit.0, &fit.1), a.fit, fit_why) {
+    if let Some(f) = fit::row(ui, (fit.0, &fit.1), a.fit, fit_why) {
         actions.push(set(json!({ "fit": f.key() })));
     }
-    if let Some(text) = fit_said(snap, a) {
+    if let Some(text) = fit_said(snap, group, a) {
         blocks::note(ui, &text, Tokens::of(ui.visuals()).text_dim);
     }
 
@@ -458,13 +458,18 @@ fn shared_rows(
 }
 
 /// What a group by shape saves, or why it is by boxes all the same.
-fn fit_said(snap: &Snapshot, a: &AutoArrange) -> Option<String> {
+fn fit_said(snap: &Snapshot, group: u64, a: &AutoArrange) -> Option<String> {
     if !a.by_shape() {
         return None;
     }
-    match a.why_boxes {
-        Some(why) => Some(shape_preview::why_boxes(why).to_string()),
-        None => snap.group_saved.as_ref().map(shape_preview::saving),
+    if let Some(why) = a.why_boxes {
+        return Some(fit::why_boxes(why).to_string());
+    }
+    let (_, saved) = snap.group_saved.filter(|(of, _)| *of == group)?;
+    match saved {
+        // The line is there from the start, so that nothing jumps.
+        None => Some(offset_preview::WORKING.into()),
+        Some(saved) => saved.as_ref().map(fit::saving),
     }
 }
 

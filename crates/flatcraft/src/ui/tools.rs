@@ -925,7 +925,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Arrange,
         G::Arrange,
         Big,
-        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap you last chose in its card: the small arrow on its right opens it. Want them to stay arranged? Make an Auto-arrange group.",
+        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap and the Fit you last chose in its card: the small arrow on its right opens it. Want them to stay arranged? Make an Auto-arrange group.",
     ),
     labelled(
         tool(

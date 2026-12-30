@@ -1186,7 +1186,7 @@ fn arrange_once_note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -
     match phase {
         Some(Phase::Working) => lines.push(shape_preview::BOXES_MEANWHILE.into()),
         Some(Phase::Taken) => lines.push(shape_preview::TAKEN.into()),
-        Some(Phase::Done) => lines.extend(shown.and_then(shape_preview::said)),
+        Some(Phase::Done) => lines.extend(shown.and_then(fit::said)),
         None => {}
     }
     let left = match shown {

@@ -235,6 +235,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("offset preview", app.ui.prepare.offset_preview.busy()),
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("shape preview", app.ui.prepare.shape_preview.busy()),
+        ("group saving", app.ui.prepare.group_saving.busy()),
         ("handwriting", app.ui.prepare.handwriting.worker.busy()),
         (
             "own handwriting",
@@ -277,6 +278,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.prepare.offset_preview.busy()
         || app.ui.prepare.bridge_preview.busy()
         || app.ui.prepare.shape_preview.busy()
+        || app.ui.prepare.group_saving.busy()
         || app.sysclip.busy()
         || app.ui.start_check.looking()
         || app.ui.jobs.kept.looking()

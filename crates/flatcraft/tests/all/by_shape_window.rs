@@ -13,8 +13,8 @@ use flatcraft::ui::arrange::{self, PanelKind};
 use flatcraft::ui::fit;
 use flatcraft::ui::inspector::auto_group as section;
 use flatcraft::ui::offset_preview::WORKING;
-use flatcraft::ui::shape_preview::{self, BOXES_MEANWHILE, DROPPED, TAKEN};
-use flatcraft::ui::{prepare, settings, tools};
+use flatcraft::ui::shape_preview::{BOXES_MEANWHILE, DROPPED, TAKEN};
+use flatcraft::ui::{group_saving, prepare, settings, tools};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::transform::Transform;
 use flatcraft_engine::prefs::Preferences;
@@ -25,6 +25,7 @@ use kurbo::{Affine, Rect};
 use serde_json::{Value, json};
 
 use crate::common;
+use common::earlier_jobs as jobs;
 use common::prepare::{document_bytes, press, select, type_into, values};
 use common::{
     AppHarness, RunPlan, app, app_mut, harness, session, to_layout, undo_len, wait_for_workers,
@@ -411,6 +412,100 @@ fn cancel_and_escape_leave_the_design_as_it_is() {
     assert!(!stored.contains_key("arrange.auto fit"));
 }
 
+/// An OK that waits is taken back by Undo, Redo and a one-click Arrange once.
+/// The card stays, and nothing moves later.
+#[test]
+fn the_person_takes_an_ok_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    let by = json!({ "ids": [ids[0]], "dx_mm": 1.0, "dy_mm": 0.0 });
+    for step in ["undo", "redo", "one click"] {
+        run(&s, "object.move", by.clone());
+        if step == "redo" {
+            run(&s, "edit.undo", json!({}));
+        }
+        let (mut h, gate, _) = held(&dir, &s, &ids);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.step();
+        h.step();
+        assert!(says(&h, TAKEN), "{step}");
+        let doc_id = s.lock().unwrap().doc().id();
+        let was = lies(&s);
+        let action = match step {
+            "undo" => flatcraft::ui::Action::Undo(doc_id),
+            "redo" => flatcraft::ui::Action::Redo(doc_id),
+            _ => {
+                let mut sn = snap(&mut h);
+                sn.auto_fit = flatcraft_core::auto_arrange::Fit::Boxes;
+                tools::arrange_once_action(&sn)
+            }
+        };
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![action]);
+        let now = lies(&s);
+        // Undo takes back the OK itself, and no step before it.
+        assert_eq!(now == was, step == "undo", "{step}");
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(!says(&h, TAKEN), "{step}");
+        gate.0.open();
+        wait_for_workers(&mut h);
+        assert_eq!(lies(&s), now, "{step}");
+        assert!(app(&h).ui.prepare.panel.is_some(), "{step}");
+    }
+}
+
+/// How the objects of the open project `doc_id` lie.
+fn lies_in(s: &SharedSession, doc_id: u64) -> BTreeMap<u64, Transform> {
+    let s = s.lock().unwrap();
+    let objects = s.docs[s.doc_index(doc_id).unwrap()].document.objects.iter();
+    objects.map(|o| (o.id.0, o.transform)).collect()
+}
+
+/// An OK that waits is for its own project, whichever is active when it is done.
+#[test]
+fn an_ok_that_waits_stays_with_its_project() {
+    for closed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let ids = bays(&s);
+        let first = s.lock().unwrap().doc().id();
+        let (mut h, gate, _) = held(&dir, &s, &ids);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.step();
+        h.step();
+        app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
+        h.step();
+        run(&s, "document.new", json!({}));
+        let second = s.lock().unwrap().doc().id();
+        bays(&s);
+        let (was, other) = (lies_in(&s, first), lies_in(&s, second));
+        if closed {
+            let p = json!({ "doc_id": first, "discard_changes": true });
+            run(&s, "document.close", p);
+        }
+        for _ in 0..3 {
+            h.step();
+        }
+        gate.0.open();
+        wait_for_workers(&mut h);
+        assert_eq!(lies_in(&s, second), other);
+        assert!(app(&h).ui.prepare.panel.is_none(), "closed: {closed}");
+        if closed {
+            let all = &app(&h).ui.toasts;
+            let why = flatcraft_engine::unlocked::closed("arrange.auto");
+            let why = flatcraft::ui::person_text(&why);
+            let said: Vec<_> = all.iter().filter(|t| t.text == why).collect();
+            assert_eq!(said.len(), 1, "{:?}", toasts(&h));
+            assert_eq!(said[0].kind, flatcraft::ui::toasts::ToastKind::Warning);
+        } else {
+            assert_ne!(lies_in(&s, first), was);
+        }
+    }
+}
+
 /// The window goes on while 300 pieces are packed: frames are counted, and the
 /// design is free for others.
 #[test]
@@ -543,10 +638,14 @@ fn squares_save_nothing_and_that_is_said() {
     let ids: Vec<u64> = (0..4)
         .map(|n| common::prepare::square_at(&s, 45.0 * f64::from(n)))
         .collect();
-    let mut h = card(&dir, &s, &ids);
+    let (mut h, gate, _) = held(&dir, &s, &ids);
+    let ok = |h: &AppHarness| h.get_by_role_and_label(Role::Button, "OK").rect();
+    let while_it_works = ok(&h);
+    gate.0.open();
     wait_for_workers(&mut h);
     assert!(says(&h, "By shape saves nothing here."));
     // The card is as high as it was while it worked.
+    assert_eq!(ok(&h), while_it_works);
     let was = undo_len(&s);
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_plan();
@@ -680,6 +779,122 @@ fn a_group_goes_by_shape_in_its_section() {
     assert!(says(&h, section::GRID_BY_BOXES));
 }
 
+/// The groups what they save is worked out for, and how often that was started.
+fn saving(h: &mut AppHarness) -> (Option<u64>, u64) {
+    let of = snap(h).group_saved.map(|(g, _)| g);
+    (of, app(h).ui.prepare.group_saving.started)
+}
+
+/// With 300 members too it is worked out beside the window, once per change.
+#[test]
+fn what_a_large_group_saves_is_worked_out_beside_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let first = shape(&s, [6.0, 6.0], [10.0, 10.0], "M0 0H3V7H10V10H0Z");
+    let params = json!({
+        "id": first, "count": 299, "layout": { "grid": { "columns": 20 } },
+        "gap_x_mm": 0.0, "gap_y_mm": 0.0,
+    });
+    run(&s, "object.copies", params);
+    let ids: Vec<u64> = lies(&s).into_keys().collect();
+    let mut h = window(&dir, &s);
+    let gate = Opens(Arc::default());
+    let at = Arc::clone(&gate.0);
+    let saving_of = &mut app_mut(&mut h).ui.prepare.group_saving;
+    saving_of.set_work(move |session, doc_id, group| {
+        at.wait();
+        group_saving::work_out(session, doc_id, group)
+    });
+    let more = json!({ "fit": "shapes" });
+    let g = group(&s, &ids, FRAME, more);
+    let node = |s: &SharedSession| {
+        let s = s.lock().unwrap();
+        let node = s.doc().document.group_node(ObjectId(g)).unwrap();
+        node.auto_arrange.clone().unwrap()
+    };
+    assert_eq!(node(&s).why_boxes, None, "it is by shape");
+    select(&s, &ids);
+    let frames = h.ctx.cumulative_pass_nr();
+    for _ in 0..30 {
+        h.step();
+        assert!(s.try_lock().is_ok(), "the design is free");
+    }
+    assert!(h.ctx.cumulative_pass_nr() >= frames + 30);
+    assert_eq!(saving(&mut h), (Some(g), 1));
+    assert!(says(&h, WORKING));
+    gate.0.open();
+    wait_for_workers(&mut h);
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(saving(&mut h), (Some(g), 1), "once");
+    assert!(says(&h, "by boxes.") && !says(&h, WORKING));
+    // A change works it out again.
+    run(
+        &s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "spacing_mm": 3.0 }),
+    );
+    h.step();
+    wait_for_workers(&mut h);
+    assert_eq!(saving(&mut h).1, 2);
+}
+
+/// What a group inside saves is not said of the one around it.
+#[test]
+fn a_group_in_a_group_has_its_own_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    let inner = group(&s, &ids, FRAME, json!({ "fit": "shapes" }));
+    let mut h = window(&dir, &s);
+    select(&s, &ids);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(saving(&mut h), (Some(inner), 1));
+    assert!(says(&h, "% shorter than by boxes."));
+    let more = shape(&s, [6.0, 6.0], [10.0, 10.0], "M0 0H10V10H0Z");
+    let mut all = ids.clone();
+    all.push(more);
+    run(&s, "object.group", json!({ "ids": all }));
+    select(&s, &all);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(saving(&mut h).0, None);
+    assert!(!says(&h, "% shorter than by boxes."));
+    // The one inside still says it.
+    select(&s, &ids);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(saving(&mut h).0, Some(inner));
+}
+
+/// Other earlier cuts are other places by boxes, also without a change of the
+/// design.
+#[test]
+fn what_a_group_saves_follows_the_earlier_cuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    jobs::bench(&s);
+    let cut = jobs::job(&s, "Bar", [10.0, 200.0, 60.0, 20.0]);
+    let ids = bays(&s);
+    let g = group(&s, &ids, FRAME, json!({ "fit": "shapes" }));
+    select(&s, &ids);
+    let mut h = window(&dir, &s);
+    assert_eq!(saving(&mut h), (Some(g), 1));
+    let revision = s.lock().unwrap().doc().revision();
+    jobs::tick(&s, &[&cut]);
+    jobs::switch(&s, true);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    if s.lock().unwrap().doc().revision() == revision {
+        assert!(saving(&mut h).1 > 1);
+    }
+    let doc = s.lock().unwrap().doc().id();
+    let now = group_saving::work_out(&s, doc, g).unwrap().1;
+    assert_eq!(snap(&mut h).group_saved, Some((g, Some(now))));
+}
+
 #[test]
 fn a_group_that_is_too_large_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -700,7 +915,7 @@ fn a_group_that_is_too_large_says_so() {
     select(&s, &ids);
     let h = window(&dir, &s);
     let why = flatcraft_core::auto_arrange::WhyBoxes::TooMuchWork;
-    let text = shape_preview::why_boxes(why);
+    let text = fit::why_boxes(why);
     assert_eq!(
         text,
         "Too many shapes to do this by shape. Arranged by boxes."
@@ -733,44 +948,149 @@ fn copies_stay_by_boxes_and_say_why() {
 
 // --------------------------------------------------------------------- weeding
 
-/// Pieces in the bays of others have one weed box together, and the place where
-/// it is set says what helps.
+/// Whether the job cuts one weed box around two of `ids` or more. All of them
+/// together away from the edge of the mat, where a box has no room.
+fn shares_a_box(s: &SharedSession, ids: &[u64]) -> bool {
+    let away = json!({ "ids": ids, "dx_mm": 12.0, "dy_mm": 12.0 });
+    run(s, "object.move", away);
+    let plan = {
+        let s = s.lock().unwrap();
+        flatcraft_engine::job::build(&s).unwrap().plan
+    };
+    let of_a_box = flatcraft_path::weed::WEED_BOX_OBJECT;
+    let boxes = plan.toolpaths.iter();
+    let mut boxes = boxes.filter(|t| t.source.object == of_a_box).peekable();
+    assert!(boxes.peek().is_some(), "no weed box");
+    let bounds: Vec<_> = (ids.iter())
+        .map(|id| common::prepare::bounds(s, *id))
+        .collect();
+    run(s, "edit.undo", json!({}));
+    boxes.any(|t| {
+        let at = |x: f64, y: f64| Rect::new(x, y, x, y);
+        let around = t.points.iter().map(|p| at(p.x, p.y));
+        let around = around.reduce(|a, b| a.union(b)).unwrap();
+        let mm = |b: &Value, k: &str| b[k].as_f64().unwrap();
+        let of = |b: &Value| Rect::new(mm(b, "x0"), mm(b, "y0"), mm(b, "x1"), mm(b, "y1"));
+        let inside = bounds.iter().filter(|b| around.contains(of(b).center()));
+        inside.count() > 1
+    })
+}
+
+/// Three "C"s with a bar for the bay of each, with room for 10 mm around it.
+fn wide_bays(s: &SharedSession) -> Vec<u64> {
+    let mut all = Vec::new();
+    for n in 0..3 {
+        let x = 6.0 + 90.0 * f64::from(n);
+        all.push(shape(s, [x, 6.0], [80.0, 60.0], "M0 0H80V8H8V52H80V60H0Z"));
+        all.push(shape(s, [x, 120.0], [60.0, 20.0], "M0 0H60V20H0Z"));
+    }
+    all
+}
+
+/// One weed box per object, `margin` around it.
+fn weed(s: &SharedSession, margin: f64) {
+    let p = json!({ "box": true, "per_object": true, "margin_mm": margin });
+    run(s, "job.set_weeding", p);
+}
+
+/// Arrange once by shape through the card, `spacing` apart.
+fn by_shape(h: &mut AppHarness, s: &SharedSession, ids: &[u64], spacing: f64) {
+    select(s, ids);
+    h.run_plan();
+    open(h);
+    values(h).set("arrange.auto", "spacing_mm", spacing);
+    pick(h, SHAPES);
+    wait_for_workers(h);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_plan();
+    wait_for_workers(h);
+}
+
+fn together(h: &mut AppHarness) -> bool {
+    snap(h).weed_boxes_together
+}
+
+/// The note is there when by shape is why the job cuts one weed box around
+/// several objects: by boxes, at the same distance, each has its own.
 #[test]
 fn weed_boxes_that_run_together_are_said() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let ids = bays(&s);
-    run(
-        &s,
-        "job.set_weeding",
-        json!({ "box": true, "per_object": true, "margin_mm": 2.0 }),
-    );
+    let ids = wide_bays(&s);
     let mut h = window(&dir, &s);
-    assert!(!snap(&mut h).weed_boxes_together);
-    select(&s, &ids);
+    for (margin, spacing, own_by_boxes) in [(2.0, 5.0, false), (2.0, 10.0, true), (3.0, 5.0, false)]
+    {
+        let what = format!("margin {margin}, distance {spacing}");
+        weed(&s, margin);
+        let p = json!({ "ids": ids, "spacing_mm": spacing, "fit": "boxes" });
+        run(&s, "arrange.auto", p);
+        h.run_plan();
+        assert_eq!(!shares_a_box(&s, &ids), own_by_boxes, "{what}");
+        assert!(!together(&mut h), "{what}");
+        by_shape(&mut h, &s, &ids, spacing);
+        assert!(shares_a_box(&s, &ids), "{what}");
+        assert_eq!(together(&mut h), own_by_boxes, "{what}");
+    }
+    // It goes by the margin of now.
+    by_shape(&mut h, &s, &ids, 10.0);
+    weed(&s, 2.0);
     h.run_plan();
-    open(&mut h);
-    pick(&mut h, SHAPES);
-    wait_for_workers(&mut h);
-    h.get_by_role_and_label(Role::Button, "OK").click();
-    h.run_plan();
-    wait_for_workers(&mut h);
-    assert!(snap(&mut h).weed_boxes_together);
+    assert!(together(&mut h));
     common::show_job(&mut h);
     if !says(&h, settings::WEED_BOXES_TOGETHER) {
         h.get_by_role_and_label(Role::Button, "Weeding").click();
         h.run_plan();
     }
     assert!(says(&h, settings::WEED_BOXES_TOGETHER));
-    // By boxes again they are apart.
-    let p = json!({ "ids": ids, "spacing_mm": 5.0 });
+    weed(&s, 3.0);
+    h.run_plan();
+    assert!(!together(&mut h));
+    // A pen weeds nothing.
+    weed(&s, 2.0);
+    h.run_plan();
+    assert!(together(&mut h));
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    h.run_plan();
+    assert!(!together(&mut h));
+}
+
+/// It is true for the places by shape and nothing else, in its own project.
+#[test]
+fn the_note_on_weed_boxes_goes_with_the_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = wide_bays(&s);
+    weed(&s, 2.0);
+    let mut h = window(&dir, &s);
+    by_shape(&mut h, &s, &ids, 10.0);
+    assert!(together(&mut h));
+    run(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert!(!together(&mut h), "taken back");
+    run(&s, "edit.redo", json!({}));
+    h.run_plan();
+    assert!(together(&mut h));
+
+    // Another project, arranged by boxes, says nothing and forgets nothing.
+    let first = s.lock().unwrap().doc().id();
+    run(&s, "document.new", json!({}));
+    let others = wide_bays(&s);
+    weed(&s, 2.0);
+    h.run_plan();
+    assert!(!together(&mut h));
+    let p = json!({ "ids": others, "spacing_mm": 10.0 });
     run(&s, "arrange.auto", p);
     h.run_plan();
-    assert!(!snap(&mut h).weed_boxes_together);
-    // A group has one box around all of it, whatever it packs by.
-    group(&s, &ids, FRAME, json!({ "fit": "shapes" }));
+    assert!(!together(&mut h));
+    run(&s, "document.switch", json!({ "doc_id": first }));
     h.run_plan();
-    assert!(!snap(&mut h).weed_boxes_together);
+    assert!(together(&mut h));
+
+    // Moved by hand.
+    let by = json!({ "ids": [ids[0]], "dx_mm": 0.5, "dy_mm": 0.0 });
+    run(&s, "object.move", by);
+    h.run_plan();
+    assert!(!together(&mut h));
 }
 
 #[test]

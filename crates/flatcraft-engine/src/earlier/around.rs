@@ -250,6 +250,38 @@ pub struct Around {
     of: BTreeMap<StepId, usize>,
 }
 
+/// Which earlier cuts [`Around::of`] would go around, to see whether they
+/// changed: cheap to make and to compare.
+#[derive(Debug, Clone, Default)]
+pub struct Seen(Vec<(SheetKey, super::Sheet, Option<Arc<Known>>)>);
+
+impl Seen {
+    pub fn of(s: &Session, st: &DocState) -> Self {
+        let sheets = sheets_with_cuts(s, st).into_values();
+        Self(
+            sheets
+                .map(|key| {
+                    let ticks = sheet(s, &key);
+                    let known = current(s, &key, &ticks);
+                    (key, ticks, known)
+                })
+                .collect(),
+        )
+    }
+}
+
+impl PartialEq for Seen {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Option<Arc<Known>>, b: &Option<Arc<Known>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.0.len() == other.0.len()
+            && (self.0.iter().zip(&other.0))
+                .all(|(a, b)| a.0 == b.0 && a.1 == b.1 && same(&a.2, &b.2))
+    }
+}
+
 /// The objects of a design that are too near to an earlier cut, and what else
 /// there is to say.
 #[derive(Debug, Clone, Default, PartialEq)]

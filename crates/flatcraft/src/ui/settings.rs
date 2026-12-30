@@ -142,7 +142,7 @@ pub const SHEET_KEPT_NO_WEEDING: &str =
 
 /// What the Weeding section says when by shape put objects into the bays of
 /// others, so one box goes around both.
-pub const WEED_BOXES_TOGETHER: &str = "By shape put some objects so close that their weed boxes run together. A larger distance or By boxes keeps them apart.";
+pub const WEED_BOXES_TOGETHER: &str = "By shape put some objects so close that their weed boxes run together. Arranged by boxes, they stay apart at this distance.";
 
 /// The guess of [`super::cut::sheet_kept_now`] without a current plan:
 /// an object that is cut keeps the shared sheet (Keep is Stencil or

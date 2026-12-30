@@ -30,6 +30,7 @@ pub mod files;
 pub mod fit;
 pub mod fonts;
 pub mod frame;
+pub mod group_saving;
 pub mod groups;
 pub mod handwriting;
 pub mod help;
@@ -2703,6 +2704,9 @@ impl FlatCraftApp {
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         // Also job.send and the job controls: the runner never runs under
         // the session lock.
+        if command == "arrange.auto" {
+            self.ui.prepare.shape_preview.take_back(doc_id);
+        }
         let by_shape = command == "arrange.auto" && params["fit"] == "shapes";
         if by_shape && self.long.has(command) {
             return None;
@@ -2884,6 +2888,8 @@ impl FlatCraftApp {
         match made.and_then(|made| made.store(&self.session)) {
             Ok(Some(reply)) => {
                 p.panel = None;
+                self.remember_packed(ask.doc_id, &ask.params, &reply);
+                let p = &mut self.ui.prepare;
                 p.panel_last.extend(remember.clone());
                 self.apply_one(ctx, Action::RememberCards(remember));
                 let active = lock(&self.session).doc().id();
@@ -2900,8 +2906,27 @@ impl FlatCraftApp {
                 p.shape_preview.take(remember);
                 p.shape_preview.poll(ctx, &self.session);
             }
+            Err(e) if e == flatcraft_engine::unlocked::closed("arrange.auto") => {
+                p.panel = None;
+                self.toast(Toast::warning(person_text(&e)));
+            }
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
+    }
+
+    /// Keeps what Arrange once with `params` packed by shape in `doc_id`.
+    fn remember_packed(&mut self, doc_id: u64, params: &Value, reply: &Value) {
+        let packed = {
+            let s = lock(&self.session);
+            let doc = s.doc_index(doc_id).map(|i| &s.docs[i].document);
+            doc.ok()
+                .and_then(|doc| shape_preview::Packed::of(doc, params, reply))
+        };
+        let all = &mut self.ui.prepare.packed_by_shape;
+        match packed {
+            Some(packed) => all.insert(doc_id, packed),
+            None => all.remove(&doc_id),
+        };
     }
 
     /// Queues a long command and runs what is ready (see [`long`]).
@@ -3033,6 +3058,14 @@ impl FlatCraftApp {
         // is not the active one when the person switched tabs meanwhile.
         let active = lock(&self.session).doc().id();
         let landed = v["doc_id"].as_u64();
+        if let long::Work::Command {
+            doc_id: Some(doc_id),
+            command: "arrange.auto",
+            params,
+        } = &job.work
+        {
+            self.remember_packed(*doc_id, params, &v);
+        }
         match job.then {
             long::Then::Command { doc_id } => match landed.or(doc_id) {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
@@ -3582,11 +3615,6 @@ impl FlatCraftApp {
                     clipboard::paste_card_title(name),
                     result,
                 );
-            }
-            "arrange.auto" => {
-                let by_shape = result["fit_used"] == "shapes";
-                let placed = ids(&result["placed"]).into_iter().collect();
-                p.packed_by_shape = by_shape.then_some((doc_id, placed));
             }
             "object.set_keep" => self.stencil_hint(doc_id),
             "job.set_material" => {
@@ -4429,6 +4457,9 @@ impl FlatCraftApp {
             // Undo with a bridge line in progress drops its last point
             // and undoes no command.
             Action::Undo(doc_id) if bridge_tool::undo_point(&mut self.ui.prepare, doc_id) => {}
+            // An OK of Arrange once that waits is the last step: only that is
+            // taken back.
+            Action::Undo(doc_id) if self.ui.prepare.shape_preview.take_back(doc_id) => {}
             Action::Undo(doc_id) => {
                 // An empty stack is no error (the shortcut is always there;
                 // the macOS menu item dims).
@@ -4444,6 +4475,7 @@ impl FlatCraftApp {
                 }
             }
             Action::Redo(doc_id) => {
+                self.ui.prepare.shape_preview.take_back(doc_id);
                 // Like Undo: an empty stack is a note, not an error.
                 let nothing = {
                     let s = lock(&self.session);
