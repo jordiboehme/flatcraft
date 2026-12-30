@@ -78,7 +78,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Make something",
         sentence: "Ringed planets, a rocket and a stencil headline - FlatCraft's best tricks on one mat. Ignition!",
-        about: "Shows a stencil headline with bridges, a rocket on a folded stand, Offset frames, Auto-copy stars, and pen writing as Centre line and Handwriting.",
+        about: "Shows FlatCraft's best tricks: a stencil headline, a rocket on a folded stand, linked frames, copied stars and pen writing. The notes say how.\nThey are under Notes, below the Objects list.",
         files: &[File {
             id: "make-something",
             choice: "",
@@ -201,7 +201,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Folded paper star",
         sentence: "Sixteen leaves, some glue and a string. It looks like a lot more work than it is.",
-        about: "Sixteen leaves make a star, about 18 cm wide. The notes say how to glue it. They are under Notes, below the Objects list.",
+        about: "A sixteen-leaf star, about 18 cm wide. The notes say how to fold and glue it.\nThey are under Notes, below the Objects list.",
         files: &[File {
             id: "folded-paper-star",
             choice: "",
@@ -532,8 +532,10 @@ impl Sample {
             [_] => String::new(),
             _ => format!("A click on the picture opens {}.\n", first.choice),
         };
-        let facts = groups::kept(&format!("\n{opens}{}", first.facts()));
-        format!("{}\n{facts}", self.about)
+        let (short, more) = groups::parts(self.about);
+        let more = more.map(|m| format!("{m}\n")).unwrap_or_default();
+        let rest = groups::kept(&format!("{more}\n{opens}{}", first.facts()));
+        format!("{short}\n{rest}")
     }
 
     /// The hover card of the button of `file`.

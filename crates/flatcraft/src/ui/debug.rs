@@ -86,7 +86,7 @@ pub const LISTING_CLEARED: &str = "Cleared. The next send shows up here.";
 /// The button that saves a debug report.
 pub const SAVE_REPORT: &str = "Save debug report...";
 /// The card of Save debug report...
-pub const SAVE_REPORT_CARD: &str = "Packs everything I need to chase a plotter bug into one zip, to attach to a report on GitHub. Job and document names stay in.\nIn it: version, system, machine, preset, material, USB devices, byte log, last listing, status timeline and newest cuts. Serial numbers and your home folder stay out, your names for machines, presets and materials are swapped.";
+pub const SAVE_REPORT_CARD: &str = "Packs everything I need to chase a plotter bug into one zip, to attach to a report on GitHub. Job and document names stay in.\nIn it: version, system, machine, preset, material, USB devices, byte log, last listing, status timeline and newest cuts. Serial numbers and your home folder stay out, your names for machines, presets and materials become placeholders.";
 /// The box that puts the design into the report.
 pub const ADD_DESIGN: &str = "Add the design file";
 /// The card of Add the design file.

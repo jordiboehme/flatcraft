@@ -453,7 +453,7 @@ fn an_untested_model_says_so_in_add_card_and_check() {
     assert!(card_says(
         &mut h,
         "Silhouette Cameo 4",
-        &usb_ui::add_card_with("Silhouette Cameo 4", Some(usb_ui::UNTESTED_CARD), "")
+        &usb_ui::add_card_with("Silhouette Cameo 4", Some(usb_ui::Untested::Answers), "")
     ));
     h.get_by_role_and_label(Role::Button, "Silhouette Cameo 4")
         .click();
@@ -3025,7 +3025,7 @@ fn a_shared_usb_id_offers_every_model_and_picks_none() {
     assert_eq!(stored(dir.path()), before, "the listing adds nothing");
     // A model's card is the add card, with the HPGL untested card where
     // nobody has cut with it yet.
-    let untested = usb_ui::UNTESTED_HPGL_CARD;
+    let untested = usb_ui::Untested::SendOnly;
     let skycut = "Skycut / Monoprice MakerCraft";
     h.get_by_role_and_label(Role::Button, skycut).hover();
     h.run_plan();
@@ -3090,7 +3090,7 @@ fn the_skycut_card_says_it_cuts_wider() {
     hover(&mut h, "Skycut / Monoprice MakerCraft");
     let card = usb_ui::add_card_with(
         "Skycut / Monoprice MakerCraft",
-        Some(usb_ui::UNTESTED_HPGL_CARD),
+        Some(usb_ui::Untested::SendOnly),
         usb_ui::SKYCUT_WIDER,
     );
     assert!(card.contains(usb_ui::SKYCUT_WIDER), "{card}");
@@ -3100,7 +3100,7 @@ fn the_skycut_card_says_it_cuts_wider() {
     assert!(
         h.query_all_by_label_contains(&flatcraft::ui::groups::full(&usb_ui::add_card_with(
             "Vevor EH-720TS",
-            Some(usb_ui::UNTESTED_HPGL_CARD),
+            Some(usb_ui::Untested::SendOnly),
             ""
         )))
         .next()
@@ -3252,7 +3252,7 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     assert!(card_says(
         &mut h,
         "Silhouette Cameo",
-        &usb_ui::add_card_with("Silhouette Cameo", Some(usb_ui::UNTESTED_CARD), "")
+        &usb_ui::add_card_with("Silhouette Cameo", Some(usb_ui::Untested::Answers), "")
     ));
     // The start check of a Vevor machine says it too.
     let dir = tempfile::tempdir().unwrap();
@@ -3273,13 +3273,21 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     ));
     runner(&s).cancel(id);
     back_to_prepare(&mut h);
-    // Its row in Machines and its card in the Machines panel too.
+    // Its row in Machines says it with the machine's kind, its card in the
+    // Machines panel as here.
     open_manage(&mut h);
-    assert!(card_says(
-        &mut h,
-        usb_ui::UNTESTED,
-        usb_ui::UNTESTED_HPGL_CARD
-    ));
+    let mark = usb_ui::Untested::SendOnly;
+    let row = manage::row_card("Plotter over USB", "Vevor SK-720T", Some(mark));
+    for text in [
+        mark.nobody(),
+        mark.test(),
+        usb_ui::TURNED,
+        usb_ui::PANEL_SETS,
+    ] {
+        assert!(row.contains(text), "{row}");
+    }
+    let row = flatcraft::ui::groups::full(&row);
+    assert!(card_says(&mut h, usb_ui::UNTESTED, &row));
     app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;
     h.run_plan();
     open_panel(&mut h);

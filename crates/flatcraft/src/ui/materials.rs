@@ -308,6 +308,13 @@ pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is
 /// The hint for a material never cut.
 pub const NEVER_CUT_TEXT: &str = "You have not cut it on this computer yet: start with a test cut.";
 
+/// What the blade number of [`values_text`] is.
+const BLADE_IS: &str = " (the number you turn the blade cap to by hand)";
+/// [`BLADE_IS`] as a sentence of its own.
+pub const BLADE_CAP: &str = "The blade number is what you turn the blade cap to by hand.";
+/// [`MIRROR_TEXT`] in a few words, which show at once.
+pub const MIRROR_NOW: &str = "Cut from the back, mirrored.";
+
 /// The values line of a card: "Your setting: speed 5, force 10, 1 pass,
 /// blade 1." (or "FlatCraft suggests ...", or "Starts at ..." on an
 /// export machine), or the no-data line.
@@ -319,7 +326,7 @@ pub fn values_text(m: &MaterialProfile) -> String {
     };
     let blade = m
         .blade_depth
-        .map(|d| format!(", blade {d} (the number you turn the blade cap to by hand)"))
+        .map(|d| format!(", blade {d}{BLADE_IS}"))
         .unwrap_or_default();
     let values = format!("speed {}, force {}, {passes}{blade}.", m.speed, m.force);
     match m.source {
@@ -339,22 +346,52 @@ pub fn card_text(c: &MaterialCard) -> String {
 
 /// [`card_text`] as the card of a picker entry: the values are its short
 /// part, with what to watch out for now behind them (the plotter cannot do
-/// these values, the material was never cut). All else is its rest.
+/// these values, the material is cut mirrored or was never cut). All else is
+/// its rest.
 pub fn entry_text(c: &MaterialCard) -> String {
+    let (values, now, rest) = at_once(c);
+    let rest: String = rest.iter().map(|p| format!("\n\n{p}")).collect();
+    let text = match rest.as_str() {
+        "" => values,
+        rest => format!("{values}\n{}", super::groups::kept(rest)),
+    };
+    with_warnings(text, &now)
+}
+
+/// The card of the picker while `c` is picked: its name, its values and what
+/// to watch out for show at once, all else is the rest.
+pub fn picked_text(c: &MaterialCard) -> String {
     use super::groups::{kept, with_note};
+    let (values, now, mut rest) = at_once(c);
+    let short = values.replace(BLADE_IS, "");
+    if short != values {
+        rest.insert(0, BLADE_CAP.to_string());
+    }
+    let rest: String = rest.iter().map(|p| format!("\n\n{p}")).collect();
+    let text = format!("{PICKER_PICKED}{}", kept(&rest));
+    let text = with_note(&text, &format!("\n\n{}: {short}", c.name));
+    with_warnings(text, &now)
+}
+
+fn with_warnings(text: String, now: &[String]) -> String {
+    now.iter().fold(text, |text, w| {
+        super::groups::with_note(&text, &format!("\n\n{w}"))
+    })
+}
+
+/// The parts of [`card_text`]: the values, what to watch out for now, and
+/// all else.
+fn at_once(c: &MaterialCard) -> (String, Vec<String>, Vec<String>) {
     let (mut parts, values) = card_parts(c);
-    let mut text = kept(&parts.remove(values));
+    let values = super::groups::kept(&parts.remove(values));
     let clip = c.profile.as_ref().and_then(|m| m.clip.as_deref());
     let warns = |p: &String| clip == Some(p.as_str()) || p == NEVER_CUT_TEXT;
-    let (now, rest): (Vec<String>, Vec<String>) = parts.into_iter().partition(warns);
-    if !rest.is_empty() {
-        let rest = kept(&format!("\n\n{}", rest.join("\n\n")));
-        text = format!("{text}\n{rest}");
+    let mirrored = parts.iter().any(|p| p == MIRROR_TEXT);
+    let (mut now, rest): (Vec<String>, Vec<String>) = parts.into_iter().partition(warns);
+    if mirrored {
+        now.insert(0, MIRROR_NOW.to_string());
     }
-    for warning in now {
-        text = with_note(&text, &format!("\n\n{warning}"));
-    }
-    text
+    (values, now, rest)
 }
 
 /// The parts of [`card_text`], and which of them says the values.
@@ -406,8 +443,11 @@ pub fn group_hint(g: MaterialGroup) -> &'static str {
     }
 }
 
+/// The card of the picker with the values of the picked material on it
+/// ([`picked_text`]): no need to look for them in the list.
+const PICKER_PICKED: &str = "What you cut. It sets the speed, force and passes.\nThey are your own setting that worked, else FlatCraft's suggestion.";
 /// The card of the picker itself.
-pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes: your own setting that worked, else FlatCraft's suggestion.\nThe card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
+pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes.\nThey are your own setting that worked, else FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
 
 /// What the person picked in a material picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -669,10 +709,7 @@ pub fn material_toast(cleared: &[&str], material: &str) -> String {
 pub fn picker_card(snap: &Snapshot) -> String {
     let current = &snap.step().material_id;
     match snap.material_cards.iter().find(|c| &c.id == current) {
-        Some(c) => {
-            let values = format!("\n\n{}: {}", c.name, card_text(c));
-            super::groups::with_note(PICKER_HINT, &values)
-        }
+        Some(c) => picked_text(c),
         None => PICKER_HINT.to_string(),
     }
 }

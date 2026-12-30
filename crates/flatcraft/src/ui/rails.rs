@@ -416,8 +416,9 @@ pub fn objects_summary_filtered(snap: &Snapshot, filter: &str) -> Summary {
 
 /// What the rail's card adds while the Objects list is filtered.
 pub fn filtered_card(filter: &str) -> String {
+    let filter = super::groups::kept(filter);
     format!(
-        "The list is filtered by \"{filter}\". Open the panel and press Esc in the filter field to see every row again."
+        "The list is filtered by \"{filter}\". Open the panel and press Esc in the filter field to see every row again.\nThe filter changes nothing on the mat and nothing in the selection."
     )
 }
 

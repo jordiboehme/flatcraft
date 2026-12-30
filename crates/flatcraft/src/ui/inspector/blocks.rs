@@ -974,7 +974,7 @@ pub fn row_dimmed(
         Some(s) if s.changed => groups::with_note(
             card,
             &format!(
-                " Changed: {} says {}. The orange dot marks a changed value, and the arrow puts {} back.",
+                " Changed: {} says {}. The orange dot marks this, and the arrow puts {} back.",
                 s.label, s.value, s.value
             ),
         ),

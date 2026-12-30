@@ -49,7 +49,7 @@ pub const SHAPES_CARD: &str = "Draws a shape: a line, rectangle, ellipse, polygo
 /// The hover card of the chevron of the Shapes button.
 pub const SHAPES_MENU_CARD: &str = "All six shapes, with their keys. Pick one to draw it.";
 
-pub const LINE_CARD: &str = "Draws a straight line. It starts as a fold line: short cuts with gaps, so the paper bends right there.\nLike the crease of a card. To cut it through, set its Line style to Solid in the Lines section. Shift keeps it in 45 degree steps.";
+pub const LINE_CARD: &str = "Draws a straight line. It starts as a fold line: short cuts with gaps, so the paper bends right there.\nIt bends like the crease of a card. To cut it through, set its Line style to Solid in the Lines section. Shift keeps it in 45 degree steps.";
 pub const RECTANGLE_CARD: &str = "Draws a rectangle. Shift makes a square, Alt draws it from the centre. Corner radius rounds it off.";
 pub const ELLIPSE_CARD: &str =
     "Draws an ellipse. Shift makes a circle, Alt draws it from the centre.";

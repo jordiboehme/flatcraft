@@ -1379,7 +1379,7 @@ fn mm(v: f64) -> String {
 }
 
 /// The card of the grade.
-pub const GRADE_CARD: &str = "How well the blade follows your lines. The reason after the grade says what counts most.\nGood: 98 % on target, every spot within 0.06 mm, nothing you keep cut, blade never pushed. Fair: 90 % on target, nothing you keep cut. Poor: anything worse. The tip trails the head, so it can cut corners short.";
+pub const GRADE_CARD: &str = "How well the blade follows your lines. The reason after it says what counts most.\nGood: at least 98 % on target, every spot within 0.06 mm, nothing you keep is cut, blade never pushed. Fair: at least 90 % on target, nothing you keep is cut. Poor: anything worse. The tip trails the head and can cut corners short.";
 
 /// The card of the share of the line on target.
 pub const ON_TARGET_CARD: &str = "How much of your line the blade cuts within the limit, in percent.\nIt only counts the line itself: a cut into material you keep or a pushed blade makes the grade worse even when this is high.";
@@ -1597,10 +1597,8 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Op
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-            let note = format!("\n\n{}", simulate::FIRMWARE_NOTE);
-            let card = super::groups::with_note(NOT_GRADED_CARD, &note);
             let r = ui.label(RichText::new(FIRMWARE_TITLE).font(metrics::section_title()));
-            super::groups::card(&r, FIRMWARE_TITLE, &card, None, false);
+            super::groups::card(&r, FIRMWARE_TITLE, NOT_GRADED_CARD, None, false);
             ui.add(egui::Label::new(FIRMWARE_TEACH).wrap());
             let mine = plotter_line(NOT_GRADED_SHORT);
             let l = ui.add(egui::Label::new(&mine).truncate());

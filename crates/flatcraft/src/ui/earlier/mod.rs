@@ -38,7 +38,7 @@ use super::{Action, FlatCraftApp, calc, lock};
 pub mod pick;
 
 pub const TICK: &str = "Place next to earlier cuts";
-pub const TICK_CARD: &str = "Cuts the rest of a used sheet. Tick the jobs already cut on it: FlatCraft can't see the mat, only your ticks.\nThey show in grey, and what FlatCraft places keeps clear of them. While this is on, a job you cut is ticked for the next one. It stays on for this machine until you switch it off.";
+pub const TICK_CARD: &str = "For cutting the rest of a used sheet. Tick the jobs already cut on it: FlatCraft can't see the mat, only your ticks.\nThey show in grey, and what FlatCraft places keeps clear of them. While this is on, a job you cut is ticked for the next one. It stays on for this machine until you switch it off.";
 pub const PICK: &str = "Pick...";
 pub const PICK_CARD: &str = "Shows the jobs that were cut on this machine, mat and material. Tick the ones that are on the sheet you put on the mat.";
 pub const DISTANCE: &str = "Distance";

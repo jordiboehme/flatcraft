@@ -36,14 +36,73 @@ pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraf
 /// untested ones.
 pub const UNTESTED_SOME_CARD: &str = "Nobody has cut with some of these models in FlatCraft yet. Pick yours: its card says if it is one of them.";
 
-/// The card of [`UNTESTED`] for a model: [`UNTESTED_HPGL_CARD`] for a
-/// send-only cutter (HPGL over USB), else [`UNTESTED_CARD`].
-pub fn untested_card(send_only: bool) -> &'static str {
-    if send_only {
-        UNTESTED_HPGL_CARD
-    } else {
-        UNTESTED_CARD
+/// Which plotter has the mark [`UNTESTED`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untested {
+    /// A model that answers over USB.
+    Answers,
+    /// An HPGL cutter on USB, which never answers back.
+    SendOnly,
+    /// A USB id that tested models share with untested ones.
+    Some,
+}
+
+/// That nobody has cut with a model, in the cards that say more than the
+/// mark's own one.
+pub const NOBODY: &str = "Nobody has cut with this model in FlatCraft yet.";
+/// [`NOBODY`] for a USB id that several models share.
+pub const NOBODY_SOME: &str = "Nobody has cut with some of these models in FlatCraft yet.";
+/// The test to do with a model that answers.
+pub const TEST_ANSWERS: &str = "Try a test cut first, and tell me how it went.";
+/// The test to do with an HPGL cutter.
+pub const TEST_SEND_ONLY: &str =
+    "Start small: cut a 100 mm line, measure it and tell me on GitHub.";
+/// What to do on a USB id that several models share.
+pub const TEST_SOME: &str = "Pick yours: its card says if it is one of them.";
+/// What else to look at after [`TEST_SEND_ONLY`].
+pub const TURNED: &str = "Say too whether the design came out turned or mirrored.";
+/// Where the speed and the force of an HPGL cutter come from.
+pub const PANEL_SETS: &str = "Speed and force come from the cutter's panel.";
+
+impl Untested {
+    /// The mark of a model: is it a send-only cutter (HPGL over USB)?
+    pub fn of(send_only: bool) -> Self {
+        match send_only {
+            true => Untested::SendOnly,
+            false => Untested::Answers,
+        }
     }
+
+    /// The card of the mark itself.
+    pub fn card(self) -> &'static str {
+        match self {
+            Untested::Answers => UNTESTED_CARD,
+            Untested::SendOnly => UNTESTED_HPGL_CARD,
+            Untested::Some => UNTESTED_SOME_CARD,
+        }
+    }
+
+    /// That nobody has cut with it.
+    pub fn nobody(self) -> &'static str {
+        match self {
+            Untested::Answers | Untested::SendOnly => NOBODY,
+            Untested::Some => NOBODY_SOME,
+        }
+    }
+
+    /// What to do first.
+    pub fn test(self) -> &'static str {
+        match self {
+            Untested::Answers => TEST_ANSWERS,
+            Untested::SendOnly => TEST_SEND_ONLY,
+            Untested::Some => TEST_SOME,
+        }
+    }
+}
+
+/// The card of [`UNTESTED`] for a model ([`Untested::card`]).
+pub fn untested_card(send_only: bool) -> &'static str {
+    Untested::of(send_only).card()
 }
 
 /// The name of a cutter found on a USB id that several models share: its
@@ -69,9 +128,11 @@ pub const PICK_MODEL_CARD: &str = "Several cutter brands use this USB id, so Fla
 /// What [`PICK_MODEL_CARD`] adds for a board that calls itself
 /// "CH554_CDC".
 pub const CH554_LATER: &str = "This board (CH554_CDC) needs a USB setup that FlatCraft learns in a later version. Pick a model only if you want to try.";
+/// The rest of the card then, with the line break before it: what
+/// [`PICK_MODEL_CARD`] says, shorter.
+pub const CH554_PICK: &str = "\nSeveral cutter brands use this USB id: pick the model printed on your cutter. A Jinka XL Pro shows up only when its panel's USB mode is Printer. Speed and force stay on the cutter's panel.";
 /// What the card of the Skycut model adds in Add machine.
-pub const SKYCUT_WIDER: &str =
-    "A C24 or D24 cuts wider than this preset: make a copy and widen the roll.";
+pub const SKYCUT_WIDER: &str = "C24 and D24 cut wider: make a copy and widen the roll.";
 /// Why a Silhouette plotter of a model FlatCraft does not know cannot be
 /// added.
 pub const UNKNOWN_WHY: &str =
@@ -112,21 +173,22 @@ pub fn add_card(name: &str) -> String {
     )
 }
 
-/// [`add_card`] with `untested`, the card of its mark: that nobody has cut
-/// with the model stands in the short part, the test to do in the rest, and
-/// `more` at the end.
-pub fn add_card_with(name: &str, untested: Option<&str>, more: &str) -> String {
-    let add = add_card(name);
-    let (short, rest) = super::groups::parts(&add);
-    let rest = rest.unwrap_or_default();
-    let first = untested.map(|text| super::groups::parts(text).0);
-    let text = match first.and_then(|text| text.split_once(". ")) {
-        Some((nobody, test)) => format!("{short} {nobody}.\n{rest} {test}"),
-        None => add,
-    };
-    match more {
-        "" => text,
-        more => super::groups::with_more(&text, more),
+/// [`add_card`] with what its mark `untested` says: that nobody has cut with
+/// the model stands in the short part, the test to do in the rest. `more`
+/// stands at the end, in place of where speed and force come from: there is
+/// no room for both.
+pub fn add_card_with(name: &str, untested: Option<Untested>, more: &str) -> String {
+    use super::groups::{parts, with_more};
+    let mut text = add_card(name);
+    if let Some(u) = untested {
+        let (short, rest) = parts(&text);
+        let rest = rest.unwrap_or_default();
+        text = format!("{short} {}\n{rest} {}", u.nobody(), u.test());
+    }
+    match (more, untested) {
+        ("", Some(Untested::SendOnly)) => with_more(&text, PANEL_SETS),
+        ("", _) => text,
+        (more, _) => with_more(&text, more),
     }
 }
 
@@ -134,8 +196,7 @@ pub fn add_card_with(name: &str, untested: Option<&str>, more: &str) -> String {
 /// it says so first.
 pub fn pick_model_card(ch554: bool) -> String {
     if ch554 {
-        let pick = super::groups::parts(PICK_MODEL_CARD).0;
-        format!("{CH554_LATER}\n{pick}")
+        format!("{CH554_LATER}{CH554_PICK}")
     } else {
         PICK_MODEL_CARD.into()
     }
@@ -262,6 +323,14 @@ pub fn texts() -> Vec<String> {
         PICK_MODEL.into(),
         PICK_MODEL_CARD.into(),
         CH554_LATER.into(),
+        CH554_PICK.into(),
+        NOBODY.into(),
+        NOBODY_SOME.into(),
+        TEST_ANSWERS.into(),
+        TEST_SEND_ONLY.into(),
+        TEST_SOME.into(),
+        PANEL_SETS.into(),
+        TURNED.into(),
         SKYCUT_WIDER.into(),
         NO_PLOTTER_DESC.into(),
         super::cut_bar::HPGL_USB_CARD.into(),

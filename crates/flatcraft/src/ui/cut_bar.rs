@@ -130,21 +130,21 @@ impl BarGroup {
     pub fn card(self) -> Cow<'static, str> {
         let text = match self {
             BarGroup::Machine => {
-                "The machine this job goes to and the mat the material sits on. Click for where the job goes."
+                "The machine this job goes to and the mat the material sits on. A click shows where the job goes."
             }
             BarGroup::Material => {
-                "What you cut and how hard: the material, its speed, force and passes.\nClick for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
+                "What you cut and how hard: the material, its speed, force and passes.\nA click shows the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
             }
             BarGroup::Mirror => MIRROR_CARD,
             BarGroup::CutOrder => {
-                "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
+                "In which order the shapes are cut. A click compares the orders side by side in the simulation."
             }
             BarGroup::Weeding => {
-                let click = "Click for all weeding values.";
+                let click = "A click shows all values.";
                 return groups::with_more(super::settings::WEEDING_HINT, click).into();
             }
             BarGroup::Show => {
-                "What the mat shows of the planned cut. It changes nothing in the cut itself. Click for the same switches with their names."
+                "What the mat shows of the planned cut. It changes nothing in the cut itself. A click shows the same switches with their names."
             }
         };
         text.into()
@@ -1552,7 +1552,7 @@ pub fn bar_number(
 // ---------------------------------------------------------------- mirror
 
 /// The Mirror group's card.
-pub const MIRROR_CARD: &str = "Mirrors the cut (flips it left to right) for material cut from the back, like iron-on vinyl.\nSuch material lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
+pub const MIRROR_CARD: &str = "Mirrors the cut (flips it left to right) for material cut from the back, like iron-on vinyl.\nSuch material lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. A click shows what the job's materials need.";
 
 /// The Mirror group's card on an export machine: its file is written the
 /// right way round.

@@ -469,7 +469,7 @@ pub(crate) struct Row {
     elsewhere: bool,
     /// A plotter of a model nobody has cut with in FlatCraft yet: the
     /// card of its "Untested" mark ([`super::devices::untested_card`]).
-    untested: Option<&'static str>,
+    untested: Option<super::devices::Untested>,
     /// The Plotter choice of a machine over USB.
     plotter: Option<PlotterRow>,
     /// The Plotter preset choice of a machine over USB; filled for the
@@ -562,7 +562,7 @@ pub(crate) struct UsbOffer {
     serial: Option<String>,
     /// The card of its "Untested" mark, for a model nobody has cut with
     /// in FlatCraft yet ([`super::devices::untested_card`]).
-    untested: Option<&'static str>,
+    untested: Option<super::devices::Untested>,
     /// The machine of the list that is this plotter already.
     taken_by: Option<String>,
     /// A plotter without a serial: the machine of its model without a
@@ -580,7 +580,7 @@ pub(crate) struct ModelOffer {
     /// the system preset first. Two or more make a submenu.
     presets: Vec<(String, String)>,
     /// The card of its "Untested" mark ([`super::devices::untested_card`]).
-    untested: Option<&'static str>,
+    untested: Option<super::devices::Untested>,
 }
 
 /// True if the plotter `f` is of the model with USB ids `ids`: the same
@@ -596,10 +596,10 @@ fn same_model(f: &flatcraft_device::link::Found, (vid, pid): (u16, u16)) -> bool
         )
 }
 
-/// The card of the "Untested" mark of `profile`, `None` for a model
+/// The "Untested" mark of `profile`, `None` for a model
 /// someone has cut with in FlatCraft.
-fn untested_of(profile: &flatcraft_device::PlotterProfile) -> Option<&'static str> {
-    (!profile.tested).then(|| super::devices::untested_card(profile.is_send_only()))
+fn untested_of(profile: &flatcraft_device::PlotterProfile) -> Option<super::devices::Untested> {
+    (!profile.tested).then(|| super::devices::Untested::of(profile.is_send_only()))
 }
 
 /// The USB ids of `profile`'s model, `None` for a profile not on USB.
@@ -908,7 +908,7 @@ pub(crate) fn read(app: &mut FlatCraftApp) -> Shown {
                     Some(if all {
                         some
                     } else {
-                        super::devices::UNTESTED_SOME_CARD
+                        super::devices::Untested::Some
                     })
                 }),
                 models,
@@ -1123,20 +1123,20 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> egui::Response {
     resp
 }
 
-/// The card of a machine's row: its kind and its preset, and why it is
-/// marked "Untested", if it is.
-pub fn row_card(kind: &str, preset: &str, untested: Option<&str>) -> String {
+/// The card of a machine's row: its kind and its preset, and what its mark
+/// "Untested" means, if it has one.
+pub fn row_card(kind: &str, preset: &str, untested: Option<super::devices::Untested>) -> String {
+    use super::devices::{PANEL_SETS, TURNED, UNTESTED, Untested};
     let preset = super::groups::kept(preset);
     let text = format!("{kind}: {preset}. A click shows it on the right, where you can change it.");
-    let Some(why) = untested else {
+    let Some(u) = untested else {
         return text;
     };
-    let (short, rest) = super::groups::parts(why);
-    let text = match rest {
-        Some(rest) => format!("{text}\n{rest}"),
-        None => text,
+    let more = match u {
+        Untested::SendOnly => format!("{} {} {TURNED} {PANEL_SETS}", u.nobody(), u.test()),
+        _ => super::groups::full(u.card()),
     };
-    super::groups::with_note(&text, &format!(" {}: {short}", super::devices::UNTESTED))
+    super::groups::with_note(&format!("{text}\n{more}"), &format!(" {UNTESTED}."))
 }
 
 /// A label in the details' label column.
@@ -1214,7 +1214,7 @@ pub(crate) fn details_ui(
             ui.horizontal_top(|ui| {
                 ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
                 if let Some(untested) = row.untested {
-                    machines_panel::untested(ui, t, untested);
+                    machines_panel::untested(ui, t, untested.card());
                 }
             });
         });
@@ -1586,7 +1586,7 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
                     )
                     .sense(Sense::hover()),
                 );
-                card(&u, d::UNTESTED, untested, None, true);
+                card(&u, d::UNTESTED, untested.card(), None, true);
             }
         });
         if !known {

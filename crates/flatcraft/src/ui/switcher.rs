@@ -173,7 +173,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
             format!("You are on Home. Pick Layout or Prepare to start working.\n{keys}")
         }
         w => format!(
-            "You are in {}. A click lists the other workspaces.\n{keys}",
+            "You are in {}. A click lists the workspaces.\n{keys}",
             w.name()
         ),
     };

@@ -228,7 +228,7 @@ fn the_cut_list_foot_has_the_same() {
     assert!(card_says(
         &mut w.h,
         ui::TICK,
-        "Cuts the rest of a used sheet"
+        "For cutting the rest of a used sheet"
     ));
     assert_eq!(ghost_lines(&w.h), 0);
     assert!(
@@ -294,7 +294,7 @@ fn the_tick_is_off_and_explains_itself() {
     assert!(card_says(
         &mut w.h,
         ui::TICK,
-        "Cuts the rest of a used sheet"
+        "For cutting the rest of a used sheet"
     ));
     assert_eq!(ghost_lines(&w.h), 0);
     assert!(!w.known(), "a file was read while it is off");

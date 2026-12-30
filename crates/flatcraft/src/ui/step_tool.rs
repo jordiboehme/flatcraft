@@ -226,9 +226,7 @@ impl ToolFacts {
                 "Leaves the choice to FlatCraft: it takes the blade this material was last cut well with.\n{} Use it to cut the way that worked.",
                 s.tool_note(&unpicked, plotter, machine).unwrap_or_default()
             ),
-            (_, Some(name)) => format!(
-                "Leaves the choice to FlatCraft: it takes the blade that was last in the machine, now the {name}.\nOnce you rate a cut of this material \"Worked\", it takes the blade of that cut. Use it when the blade you leave in is the right one."
-            ),
+            (_, Some(name)) => last_in_card(name),
             (_, None) => String::new(),
         };
         let only = (!pen && !list && !name.is_empty())
@@ -351,6 +349,23 @@ impl ToolFacts {
         };
         groups::with_note(card, &format!("\n\n{}", self.why))
     }
+}
+
+/// The card of Automatic while it takes the blade `name`, the last one in
+/// the machine.
+pub fn last_in_card(name: &str) -> String {
+    let name = super::groups::kept(name);
+    format!(
+        "Leaves the choice to FlatCraft: it takes the blade that was last in the machine, now the {name}.\nOnce you rate a cut of this material \"Worked\", it takes the blade of that cut. Use it when the blade you leave in is the right one."
+    )
+}
+
+/// The card of [`KEEP`] for the pen `name`.
+pub fn keep_card(name: &str) -> String {
+    let name = super::groups::kept(name);
+    format!(
+        "Stores this step's speed and force as those of {name} on this machine. Undo does not take it back.\nNew pen steps start with them. Use it when these numbers draw better. To change them again, change the pen on the Machine tab."
+    )
 }
 
 /// "the 60° blade", "Fineliner 0.4".
@@ -488,10 +503,7 @@ pub fn lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>
             ));
         }
         let r = ui.add_enabled(tool.keep_why.is_none(), egui::Button::new(KEEP));
-        let card = format!(
-            "Stores this step's speed and force as those of {} on this machine. Undo does not take it back.\nNew pen steps start with them. Use it when these numbers draw better. To change them again, change the pen on the Machine tab.",
-            pen.name
-        );
+        let card = keep_card(&pen.name);
         groups::card(&r, KEEP, &card, tool.keep_why, false);
         if r.clicked() {
             actions.push(Action::KeepForPen {

@@ -1294,13 +1294,13 @@ struct RowDrag {
 pub const FOLD_WHILE_FILTERING: &str = "While you filter the list, every group that shows is open, so you see what matches.\nClear the filter (Esc in the field) to fold or open groups again.";
 
 /// The card of a group row.
-pub const GROUP_ROW_HINT: &str = "A group: its objects act as one. A click selects them all, the arrow shows its members.\nDrag a row onto it to put it in, below the list to take it out. Double-click renames.";
+pub const GROUP_ROW_HINT: &str = "A group: its objects act as one. A click selects them all, the arrow shows its members.\nDrag a row onto it or out below the list; its place decides what lies in front. Double-click renames.";
 
 /// How clicks pick rows, with the keys of `os` (see [`row_click`]).
 pub fn list_keys_hint(os: super::help::Os) -> String {
     let cmd = super::help::modifier_names(egui::Modifiers::COMMAND, os);
     format!(
-        "{cmd}+click adds or removes a row, Shift+click takes all up to it, {cmd}+Shift+click adds those."
+        "{cmd}+click adds or removes a row, Shift+click selects all rows up to it, {cmd}+Shift+click adds those."
     )
 }
 
@@ -1308,7 +1308,7 @@ static LIST_KEYS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| list_keys_hint(super::help::Os::CURRENT));
 
 /// The group row's sentence on changing one member.
-pub const GROUP_MEMBER_HINT: &str = "Double-click a member on the mat to change it alone.";
+pub const GROUP_MEMBER_HINT: &str = "A double-click on the mat changes one member.";
 
 /// The card of the mark on a row whose file changed.
 pub const SOURCE_CHANGED_CARD: &str = "The file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";

@@ -143,34 +143,45 @@ pub fn with_more(text: &str, more: &str) -> String {
 /// A text of the engine as a card shows it. Agents read these texts too, so
 /// they have no parts: here the last whole sentence that ends within
 /// [`SHORT_WORDS`] ends the short part. A text whose first sentence is longer
-/// has no rest.
+/// has no rest. A sentence ends at a full stop, a question mark or an
+/// exclamation mark before a capital letter, a digit or a line break; the
+/// line break still shows. It is no grammar: "approx. 5" ends one too, and a
+/// sentence that starts with a small letter does not start one.
 pub fn by_sentence(text: &str) -> String {
     let text = kept(text);
     if text.split_whitespace().count() <= SHORT_WORDS {
         return text;
     }
-    // "e.g." and "Rate..." end no sentence, "0.5." does.
+    // "e.g." and "Rate..." end no sentence, "0.5." and "v0.5.0." do.
     let ends = |word: &str| {
         let word = word.trim_end_matches(['"', '\'', ')']);
         word.strip_suffix(['.', '!', '?'])
-            .is_some_and(|w| !w.is_empty() && (!w.contains('.') || w.parse::<f64>().is_ok()))
+            .is_some_and(|w| !w.is_empty() && (!w.contains('.') || w.ends_with(is_digit)))
     };
     let starts = |rest: &str| {
         let rest = rest.trim_start_matches(['"', '\'', '(']);
-        rest.starts_with(char::is_uppercase)
+        rest.starts_with(|c: char| c.is_uppercase() || is_digit(c))
     };
     let short = text
-        .match_indices(' ')
-        .map(|(at, _)| (&text[..at], &text[at + 1..]))
-        .take_while(|(before, _)| before.split_whitespace().count() <= SHORT_WORDS)
-        .filter(|(before, after)| {
-            before.split_whitespace().next_back().is_some_and(ends) && starts(after)
+        .match_indices([' ', KEPT])
+        .map(|(at, gap)| (&text[..at], gap, &text[at + gap.len()..]))
+        .take_while(|(before, ..)| before.split_whitespace().count() <= SHORT_WORDS)
+        .filter(|(before, gap, after)| {
+            // Of several breaks the first one counts, the others stay.
+            !before.ends_with(char::is_whitespace)
+                && before.split_whitespace().next_back().is_some_and(ends)
+                && (!gap.starts_with(' ') || starts(after))
         })
         .last();
     match short {
-        Some((before, after)) => format!("{before}\n{after}"),
+        Some((before, " ", after)) => format!("{before}\n{after}"),
+        Some((before, _, after)) => format!("{before}\n{KEPT}{after}"),
         None => text,
     }
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit()
 }
 
 /// Where a card opens.

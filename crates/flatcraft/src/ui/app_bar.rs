@@ -119,23 +119,23 @@ const HOME_HINT: &str = "The start page with your recent projects. Your open doc
 const FILE_HINT: &str =
     "New, Open, Save and Save As. A project file keeps your designs and where they sit on the mat.";
 const SAVE_HINT: &str =
-    "Store this document as a project file. The first time, FlatCraft asks where.";
-const UNDO_HINT: &str = "Take back the last change to this document.";
-const REDO_HINT: &str = "Bring back the change that Undo just took back.";
+    "Stores this document as a project file. The first time, FlatCraft asks where.";
+const UNDO_HINT: &str = "Takes back the last change to this document.";
+const REDO_HINT: &str = "Brings back the change that Undo just took back.";
 /// Why Undo is dimmed where the document does not show.
 pub const UNDO_AWAY: &str = "Undo takes back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
 /// Why Redo is dimmed where the document does not show.
 pub const REDO_AWAY: &str = "Redo brings back a change to the design, and the design does not show here. Go to Layout or Prepare first.";
 const HELP_HINT: &str = "The user guide, the keyboard shortcuts and where to report a problem.";
 const SETTINGS_HINT: &str = "Your plotters, mats and materials, and how FlatCraft looks.";
-const NEW_HINT: &str = "Open an empty mat in a new tab. Your other documents stay open.";
+const NEW_HINT: &str = "Opens an empty mat in a new tab. Your other documents stay open.";
 const ALL_HINT: &str = "Every open document, also the ones the tabs have no room for.";
-const TAB_HINT: &str = "Click to show this document.";
+const TAB_HINT: &str = "A click shows this document.";
 /// The card of a tab with unsaved changes: it explains the dot.
 pub const TAB_DIRTY_HINT: &str =
-    "Click to show this document. The dot means it has changes that are not saved yet.";
+    "A click shows this document. The dot means it has changes that are not saved yet.";
 const CLOSE_HINT: &str =
-    "Close this document. If it has changes that are not saved, FlatCraft asks first.";
+    "Closes this document. If it has changes that are not saved, FlatCraft asks first.";
 
 /// The mark after the name of a document with unsaved changes.
 pub const DIRTY: &str = "\u{2022}";

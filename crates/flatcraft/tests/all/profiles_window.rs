@@ -1601,7 +1601,7 @@ fn the_corner_switch_dims_with_its_reason() {
         assert!(ticked(h, CORNERS), "on by default");
         let card = card_of(h, CORNERS);
         assert!(card.contains(pw::CORNERS_PANEL_NOTE), "{card}");
-        assert!(card.contains("A job you stop"), "{card}");
+        assert!(card.contains("After a stopped job"), "{card}");
     });
     with("Jinka XL Pro 721", &mut |h| check(h, Why::FixedSpeedForm));
     // Nobody can turn on a speed here, so the card does not send the
@@ -1736,7 +1736,7 @@ fn the_corner_switch_of_a_pen_preset_leads_to_a_usable_one() {
 /// speed is set, and no other one does.
 #[test]
 fn the_vevor_eh_720ts_says_why_the_switch_starts_off() {
-    const WHY: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
+    const WHY: &str = "This cutter stores every speed in its panel. Nobody knows yet if that wears it out, so this starts off.";
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = copy_of(&dir, &s, "Vevor EH-720TS");
@@ -1752,7 +1752,7 @@ fn the_vevor_eh_720ts_says_why_the_switch_starts_off() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = copy_of(&dir, &s, "Vevor SK-720T");
-    assert!(!card_of(&mut h, CORNERS).contains("wear it out"));
+    assert!(!card_of(&mut h, CORNERS).contains("wears it out"));
 }
 
 /// Host starts with the blade offset the page shows.

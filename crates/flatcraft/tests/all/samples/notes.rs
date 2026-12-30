@@ -74,7 +74,7 @@ fn the_cards_say_where_the_notes_are() {
             assert!(text.contains(PLACE), "{title}: {text}");
         }
     }
-    assert_eq!(pointing, 3);
+    assert_eq!(pointing, 4);
 
     // The place in the window: under the rows of the Objects panel.
     let (dir, s) = open("maker-quotes");

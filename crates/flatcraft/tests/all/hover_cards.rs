@@ -537,8 +537,10 @@ fn a_line_break_in_a_name_ends_no_short_part() {
             false,
         ),
         (flatcraft::ui::devices::add_card(odd), true),
+        (flatcraft::ui::step_tool::last_in_card(odd), true),
+        (flatcraft::ui::step_tool::keep_card(odd), true),
         (
-            flatcraft::ui::manage_machines::row_card("Plotters", odd, None),
+            flatcraft::ui::manage_machines::row_card("Plotter over USB", odd, None),
             false,
         ),
     ] {
@@ -547,17 +549,58 @@ fn a_line_break_in_a_name_ends_no_short_part() {
     }
 }
 
-/// An empty note changes nothing, and the mark of a machine nobody has
-/// tested yet is a note like the others.
+/// An empty note changes nothing.
 #[test]
 fn an_empty_note_adds_nothing() {
     assert_eq!(with_note(&text(), ""), text());
     assert_eq!(with_note(SHORT, ""), SHORT);
-    let marked = flatcraft::ui::manage_machines::row_card("Plotters", "Cameo 2", Some("Odd\none."));
-    // Its short part shows at once, its rest is the rest of the card.
-    assert!(full(&marked).contains(". Untested: Odd\n"), "{marked}");
-    let rest = parts(&marked).1.unwrap_or_default();
-    assert!(rest.ends_with("one.") && !rest.contains("Odd"), "{marked}");
+}
+
+/// A line break in a note is no end of the short part, and it still shows.
+#[test]
+fn a_line_break_in_a_note_stays() {
+    let card = with_note(&text(), " Odd\none.");
+    assert!(parts(&card).0.contains("Odd") && parts(&card).0.contains("one."));
+    assert!(
+        full(&card).contains(&format!("{SHORT} Odd\none.")),
+        "{card}"
+    );
+    assert!(full(&card).ends_with(REST), "{card}");
+}
+
+/// The mark of a machine nobody has tested yet shows at once, what it means
+/// and what to do is the rest.
+#[test]
+fn the_mark_of_an_untested_machine_is_a_note() {
+    use flatcraft::ui::devices::Untested;
+    for mark in [Untested::Answers, Untested::SendOnly] {
+        let card = flatcraft::ui::manage_machines::row_card("Plotter over USB", "Odd", Some(mark));
+        let (now, rest) = parts(&card);
+        assert_eq!(notes(&card), [" Untested."], "{card}");
+        assert!(now.contains("change it."), "{card}");
+        let rest = rest.unwrap_or_default();
+        assert!(
+            rest.contains(mark.nobody()) && rest.contains("test cut") != rest.contains("100 mm"),
+            "{card}"
+        );
+    }
+}
+
+/// The cards that say what an "Untested" mark means use its own words, and
+/// an HPGL cutter's say all of it.
+#[test]
+fn the_add_card_says_what_the_mark_says() {
+    use flatcraft::ui::devices::{self as d, Untested};
+    for mark in [Untested::Answers, Untested::SendOnly, Untested::Some] {
+        assert!(mark.card().starts_with(mark.nobody()), "{mark:?}");
+        let card = d::add_card_with("Odd", Some(mark), "");
+        assert!(parts(&card).0.ends_with(mark.nobody()), "{card}");
+        assert!(card.contains(mark.test()), "{card}");
+        assert_eq!(card.contains(d::PANEL_SETS), mark == Untested::SendOnly);
+        assert!(full(&card).contains("You can rename it."), "{card}");
+    }
+    let ch554 = d::pick_model_card(true);
+    assert!(ch554.contains("USB mode is Printer") && ch554.contains("cutter's panel"));
 }
 
 /// The state of a row shows with the short part of its card.
@@ -735,7 +778,26 @@ fn a_text_of_the_engine_breaks_after_a_sentence() {
         by_sentence(&format!("{tail}. Then stop.")),
         format!("{tail}.\nThen stop.")
     );
-    // Its own line breaks end no short part.
+    // A version number and a sentence that starts with a digit.
+    assert_eq!(
+        by_sentence(&format!("Send it to v0.5.0. Then {tail}.")),
+        format!("Send it to v0.5.0.\nThen {tail}.")
+    );
+    assert_eq!(
+        by_sentence(&format!("Cut it. 2 cuts {tail}.")),
+        format!("Cut it.\n2 cuts {tail}.")
+    );
+    // A line break behind a sentence ends it, whatever comes next, and
+    // still shows. One in the middle of a sentence does not.
+    let list = by_sentence(&format!("Look at this.\n- one {tail}."));
+    assert_eq!(parts(&list).0, "Look at this.");
+    assert_eq!(full(&list), format!("Look at this.\n- one {tail}."));
+    let gap = by_sentence(&format!("Look at this.\n\nThen {tail}."));
+    assert_eq!(parts(&gap).0, "Look at this.");
+    assert_eq!(full(&gap), format!("Look at this.\n\nThen {tail}."));
+    let open = format!("Look at\nthis {tail}.");
+    assert_eq!(by_sentence(&open), kept(&open));
+    // Its own line breaks end no short part of a short text.
     assert_eq!(
         by_sentence("One line.\nTwo lines."),
         kept("One line.\nTwo lines.")
@@ -751,8 +813,36 @@ fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
-/// The words of the short part of `text` and of both parts. The notes, states
-/// put in at run time, show at once like a reason and do not count.
+/// The most words of one note: one short sentence about the state now. The
+/// longest one says that the mat is not calibrated yet.
+const NOTE_WORDS: usize = 20;
+
+/// The most words of the short part and its notes together: what shows at
+/// once.
+const NOW_WORDS: usize = groups::SHORT_WORDS + NOTE_WORDS;
+
+/// The most words of a card with the data of a material: its rest has the
+/// tips and what the mat and the backing do.
+const MATERIAL_WORDS: usize = 160;
+
+/// The start of notes that are longer, as they hold data. The card they are
+/// on may have more words at once too.
+const LONG_NOTES: &[&str] = &[
+    // Why the lines of an object are not cut: it names the object and its
+    // outline, and the switch that changes it.
+    "Nothing of this is cut.",
+];
+
+/// The notes of `text`, one by one.
+fn notes(text: &str) -> Vec<&str> {
+    text.split('\u{fdd0}')
+        .skip(1)
+        .map(|n| n.split('\u{fdd1}').next().unwrap_or(n))
+        .collect()
+}
+
+/// The words of the short part of `text` and of both parts, without the
+/// notes: they show at once, and [`NOTE_WORDS`] and [`NOW_WORDS`] count them.
 fn counted(text: &str) -> (usize, usize) {
     let text = groups::without_notes(text);
     (words(parts(&text).0), words(&full(&text)))
@@ -765,7 +855,24 @@ fn too_long(text: &str) -> Option<String> {
     if short > limit {
         return Some(format!("short part {short} words, at most {limit}: {text}"));
     }
-    (both > BOTH_WORDS).then(|| format!("{both} words, at most {BOTH_WORDS}: {text}"))
+    let limit = match text.starts_with(parts(flatcraft::ui::materials::PICKER_HINT).0) {
+        true => MATERIAL_WORDS,
+        false => BOTH_WORDS,
+    };
+    if both > limit {
+        return Some(format!("{both} words, at most {limit}: {text}"));
+    }
+    let notes = notes(text);
+    let named = |n: &&str| LONG_NOTES.iter().any(|l| n.trim_start().starts_with(l));
+    if let Some(n) = (notes.iter()).find(|n| words(n) > NOTE_WORDS && !named(n)) {
+        let n = words(n);
+        return Some(format!("a note of {n} words, at most {NOTE_WORDS}: {text}"));
+    }
+    if notes.iter().any(named) {
+        return None;
+    }
+    let now = words(parts(text).0);
+    (now > NOW_WORDS).then(|| format!("{now} words at once, at most {NOW_WORDS}: {text}"))
 }
 
 /// The start of texts of the engine whose first sentence is longer than a
@@ -773,6 +880,9 @@ fn too_long(text: &str) -> Option<String> {
 const ENGINE_NO_REST: &[&str] = &[
     "Where the shapes of a merged outline touch",
     "Two 25 mm squares: the left one (the right one",
+    "Adds a test pattern with the peel test only (two",
+    "Sets the strategy of this document to Outlines last:",
+    "Install the font, restart FlatCraft and reload the file,",
 ];
 
 /// The start of texts of the engine with more words than a card has.
@@ -782,52 +892,182 @@ const ENGINE_LONG: &[&str] = &[
     "Where the shapes of a merged outline touch",
 ];
 
+/// The start of long texts in the files of [`engine_texts`] that are no
+/// cards: they are messages, which show on the screen as they are, or parts
+/// of a longer text. The whole text is among the cards of a real report.
+const ENGINE_NO_CARDS: &[&str] = &[
+    " For an exact check, make a test pattern",
+    " The Outlines last strategy cuts every outline",
+    "Put the peel test (two {} squares",
+    "do the squares peel off the backing cleanly",
+];
+
+/// Every text written out in the engine's report and in its help for a bad
+/// cut, with `{}` where a value goes in: the hints and what the buttons do
+/// show as cards.
+fn engine_texts() -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../flatcraft-engine/src");
+    ["report.rs", "troubleshoot.rs"]
+        .iter()
+        .flat_map(|f| written(&std::fs::read_to_string(root.join(f)).unwrap()))
+        .collect()
+}
+
+/// The hints and the texts of the buttons of real reports: the help for a
+/// bad cut for every symptom on several jobs, a busy design, and every
+/// warning of an import.
+fn engine_cards() -> Vec<String> {
+    use flatcraft_engine::job::JobInput;
+    use flatcraft_engine::report::{self, Issue};
+    use flatcraft_engine::session::Origin;
+    use flatcraft_engine::troubleshoot::{Symptom, checklist};
+    use flatcraft_import::{ImportWarning, dxf::LeftOut};
+    use serde_json::json;
+    let mut out = Vec::new();
+    let of_issues = |out: &mut Vec<String>, issues: &[Issue]| {
+        for i in issues {
+            out.push(i.hint.clone());
+            out.extend(i.fixes.iter().map(|f| f.description.clone()));
+        }
+    };
+    let jobs: &[&[(&str, serde_json::Value)]] = &[
+        &[],
+        &[("job.set_strategy", json!({ "strategy": "outlines_last" }))],
+        &[(
+            "job.set_material",
+            json!({ "id": "heat-transfer-vinyl-flock" }),
+        )],
+        &[("job.set_plotter", json!({ "id": "jinka-xl-pro-721" }))],
+        &[("job.set_plotter", json!({ "id": "file-output-hpgl" }))],
+        &[(
+            "job.set_overrides",
+            json!({ "speed": 9, "force": 30, "passes": 3 }),
+        )],
+        &[("steps.set", json!({ "id": 1, "tool": "pen" }))],
+    ];
+    for job in jobs {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let mut s = s.lock().unwrap();
+        for (id, params) in *job {
+            s.execute(id, params.clone(), Origin::User)
+                .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        }
+        let input = JobInput::of(&s).unwrap();
+        for symptom in Symptom::ALL {
+            for it in checklist(&input, symptom, None).items {
+                out.push(it.hint);
+                out.extend(it.fixes.into_iter().map(|f| f.description));
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut s = s.lock().unwrap();
+    for (svg, keep) in [
+        // Too small, a thin strip, a frame with a hole, far outside.
+        ("<path d='M10 10h.2v.2h-.2z'/>", "pieces"),
+        ("<path d='M20 10h30v.1h-30z'/>", "pieces"),
+        (
+            "<path fill-rule='evenodd' d='M60 10h30v30h-30z M70 20h10v10h-10z'/>",
+            "stencil",
+        ),
+        ("<path d='M900 900h30v30h-30z'/>", "pieces"),
+        ("<path d='M65 15h30v30h-30z'/>", "pieces"),
+    ] {
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='1000mm' height='1000mm' viewBox='0 0 1000 1000'>{svg}</svg>"
+        );
+        let v = s
+            .execute(
+                "object.import_svg",
+                json!({ "svg": svg, "name": "part" }),
+                Origin::User,
+            )
+            .unwrap();
+        let ids = json!([v["id"]]);
+        s.execute(
+            "object.set_keep",
+            json!({ "ids": ids, "keep": keep }),
+            Origin::User,
+        )
+        .unwrap_or_else(|e| panic!("keep: {e:?}"));
+    }
+    let found = report::check(&JobInput::of(&s).unwrap(), None).issues;
+    assert!(found.len() > 3, "a busy design: {found:?}");
+    of_issues(&mut out, &found);
+    let warnings = [
+        ImportWarning::ClipOrMaskIgnored { count: 2 },
+        ImportWarning::ImagesSkipped { count: 2 },
+        ImportWarning::NoPaths,
+        ImportWarning::DashesUnusable { count: 2 },
+        ImportWarning::TextSkipped,
+        ImportWarning::LeftOut {
+            what: LeftOut::Text,
+            count: 2,
+        },
+    ];
+    let found = report::svg_issues(flatcraft_core::document::ObjectId(1), "part", &warnings);
+    assert_eq!(found.len(), warnings.len(), "one for each");
+    of_issues(&mut out, &found);
+    out
+}
+
 /// The texts of the engine that show as cards: a card breaks them after a
-/// sentence, and only the ones named above are longer than a card of the app.
+/// sentence, and only the ones named above are longer than a card of the
+/// app. It looks at every text of the two files that write such texts and at
+/// the cards of real reports, where values and other texts are put in.
 #[test]
 fn the_texts_of_the_engine_have_a_short_part() {
-    use flatcraft_engine::{materials, patterns, report, troubleshoot};
-    let hints = [
-        report::FLOATING_ISLANDS_HINT,
-        report::OBJECTS_OVERLAP_HINT,
-        report::OVERFLOW_HINT,
-        report::OVERFLOW_HINT_PACKED,
-        report::PATTERN_LARGER_HINT,
-        report::SHAPES_CROSS_HINT,
-        report::SHAPES_HIDDEN_HINT,
-        report::THIN_SLIVERS_AND_STRIPS_HINT,
-        report::THIN_SLIVERS_AND_STRIPS_HINT_PLAIN,
-        report::THIN_SLIVERS_HINT,
-        report::THIN_STRIPS_HINT,
-        report::THIN_STRIPS_HINT_PLAIN,
-        report::THIN_TEXT_STRIPS_HINT,
-        report::WELD_SPLIT_HINT,
-        materials::NO_NUMBERED_CAP,
-        troubleshoot::LAST_GOOD_CARD,
-        troubleshoot::TEST_CUT_HINT,
-    ];
-    let (mut no_rest, mut long) = (Vec::new(), Vec::new());
-    for text in hints
-        .into_iter()
-        .chain(patterns::GUIDE.iter().map(|g| g.look))
-    {
-        let (short, both) = counted(&groups::by_sentence(text));
-        assert_eq!(both, words(text), "a word is lost: {text}");
+    use flatcraft_engine::{materials, patterns};
+    let guide = patterns::GUIDE.iter().map(|g| g.look.to_string());
+    let shown = engine_cards();
+    assert!(shown.len() > 200, "{}", shown.len());
+    let cards: Vec<String> = std::iter::once(materials::NO_NUMBERED_CAP.to_string())
+        .chain(guide)
+        .chain(shown)
+        .collect();
+    let (mut no_rest, mut long, mut no_cards) = (Vec::new(), Vec::new(), Vec::new());
+    let written = engine_texts().into_iter().map(|t| (t, false));
+    for (text, is_card) in written.chain(cards.into_iter().map(|t| (t, true))) {
+        let (short, both) = counted(&groups::by_sentence(&text));
+        assert_eq!(both, words(&text), "a word is lost: {text}");
+        if short <= groups::SHORT_WORDS && both <= BOTH_WORDS {
+            continue;
+        }
+        if ENGINE_NO_CARDS.iter().any(|n| text.starts_with(n)) {
+            assert!(!is_card, "it is a card: {text}");
+            no_cards.push(text);
+            continue;
+        }
         if short > groups::SHORT_WORDS {
-            no_rest.push(text);
+            no_rest.push(text.clone());
         }
         if both > BOTH_WORDS {
             long.push(text);
         }
     }
-    for (found, named) in [(no_rest, ENGINE_NO_REST), (long, ENGINE_LONG)] {
+    let mut wrong = Vec::new();
+    for (what, found, named) in [
+        ("no rest", no_rest, ENGINE_NO_REST),
+        ("long", long, ENGINE_LONG),
+        ("no card", no_cards, ENGINE_NO_CARDS),
+    ] {
         for t in &found {
-            assert!(named.iter().any(|n| t.starts_with(n)), "{t}");
+            if !named.iter().any(|n| t.starts_with(n)) {
+                wrong.push(format!("{what}: {t}"));
+            }
         }
         for n in named {
-            assert!(found.iter().any(|t| t.starts_with(n)), "not needed: {n}");
+            if !found.iter().any(|t| t.starts_with(n)) {
+                wrong.push(format!("{what}, not needed: {n}"));
+            }
         }
     }
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
 /// Long texts that are no hover cards: the file and the start of each. They show on the
@@ -1026,18 +1266,6 @@ const NO_CARDS: &[(&str, &str)] = &[
     (
         "profiles_window.rs",
         "The blade offset is 0, so this preset is",
-    ),
-    (
-        "profiles_window.rs",
-        "This cutter stores every speed it gets in its",
-    ),
-    (
-        "profiles_window.rs",
-        "Some cutters listen only to the speed on their",
-    ),
-    (
-        "profiles_window.rs",
-        "How small a detail may be is counted from",
     ),
     (
         "profiles_window.rs",
@@ -1367,7 +1595,11 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
 /// for every state a test window cannot reach.
 fn cards_with_names() -> Vec<(&'static str, String)> {
     use flatcraft::ui::{Workspace, devices, jobs, materials, objects, samples, switcher};
+    use flatcraft::ui::{manage_machines, profiles_window, simulate, step_tool};
     let mut out = vec![
+        ("not graded", simulate::NOT_GRADED_CARD.to_string()),
+        ("last blade", step_tool::last_in_card("60\u{b0} blade")),
+        ("keep for the pen", step_tool::keep_card("Fineliner 0.4")),
         ("group row", objects::group_row_card()),
         ("object row", objects::object_row_card()),
         ("job again", jobs::again::run_card(None, false)),
@@ -1378,14 +1610,27 @@ fn cards_with_names() -> Vec<(&'static str, String)> {
         ("one waits", switcher::marker_card(Workspace::Machines, 1)),
         ("more wait", switcher::marker_card(Workspace::Machines, 12)),
     ];
+    for yes in [false, true] {
+        let length = flatcraft_core::numexpr::Kind::Length;
+        let offset = profiles_window::offset_card(yes);
+        out.push(("offset", flatcraft::ui::calc::with_hint(&offset, length)));
+        out.push(("knife", profiles_window::knife_card(yes)));
+        out.push(("corners", profiles_window::corner_card(yes, false)));
+        out.push(("corners, stored", profiles_window::corner_card(yes, true)));
+    }
     for untested in [None, Some(false), Some(true)] {
-        let untested = untested.map(devices::untested_card);
+        let untested = untested.map(devices::Untested::of);
+        let name = "Skycut / Monoprice MakerCraft";
+        out.push((
+            "row",
+            manage_machines::row_card("Plotter over USB", name, untested),
+        ));
         let card = devices::add_card_with("Silhouette Cameo 4 Pro", untested, "");
         out.push(("add", card));
     }
     let skycut = devices::add_card_with(
         "Skycut / Monoprice MakerCraft",
-        Some(devices::untested_card(true)),
+        Some(devices::Untested::SendOnly),
         devices::SKYCUT_WIDER,
     );
     out.push(("add a Skycut", skycut));
@@ -1431,6 +1676,25 @@ fn every_material_card_has_a_short_part() {
             let hidden =
                 !at_once.contains(&warning) || !at_once.contains(materials::NEVER_CUT_TEXT);
             let twice = text.matches(&warning).count() != 1;
+            // As the picker shows it while it is the picked one.
+            let picked = materials::picked_text(&c);
+            let now = parts(&picked).0;
+            let mirrored = text.contains(materials::MIRROR_TEXT);
+            let hidden = hidden
+                || !now.contains(&warning)
+                || !now.contains(materials::NEVER_CUT_TEXT)
+                || [at_once, now]
+                    .iter()
+                    .any(|t| t.contains(materials::MIRROR_NOW) != mirrored);
+            let values = words(notes(&picked)[0]) - words(&c.name);
+            let all = all.max(counted(&picked).1);
+            longest = longest.max((all, format!("picked, {} on {}: {picked}", c.name, p.name)));
+            if values > NOTE_WORDS {
+                wrong.push(format!("a note of {values} words, {}: {picked}", p.name));
+            }
+            if all > MATERIAL_WORDS {
+                wrong.push(format!("{all} words, {}: {picked}", p.name));
+            }
             if few > groups::SHORT_WORDS || hidden || twice {
                 wrong.push(format!("{few} words, {}: {text}", p.name));
             }
@@ -1516,6 +1780,14 @@ fn no_card_put_together_is_too_long() {
     }
     for (title, text) in &drawn {
         check(title, text);
+    }
+    let mut now: Vec<_> = drawn
+        .iter()
+        .map(|(t, c)| (words(parts(c).0), t, c))
+        .collect();
+    now.sort();
+    for (n, title, card) in now.iter().rev().take(40) {
+        println!("at once {n}: {title}: {}", parts(card).0);
     }
     println!(
         "longest short part {}, longest card {}",
