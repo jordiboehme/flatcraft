@@ -3016,9 +3016,18 @@ struct NearIndex<'a> {
     grid: std::collections::HashMap<(i64, i64), Vec<(usize, usize)>>,
 }
 
+/// How many marks the lines of a [`NearIndex`] get for their length: 20 m of
+/// them at a reach of 0.01 mm.
+const MOST_MARKS: f64 = 2_000_000.0;
+
 impl<'a> NearIndex<'a> {
     fn new(lines: &'a [&'a [[f64; 2]]], reach: f64) -> Self {
-        let cell = 2.0 * reach;
+        let long = lines.iter().flat_map(|l| l.windows(2));
+        let long: f64 = long
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        // Larger cells find the same lines, they only look at more of them.
+        let cell = (2.0 * reach).max(2.0 * long / MOST_MARKS);
         let mut index = Self {
             lines,
             reach,
@@ -3255,15 +3264,33 @@ fn fill_rule(rule: FillRule) -> OverlayFill {
     }
 }
 
-/// How far from 0,0 a point may be for the overlay code, mm: farther than any
-/// mat, and near enough for it to count with.
-const OVERLAY_MM: f64 = 1e12;
+/// How far from 0,0 a point may be, mm: twice as far as any object, so that a
+/// stroke or an outline around it is never touched.
+const FARTHEST_MM: f64 = 2.0 * flatcraft_core::transform::MAX_PLACEMENT_MM;
+
+/// Whether a point has a place: it is a number, and not too far away.
+fn has_place(p: Point) -> bool {
+    p.x.abs() <= FARTHEST_MM && p.y.abs() <= FARTHEST_MM
+}
+
+/// How many points of the placed `path` have no place. An outline goes on without
+/// one that is too far away ([`for_overlay`]), and a job with one that is no
+/// number is refused.
+pub(crate) fn without_place(path: &BezPath) -> usize {
+    let of = |el: &PathEl| match *el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
+        PathEl::QuadTo(a, b) => vec![a, b],
+        PathEl::CurveTo(a, b, c) => vec![a, b, c],
+        PathEl::ClosePath => Vec::new(),
+    };
+    let points = path.elements().iter().flat_map(of);
+    points.filter(|p| !has_place(*p)).count()
+}
 
 /// `contours` without the points that the overlay code cannot take: one that is
 /// no number would stop the program there. Everything goes through here first.
 pub(crate) fn for_overlay(contours: &[Contour]) -> Cow<'_, [Contour]> {
-    // Also false for a point that is no number.
-    let good = |p: &[f64; 2]| p.iter().all(|v| v.abs() <= OVERLAY_MM);
+    let good = |p: &[f64; 2]| has_place(Point::new(p[0], p[1]));
     if contours.iter().flatten().all(good) {
         return Cow::Borrowed(contours);
     }
@@ -3396,6 +3423,31 @@ pub(crate) mod tests {
             }
             spurs(&bad, &[shape.to_vec()], 0.01);
         }
+    }
+
+    /// No design reaches farther than the size limit, and an edge that is as
+    /// long as the workshop takes no more marks than a few millions.
+    #[test]
+    fn a_far_point_and_a_long_edge_stay_cheap() {
+        let far = |x: f64| vec![vec![[0.0, 0.0], [x, 0.0], [10.0, 10.0], [0.0, 10.0]]];
+        assert_eq!(for_overlay(&far(1e6))[0].len(), 4);
+        assert_eq!(for_overlay(&far(1e7))[0].len(), 3);
+        let edge = [[0.0, 0.0], [60_000.0, 0.0]];
+        let lines = [&edge[..]];
+        let index = NearIndex::new(&lines, 0.01);
+        let marks = index.grid.len();
+        assert!(marks <= 2_100_000, "{marks}");
+        for x in [0.0, 0.013, 1234.5678, 59_999.99] {
+            for (y, near) in [
+                (0.0, true),
+                (0.0099, true),
+                (-0.0099, true),
+                (0.0101, false),
+            ] {
+                assert_eq!(index.near([x, y]), near, "{x} {y}");
+            }
+        }
+        assert!(!index.near([60_000.02, 0.0]) && !index.near([-0.02, 0.0]));
     }
 
     /// The path of [`spine_checked`].

@@ -151,11 +151,14 @@ pub enum Code {
     /// What is cut lies on an earlier cut the person ticked, or too near to
     /// one. Also when a ticked job has no outline: then nobody knows.
     OnEarlierCut,
+    /// Points of a shape that are no number or farther away than any design
+    /// reaches: they have no place, so it cannot be cut as drawn.
+    PointsLeftOut,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 44] = [
+    pub const ALL: [Code; 45] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -200,6 +203,7 @@ impl Code {
         Code::LinesCutNowhere,
         Code::HandwritingBlade,
         Code::OnEarlierCut,
+        Code::PointsLeftOut,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -249,6 +253,7 @@ impl Code {
             Code::LinesCutNowhere => "lines_cut_nowhere",
             Code::HandwritingBlade => "handwriting_blade",
             Code::OnEarlierCut => "on_earlier_cut",
+            Code::PointsLeftOut => "points_left_out",
         }
     }
 
@@ -299,6 +304,7 @@ impl Code {
             Code::LinesCutNowhere => "Lines cut in no step",
             Code::HandwritingBlade => "Handwriting under a blade",
             Code::OnEarlierCut => "On an earlier cut",
+            Code::PointsLeftOut => "Broken points",
         }
     }
 
@@ -361,6 +367,7 @@ impl Code {
             | Code::AutoArrangeOverflow
             | Code::AutoCopyOverflow
             | Code::LinesCutNowhere
+            | Code::PointsLeftOut
             // It ruins the cut, and it is about what is ticked now, not
             // about the project.
             | Code::OnEarlierCut
@@ -1567,6 +1574,26 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     let mut issues = Vec::new();
     let name = quoted(&o.name);
     let id = o.id.0;
+    let affine = o.transform.affine(o.local_bounds);
+    let broken = o.geometry.iter();
+    let broken: usize = broken
+        .map(|p| cutgeom::without_place(&(affine * &p.path)))
+        .sum();
+    if broken > 0 {
+        let what = count(broken, "point has", "points have");
+        issues.push(Issue {
+            code: Code::PointsLeftOut,
+            severity: Severity::Warning,
+            hidden: false,
+            object_ids: vec![id],
+            paths: broken,
+            message: format!(
+                "{name}: {what} no usable place, so the shape cannot be cut as it was drawn."
+            ),
+            hint: "The file has broken numbers there. Open it in your drawing app, draw that shape again or save the file again, then reload it here.".into(),
+            fixes: Vec::new(),
+        });
+    }
     if m.open > 0 {
         // In all lines a filled path is cut as drawn; object outlines cut
         // the edge of its fill, which is closed. They do not close a gap.
@@ -4535,6 +4562,34 @@ pub(crate) mod tests {
         i.object_ids.clear();
         mark_hidden(&input, std::slice::from_mut(&mut i));
         assert!(!i.hidden);
+    }
+
+    /// A point that is no number has no place. It is told
+    /// once for an object, however many there are.
+    #[test]
+    fn points_without_a_place_are_told_once() {
+        let mut doc = sheet_doc(3);
+        let id = doc.objects[1].id;
+        let bad = |doc: &flatcraft_core::document::Document| -> Vec<Issue> {
+            let all = check(&input_of(doc), None).issues;
+            let of = |i: &Issue| i.code.as_str() == "points_left_out";
+            all.into_iter().filter(of).collect()
+        };
+        assert!(bad(&doc).is_empty());
+        let o = doc.get_mut(id).unwrap();
+        let mut paths = o.geometry.to_vec();
+        for y in [5.0, 6.0] {
+            paths[0].path.line_to((f64::NAN, y));
+        }
+        o.geometry = std::sync::Arc::new(paths);
+        let told = bad(&doc);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((&told[0].object_ids, told[0].paths), (&vec![id.0], 2));
+        assert_eq!(told[0].severity, Severity::Warning);
+        assert!(
+            told[0].message.starts_with("'shape 1': 2 points"),
+            "{told:?}"
+        );
     }
 
     /// Only an inside outline blames its distance; outside or both ways
