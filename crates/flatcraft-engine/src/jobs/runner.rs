@@ -1340,9 +1340,9 @@ impl JobRunner {
             if named.steps[i].values_note.is_some() || named.steps[i].tool_note.is_some() {
                 again::notes_today(&mut named.to_mut().steps[i], then.as_deref(), &m);
             }
-            // The person says that this blade has no numbered cap: nobody
-            // can turn it to the number the job was made with.
-            if again::lost_its_cap(&named.steps[i], &m) {
+            // This blade has no numbered cap: nobody can turn it to the number
+            // the job was made with.
+            if again::lost_its_cap(&named.steps[i], &m, &job.profile) {
                 let step = &mut named.to_mut().steps[i];
                 step.tool = step.tool.clone().without_cap();
                 step.blade_depth = None;

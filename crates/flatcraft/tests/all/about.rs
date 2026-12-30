@@ -486,6 +486,15 @@ fn speed_above_the_maximum_goes_to_eleven() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    // A material that is not at the top speed already.
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
@@ -574,6 +583,15 @@ fn speed(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
 fn eleven_shown(dir: &tempfile::TempDir) -> (AppHarness, flatcraft_mcp::SharedSession) {
     let s = session(dir);
     import_square(&s);
+    // A material that is not at the top speed already.
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
     select_none(&s);
     let mut h = harness(dir, s.clone(), false);
     to_layout(&mut h);

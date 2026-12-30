@@ -441,6 +441,8 @@ pub(crate) enum Do {
     ChangeTool(MachineId, String, ToolField, String, bool),
     /// Whether a blade has a cap with numbers.
     SetCap(MachineId, String, bool),
+    /// The one blade of a machine without a list has a cap with numbers.
+    CapOfTheBlade(MachineId),
     RemoveTool(MachineId, String),
     /// Opens a web page (the plotter form of the issue tracker).
     OpenUrl(String),
@@ -1722,6 +1724,13 @@ impl FlatCraftApp {
                     let done = lock(&self.session).change_tool(&id, &tool, change);
                     if let Err(e) = done {
                         self.toast(Toast::error(e));
+                    }
+                }
+                Do::CapOfTheBlade(id) => {
+                    let done = lock(&self.session).give_the_blade_a_cap(&id);
+                    match done {
+                        Ok(tool) => self.ui.manage.tool = Some((id, tool)),
+                        Err(e) => self.toast(Toast::error(e)),
                     }
                 }
                 Do::RemoveTool(id, tool) => self.remove_tool(&id, &tool),

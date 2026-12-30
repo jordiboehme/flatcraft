@@ -736,7 +736,7 @@ fn debug_listing_shows_preview_and_last_sent() {
         h.query_by_label(&format!("Last sent: {gpgl}.txt"))
             .is_some()
     );
-    assert!(h.query_by_label("!5\t# speed 5").is_some());
+    assert!(h.query_by_label("!10\t# speed 10").is_some());
     h.get_by_role_and_label(Role::RadioButton, "Preview")
         .click();
     h.run_plan();
@@ -3568,21 +3568,23 @@ fn the_line_follows_the_default_material() {
             .and_then(|(_, r)| r.first())
             .map(|r| flatcraft_engine::recall::line(r, false))
     };
-    // The vinyl cuts at speed 5, force 8 on this machine.
+    // The vinyl cuts at speed 5, force 10 on this machine.
     let vinyl = line(&h);
     assert_eq!(
         vinyl.as_deref(),
-        Some("Force 8 (last good: 5), speed 5 (last good: 3)")
+        Some("Force 10 (last good: 5), speed 5 (last good: 3)")
     );
-    // The light cardstock cuts at speed 3 (the good cut's), and another
-    // force.
+    // For the light cardstock the good cut counts as its own: FlatCraft
+    // suggests what worked, so nothing differs.
     s.lock().unwrap().prefs.default_material = "cardstock-light".into();
     h.run_plan();
-    let card = line(&h);
-    assert!(
-        card.as_deref()
-            .is_some_and(|l| l.starts_with("Force ") && !l.contains("speed")),
-        "the line follows the default material: {card:?}"
+    assert_eq!(line(&h), None, "the line follows the default material");
+    // Copy paper has no good cut: the line names what it cuts with now.
+    s.lock().unwrap().prefs.default_material = "copy-paper".into();
+    h.run_plan();
+    assert_eq!(
+        line(&h).as_deref(),
+        Some("Force 15 (last good: 5), speed 10 (last good: 3)")
     );
 }
 

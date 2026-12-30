@@ -97,6 +97,16 @@ pub struct MachineFile {
     pub blades: Vec<String>,
     /// Mapping id, changed by hand whenever the anchors change.
     pub mapping: String,
+    /// The machine whose start values this one takes with the same numbers,
+    /// for every material without one of its own for it
+    /// ([`crate::starts::starts_on`]). That machine may take them from
+    /// another one itself.
+    #[serde(default)]
+    pub starts_like: Option<String>,
+    /// The same, but worked out: the force through grams, the speed through
+    /// mm/s. Never together with `starts_like`.
+    #[serde(default)]
+    pub starts_from: Option<String>,
     #[serde(default)]
     pub force: Option<AxisFile>,
     #[serde(default)]
@@ -104,6 +114,11 @@ pub struct MachineFile {
 }
 
 impl MachineFile {
+    /// The machine whose start values this one takes, if any.
+    pub fn starts_of(&self) -> Option<&str> {
+        self.starts_like.as_deref().or(self.starts_from.as_deref())
+    }
+
     /// The name without the brand in front: "Silhouette Cameo 2" -> "Cameo 2".
     /// A name that does not start with the brand, or is only the brand, stays.
     pub fn short_name(&self) -> &str {
@@ -121,6 +136,20 @@ impl MachineFile {
     }
 }
 
+/// What to set on the panel of a cutter that takes no force from FlatCraft:
+/// a reminder for the person, never a value of a job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Panel {
+    /// The plotter profiles it is for.
+    pub profiles: Vec<String>,
+    /// The force in grams.
+    pub force_g: f64,
+    pub speed_mm_s: f64,
+    /// How far the tip of the blade looks out of its holder.
+    pub blade_out_mm: f64,
+}
+
 /// A shipped starting value of a type or product: raw, per machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +162,10 @@ pub struct Start {
     pub force: u8,
     pub passes: u32,
     pub source: String,
+    /// The short name of the machine this one was worked out from
+    /// ([`crate::starts::starts_on`]). Never in a file.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub worked_out_from: Option<String>,
 }
 
 /// A material type: `types/<id>.toml`.
@@ -172,6 +205,10 @@ pub struct TypeFile {
     pub tips: String,
     #[serde(default, rename = "start")]
     pub start: Vec<Start>,
+    /// For cutters with a panel. Not written while empty: an older FlatCraft
+    /// does not know it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel: Vec<Panel>,
 }
 
 /// Every physical fact of a type, each one optional: what a product sets

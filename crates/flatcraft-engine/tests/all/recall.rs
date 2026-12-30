@@ -409,6 +409,7 @@ fn frozen(tool: Tool, ladder: Option<u8>) -> FrozenStep {
         offset_mm: None,
         values_note: None,
         tool_note: None,
+        panel: None,
         pen_values: false,
         blade_cut_m: None,
         summary: JobSummary {

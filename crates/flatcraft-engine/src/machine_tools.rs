@@ -157,9 +157,11 @@ impl MachineTool {
     }
 
     /// Whether the list itself says that this blade has no numbered cap: the
-    /// person said so, or added it and said nothing.
-    pub(crate) fn has_no_cap(&self) -> bool {
-        self.is_blade() && !(self.numbered_cap).unwrap_or_else(|| !is_added_blade(&self.id))
+    /// person said so, or said nothing about a blade that was added or that
+    /// has one `only_if_said`.
+    pub(crate) fn has_no_cap(&self, only_if_said: bool) -> bool {
+        let unless_said = !only_if_said && !is_added_blade(&self.id);
+        self.is_blade() && !self.numbered_cap.unwrap_or(unless_said)
     }
 
     // A right value takes the place of a damaged one: never both.

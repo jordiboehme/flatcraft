@@ -139,6 +139,7 @@ fn start(force: u8, depth: Option<u8>) -> Start {
         force,
         passes: 1,
         source: "Test".into(),
+        worked_out_from: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn suggestion(records: &[OwnRecord], f: u8) -> Suggestion {
         force: Some(&fm),
         speed: Some(&sm),
         key: &k,
+        model: CAMEO,
         machine_name: "Cameo 2",
     })
     .unwrap()
@@ -351,6 +353,7 @@ fn suggestion_in(m: &Materials, records: &[OwnRecord], hidden: &Hidden) -> Sugge
         force: Some(&fm),
         speed: Some(&sm),
         key: &k,
+        model: CAMEO,
         machine_name: "Cameo 2",
     })
     .unwrap()
@@ -386,12 +389,13 @@ fn a_new_app_version_never_changes_an_active_setting() {
         (12, Some(1), "r-1")
     );
 
-    // The update does move the suggestion, so the setting is what holds.
+    // The update does move the suggestion of a person without a cut. With
+    // the cut that worked it stays there, like the setting.
     let hidden = Hidden::default();
-    let f_old = suggestion_in(&old, &r, &hidden).force;
-    let f_new = suggestion_in(&new, &r, &hidden).force;
+    let of = |m: &Materials, r: &[OwnRecord]| suggestion_in(m, r, &hidden).force;
+    let (f_old, f_new) = (of(&old, &[]), of(&new, &[]));
     assert!(f_new < f_old, "old {f_old}, new {f_new}");
-    assert_ne!(f_new, 12);
+    assert_eq!((of(&old, &r), of(&new, &r)), (12, 12));
 }
 
 #[test]

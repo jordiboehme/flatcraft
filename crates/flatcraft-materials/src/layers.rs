@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::database::Database;
 use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack, MaterialGroup};
-use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFile};
+use crate::model::{Blade, FactsOverride, MachineFile, Panel, ProductFile, Start, TypeFile};
 use crate::own::{OwnLayer, slug};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -169,6 +169,21 @@ impl Materials {
         })
     }
 
+    /// What to set on the panel of a cutter with the plotter profile
+    /// `profile`, for the type `type_id`.
+    pub fn panel_of(&self, type_id: &str, profile: &str) -> Option<&Panel> {
+        let is_for = |p: &&Panel| p.profiles.iter().any(|id| id == profile);
+        self.find_type(type_id)?.0.panel.iter().find(is_for)
+    }
+
+    /// True for a plotter profile whose force is set on its panel in grams:
+    /// one that a shipped type has panel values for.
+    pub fn has_panel(&self, profile: &str) -> bool {
+        let types = self.read_only.iter().flat_map(|d| d.types.values());
+        let mut named = types.flat_map(|t| &t.panel).flat_map(|p| &p.profiles);
+        named.any(|id| id == profile)
+    }
+
     /// A type or a product by id. A product whose type is gone is not found.
     pub fn material_ref(&self, id: &str) -> Option<MaterialRef> {
         if let Some((p, own)) = self.find_product(id) {
@@ -249,6 +264,12 @@ impl Materials {
             .filter_map(|id| self.find_product(id))
             .filter_map(|(p, own)| self.product_ref(p, own))
             .collect()
+    }
+
+    /// The start values among `starts` that count on `machine`
+    /// ([`crate::starts::starts_on`]).
+    pub fn starts_on(&self, machine: &MachineFile, starts: &[Start]) -> Vec<Start> {
+        crate::starts::starts_on(machine, |id| self.machine(id), starts)
     }
 
     pub fn machine(&self, id: &str) -> Option<&MachineFile> {

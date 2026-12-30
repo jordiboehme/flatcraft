@@ -41,23 +41,23 @@ fn every_file_in_materials_parses_and_validates() {
 }
 
 #[test]
-fn each_type_gives_the_old_preset_values_on_the_cameo_2() {
+fn each_type_gives_its_start_value_on_the_cameo_2() {
     // (type id, speed, force, passes, blade depth)
     let table: [(&str, u8, u8, u32, u8); 14] = [
-        ("adhesive-vinyl-permanent", 5, 8, 1, 1),
-        ("adhesive-vinyl-removable", 5, 8, 1, 1),
-        ("heat-transfer-vinyl", 5, 4, 1, 2),
+        ("adhesive-vinyl-permanent", 5, 10, 1, 1),
+        ("adhesive-vinyl-removable", 5, 10, 1, 1),
+        ("heat-transfer-vinyl", 8, 4, 1, 2),
         ("heat-transfer-vinyl-glitter", 4, 18, 1, 3),
         ("heat-transfer-vinyl-flock", 4, 14, 1, 2),
-        ("sticker-paper", 4, 14, 1, 2),
-        ("copy-paper", 5, 10, 1, 2),
-        ("cardstock-light", 3, 10, 1, 3),
+        ("sticker-paper", 8, 14, 1, 2),
+        ("copy-paper", 10, 15, 1, 2),
+        ("cardstock-light", 4, 20, 1, 3),
         ("cardstock-heavy", 2, 33, 1, 7),
         ("kraft-paper", 3, 20, 1, 3),
-        ("vellum", 3, 19, 1, 1),
+        ("vellum", 6, 19, 1, 1),
         ("stencil-film", 5, 4, 1, 1),
-        ("window-cling", 5, 8, 1, 1),
-        ("magnet-sheet-thin", 1, 24, 1, 4),
+        ("window-cling", 8, 14, 1, 2),
+        ("magnet-sheet-thin", 1, 30, 1, 4),
     ];
     let db = Database::from_dir(&shipped_dir()).unwrap();
     let materials = Materials::new(vec![Arc::new(db.clone())], OwnLayer::default());
@@ -155,7 +155,29 @@ fn a_report_outside_its_machine_range_is_refused() {
 
 #[test]
 fn machine_profiles_must_agree_with_the_plotter_profiles() {
-    let root = shipped_dir();
+    // Only the machine of the Cameo 2 stays, with the start values made for
+    // it: `agree` then has one profile to list, and a new model needs no line
+    // here.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    copy_tree(&shipped_dir(), &root);
+    for e in std::fs::read_dir(root.join("machines")).unwrap() {
+        let path = e.unwrap().path();
+        if !path.ends_with("silhouette-cameo-2.toml") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    for e in std::fs::read_dir(root.join("types")).unwrap() {
+        let path = e.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.split("\n[[panel]]\n").next().unwrap();
+        let keep = |part: &&str| {
+            let first = part.lines().next().unwrap_or_default();
+            !first.starts_with("machine =") || first.contains(CAMEO)
+        };
+        let starts: Vec<&str> = text.split("\n[[start]]\n").filter(keep).collect();
+        std::fs::write(&path, starts.join("\n[[start]]\n")).unwrap();
+    }
     let agree = [
         ("silhouette-cameo-2".to_string(), Some(CAMEO.to_string())),
         ("file-output-gpgl-cameo2".to_string(), None),
@@ -174,4 +196,51 @@ fn machine_profiles_must_agree_with_the_plotter_profiles() {
     let missing = [("x".to_string(), Some(CAMEO.to_string()))];
     let problems = check_tree(&root, &missing);
     assert!(hard(&problems).iter().any(|p| p.message.contains("\"x\"")));
+}
+
+/// What to set on a panel: real numbers, for plotter profiles that are there
+/// and that take no force from FlatCraft.
+#[test]
+fn a_wrong_panel_value_is_an_error() {
+    let table = |profiles: &str, force: &str| {
+        format!(
+            "\n[[panel]]\nprofiles = {profiles}\nforce_g = {force}\nspeed_mm_s = 200\nblade_out_mm = 0.15\n"
+        )
+    };
+    let profiles = [
+        ("a-panel".to_string(), None),
+        ("silhouette-cameo-2".to_string(), Some(CAMEO.to_string())),
+    ];
+    let problems = |more: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(
+            &repo_root().join("crates/flatcraft-materials/tests/fixtures/tree"),
+            dir.path(),
+        );
+        let file = dir.path().join("types/adhesive-vinyl-permanent.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text + more).unwrap();
+        let all: Vec<String> = hard(&check_tree(dir.path(), &profiles))
+            .iter()
+            .map(|p| p.message.clone())
+            .filter(|m| m.starts_with("panel"))
+            .collect();
+        all.join("\n")
+    };
+    assert_eq!(problems(&table("[\"a-panel\"]", "70")), "");
+    let twice = table("[\"a-panel\"]", "70").repeat(2);
+    for (more, says) in [
+        (table("[\"a-panel\"]", "0"), "force_g must be above 0"),
+        (table("[\"a-panel\"]", "nan"), "force_g must be above 0"),
+        (table("[]", "70"), "profiles is empty"),
+        (twice, "is there twice"),
+        (table("[\"gone\"]", "70"), "does not exist"),
+        (
+            table("[\"silhouette-cameo-2\"]", "70"),
+            "takes its force from FlatCraft",
+        ),
+    ] {
+        let got = problems(&more);
+        assert!(got.contains(says), "{says}: {got}");
+    }
 }

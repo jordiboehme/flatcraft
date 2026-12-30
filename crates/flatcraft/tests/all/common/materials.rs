@@ -123,7 +123,9 @@ pub fn own_cuts(s: &SharedSession) {
     add(s, PAPER, 2, 7, Through::No, None);
     add(s, PAPER, 2, 10, Through::Yes, None);
     add(s, PAPER, 2, 11, Through::Yes, None);
-    add(s, VINYL_651, 1, 10, Through::Yes, Some(Backing::No));
+    // Neither at the start value nor at the suggestion: one mark would hide
+    // the other.
+    add(s, VINYL_651, 1, 8, Through::Yes, Some(Backing::No));
     add(s, VINYL_651, 1, 13, Through::Yes, Some(Backing::Yes));
     let machine = file_output(s);
     s.lock()

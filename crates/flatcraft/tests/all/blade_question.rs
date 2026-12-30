@@ -597,6 +597,22 @@ fn the_start_check_says_it_once() {
     assert_eq!(count(&h, LINE), 0);
 }
 
+/// The line about the blade nobody named stands over what to set on the panel.
+#[test]
+fn the_start_check_has_the_line_of_the_panel_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = garage(&dir, JINKA);
+    held::run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    let (h, _clock, _go) = sent(&dir, &s);
+    let panel = "Set on the panel: about 70 g and 200 mm/s. Let the blade stick out 0.15 mm.";
+    let blade = h.get_by_label_contains(LINE).rect();
+    assert!(blade.bottom() <= h.get_by_label(panel).rect().top());
+}
+
 /// The blade is picked while the start check waits.
 #[test]
 fn a_waiting_job_names_the_offset_it_was_made_with() {

@@ -31,6 +31,7 @@ use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
 use flatcraft_engine::machines::{self, Machine, MachineId, SaveTo};
+use flatcraft_engine::materials::{force_of, speed_of};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::start::{MAX_START_GAP_MM, Stay, wanted};
 use serde_json::json;
@@ -1143,7 +1144,7 @@ fn step_cap(snap: &Snapshot) -> Option<u8> {
 
 /// The blade depth the Material group shows: the step's own setting, else
 /// the depth the material resolved to, only for a plotter whose blade depth is set by
-/// hand (no automatic blade). A pen step shows it dimmed
+/// hand (no automatic blade) on a cap with numbers. A pen step shows it dimmed
 /// ([`blade_why`]).
 pub fn blade_text(snap: &Snapshot) -> Option<String> {
     let p = snap.plotter.as_ref()?;
@@ -1154,6 +1155,9 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
         return Some(n.to_string());
     }
     let m = snap.material.as_ref()?;
+    if m.no_cap {
+        return None;
+    }
     Some(
         m.blade_depth
             .map_or_else(|| "not known".to_string(), |d| format!("blade {d}")),
@@ -1320,8 +1324,11 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     };
     // Unset, a field shows what the step cuts with: for passes that is
     // its own pool's value (a step with its own blade setting), as in the
-    // Job panel; the change dot still compares with the material's own.
+    // Job panel; the change dot still compares with the material's own. A
+    // pen draws with its own speed and force.
     let unset = |i: usize| match (i, &values) {
+        (0, Some((_, m))) => Some(f64::from(speed_of(&step, m))),
+        (1, Some((_, m))) => Some(f64::from(force_of(&step, m))),
         (2, Some((_, m))) => Some(f64::from(m.passes)),
         _ => None,
     };
@@ -1375,7 +1382,13 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         let against = pen.unwrap_or(("the material", preset));
                         let n = bar_number(ui, name, setting, value, against, range, note);
                         if let Some(v) = n.set {
-                            set.push((key, v));
+                            let value = match v {
+                                Some(n) => json!(n.round() as u32),
+                                // The arrow: null removes this override only.
+                                None if setting == Setting::Passes => serde_json::Value::Null,
+                                None => snap.tool.reset_to(&step, Some(against.1 as u8)),
+                            };
+                            set.push((key, value));
                         }
                         if let Some(o) = n.over {
                             over = Some((o, range.1));
@@ -1407,12 +1420,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             speed: top as u32,
         });
     }
-    for (key, v) in set {
-        // null removes this override only.
-        let value = match v {
-            Some(n) => json!(n.round() as u32),
-            None => serde_json::Value::Null,
-        };
+    for (key, value) in set {
         cx.run(
             "job.set_overrides",
             job::with_step(snap, json!({ key: value })),

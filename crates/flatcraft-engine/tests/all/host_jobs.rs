@@ -672,6 +672,12 @@ fn a_firmware_job_is_unchanged() {
     user_plotter(d.config.path(), "old", "blade_offset_mm = 0.25\n");
     let mut s = session(&d);
     import(&mut s, SQUARE, "square");
+    // The values of then.
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 5, "force": 10 }),
+    );
     for id in ["file-output-gpgl-cameo2", "old"] {
         run(&mut s, "job.set_plotter", json!({ "id": id }));
         let result = job::build_input(&JobInput::of(&s).unwrap()).unwrap();
@@ -751,7 +757,11 @@ fn at_ten(body: &str, svg: &str) -> (JobInput, job::JobResult) {
     let mut s = session(&d);
     run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
     import(&mut s, svg, "part");
-    run(&mut s, "job.set_overrides", json!({ "speed": 10 }));
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "speed": 10, "force": 10 }),
+    );
     let input = JobInput::of(&s).unwrap();
     let result = job::build_input(&input).unwrap();
     (input, result)
@@ -840,6 +850,11 @@ fn a_firmware_job_ignores_the_switch() {
         let mut s = session(&d);
         run(&mut s, "job.set_plotter", json!({ "id": "mine" }));
         import(&mut s, SQUARE, "square");
+        run(
+            &mut s,
+            "job.set_overrides",
+            json!({ "speed": 5, "force": 10 }),
+        );
         let input = JobInput::of(&s).unwrap();
         assert_eq!(input.plotter.corner_speed, body != OFF);
         let result = job::build_input(&input).unwrap();

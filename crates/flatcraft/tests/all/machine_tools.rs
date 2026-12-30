@@ -1247,8 +1247,10 @@ fn a_new_blade_can_have_a_numbered_cap() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = add_machine(&s, JINKA, "Jinka");
+    // On a list, so that only the dialog has the box.
+    s.lock().unwrap().list_the_blade(&id).unwrap();
     let h = &mut window(&dir, &s, &id);
-    assert!(h.query_by_label(CAP).is_none(), "one blade: nothing new");
+    assert!(h.query_by_label(CAP).is_none());
     open_dialog(h);
     segment(h, "Angle: 60°");
     let top = |h: &AppHarness, role, label| h.get_by_role_and_label(role, label).rect().top();
@@ -1281,7 +1283,68 @@ fn a_new_blade_can_have_a_numbered_cap() {
     assert!(!ticked(h));
     assert_eq!(tool(&s, &id, "60° blade").numbered_cap, None);
     pick_tool(h, "First blade");
-    assert!(ticked(h), "the first blade keeps its cap");
+    assert!(!ticked(h), "a Jinka has no cap until the person says so");
+    click_cap(h);
+    assert!(ticked(h));
+    let first = s.lock().unwrap().machines.get(&id).unwrap().tools[0].clone();
+    assert_eq!(first.numbered_cap, Some(true));
+}
+
+/// The card of a blade without a cap leads to the box in Machines. It is
+/// there for the one blade of a machine without a list of tools, and a tick
+/// brings the number into the ribbon.
+#[test]
+fn the_one_blade_of_an_hpgl_cutter_can_have_a_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, JINKA, "Jinka");
+    held::run(&s, "job.set_plotter", serde_json::json!({ "id": JINKA }));
+    held::run(
+        &s,
+        "job.set_material",
+        serde_json::json!({ "id": "copy-paper" }),
+    );
+    let h = &mut window(&dir, &s, &id);
+    let prepare = |h: &mut AppHarness| {
+        app_mut(h).ui.workspace = Workspace::Prepare;
+        run(h);
+    };
+    prepare(h);
+    assert!(h.query_by_label("Blade").is_none(), "no number yet");
+    // The way the card names.
+    let way = flatcraft_engine::materials::NO_NUMBERED_CAP;
+    assert!(way.contains(&format!("turn on {CAP} for it in Machines")));
+    let file = dir.path().join("machines.toml");
+    let before = std::fs::read(&file).unwrap();
+    app_mut(h).ui.workspace = Workspace::Machines;
+    run(h);
+    assert!(!ticked(h));
+    let words = "sets how deep the blade cuts";
+    assert!(card_says(h, Role::CheckBox, CAP, words));
+    assert!(machine(&s, &id).tools.is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), before, "only looked at");
+    click_cap(h);
+    // The blade is on a list now, picked, with the box still in view.
+    assert!(ticked(h));
+    let tools = machine(&s, &id).tools;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].numbered_cap, Some(true));
+    prepare(h);
+    let blade = h.get_by_label("Blade").accesskit_node();
+    let shown = blade.value().unwrap_or_default();
+    assert!(shown.contains('2'), "{shown}");
+}
+
+/// A Silhouette has its numbers without a word, so its one blade has no box.
+#[test]
+fn the_one_blade_of_a_silhouette_has_no_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = add_machine(&s, CAMEO, "Cameo");
+    let h = &mut window(&dir, &s, &id);
+    assert!(shows(h, NEW_ONE), "the Blade row");
+    assert!(h.query_by_label(CAP).is_none());
 }
 
 /// A plotter that sets the depth of its blade itself has no cap to turn.

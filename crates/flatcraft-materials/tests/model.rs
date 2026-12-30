@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use flatcraft_materials::facts::{Band, CutIntent};
+use flatcraft_materials::model::TypeFile;
+use flatcraft_materials::starts::starts_on;
 use flatcraft_materials::{Database, Materials};
 
 fn fixture() -> PathBuf {
@@ -304,6 +306,217 @@ fn corner_mode_reads_the_documented_toml_form() {
     );
     let t: T = toml::from_str("corner_mode = \"Arc\"").unwrap();
     assert_eq!(t.corner_mode, CornerModeSpec::Arc);
+}
+
+/// A machine with a line `from` about its start values, or none.
+fn machine(id: &str, from: &str) -> String {
+    let (_, text) = MACHINE;
+    text.replace("\"m\"", &format!("\"{id}\"")) + from + AXES
+}
+
+/// [`machine`] with twice the pressure at every number, at half the speed.
+fn stronger(id: &str, from: &str) -> String {
+    machine(id, from)
+        .replace("10.0", "20.0")
+        .replace("100.0", "200.0")
+        .replace("50.0", "100.0")
+        .replace("mm_s = 200.0", "mm_s = 50.0")
+        .replace("mm_s = 100.0", "mm_s = 25.0")
+        .replace("mm_s = 20.0", "mm_s = 5.0")
+}
+
+const AXES: &str = r#"
+[force]
+word = "force"
+range = [1, 10]
+anchors = [{ value = 1, grams = 10.0 }, { value = 5, grams = 50.0 }, { value = 10, grams = 100.0 }]
+source = "A test"
+[speed]
+word = "speed"
+range = [1, 10]
+anchors = [{ value = 1, mm_s = 10.0 }, { value = 5, mm_s = 50.0 }, { value = 10, mm_s = 100.0 }]
+source = "A test"
+"#;
+
+fn start(kind: &str, machine: &str, force: u8) -> String {
+    format!(
+        "\n[[{kind}]]\nmachine = \"{machine}\"\nblade = \"b\"\nspeed = 5\nforce = {force}\npasses = 1\nsource = \"A test\"\n"
+    )
+}
+
+/// The start values of `machine` for a type with `starts`.
+fn starts(db: &Database, machine: &str, starts: &str) -> Vec<(u8, u8, Option<String>)> {
+    let read: TypeFile = toml::from_str(&ty("t", starts)).unwrap();
+    let here = &db.machines[machine];
+    starts_on(here, |id| db.machines.get(id), &read.start)
+        .into_iter()
+        .map(|s| {
+            assert_eq!(s.machine, machine);
+            (s.speed, s.force, s.worked_out_from)
+        })
+        .collect()
+}
+
+const LIKE_A: &str = "starts_like = \"a\"\n";
+const FROM_A: &str = "starts_from = \"a\"\n";
+
+/// A machine without a start value takes the one of the machine it names, with
+/// the same numbers or worked out, along a chain. Its own one always wins.
+#[test]
+fn a_machine_takes_its_starts_from_the_one_it_names() {
+    let db = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &machine("a", "")),
+        ("machines/b.toml", &machine("b", LIKE_A)),
+        ("machines/c.toml", &stronger("c", "starts_from = \"b\"\n")),
+        ("machines/d.toml", &stronger("d", "starts_like = \"c\"\n")),
+    ])
+    .unwrap();
+    let a = start("start", "a", 7);
+    let name = || Some(db.machines["b"].short_name().to_string());
+    assert_eq!(starts(&db, "a", &a), [(5, 7, None)]);
+    assert_eq!(starts(&db, "b", &a), [(5, 7, None)], "the same numbers");
+    // 70 g is 3.5 there: rounded down. 50 mm/s is its speed 10.
+    assert_eq!(starts(&db, "c", &a), [(10, 3, name())]);
+    assert_eq!(starts(&db, "d", &a), [(10, 3, name())], "like that one");
+    assert_eq!(
+        starts(&db, "c", &start("start", "a", 1)),
+        [(10, 1, name())],
+        "at least 1"
+    );
+    let own = a.clone() + &start("start", "c", 9);
+    assert_eq!(starts(&db, "c", &own), [(5, 9, None)], "its own one wins");
+    assert_eq!(starts(&db, "d", &own), [(5, 9, None)]);
+    assert_eq!(starts(&db, "b", &own), [(5, 7, None)]);
+}
+
+/// A start value for a machine nobody names is worked out for the others, when
+/// both have a force scale.
+#[test]
+fn a_start_for_one_machine_counts_on_the_others() {
+    let panel = machine("p", "")
+        .split("[force]")
+        .next()
+        .unwrap()
+        .to_string();
+    let db = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &machine("a", "")),
+        ("machines/b.toml", &machine("b", LIKE_A)),
+        ("machines/c.toml", &stronger("c", "")),
+        ("machines/p.toml", &panel),
+    ])
+    .unwrap();
+    let c = start("start", "c", 4);
+    let name = || Some(db.machines["c"].short_name().to_string());
+    for id in ["a", "b"] {
+        assert_eq!(starts(&db, id, &c), [(2, 8, name())], "{id}");
+    }
+    assert_eq!(starts(&db, "p", &c), [], "the panel sets its force");
+    let p = start("start", "p", 4);
+    assert_eq!(starts(&db, "a", &p), [], "nobody knows its grams");
+    assert_eq!(starts(&db, "p", &p), [(5, 4, None)]);
+}
+
+/// A name nobody has, a circle, both fields at once and a machine without a
+/// force scale are errors of the data. So is `worked_out_from` in a file.
+#[test]
+fn a_wrong_source_of_starts_is_refused() {
+    let (a, plain) = (machine("a", ""), "");
+    let of = |field: &str, id: &str| format!("{field} = \"{id}\"\n");
+    let both = LIKE_A.to_string() + FROM_A;
+    for (b, c, says) in [
+        (of("starts_like", "x"), plain.into(), "does not exist"),
+        (of("starts_from", "x"), plain.into(), "does not exist"),
+        (of("starts_like", "b"), plain.into(), "a circle: b, b"),
+        (
+            of("starts_from", "c"),
+            of("starts_like", "b"),
+            "a circle: b, c, b",
+        ),
+        (both, plain.into(), "only one of them"),
+    ] {
+        let (b, c) = (machine("b", &b), machine("c", &c));
+        let e = load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &a),
+            ("machines/b.toml", &b),
+            ("machines/c.toml", &c),
+        ])
+        .unwrap_err();
+        assert_eq!(e.path, "machines/b.toml");
+        assert!(e.message.contains(says), "{e}");
+    }
+    let panel = machine("b", FROM_A)
+        .split("[force]")
+        .next()
+        .unwrap()
+        .to_string();
+    let e = load(&[
+        MANIFEST,
+        BLADE,
+        ("machines/a.toml", &a),
+        ("machines/b.toml", &panel),
+    ]);
+    assert!(e.unwrap_err().message.contains("need a [force]"));
+    let told = start("start", "a", 4) + "worked_out_from = \"x\"\n";
+    let told = ty("t", &told);
+    assert!(
+        load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &a),
+            ("types/t.toml", &told)
+        ])
+        .is_err()
+    );
+}
+
+/// 210 g and 300 g at the top are 0.7: what comes out whole does not fall one
+/// step through the rounded numbers of the scales, and nothing is rounded up.
+#[test]
+fn whole_results_stay_whole() {
+    let db = Database::shipped();
+    for force in 1..=33_u32 {
+        let four = start("start", "silhouette-cameo-4", force as u8);
+        let got = starts(&db, "silhouette-cameo-5", &four);
+        let want = (force * 7 / 10).max(1) as u8;
+        assert_eq!((got[0].0, got[0].1), (5, want), "force {force}");
+    }
+}
+
+/// A start value that a machine takes with the same number must fit its own
+/// range; one that is worked out always does.
+#[test]
+fn a_taken_start_fits_the_machine() {
+    let small = |from: &str| {
+        machine("b", from)
+            .replace("range = [1, 10]", "range = [1, 5]")
+            .replace(
+                "{ value = 5, grams = 50.0 }, { value = 10, grams = 100.0 }",
+                "{ value = 3, grams = 30.0 }, { value = 5, grams = 50.0 }",
+            )
+            .replace(
+                "{ value = 5, mm_s = 50.0 }, { value = 10, mm_s = 100.0 }",
+                "{ value = 3, mm_s = 30.0 }, { value = 5, mm_s = 50.0 }",
+            )
+    };
+    let load_with = |from: &str, force: u8| {
+        load(&[
+            MANIFEST,
+            BLADE,
+            ("machines/a.toml", &machine("a", "")),
+            ("machines/b.toml", &small(from)),
+            ("types/t.toml", &ty("t", &start("start", "a", force))),
+        ])
+    };
+    load_with(LIKE_A, 4).unwrap();
+    assert_eq!(load_with(LIKE_A, 8).unwrap_err().path, "types/t.toml");
+    let db = load_with(FROM_A, 8).unwrap();
+    assert_eq!(starts(&db, "b", &start("start", "a", 8))[0].1, 5, "its top");
 }
 
 /// Every blade to pick by name, value for value as the report on blade

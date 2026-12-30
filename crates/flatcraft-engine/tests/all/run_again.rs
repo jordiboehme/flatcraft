@@ -4220,7 +4220,8 @@ fn a_speed_inside_a_line_needs_host_compensation() {
         ("a pen", HOST, Tool::Pen, damaged()),
     ] {
         let mut b = bench();
-        b.s.doc_mut().document.job.steps[0].tool = tool;
+        let step = &mut b.s.doc_mut().document.job.steps[0];
+        (step.tool, step.speed) = (tool, Some(5));
         let r = Recent::new(b);
         r.preset("File Output", gpgl, rest);
         let entry = r.ran("File Output");
@@ -5379,6 +5380,7 @@ fn a_job_in_another_language_than_the_plotter_is_refused() {
         previous: Setup::default(),
         blade_cut_m: None,
         steps_cut_m: Vec::new(),
+        panels: Vec::new(),
     };
     let got = repeat::rebuild(&kept, today, None);
     assert_eq!(got.map(|_| ()), refused(OTHER_PLOTTER));

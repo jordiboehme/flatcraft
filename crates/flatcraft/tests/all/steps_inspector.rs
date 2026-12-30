@@ -309,6 +309,7 @@ fn pen_dims_blade_only_settings() {
     h.hover_at(egui::pos2(700.0, 500.0));
     h.run_plan();
     assert!(has(&h, "Force"), "a pen still has its force");
+    assert!(!has(&h, "Force (modified)"), "that of a new pen step");
     // The Cut bar's Blade line stays too, dimmed.
     to_cut(&mut h);
     wait_for_workers(&mut h);
@@ -317,6 +318,30 @@ fn pen_dims_blade_only_settings() {
         .find(|n| n.accesskit_node().role() == Role::TextInput)
         .expect("the Blade line stays for a pen");
     assert!(blade.accesskit_node().is_disabled(), "dimmed");
+}
+
+/// A pen step without a pen of the list is compared with what a new one starts
+/// with, not with the material, and its arrow puts that back.
+#[test]
+fn a_new_pen_step_has_no_changed_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    two_steps(&s);
+    exec(&s, "steps.set", json!({ "id": 2, "tool": "pen" }));
+    let mut h = prepare(&dir, &s);
+    let changed = ["Force (modified)", "Speed (modified)"];
+    assert!(changed.iter().all(|l| !has(&h, l)), "in Layout");
+    to_cut(&mut h);
+    assert!(changed.iter().all(|l| !has(&h, l)), "in Prepare");
+    // The material's own force is a change for a pen.
+    exec(&s, "job.set_overrides", json!({ "force": 15 }));
+    to_layout(&mut h);
+    h.run_plan();
+    assert!(has(&h, "Force (modified)"));
+    h.get_by_role_and_label(Role::Button, "Reset force").click();
+    h.run_plan();
+    assert_eq!(step(&s, 2).force, Some(10));
+    assert!(changed.iter().all(|l| !has(&h, l)));
 }
 
 #[test]

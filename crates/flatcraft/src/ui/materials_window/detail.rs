@@ -19,7 +19,7 @@ use flatcraft_materials::mapping;
 use flatcraft_materials::observe::ObsSource;
 use flatcraft_materials::record::{CutResult, RecordOrigin};
 use flatcraft_materials::setting::SettingState;
-use flatcraft_materials::suggest::{Confidence, Suggestion, lower_standard_higher};
+use flatcraft_materials::suggest::{Confidence, NoRange, Suggestion, lower_standard_higher};
 
 use super::list::{Conv, Units};
 use super::{Do, parts, text};
@@ -543,13 +543,13 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
         text::SUGGESTS_TITLE,
         &values_hint(p.detail, s),
     );
-    let range = if s.range.0 == s.range.1 && s.wide {
-        text::NO_RANGE.to_string()
-    } else {
-        text::range(
+    let range = match s.no_range {
+        Some(NoRange::CutsDisagree) => text::NO_RANGE.to_string(),
+        Some(NoRange::TooFewCuts) => text::NO_RANGE_YET.to_string(),
+        None => text::range(
             &force_text(p, s.range.0, None, false),
             &force_text(p, s.range.1, None, false),
-        )
+        ),
     };
     line(ui, &range, t.text, text::SUGGESTS_TITLE, text::RANGE_HINT);
     let word = s.confidence.word();

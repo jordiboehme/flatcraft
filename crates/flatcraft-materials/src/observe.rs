@@ -46,6 +46,9 @@ pub struct Observation {
     pub speed_mm_s: Option<f64>,
     pub result: CutResult,
     pub weight: f64,
+    /// How long ago an own cut was made, in days; 0 when nobody knows, and
+    /// for a report.
+    pub age_days: f64,
     pub own: bool,
     pub source: ObsSource,
     pub raw: RecordCut,
@@ -227,6 +230,7 @@ impl Builder<'_> {
             speed_mm_s,
             result: cut.result,
             weight: w,
+            age_days,
             own,
             source,
             raw: cut.clone(),

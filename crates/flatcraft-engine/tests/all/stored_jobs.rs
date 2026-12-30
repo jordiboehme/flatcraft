@@ -191,6 +191,8 @@ fn assert_same_step(a: &FrozenStep, b: &FrozenStep) {
         payload: b.payload.clone(),
         result: None,
         stored: b.stored.clone(),
+        // Looked up again when the job runs again, not kept.
+        panel: None,
         ..a.clone()
     };
     assert_eq!(&rest, b);
@@ -1353,6 +1355,7 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
         offset_mm: None,
         values_note: None,
         tool_note: None,
+        panel: None,
         pen_values: false,
         blade_cut_m: None,
         payload: Payload::Commands(payload),

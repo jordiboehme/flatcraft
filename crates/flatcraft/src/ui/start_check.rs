@@ -1324,7 +1324,17 @@ pub(crate) fn body(
                 "Material",
                 (&named, sheet.as_ref()),
                 (numbers.as_deref(), None),
-                |_| {},
+                |ui| {
+                    // What only the person can set, on the cutter's panel.
+                    let Some(line) = &c.panel else { return };
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(line).color(t.text_dim))
+                            .wrap()
+                            .selectable(false),
+                    );
+                    let (title, text) = flatcraft_engine::materials::panel_card(line);
+                    card(&r, title, text, None, false);
+                },
             );
             match &c.tool {
                 ToolLine::Pen { name } => {
@@ -1342,6 +1352,8 @@ pub(crate) fn body(
                         |_| {},
                     );
                 }
+                // A blade with neither a name nor a cap to turn: nothing to say.
+                ToolLine::Blade { .. } if !c.names_tool => {}
                 ToolLine::Blade { setting, name } => {
                     let value = blade_line(name.as_deref(), setting.as_deref());
                     // A named blade without a cap has none to turn.

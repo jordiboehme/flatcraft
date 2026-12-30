@@ -748,12 +748,11 @@ impl Eleven {
     }
 }
 
-/// The speed the job cuts at: the override, else the material's own.
+/// The speed the step runs at, as the job sends it.
 fn effective_speed(snap: &Snapshot) -> Option<u32> {
-    snap.step()
-        .speed
-        .or(snap.material.as_ref().map(|m| m.speed))
-        .map(u32::from)
+    let step = snap.step();
+    let of = |m| flatcraft_engine::materials::speed_of(step, m);
+    (snap.material.as_ref().map(of).or(step.speed)).map(u32::from)
 }
 
 impl Default for PrepareState {
@@ -1796,6 +1795,9 @@ pub struct Snapshot {
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
     pub suggestion: Option<flatcraft_materials::suggest::Suggestion>,
+    /// What to set on the panel of a cutter that takes no force from
+    /// FlatCraft, for the active step: a quiet line on the Job card.
+    pub panel: Option<String>,
     /// The type's setting for a product without one, for the
     /// suggestion's card.
     pub type_hint: Option<String>,
@@ -2739,8 +2741,8 @@ fn recall_now(
         step_id: step.id.0,
         name: step.name.clone(),
         material_id: step.material_id.clone(),
-        speed: step.speed.unwrap_or(m.speed),
-        force: step.force.unwrap_or(m.force),
+        speed: flatcraft_engine::materials::speed_of(step, &m),
+        force: flatcraft_engine::materials::force_of(step, &m),
         passes: step.passes.unwrap_or(m.passes),
         blade: s.blade_of_cut(step, profile, Some(&machine.id)),
         blade_depth: flatcraft_engine::materials::step_depth(step, &m),
@@ -2903,6 +2905,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .and_then(|p| s.resolve_material(step, p, values.as_ref()).ok())
         };
         let material = resolve(active_step);
+        // What the job is written with (see `cut_bar::written_with`).
+        let written = choice.cut_plotter.as_ref().or(plotter.as_ref());
+        let panel = written.and_then(|p| s.panel_line_of(active_step, p));
         // Without the step's passes and blade setting: the material's own
         // values, the base of their change dots.
         let material_default =
@@ -3517,6 +3522,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             blade_question,
             own_offsets,
             suggestion: job_lines.suggestion,
+            panel,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,
             // Filled in below, from the boxes of the objects' shapes.

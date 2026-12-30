@@ -3,7 +3,9 @@
 # Found: blade 2 to 4, force 14 to 33, speed 4 to 5, one or two passes.
 # Picked: blade 2, force 14, speed 4, one pass. If the flock does not come
 # free, turn the blade to 3 before you raise the force much. The sources are
-# far apart: one of the two least certain starting values.
+# far apart: one of the two least certain starting values. No list names the
+# Portrait 3 and 4 (a careful guess there, the same values) and the Cameo 5
+# models (FlatCraft works out a careful guess).
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S2: https://assets.stahls.com/stahls/content/pdf/education/craft-cutter-settings-stahls-htv.pdf
@@ -31,3 +33,11 @@ speed = 4
 force = 14
 passes = 1
 source = "docs/materials.md: gentle end of the range, least sure of all"
+
+# What to set on the panel of a cutter that takes no force from FlatCraft: a
+# first value for a test cut (docs/materials.md).
+[[panel]]
+profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351", "vevor-sk-720t", "vevor-eh-720ts", "uscutter-mh-mk2"]
+force_g = 100
+speed_mm_s = 200
+blade_out_mm = 0.3

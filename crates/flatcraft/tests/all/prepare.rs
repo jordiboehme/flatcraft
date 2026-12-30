@@ -631,6 +631,15 @@ fn typed_speed_is_one_command() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    // A material that is not at the top speed already.
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_material",
+            serde_json::json!({ "id": "adhesive-vinyl-permanent" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
     select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_layout(&mut h);
