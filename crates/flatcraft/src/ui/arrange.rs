@@ -246,11 +246,22 @@ pub fn remembered_spacing(memory: &Values, between_mm: f64) -> f64 {
         .unwrap_or(between_mm)
 }
 
-/// The person changed the distance between objects from `was_mm` to `now_mm`
-/// in Settings, here or in another window: the cards start with it from now
-/// on. In a card that is open a number the person typed stays.
-pub fn follow_distance(st: &mut PrepareState, was_mm: f64, now_mm: f64) {
+/// The preferences may have been read again. When the person changed the
+/// distance between objects from `was_mm` to `now_mm` in Settings, here or in
+/// another window, the cards start with it from now on. `stored` is what the
+/// cards ran with last by the preferences: a distance that is gone there was
+/// changed too, even when it is back at `was_mm` by now. In a card that is
+/// open a number the person typed stays.
+pub fn follow_distance(
+    st: &mut PrepareState,
+    (was_mm, now_mm): (f64, f64),
+    stored: &std::collections::BTreeMap<String, String>,
+) {
     for key in flatcraft_engine::prefs::DISTANCE_CARDS {
+        let gone = !stored.contains_key(key) && st.panel_last.contains_key(key);
+        if was_mm == now_mm && !gone {
+            continue;
+        }
         let last = st.panel_last.remove(key).and_then(|v| v.as_f64());
         let open = st.panel.as_mut().and_then(|p| p.card.values.get_mut(key));
         if let Some(v) = open.filter(|v| v.as_f64() == Some(last.unwrap_or(was_mm))) {

@@ -185,8 +185,8 @@ fn a_command_takes_the_setting_unless_it_has_a_distance() {
     let mut wrong = Vec::new();
     for (command, n, params, fields) in commands {
         for setting in [5.0, 20.0, 0.0] {
-            for own in [false, true] {
-                if own && fields.is_empty() {
+            for own in [None, Some(Value::Null), Some(json!(3.0))] {
+                if own.is_some() && fields.is_empty() {
                     continue;
                 }
                 let d = dirs();
@@ -194,13 +194,14 @@ fn a_command_takes_the_setting_unless_it_has_a_distance() {
                 s.prefs.object_distance_mm = setting;
                 let ids = squares(&mut s, n);
                 let mut p = params(&ids, &frame);
-                if own {
-                    fields.iter().for_each(|f| p[*f] = 3.0.into());
+                if let Some(own) = &own {
+                    fields.iter().for_each(|f| p[*f] = own.clone());
                 }
                 agent(&mut s, command, p);
-                let (is, should) = (least(&s), if own { 3.0 } else { setting });
+                let typed = own.as_ref().and_then(Value::as_f64);
+                let (is, should) = (least(&s), typed.unwrap_or(setting));
                 if (is - should).abs() > 0.01 {
-                    wrong.push(format!("{command} own {own}: {is}, not {should}"));
+                    wrong.push(format!("{command} own {own:?}: {is}, not {should}"));
                 }
             }
         }
@@ -238,11 +239,18 @@ fn a_group_that_is_there_does_not_move() {
     let made = agent(&mut s, "group.auto_arrange", p);
     let design = |s: &Session| format!("{:?}", s.doc().document);
     let before = design(&s);
+    let were: Vec<Rect> = ids.iter().map(|id| box_of(&s, *id)).collect();
     let undo = s.doc().undo.undo_len();
     s.update_prefs(|p| p.set_object_distance(20.0)).unwrap();
     earlier::follow_setting(&mut s).unwrap();
     assert_eq!(design(&s), before);
     assert_eq!(s.doc().undo.undo_len(), undo);
+    let folder = tempfile::tempdir().unwrap();
+    let path = json!({ "path": folder.path().join("group.flatcraft") });
+    agent(&mut s, "project.save", path.clone());
+    agent(&mut s, "project.open", path);
+    let boxes = |s: &Session| ids.iter().map(|id| box_of(s, *id)).collect::<Vec<_>>();
+    assert_eq!(boxes(&s), were, "saved and opened again");
     // It arranges again, with its own distance.
     let one = json!({ "ids": [ids[0]] });
     agent(&mut s, "object.delete", one);

@@ -157,10 +157,11 @@ impl Cuts {
         let Some(earlier) = earlier.filter(|e| e.on) else {
             return Some(Vec::new());
         };
-        // The settings only when the machine has no distance of its own.
+        // The settings only when the machine has no distance of its own. A
+        // file that cannot be read counts as the defaults, as at the start.
         let between_mm = match earlier.distance_mm {
             Some(mm) => mm,
-            None => Preferences::read(config_dir).ok()?.object_distance(),
+            None => (Preferences::read(config_dir).unwrap_or_default()).object_distance(),
         };
         let log = OnceLock::new();
         let around = Around::over(

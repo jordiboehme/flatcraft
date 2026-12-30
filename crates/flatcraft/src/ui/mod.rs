@@ -7287,16 +7287,12 @@ fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
         let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.
         let theme = app.ui.settings.preview_theme.unwrap_or(s.prefs.theme);
-        (
-            theme,
-            s.take_prefs_warning(),
-            tips,
-            s.prefs.object_distance(),
-        )
+        let change = (app.distance_seen, s.prefs.object_distance());
+        arrange::follow_distance(&mut app.ui.prepare, change, &s.prefs.tool_cards);
+        (theme, s.take_prefs_warning(), tips, change.1)
     };
     let was = std::mem::replace(&mut app.distance_seen, distance);
     if was != distance {
-        arrange::follow_distance(&mut app.ui.prepare, was, distance);
         app.ui.jobs.together.follow_distance();
     }
     if let Some(tips) = tips {

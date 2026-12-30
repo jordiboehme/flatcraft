@@ -696,7 +696,7 @@ fn the_preferences_stay() {
     // The gap of the call is the one that counts: two pieces side by side.
     let width = |gap: Value| {
         let mut p = json!({ "entries": [{ "id": id, "count": 2 }], "allow_turning": false });
-        if !gap.is_null() {
+        if gap != "none" {
             p["gap_mm"] = gap;
         }
         let made = desk.agent("cut_list.cut_together", p);
@@ -705,7 +705,8 @@ fn the_preferences_stay() {
         desk.agent("jobs.cancel", job);
         size
     };
-    assert_eq!(width(Value::Null), json!([85.0, 20.0]), "5 mm");
+    assert_eq!(width(json!("none")), json!([85.0, 20.0]), "5 mm");
+    assert_eq!(width(Value::Null), json!([85.0, 20.0]), "null is none");
     assert_eq!(width(json!(30)), json!([110.0, 20.0]));
     assert_eq!(width(json!(0)), json!([80.0, 20.0]));
     assert_eq!(desk.lock().prefs, loaded);

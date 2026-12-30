@@ -276,7 +276,7 @@ const fn hint_row(
 
 /// The default distance between objects, in Arranging.
 pub const OBJECT_DISTANCE: &str = "Distance between objects";
-pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. 5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. A new number counts everywhere again, also where you typed another one. Groups you already have keep theirs.";
+pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. 5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. A new number counts everywhere again, also where you typed another one. Groups you already have keep theirs. 5 mm by default.";
 
 /// The setting is stored, the file of the machines could not be.
 pub const CUTS_DID_NOT_FOLLOW: &str = "The new distance between objects is saved, but the distance to earlier cuts stayed as it was. You can change it under \"Place next to earlier cuts\".";

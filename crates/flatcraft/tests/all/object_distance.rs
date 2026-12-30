@@ -4,14 +4,14 @@
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::earlier as cuts;
-use flatcraft::ui::inspector::tool_card::Values;
+use flatcraft::ui::inspector::tool_card;
 use flatcraft::ui::jobs::together;
 use flatcraft::ui::settings_window::{OBJECT_DISTANCE, OBJECT_DISTANCE_CARD, search};
 use flatcraft::ui::toasts::ToastKind;
 use flatcraft::ui::{arrange, prepare, tools};
 use flatcraft_engine::earlier;
 use flatcraft_engine::machines::{self, Machines};
-use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::prefs::{DISTANCE_CARDS, Preferences};
 use serde_json::json;
 
 use crate::common::held::run;
@@ -68,6 +68,12 @@ fn typed(w: &Window) {
     .unwrap();
     let key = earlier::key(&s).unwrap();
     earlier::set_distance(&mut s, &key, 9.0).unwrap();
+}
+
+/// What the window has read of it when it starts.
+fn remember(w: &mut Window) {
+    let last = arrange::memory_from_prefs(&w.s.lock().unwrap().prefs.tool_cards);
+    app_mut(&mut w.h).ui.prepare.panel_last = last;
 }
 
 /// The gaps the cards open with: Arrange once, then the copies X and Y.
@@ -132,10 +138,7 @@ fn a_change_reaches_everything_that_arranges() {
         ids
     });
     typed(&w);
-    app_mut(&mut w.h).ui.prepare.panel_last = {
-        let s = w.s.lock().unwrap();
-        arrange::memory_from_prefs(&s.prefs.tool_cards)
-    };
+    remember(&mut w);
     select(&w.s, &[ids[2]]);
     assert_eq!(opened(&mut w), [7.5, 3.0, 4.0], "what was typed");
     let (design, undo) = (document_bytes(&w.s), undo_len(&w.s));
@@ -186,10 +189,9 @@ fn an_open_card_follows_where_nothing_was_typed() {
 fn a_change_in_another_window_counts_here() {
     let (mut w, id) = window(|s, _| square_at(s, 30.0));
     select(&w.s, &[id]);
-    let mut last = Values::new();
-    last.insert("arrange.auto spacing_mm".into(), json!(7.5));
-    app_mut(&mut w.h).ui.prepare.panel_last = last;
-    assert_eq!(opened(&mut w), [7.5, 5.0, 5.0]);
+    typed(&w);
+    remember(&mut w);
+    assert_eq!(opened(&mut w), [7.5, 3.0, 4.0]);
     let now = {
         let s = w.s.lock().unwrap();
         let change = |p: &mut Preferences| p.set_object_distance(20.0);
@@ -200,7 +202,39 @@ fn a_change_in_another_window_counts_here() {
     w.s.lock().unwrap().prefs = now;
     w.h.run_plan();
     assert_eq!(opened(&mut w), [20.0; 3]);
-    assert_eq!(to_earlier(&w), 20.0);
+}
+
+/// Another window changed it to 20 and back before this one looked: what was
+/// typed is gone there, so it is gone here.
+#[test]
+fn a_change_there_and_back_counts_here() {
+    let (mut w, id) = window(|s, _| square_at(s, 30.0));
+    typed(&w);
+    remember(&mut w);
+    select(&w.s, &[id]);
+    assert_eq!(opened(&mut w), [7.5, 3.0, 4.0]);
+    let mut now = w.s.lock().unwrap().prefs.clone();
+    now.set_object_distance(20.0);
+    now.set_object_distance(5.0);
+    w.s.lock().unwrap().prefs = now;
+    w.h.run_plan();
+    assert_eq!(opened(&mut w), [5.0; 3]);
+    let last = &app(&w.h).ui.prepare.panel_last;
+    assert_eq!(
+        last["arrange.auto allow_turning"], true,
+        "only the distances"
+    );
+}
+
+#[test]
+fn the_keys_of_the_distances_are_those_of_the_cards() {
+    let fields = [
+        ("arrange.auto", "spacing_mm"),
+        ("object.copies", "gap_x_mm"),
+        ("object.copies", "gap_y_mm"),
+    ];
+    let keys = fields.map(|(command, path)| tool_card::key(command, path));
+    assert_eq!(keys, DISTANCE_CARDS);
 }
 
 /// The file of the machines cannot be written: the setting is saved, and a
@@ -260,4 +294,5 @@ fn the_fields_say_where_the_distance_comes_from() {
         assert!(text.contains(OBJECT_DISTANCE), "{text}");
     }
     assert!(OBJECT_DISTANCE_CARD.contains("20 mm"));
+    assert!(OBJECT_DISTANCE_CARD.ends_with("5 mm by default."));
 }
