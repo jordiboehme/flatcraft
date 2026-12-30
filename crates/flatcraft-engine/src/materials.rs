@@ -238,6 +238,13 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
     step.tool == Tool::Blade && m.source == ValueSource::NoData && step.force.is_none()
 }
 
+/// Whether a blade of `plotter` has a cap with numbers only when the person
+/// says so: the numbers of the materials are those of Silhouette caps, and an
+/// HPGL cutter has none of them.
+pub(crate) fn caps_only_if_said(plotter: &PlotterProfile) -> bool {
+    matches!(plotter.protocol, Protocol::Hpgl { .. })
+}
+
 /// The numbers of a cap nobody knows more about.
 const CAP_NUMBERS: [u8; 2] = [1, 10];
 
@@ -651,6 +658,7 @@ impl Session {
         match said {
             Some(false) => None,
             Some(true) => range(blade).or(Some(CAP_NUMBERS)),
+            None if m.is_some_and(|m| self.no_cap_unless_said(m)) => None,
             None => range(blade),
         }
     }
@@ -658,8 +666,11 @@ impl Session {
     /// Whether the blade `tool` of the list of `m` has a numbered cap while
     /// the person says nothing about it: the blade that was there goes by the
     /// material data, and keeps its cap on a machine without any. An added
-    /// one has none.
+    /// one has none, and no blade of an HPGL cutter ([`caps_only_if_said`]).
     pub(crate) fn cap_unless_said(&self, m: &Machine, tool: &str) -> bool {
+        if self.no_cap_unless_said(m) {
+            return false;
+        }
         let file = material_machine_of(&self.profiles, &m.profile_id)
             .and_then(|model| self.materials.data.machine(&model));
         match file {
@@ -669,6 +680,12 @@ impl Session {
             }
             None => !crate::machine_tools::is_added_blade(tool),
         }
+    }
+
+    /// [`caps_only_if_said`] for the preset of `m`.
+    fn no_cap_unless_said(&self, m: &Machine) -> bool {
+        let preset = self.profiles.plotter(&m.profile_id);
+        preset.is_ok_and(|p| caps_only_if_said(&p))
     }
 
     /// Whether the plotter of `m` sets the depth of its blade itself: then no
@@ -706,7 +723,8 @@ impl Session {
     /// Whether a cap setting of `step` counts in a job on `plotter` (the
     /// person's `machine`): false for a blade FlatCraft knows no numbered cap
     /// of. It goes by the blade the step uses, also on a plotter without
-    /// material data. A machine without a list of tools stays as it was.
+    /// material data. A machine without a list of tools stays as it was, but
+    /// for an HPGL cutter: its blades have none until the person says so.
     pub fn numbered_cap(
         &self,
         step: &Step,
@@ -716,15 +734,17 @@ impl Session {
         if step.tool != Tool::Blade {
             return true;
         }
+        let unless_said = !caps_only_if_said(plotter);
         let own = self.own_machine(plotter, machine);
         let Some(m) = own.as_ref().and_then(|id| self.machines.get(id)) else {
-            return true;
+            return unless_said;
         };
         let Some(tool) = self.tool_of(step, plotter, machine).id else {
-            return true;
+            return unless_said;
         };
         match m.tool(&tool) {
             Some(tool) => self.has_numbered_cap(m, tool),
+            None if !unless_said => false,
             None => m.tools.is_empty() || self.cap_unless_said(m, &tool),
         }
     }

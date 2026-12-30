@@ -1144,7 +1144,7 @@ fn step_cap(snap: &Snapshot) -> Option<u8> {
 
 /// The blade depth the Material group shows: the step's own setting, else
 /// the depth the material resolved to, only for a plotter whose blade depth is set by
-/// hand (no automatic blade). A pen step shows it dimmed
+/// hand (no automatic blade) on a cap with numbers. A pen step shows it dimmed
 /// ([`blade_why`]).
 pub fn blade_text(snap: &Snapshot) -> Option<String> {
     let p = snap.plotter.as_ref()?;
@@ -1155,6 +1155,9 @@ pub fn blade_text(snap: &Snapshot) -> Option<String> {
         return Some(n.to_string());
     }
     let m = snap.material.as_ref()?;
+    if m.no_cap {
+        return None;
+    }
     Some(
         m.blade_depth
             .map_or_else(|| "not known".to_string(), |d| format!("blade {d}")),

@@ -733,6 +733,10 @@ pub fn build(
         force: step.force,
         passes: step.passes,
         tool: step.tool.clone(),
+        names_tool: step.tool.tool() != Tool::Blade
+            || step.tool.name().is_some()
+            || step.tool.setting().is_some()
+            || !crate::materials::caps_only_if_said(&job.profile),
         hand_actions: hand_actions(&before, job, i),
         machine_changes: machine_changes(&before, job, i),
         note: step.step.note.clone(),

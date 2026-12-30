@@ -172,6 +172,10 @@ pub struct Check {
     pub force: u8,
     pub passes: u32,
     pub tool: ToolLine,
+    /// Whether the window has a line for the tool: not for a blade that has
+    /// neither a name nor a cap with numbers.
+    #[serde(skip)]
+    pub names_tool: bool,
     /// What the person does by hand before this step, in order, one
     /// sentence each ("Do this now"): the step's note, the tool swap, the
     /// blade cap, the material and the mat. Against the step before, or

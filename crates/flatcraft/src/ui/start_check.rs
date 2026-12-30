@@ -1352,6 +1352,8 @@ pub(crate) fn body(
                         |_| {},
                     );
                 }
+                // A blade with neither a name nor a cap to turn: nothing to say.
+                ToolLine::Blade { .. } if !c.names_tool => {}
                 ToolLine::Blade { setting, name } => {
                     let value = blade_line(name.as_deref(), setting.as_deref());
                     // A named blade without a cap has none to turn.

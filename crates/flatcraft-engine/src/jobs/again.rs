@@ -789,11 +789,17 @@ pub(super) fn notes_today(step: &mut FrozenStep, then: Option<&str>, machine: &M
     }
 }
 
-/// Whether the person took the numbered cap from the blade of `step` since it
-/// was frozen with a number for it.
-pub(super) fn lost_its_cap(step: &FrozenStep, machine: &Machine) -> bool {
+/// Whether `step` was frozen with a number for the cap of its blade that
+/// nobody can turn it to: the person took the cap away since, or the job for
+/// the HPGL cutter `made_for` is from when FlatCraft still named one there.
+pub(super) fn lost_its_cap(
+    step: &FrozenStep,
+    machine: &Machine,
+    made_for: &PlotterProfile,
+) -> bool {
+    let only_if_said = crate::materials::caps_only_if_said(made_for);
     let tool = step.tool_id.as_deref().and_then(|id| machine.tool(id));
-    step.tool.setting().is_some() && tool.is_some_and(|t| t.has_no_cap())
+    step.tool.setting().is_some() && tool.map_or(only_if_said, |t| t.has_no_cap(only_if_said))
 }
 
 /// Whether [`with_its_blade`] has something to say of `step`.

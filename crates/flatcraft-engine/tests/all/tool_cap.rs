@@ -5,14 +5,14 @@ use crate::common;
 
 use common::{Dirs, dirs, import_svg, run, session};
 use flatcraft_core::document::{Step, StepId};
-use flatcraft_device::ProfileStore;
+use flatcraft_device::{ProfileStore, Protocol};
 use flatcraft_engine::Preferences;
 use flatcraft_engine::machine_tools::{NewTool, ToolChange};
 use flatcraft_engine::machines::{FILE_NAME, MachineId, Machines};
 use flatcraft_engine::materials::{
     AddedResult, Backing, NO_NUMBERED_CAP, StepAnswer, Through, result_blades,
 };
-use flatcraft_engine::session::{CommandError, Session};
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::MaterialProfile;
 use serde_json::{Value, json};
 
@@ -117,7 +117,8 @@ fn only_what_differs_is_written() {
 }
 
 /// A list without the field: the first blade goes by the machine, an added
-/// one has no cap. And a machine without a list stays as it was.
+/// one has no cap. The first blade of a Jinka has none, with a list and
+/// without.
 #[test]
 fn a_saved_machine_without_the_field_means_what_it_meant() {
     let old = |tools: &str| {
@@ -133,7 +134,7 @@ fn a_saved_machine_without_the_field_means_what_it_meant() {
     ] {
         let d = dirs();
         let s = with_machines(&d, &text);
-        assert!(has(&s, &one, None) && has(&s, &two, None), "{text}");
+        assert!(has(&s, &one, None) && !has(&s, &two, None), "{text}");
         s.machines.save(d.config.path()).unwrap();
         assert_eq!(file(&d), text);
     }
@@ -151,7 +152,7 @@ fn a_saved_machine_without_the_field_means_what_it_meant() {
     );
     let s = with_machines(&d, &text);
     for (m, first) in [(&one, RATCHET), (&two, "first-blade")] {
-        assert!(has(&s, m, Some(first)), "{first}");
+        assert_eq!(has(&s, m, Some(first)), first == RATCHET, "{first}");
         assert!(!has(&s, m, Some(added)), "{first}");
     }
 }
@@ -393,4 +394,103 @@ fn without_the_cap_the_newest_cut_counts() {
     cut(&mut s, 6, 9, None);
     let got = with(&s, &m, RATCHET);
     assert_eq!((got.speed, got.force, got.blade_depth), (6, 9, None));
+}
+
+// ------------------------------------------------------- HPGL cutters
+
+/// The numbers are those of Silhouette caps: a blade of an HPGL cutter has
+/// none, with a machine and without one, with a list of tools and without.
+#[test]
+fn no_blade_of_an_hpgl_cutter_has_a_cap() {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let own = format!("id = \"mine\"\nname = \"Mine\"\ninherits = \"{JINKA}\"\n");
+    std::fs::write(plotters.join("mine.toml"), own).unwrap();
+    let mut s = session(&d);
+    let mut seen = 0;
+    for info in s.profiles.plotters() {
+        let preset = s.profiles.plotter(&info.id).unwrap();
+        if !matches!(preset.protocol, Protocol::Hpgl { .. }) {
+            continue;
+        }
+        seen += 1;
+        let step = Step::new(StepId(1), "a", PAPER);
+        assert!(!s.numbered_cap(&step, &preset, None), "{}", info.id);
+        let m = s.machines.add(&info, false);
+        s.machines.save(d.config.path()).unwrap();
+        assert!(!has(&s, &m, None), "{}", info.id);
+        add(&mut s, &m, 60.0, false, "60");
+        let machine = s.machines.get(&m).unwrap().clone();
+        for tool in &machine.tools {
+            assert!(!has(&s, &m, Some(&tool.id)), "{} {}", info.id, tool.id);
+            assert_eq!(s.cap_range(Some(&m), &tool.id), None, "{}", info.id);
+        }
+    }
+    assert!(seen >= 10, "{seen}");
+    let preset = s.profiles.plotter("silhouette-cameo-2").unwrap();
+    assert!(s.numbered_cap(&Step::new(StepId(1), "a", PAPER), &preset, None));
+}
+
+/// A Jinka with a 60° blade beside the one that was there.
+fn jinka(d: &Dirs) -> (Session, MachineId, String) {
+    let mut s = session(d);
+    let info = s.profiles.plotters().into_iter().find(|p| p.id == JINKA);
+    let m = s.machines.add(&info.unwrap(), false);
+    s.machines.save(d.config.path()).unwrap();
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_plotter", json!({ "id": JINKA }));
+    run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    add(&mut s, &m, 60.0, false, "60");
+    let first = s.machines.get(&m).unwrap().tools[0].id.clone();
+    (s, m, first)
+}
+
+/// The blade that was there on a cutter: what the person says is written and
+/// counts.
+#[test]
+fn a_cap_the_person_said_counts_on_an_hpgl_cutter() {
+    let d = dirs();
+    let (mut s, m, first) = jinka(&d);
+    cap(&mut s, &m, &first, true);
+    assert_eq!(stored(&d, &m, &first), Some(true));
+    assert!(has(&s, &m, Some(&first)));
+    assert_eq!(s.cap_range(Some(&m), &first), Some([1, 10]));
+    cap(&mut s, &m, &first, false);
+    assert_eq!(stored(&d, &m, &first), None);
+    assert!(!has(&s, &m, Some(&first)));
+}
+
+/// The number of a material is one of a Silhouette cap, too.
+#[test]
+fn a_material_has_no_number_on_an_hpgl_cutter() {
+    let d = dirs();
+    let (mut s, m, first) = jinka(&d);
+    let depth = |s: &Session| {
+        let mut step = Step::new(StepId(1), "a", PAPER);
+        step.tool_id = Some(first.clone());
+        let preset = s.profiles.plotter(JINKA).unwrap();
+        let got = s.resolve_material(&step, &preset, Some(&m)).unwrap();
+        got.blade_depth
+    };
+    assert_eq!(depth(&s), None);
+    cap(&mut s, &m, &first, true);
+    assert_eq!(depth(&s), Some(2));
+}
+
+/// An agent sees no cap there, and sets no number.
+#[test]
+fn an_agent_sees_no_cap_on_an_hpgl_cutter() {
+    let d = dirs();
+    let (mut s, m, first) = jinka(&d);
+    let list = run(&mut s, "machines.list", json!({}));
+    let all = list["machines"].as_array().unwrap();
+    let machine = all.iter().find(|v| v["id"] == json!(m.0)).unwrap();
+    for tool in machine["tools"].as_array().unwrap() {
+        assert_eq!(tool["numbered_cap"], json!(false), "{tool}");
+    }
+    run(&mut s, "steps.set", json!({ "id": 1, "tool_id": first }));
+    let p = json!({ "id": 1, "blade_setting": 3 });
+    let no = s.execute("steps.set", p, Origin::Agent).unwrap_err();
+    assert_eq!(no, CommandError::Refused(NO_NUMBERED_CAP.into()));
 }

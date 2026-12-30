@@ -247,6 +247,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         passes: 1,
         tool,
         panel: None,
+        names_tool: true,
         hand_actions: Vec::new(),
         machine_changes: Vec::new(),
         note: String::new(),
@@ -3630,4 +3631,45 @@ fn the_check_of_a_cutter_with_a_panel_says_what_to_set() {
     h.run_plan();
     h.run_plan();
     h.get_by_label(flatcraft_engine::materials::NO_PANEL_VALUE_CARD);
+}
+
+/// A blade of an HPGL cutter has no cap with numbers: no row asks to turn one.
+/// With several blades the row has the name of the blade.
+#[test]
+fn an_hpgl_check_asks_for_no_blade_cap() {
+    let (_dir, s, mut h, _clock) = hpgl_check(1, true);
+    to_jobs(&mut h);
+    let row = |h: &AppHarness| h.query_by_role_and_label(Role::CheckBox, "Blade").is_some();
+    assert!(!row(&h));
+    assert!(h.query_by_label(start_check::BLADE_SUB).is_none());
+    let runner = s.lock().unwrap().jobs.clone();
+    for job in runner.jobs() {
+        runner.cancel(job.id);
+    }
+    step_until(&mut h, "the job is gone", |_| {
+        runner.jobs().iter().all(|j| !j.state.is_active())
+    });
+    drop(h);
+    {
+        let mut g = s.lock().unwrap();
+        let m = g
+            .machines
+            .for_profile("jinka-xl-pro-721")
+            .unwrap()
+            .id
+            .clone();
+        let new = flatcraft_engine::machine_tools::NewTool::Blade {
+            angle_deg: 60.0,
+            offset_mm: 0.38,
+            numbered_cap: false,
+            name: "Sixty".into(),
+        };
+        g.add_tool(&m, new, Some(45.0)).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _clock) = sent(&dir, &s, "Send to Jinka");
+    to_jobs(&mut h);
+    assert!(row(&h));
+    beside(&h, "Blade", "45° blade");
+    assert!(h.query_by_label(start_check::BLADE_SUB).is_none());
 }

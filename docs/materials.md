@@ -64,7 +64,7 @@ Materials works on the step you came from. The line at the top names it, like "P
 
 - Speed: 1 (slowest) to 10 on a Cameo 1, 2 and 3 and a Portrait 1, and to 30 on the newer ones. The database stores the number you set on the machine and translates it to mm/s when it reads it.
 - Force: 1 to 33, on the Cameo 5 Alpha models 1 to 40. It is a scale from the plotter's lightest to its strongest blade pressure, not a unit. On a Cameo 2 it is about 7 grams per unit, about 231 grams at 33 (the mapping in `materials/machines/silhouette-cameo-2.toml`, from public sources until it is measured with a kitchen scale; see `materials/README.md`). Every machine counts force in its own numbers, and FlatCraft translates them through grams, so cuts from one machine can help on another.
-- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder. A blade without a numbered cap gets no number.
+- Blade: the number on the manual ratchet blade, 1 to 10. Each step shows about 0.1 mm more blade. FlatCraft never sends it: you turn the blade by hand, and the job shows the number as a reminder. A blade without a numbered cap gets no number. These numbers are only on Silhouette blades. On every HPGL cutter FlatCraft names none, until you turn on Has a numbered cap for a blade in Machines.
 - Passes: how often the blade runs over each line.
 - Mat tack: how sticky the cutting mat should be (light, standard or strong). A recommendation only.
 - Corner mode: what the blade does at a sharp corner when FlatCraft steers it (host knife compensation): swivel on the spot (the arc), or lift and overshoot. See "Corner mode" below.

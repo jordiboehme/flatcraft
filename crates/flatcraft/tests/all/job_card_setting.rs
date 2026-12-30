@@ -1269,3 +1269,34 @@ fn a_cutter_with_a_panel_has_one_quiet_line() {
         assert!(h.query_by_label(NO_PANEL_VALUE).is_none(), "{plotter}");
     }
 }
+
+/// The numbers of a blade cap are Silhouette's: Advanced and the picker have
+/// none on an HPGL cutter.
+#[test]
+fn an_hpgl_cutter_has_no_number_of_a_blade_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_plotter", json!({ "id": "skycut-makercraft" }));
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    let summary = |h: &mut AppHarness| {
+        let ctx = h.ctx.clone();
+        job::advanced_summary(&flatcraft::ui::prepare::snapshot(app_mut(h), &ctx))
+    };
+    let said = summary(&mut h);
+    assert!(!said.contains("blade"), "{said}");
+    open_picker(&mut h);
+    h.get_by_label("Vellum").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Vellum").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(shows(&h, "Starts at speed"));
+    assert!(!shows(&h, "blade cap"));
+    close_picker(&mut h);
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    h.run_plan();
+    let said = summary(&mut h);
+    assert!(said.contains("blade 2"), "{said}");
+}

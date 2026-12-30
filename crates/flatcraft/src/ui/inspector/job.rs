@@ -1410,9 +1410,12 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         return;
     };
     let from = format!("It comes from the material {}.", m.name);
-    let depth = m
-        .blade_depth
-        .map_or_else(|| "Not known yet".to_string(), |d| d.to_string());
+    let depth_card = format!("{} {from}", Setting::BladeDepthHint.card());
+    let (depth, depth_card) = match m.blade_depth {
+        _ if m.no_cap => ("No numbered cap".to_string(), NO_NUMBERED_CAP.to_string()),
+        Some(d) => (d.to_string(), depth_card),
+        None => ("Not known yet".to_string(), depth_card),
+    };
     blocks::labels(
         ui,
         &[
@@ -1422,12 +1425,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
             "Corner mode",
         ],
     );
-    blocks::value_row(
-        ui,
-        "Blade depth",
-        &format!("{} {from}", Setting::BladeDepthHint.card()),
-        &depth,
-    );
+    blocks::value_row(ui, "Blade depth", &depth_card, &depth);
     blocks::value_row(
         ui,
         "Overcut",

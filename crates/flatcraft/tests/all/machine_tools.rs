@@ -1281,7 +1281,11 @@ fn a_new_blade_can_have_a_numbered_cap() {
     assert!(!ticked(h));
     assert_eq!(tool(&s, &id, "60° blade").numbered_cap, None);
     pick_tool(h, "First blade");
-    assert!(ticked(h), "the first blade keeps its cap");
+    assert!(!ticked(h), "a Jinka has no cap until the person says so");
+    click_cap(h);
+    assert!(ticked(h));
+    let first = s.lock().unwrap().machines.get(&id).unwrap().tools[0].clone();
+    assert_eq!(first.numbered_cap, Some(true));
 }
 
 /// A plotter that sets the depth of its blade itself has no cap to turn.

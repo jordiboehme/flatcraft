@@ -36,7 +36,7 @@ pub(crate) fn of(dir: &Path, job: &FrozenJob, ended: Ended, machine: Option<&Mac
     // Nobody turned a cap that the person says is not there: its number
     // stays in the job, and the log has none.
     let caps: Vec<Option<u8>> = {
-        let lost = |s| machine.is_some_and(|m| again::lost_its_cap(s, m));
+        let lost = |s| machine.is_some_and(|m| again::lost_its_cap(s, m, &job.profile));
         let known = with_its_blades(job, machine);
         let caps = known.steps.iter();
         caps.map(|s| s.blade_depth.filter(|_| !lost(s))).collect()
