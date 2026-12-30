@@ -48,7 +48,9 @@ type Done = Option<(Ask, Option<Saved>)>;
 /// The last one and the worker.
 pub struct GroupSaving {
     done: Done,
-    running: Option<mpsc::Receiver<Done>>,
+    running: Option<(Ask, mpsc::Receiver<Done>)>,
+    /// What there was no answer for: the same is not asked again.
+    failed: Option<Ask>,
     work: Work,
     /// How often one was started (tests).
     pub started: u64,
@@ -59,6 +61,7 @@ impl Default for GroupSaving {
         Self {
             done: None,
             running: None,
+            failed: None,
             work: Arc::new(work_out),
             started: 0,
         }
@@ -108,8 +111,8 @@ impl GroupSaving {
         self.running.is_some()
     }
 
-    /// What `group` saves: `None` while it is worked out. One at a time, and
-    /// one that is no longer true is dropped.
+    /// What `group` saves: `None` while it is worked out, nothing when that
+    /// failed. One at a time, and one that is no longer true is dropped.
     pub fn look(
         &mut self,
         ctx: &egui::Context,
@@ -127,37 +130,55 @@ impl GroupSaving {
             return Some(*saved);
         }
         self.done = None;
+        if self.failed.as_ref() == Some(&now) {
+            return Some(None);
+        }
         if self.running.is_none() {
-            self.start(ctx, session, (doc_id, group));
+            self.start(ctx, session, now);
         }
         None
     }
 
     /// Takes what is done.
     pub fn take(&mut self) {
-        let Some(rx) = &self.running else {
-            return;
+        let made = match self.running.as_ref().map(|(_, rx)| rx.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return,
+            Some(Ok(done)) => done,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => None,
         };
-        match rx.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => {}
-            Ok(done) => (self.done, self.running) = (done, None),
-            Err(mpsc::TryRecvError::Disconnected) => self.running = None,
-        }
+        let asked = self.running.take().map(|(ask, _)| ask);
+        self.failed = asked.filter(|_| made.is_none());
+        self.done = made;
     }
 
-    fn start(&mut self, ctx: &egui::Context, session: &SharedSession, (doc, group): (u64, u64)) {
+    fn start(&mut self, ctx: &egui::Context, session: &SharedSession, ask: Ask) {
         let (tx, rx) = mpsc::channel();
-        let (work, session, ctx) = (Arc::clone(&self.work), session.clone(), ctx.clone());
+        let (work, session) = (Arc::clone(&self.work), session.clone());
+        let (doc, group, frame) = (ask.doc_id, ask.group, Frame(ctx.clone()));
         let spawned = std::thread::Builder::new()
             .name(WORKER.into())
             .spawn(move || {
+                // Dropped last, after `tx`.
+                let _frame = frame;
+                let tx = tx;
                 let _ = tx.send(work(&session, doc, group));
-                ctx.request_repaint();
             });
         self.started += 1;
         match spawned {
-            Ok(_) => self.running = Some(rx),
-            Err(e) => eprintln!("flatcraft: cannot work out what a group saves: {e}"),
+            Ok(_) => self.running = Some((ask, rx)),
+            Err(e) => {
+                eprintln!("flatcraft: cannot work out what a group saves: {e}");
+                self.failed = Some(ask);
+            }
         }
+    }
+}
+
+/// Asks for a frame when the worker ends, also when it panics.
+struct Frame(egui::Context);
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        self.0.request_repaint();
     }
 }

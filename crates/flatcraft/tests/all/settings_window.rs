@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 42] = [
+const REACHABLE: [(&str, &[&str]); 43] = [
     ("job.test_cut", &["Start with a test cut"]),
     ("plan.last_good", &["Different from your last good cut"]),
     ("tools.blade_angle", &["How a blade angle is counted"]),

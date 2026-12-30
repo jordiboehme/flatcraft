@@ -12,6 +12,7 @@ use flatcraft_core::document::{Document, ObjectId, Tool};
 use flatcraft_core::transform::Transform;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::handwriting::Pace;
+use flatcraft_engine::offset::links::outline_sources;
 use flatcraft_engine::unlocked::{ArrangePreview, preview_arrange};
 use flatcraft_mcp::SharedSession;
 use flatcraft_path::weed;
@@ -304,7 +305,10 @@ fn broken() -> CommandError {
 /// What Arrange once packed by shape in a project, for the note on weed boxes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Packed {
-    objects: BTreeSet<u64>,
+    /// What it placed, each with the item it packed as.
+    objects: BTreeMap<u64, u64>,
+    /// What there was no room for: it lies where it was.
+    left: BTreeSet<u64>,
     spacing_mm: f64,
     /// How every object of the design lay then.
     lay: BTreeMap<u64, Transform>,
@@ -318,20 +322,51 @@ impl Packed {
             return None;
         }
         let tree = doc.tree();
-        let placed = reply["placed"].as_array()?.iter().filter_map(Value::as_u64);
+        let named = |list: &str| -> Vec<u64> {
+            let ids = reply[list].as_array().into_iter().flatten();
+            ids.filter_map(Value::as_u64).collect()
+        };
+        let mut items: BTreeMap<u64, u64> = BTreeMap::new();
+        for id in ["placed", "did_not_fit"].map(named).concat() {
+            let leaves = tree.leaves_of(ObjectId(id));
+            items.extend(leaves.iter().map(|o| (o.0, id)));
+        }
+        // An item with an outline is named by the outline alone. Its sources
+        // are in it, each with its whole group.
+        let links = outline_sources(doc);
+        loop {
+            let mut more = Vec::new();
+            for (outline, sources) in &links {
+                let all = || std::iter::once(outline).chain(sources);
+                let Some(item) = all().find_map(|o| items.get(&o.0)).copied() else {
+                    continue;
+                };
+                for o in all().filter(|o| !items.contains_key(&o.0)) {
+                    let with = tree.leaves_of(tree.top(*o));
+                    more.extend(with.iter().map(|o| (o.0, item)));
+                }
+            }
+            more.retain(|(o, _)| !items.contains_key(o));
+            if more.is_empty() {
+                break;
+            }
+            items.extend(more);
+        }
+        let without: BTreeSet<u64> = named("did_not_fit").into_iter().collect();
+        let (left, objects): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            (items.into_iter()).partition(|(_, item)| without.contains(item));
         Some(Self {
-            objects: placed
-                .flat_map(|id| tree.leaves_of(ObjectId(id)))
-                .map(|id| id.0)
-                .collect(),
+            objects,
+            left: left.into_keys().collect(),
             spacing_mm: params["spacing_mm"].as_f64()?,
             lay: doc.objects.iter().map(|o| (o.id.0, o.transform)).collect(),
         })
     }
 
     /// Whether by shape is why weed boxes run together: two become one now, and
-    /// by boxes, at the same distance, each object would have its own. The
-    /// shown step counts, and a whole group is one, as for the weeding.
+    /// by boxes, at the same distance, each object would have its own. What
+    /// packed as one item would lie the same by boxes. The shown step counts,
+    /// and a whole group is one, as for the weeding.
     pub fn weed_boxes_together(&self, snap: &Snapshot) -> bool {
         let step = snap.step();
         let (weed, margin) = (step.weed, step.weed.margin_mm);
@@ -343,12 +378,13 @@ impl Packed {
         let lies = |o: &ObjView| self.lay.get(&o.id) == Some(&o.transform);
         let still = snap.objects.iter().filter(|o| lies(o)).map(|o| o.id);
         let still: BTreeSet<u64> = still.collect();
-        if !self.objects.is_subset(&still) {
+        if !self.objects.keys().all(|id| still.contains(id)) {
             return false;
         }
         let tops = snap.tree.top_of_each();
-        // The bounds of each, and whether by shape put it there.
-        let mut units: BTreeMap<u64, (Rect, bool)> = BTreeMap::new();
+        // The bounds of each, and the items by shape put there.
+        let mut units: BTreeMap<u64, (Rect, BTreeSet<u64>)> = BTreeMap::new();
+        let mut left = BTreeSet::new();
         let cut = |o: &&ObjView| o.is_cut() && !o.is_bridge() && o.step == step.id.0;
         for o in snap.objects.iter().filter(cut) {
             // What was moved or came since is not where by shape went by it.
@@ -356,16 +392,23 @@ impl Packed {
                 continue;
             };
             let unit = tops.get(&ObjectId(o.id)).map_or(o.id, |g| g.0);
-            let of_it = units.entry(unit).or_insert((b, false));
-            *of_it = (of_it.0.union(b), of_it.1 || self.objects.contains(&o.id));
+            if self.left.contains(&o.id) {
+                left.insert(unit);
+            }
+            let of_it = units.entry(unit).or_insert((b, BTreeSet::new()));
+            of_it.0 = of_it.0.union(b);
+            of_it.1.extend(self.objects.get(&o.id));
         }
-        let mut units: Vec<(Rect, bool)> = units.into_values().collect();
+        units.retain(|unit, _| !left.contains(unit));
+        let mut units: Vec<(Rect, BTreeSet<u64>)> = units.into_values().collect();
         units.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
         let reach = weed::own_box_from_mm(margin);
-        units.iter().enumerate().any(|(n, (a, packed))| {
+        let by_shape =
+            |a: &BTreeSet<u64>, b: &BTreeSet<u64>| a.union(b).count() > 1 || a.len() != b.len();
+        units.iter().enumerate().any(|(n, (a, items))| {
             let next = units[n + 1..].iter();
             let mut next = next.take_while(|(b, _)| b.x0 < a.x1 + reach);
-            next.any(|(b, too)| (*packed || *too) && weed::is_one_box(*a, *b, margin))
+            next.any(|(b, others)| by_shape(items, others) && weed::is_one_box(*a, *b, margin))
         })
     }
 }

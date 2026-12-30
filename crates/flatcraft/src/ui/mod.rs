@@ -6984,6 +6984,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                     doc_id, revision, ..
                 },
             ) => {
+                // An OK of Arrange once that waits is the last step, as for
+                // Undo: only that is taken back, and the notice stays.
+                if app.ui.prepare.shape_preview.take_back(doc_id) {
+                    ctx.request_repaint();
+                    continue;
+                }
                 // Only while nothing else changed: an agent's step may have
                 // landed since the frame drew the button.
                 let current = {

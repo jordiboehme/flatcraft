@@ -13,7 +13,8 @@ use flatcraft::ui::arrange::{self, PanelKind};
 use flatcraft::ui::fit;
 use flatcraft::ui::inspector::auto_group as section;
 use flatcraft::ui::offset_preview::WORKING;
-use flatcraft::ui::shape_preview::{BOXES_MEANWHILE, DROPPED, TAKEN};
+use flatcraft::ui::shape_preview::{BOXES_MEANWHILE, DROPPED, Packed, TAKEN};
+use flatcraft::ui::toasts::{Toast, ToastAction, UNDO};
 use flatcraft::ui::{group_saving, prepare, settings, tools};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::transform::Transform;
@@ -457,6 +458,52 @@ fn the_person_takes_an_ok_back() {
     }
 }
 
+/// The Undo of a notice takes back an OK that waits, as Undo does. The step it
+/// names comes with the next click.
+#[test]
+fn the_undo_of_a_notice_takes_an_ok_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    let start = lies(&s);
+    let by = json!({ "ids": [ids[0]], "dx_mm": 1.0, "dy_mm": 0.0 });
+    run(&s, "object.move", by);
+    let (mut h, gate, _) = held(&dir, &s, &ids);
+    let was = lies(&s);
+    let (doc_id, revision) = {
+        let s = s.lock().unwrap();
+        (s.doc().id(), s.doc().revision())
+    };
+    let card = "Puts it back.";
+    let undo = ToastAction::Undo {
+        doc_id,
+        revision,
+        card,
+    };
+    app_mut(&mut h).toast(Toast::info("Moved.").with_action(undo));
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.step();
+    h.step();
+    assert!(says(&h, TAKEN));
+    // The lowest one: the app bar has its own at the top.
+    let click = |h: &mut AppHarness| {
+        let all = h.query_all_by_role_and_label(Role::Button, UNDO);
+        let y = |n: &egui_kittest::Node| n.rect().top();
+        all.max_by(|a, b| y(a).total_cmp(&y(b))).unwrap().click();
+        for _ in 0..3 {
+            h.step();
+        }
+    };
+    click(&mut h);
+    assert_eq!(lies(&s), was, "only the OK");
+    assert!(!says(&h, TAKEN));
+    gate.0.open();
+    wait_for_workers(&mut h);
+    assert_eq!(lies(&s), was, "and nothing moves later");
+    click(&mut h);
+    assert_eq!(lies(&s), start);
+}
+
 /// How the objects of the open project `doc_id` lie.
 fn lies_in(s: &SharedSession, doc_id: u64) -> BTreeMap<u64, Transform> {
     let s = s.lock().unwrap();
@@ -840,6 +887,40 @@ fn what_a_large_group_saves_is_worked_out_beside_the_window() {
     assert_eq!(saving(&mut h).1, 2);
 }
 
+/// A worker that failed is not started again in every frame, only once
+/// something changed.
+#[test]
+fn a_saving_that_failed_is_not_worked_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    let g = group(&s, &ids, FRAME, json!({ "fit": "shapes" }));
+    let mut h = window(&dir, &s);
+    for panics in [true, false] {
+        let saving_of = &mut app_mut(&mut h).ui.prepare.group_saving;
+        saving_of.set_work(move |_, _, _| match panics {
+            true => std::panic::resume_unwind(Box::new("it broke")),
+            false => None,
+        });
+        let before = saving_of.started;
+        select(&s, &ids);
+        run(&s, "object.move", json!({ "ids": ids, "dx_mm": 1.0, "dy_mm": 0.0 }));
+        h.step();
+        wait_for_workers(&mut h);
+        for _ in 0..10 {
+            h.step();
+        }
+        assert_eq!(saving(&mut h), (Some(g), before + 1), "panics: {panics}");
+        assert!(!says(&h, WORKING), "the line goes");
+    }
+    let saving_of = &mut app_mut(&mut h).ui.prepare.group_saving;
+    saving_of.set_work(group_saving::work_out);
+    run(&s, "object.move", json!({ "ids": ids, "dx_mm": 1.0, "dy_mm": 0.0 }));
+    h.step();
+    wait_for_workers(&mut h);
+    assert!(matches!(snap(&mut h).group_saved, Some((_, Some(Some(_))))));
+}
+
 /// What a group inside saves is not said of the one around it.
 #[test]
 fn a_group_in_a_group_has_its_own_line() {
@@ -887,9 +968,8 @@ fn what_a_group_saves_follows_the_earlier_cuts() {
     jobs::switch(&s, true);
     h.run_plan();
     wait_for_workers(&mut h);
-    if s.lock().unwrap().doc().revision() == revision {
-        assert!(saving(&mut h).1 > 1);
-    }
+    assert_eq!(s.lock().unwrap().doc().revision(), revision, "a tick only");
+    assert!(saving(&mut h).1 > 1);
     let doc = s.lock().unwrap().doc().id();
     let now = group_saving::work_out(&s, doc, g).unwrap().1;
     assert_eq!(snap(&mut h).group_saved, Some((g, Some(now))));
@@ -1091,6 +1171,36 @@ fn the_note_on_weed_boxes_goes_with_the_places() {
     run(&s, "object.move", by);
     h.run_plan();
     assert!(!together(&mut h));
+}
+
+/// Objects that packed as one item lie as they would by boxes, and what did not
+/// fit lies where it was: neither is due to by shape.
+#[test]
+fn the_note_on_weed_boxes_counts_only_what_by_shape_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let square = "M0 0H20V20H0Z";
+    let a = shape(&s, [20.0, 20.0], [20.0, 20.0], square);
+    let b = shape(&s, [43.0, 20.0], [20.0, 20.0], square);
+    let far = shape(&s, [20.0, 100.0], [20.0, 20.0], square);
+    let p = json!({ "ids": [far], "distance_mm": 2.0 });
+    let around = run(&s, "object.offset", p)["created"][0].as_u64().unwrap();
+    weed(&s, 2.0);
+    let mut h = window(&dir, &s);
+    let mut note = |placed: &[u64], left: &[u64]| {
+        let reply = json!({ "fit_used": "shapes", "placed": placed, "did_not_fit": left });
+        let doc = s.lock().unwrap().doc().document.clone();
+        let packed = Packed::of(&doc, &json!({ "spacing_mm": 10.0 }), &reply).unwrap();
+        let id = s.lock().unwrap().doc().id();
+        let all = &mut app_mut(&mut h).ui.prepare.packed_by_shape;
+        all.insert(id, packed);
+        together(&mut h)
+    };
+    assert!(note(&[a, b], &[]));
+    assert!(note(&[a], &[]), "beside one that stays");
+    assert!(!note(&[a], &[b]), "one did not fit");
+    assert!(!note(&[around], &[]), "an outline and its shape");
+    assert!(note(&[around, a, b], &[]));
 }
 
 #[test]
