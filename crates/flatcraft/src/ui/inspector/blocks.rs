@@ -698,7 +698,7 @@ fn header_row(
     let text = if summary.is_empty() {
         format!("{card} {what}")
     } else {
-        format!("{card}\n\nNow: {summary}. {what}")
+        groups::with_note(card, &format!("\n\nNow: {summary}. {what}"))
     };
     groups::card(&resp, title, &text, None, false);
     open
@@ -1215,7 +1215,7 @@ pub fn heading(ui: &mut Ui, title: &str, subtitle: &str, card: &str) -> Response
     let text = if subtitle.is_empty() {
         card.to_string()
     } else {
-        format!("{title} · {subtitle}.\n\n{card}")
+        groups::kept(&format!("{title} · {subtitle}.\n\n")) + card
     };
     groups::card(&resp, title, &text, None, false);
     resp

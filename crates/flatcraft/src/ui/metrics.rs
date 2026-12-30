@@ -62,6 +62,9 @@ pub const HAND_PICKER_W: f32 = 316.0;
 pub const HAND_ROW: f32 = 44.0;
 /// The size of a family's name drawn in its own letters in the picker.
 pub const FONT_NAME: f32 = TEXT_TITLE;
+/// How long the pointer rests on a thing until its hover card grows to the
+/// full text, in seconds from the moment the card shows.
+pub const CARD_GROWS_AFTER_S: f64 = 2.0;
 /// A compact icon button (a panel's small actions, the Objects toggles).
 pub const ICON_BUTTON: f32 = 22.0;
 /// The field of a number with minus and plus: three digits.

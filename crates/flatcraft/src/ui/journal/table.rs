@@ -336,7 +336,13 @@ pub fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         if let Some(skipped) = skipped.filter(|s| !s.is_empty()) {
             let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
             let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
-            card(&r, PARTLY_READ, &what, None, false);
+            card(
+                &r,
+                PARTLY_READ,
+                &crate::ui::groups::kept(&what),
+                None,
+                false,
+            );
         }
         show(ui, &t, st, &jiff::tz::TimeZone::system());
     });

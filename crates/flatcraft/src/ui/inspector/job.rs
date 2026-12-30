@@ -445,8 +445,8 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                     .material
                     .as_ref()
                     .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
-                material_card.push_str("\n\n");
-                material_card.push_str(&materials::test_cut_note(name));
+                let note = format!("\n\n{}", materials::test_cut_note(name));
+                material_card = crate::ui::groups::with_note(&material_card, &note);
             }
             blocks::row(ui, "Material", &material_card, None, |ui| {
                 // The picker, and the button that opens the material in

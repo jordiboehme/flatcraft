@@ -953,7 +953,7 @@ fn job_row(
         on_square |= swatch(&mut left, t, s);
     }
     if !on_button && !on_square {
-        card(&r, &row.name, &job_card(row, tz), None, true);
+        card(&r, &row.name, &groups::kept(&job_card(row, tz)), None, true);
     }
     if row.swatches.len() > shown {
         self::word(
@@ -1290,7 +1290,7 @@ fn step_row(ui: &mut Ui, t: &Tokens, row: &JobRow, s: &StepRow, picked: bool, ou
     }
     let on_square = s.swatch.as_ref().is_some_and(|s| swatch(&mut left, t, s));
     if !on_square {
-        card(&r, &name, &step_card(row, s), None, true);
+        card(&r, &name, &groups::kept(&step_card(row, s)), None, true);
     }
     text(&mut left, RichText::new(&name).color(t.text));
     let indent = metrics::INDENT + metrics::MARKER_W + ui.spacing().item_spacing.x;

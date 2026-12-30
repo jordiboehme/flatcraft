@@ -66,6 +66,13 @@ fn held_cut_list_gap(mm: f64) -> f64 {
     }
 }
 
+/// How a hover card starts as this version knows it, else the default: one
+/// unknown value never resets every other preference.
+fn lenient_hover_cards<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HoverCards, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(HoverCards::deserialize(value).unwrap_or_default())
+}
+
 /// On, unless the file says "false" plainly: a broken value never resets
 /// every other preference.
 fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -170,6 +177,18 @@ pub enum Theme {
     /// new install.
     #[default]
     System,
+}
+
+/// How a hover card starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoverCards {
+    /// With what the thing does. The card grows to the full text while the
+    /// pointer rests.
+    #[default]
+    ShortFirst,
+    /// With the full text.
+    AlwaysFull,
 }
 
 /// What the person chose for a side panel: nothing yet (the panel follows
@@ -288,6 +307,12 @@ pub struct Preferences {
     /// stay hidden until the Settings window shows them again. Only the
     /// window writes it; no registry command reads or changes it.
     pub hidden_tips: std::collections::BTreeSet<String>,
+    /// How a hover card starts. Only the Settings window writes it (a UI
+    /// preference); no registry command reads or changes it. A file without
+    /// the key (0.1.0 to 0.5.0) or with a value this version does not know
+    /// gets "Short first".
+    #[serde(deserialize_with = "lenient_hover_cards")]
+    pub hover_cards: HoverCards,
     /// The mat colour on the canvas in the light theme, for every mat that
     /// has no colour of its own. White by default. Only the Settings window
     /// writes it; no registry command reads or changes it.
@@ -635,6 +660,7 @@ impl Default for Preferences {
             recent_details: Vec::new(),
             panel_sections: std::collections::BTreeMap::new(),
             hidden_tips: std::collections::BTreeSet::new(),
+            hover_cards: HoverCards::default(),
             mat_color_light: flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
             mat_color_dark: flatcraft_device::DEFAULT_MAT_COLOR_DARK,
             snap: SnapPrefs::default(),

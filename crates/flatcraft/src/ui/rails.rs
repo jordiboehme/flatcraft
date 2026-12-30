@@ -717,7 +717,7 @@ pub fn show_rail_at(
                     summary
                         .filter
                         .as_deref()
-                        .map(|f| format!("\n\n{}", filtered_card(f)))
+                        .map(|f| groups::kept(&format!("\n\n{}", filtered_card(f))))
                         .unwrap_or_default()
                 ),
                 None,

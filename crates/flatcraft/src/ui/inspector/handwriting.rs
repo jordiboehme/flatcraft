@@ -589,7 +589,7 @@ fn hand_row(
     let about = if row.new { HAND_NEW_CARD } else { HAND_CARD };
     let card = match &lost {
         // The button may cut the name.
-        Some((_, card)) => format!("{label}. {card}\n\n{about}"),
+        Some((_, card)) => crate::ui::groups::kept(&format!("{label}. {card}\n\n")) + about,
         None => about.into(),
     };
     let mut picked = None;

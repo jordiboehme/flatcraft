@@ -893,7 +893,8 @@ fn warnings(
     if said.len() > MOST_LINES {
         let more = format!("And {} more.", said.len() - MOST_LINES);
         let r = blocks::note(ui, &more, t.warn_text);
-        card(&r, &more, &said[MOST_LINES..].join("\n"), None, false);
+        let others = crate::ui::groups::kept(&said[MOST_LINES..].join("\n"));
+        card(&r, &more, &others, None, false);
         ui.add_space(metrics::SPACE_4);
     }
     if !found.too_near.is_empty() || !found.weeding.is_empty() {

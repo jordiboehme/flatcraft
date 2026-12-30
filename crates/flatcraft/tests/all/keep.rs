@@ -101,7 +101,7 @@ fn a_mixed_selection_shows_mixed() {
 #[test]
 fn the_keep_card_explains_the_modes_in_plain_words() {
     let card = Setting::Keep.card();
-    for word in ["Pieces", "stickers", "Stencil", "stencil", "Both", "waste"] {
+    for word in ["Pieces", "stickers", "Stencil", "holes", "Both", "waste"] {
         assert!(card.contains(word), "{word}: {card}");
     }
     assert!(!card.contains('\u{2014}'));

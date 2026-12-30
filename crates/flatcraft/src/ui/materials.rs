@@ -622,7 +622,13 @@ fn entry_card(r: &egui::Response, c: &MaterialCard, list: egui::Rect) {
     let mut anchor = r.clone();
     anchor.rect = row;
     anchor.interact_rect = row;
-    super::groups::card(&anchor, &c.name, &card_text(c), None, true);
+    super::groups::card(
+        &anchor,
+        &c.name,
+        &super::groups::kept(&card_text(c)),
+        None,
+        true,
+    );
 }
 
 /// The notice after a new material cleared the values set by hand.
@@ -642,7 +648,10 @@ pub fn material_toast(cleared: &[&str], material: &str) -> String {
 pub fn picker_card(snap: &Snapshot) -> String {
     let current = &snap.step().material_id;
     match snap.material_cards.iter().find(|c| &c.id == current) {
-        Some(c) => format!("{PICKER_HINT}\n\n{}: {}", c.name, card_text(c)),
+        Some(c) => {
+            let values = format!("\n\n{}: {}", c.name, card_text(c));
+            super::groups::with_note(PICKER_HINT, &values)
+        }
         None => PICKER_HINT.to_string(),
     }
 }

@@ -666,7 +666,7 @@ fn doc_tab(
     if let Some(path) = &tab.path {
         hint = format!("{hint}\n{}", path.display());
     }
-    card(&resp, &label, &hint, None, false);
+    card(&resp, &label, &super::groups::kept(&hint), None, false);
     card(&close, &close_name, CLOSE_HINT, None, false);
     (resp, close)
 }

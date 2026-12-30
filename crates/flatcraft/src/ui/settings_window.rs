@@ -26,8 +26,8 @@ use egui::{
 };
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM, SNAP_DISTANCE_PX,
-    Theme, default_ribbon_pins,
+    HoverCards, JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM,
+    SNAP_DISTANCE_PX, Theme, default_ribbon_pins,
 };
 
 use super::calc;
@@ -70,6 +70,11 @@ pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
 pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs. For each that can run again, FlatCraft keeps a file: lines, picture, settings, names, notes and where your project file is. Next to it lies the design with the files you imported, so you can put the job together with others. No agent and no debug report gets that file or the design. A job that leaves the list, also by a smaller number, loses both for good. The journal keeps every job with its name and where its project file is, and a debug report has the newest 20.";
+
+/// How a hover card starts: the row and its section.
+pub const HOVER_CARDS: &str = "Hover cards";
+/// Its card.
+pub const HOVER_CARDS_CARD: &str = "How much a card like this says at first. Short first: what the thing does, the rest two seconds later. Always full: everything at once.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -150,7 +155,7 @@ impl Page {
     pub fn purpose(self) -> &'static str {
         match self {
             Page::General => {
-                "The hints you see, what FlatCraft does when a file changes on disk, and the developer switch."
+                "The hints and hover cards you see, what FlatCraft does when a file changes on disk, and the developer switch."
             }
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
@@ -278,7 +283,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 42] = [
+pub const ROWS: [Row; 43] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
@@ -340,6 +345,14 @@ pub const ROWS: [Row; 42] = [
         SHOW_ALL,
         Card::Text(SHOW_ALL_CARD),
         "tip hint hide hidden show again reset dismiss",
+    ),
+    pref(
+        "hover_cards",
+        Page::General,
+        HOVER_CARDS,
+        HOVER_CARDS,
+        Card::Text(HOVER_CARDS_CARD),
+        "hover tooltip hint card help popup short full text",
     ),
     pref(
         "auto_reload",
@@ -702,6 +715,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
         "panel_material_details" => to.panel_material_details = from.panel_material_details,
         "default_strategy" => to.default_strategy = from.default_strategy,
+        "hover_cards" => to.hover_cards = from.hover_cards,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
@@ -1450,7 +1464,7 @@ fn footer_ui(
                     );
                     job.wrap.max_rows = 2;
                     let r = ui.add(egui::Label::new(job).wrap().sense(Sense::hover()));
-                    let card = format!("{NOT_SAVED_CARD}\n\n{why}");
+                    let card = super::groups::with_note(NOT_SAVED_CARD, &format!("\n\n{why}"));
                     super::groups::card(&r, NOT_SAVED_TITLE, &card, None, true);
                 }
             });
@@ -1913,6 +1927,31 @@ pub(super) fn light(
 
 fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Hints", |ui, cx| hints(ui, cx, d));
+    section(ui, cx, HOVER_CARDS, |ui, cx| {
+        let t = *cx.t;
+        row_ui(ui, cx, "hover_cards", |ui| {
+            segmented(
+                ui,
+                &t,
+                row("hover_cards"),
+                &mut d.hover_cards,
+                &[
+                    (
+                        HoverCards::ShortFirst,
+                        "Short first",
+                        "A card says what the thing does. Rest the pointer for two more seconds and it grows to the full text.",
+                    ),
+                    (
+                        HoverCards::AlwaysFull,
+                        "Always full",
+                        "A card shows its full text at once.",
+                    ),
+                ],
+                true,
+            );
+            None
+        });
+    });
     section(ui, cx, "Files", |ui, cx| {
         let t = cx.t;
         row_ui(ui, cx, "auto_reload", |ui| {
@@ -2627,6 +2666,7 @@ mod tests {
             recent_details: Vec::new(),
             panel_sections: Default::default(),
             hidden_tips: ["x".to_string()].into(),
+            hover_cards: HoverCards::AlwaysFull,
             mat_color_light: [1, 2, 3],
             mat_color_dark: [4, 5, 6],
             snap: flatcraft_engine::prefs::SnapPrefs {

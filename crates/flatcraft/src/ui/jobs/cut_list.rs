@@ -986,6 +986,7 @@ fn entry_row(
             Some(also) => format!("{also}\n{what}"),
             None => what,
         };
+        let what = crate::ui::groups::kept(&what);
         card(&r, &name, &what, cell.why.as_deref(), true);
     }
     // The keys of the row that has them; its fields have their own.

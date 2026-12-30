@@ -514,7 +514,7 @@ pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and 
 pub const START: &str = "Start at the origin";
 
 /// Its card.
-pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted. All steps move together, and your objects in Layout stay where they are. Turn it off to cut everything where Layout shows it, for example on a roll that is partly used. After the job a vinyl cutter stops behind the last cut (a Silhouette goes back to the start). Some cutters begin the next job there, others at the old origin, so set the origin again before the next job. With the switch off, the head goes back to the start after the job, unless the roll comes from behind. Other programs call this Origin Point, and the other way WYSIWYG or Absolute.";
+pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted.\nYour objects in Layout stay where they are. Turn it off for a roll that is partly used.";
 
 /// The project's own distance, in the Machine group's list.
 pub const START_GAP: &str = "Distance from the edge";
@@ -615,7 +615,8 @@ fn start_why(snap: &Snapshot) -> Option<String> {
 pub(super) fn start_card(snap: &Snapshot) -> String {
     match snap.start_stay {
         Some(stay @ (Stay::Nothing | Stay::TooLarge(_))) => {
-            format!("{START_CARD}\n\n{}", stay.why().unwrap_or_default())
+            let why = stay.why().unwrap_or_default();
+            groups::with_note(START_CARD, &format!("\n\n{why}"))
         }
         _ => START_CARD.into(),
     }
@@ -1799,32 +1800,26 @@ fn card_with_reset(
 ) -> bool {
     let reset_name = format!("Reset {}", title.to_lowercase());
     let mut clicked = false;
-    for tip in [
-        egui::Tooltip::for_enabled(r),
-        egui::Tooltip::for_disabled(r),
-    ] {
-        tip.show(|ui| {
-            let t = Tokens::of(ui.visuals());
-            groups::card_ui(ui, title, card, None);
-            if let Some(note) = note {
-                ui.label(RichText::new(note).color(t.warn_text));
+    groups::card_with(r, title, card, |ui| {
+        let t = Tokens::of(ui.visuals());
+        if let Some(note) = note {
+            ui.label(RichText::new(note).color(t.warn_text));
+        }
+        if let Some(reset) = &reset {
+            ui.label(
+                RichText::new(format!(
+                    "Changed: {}. The orange dot marks a changed value.",
+                    reset.says
+                ))
+                .color(t.text_dim),
+            );
+            let b = ui.button(format!("Back to {}", reset.value));
+            set_name(ui, &b, &reset_name);
+            if b.clicked() {
+                clicked = true;
             }
-            if let Some(reset) = &reset {
-                ui.label(
-                    RichText::new(format!(
-                        "Changed: {}. The orange dot marks a changed value.",
-                        reset.says
-                    ))
-                    .color(t.text_dim),
-                );
-                let b = ui.button(format!("Back to {}", reset.value));
-                set_name(ui, &b, &reset_name);
-                if b.clicked() {
-                    clicked = true;
-                }
-            }
-        });
-    }
+        }
+    });
     clicked
 }
 

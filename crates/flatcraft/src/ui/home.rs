@@ -938,7 +938,7 @@ fn recent_row(
     } else {
         format!("{}\n{hint}", row.description)
     };
-    groups::card(&resp, &name, &hint, None, false);
+    groups::card(&resp, &name, &groups::kept(&hint), None, false);
     resp.context_menu(|ui| {
         let r = ui.button("Remove from list");
         groups::card(

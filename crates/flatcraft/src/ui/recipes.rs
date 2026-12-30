@@ -461,7 +461,7 @@ fn recipe_row(
         (Some(p), false) => card = format!("{card}\n{} {}", jn::GONE, p.display()),
         (None, _) => card = format!("{card}\n{NEVER_SAVED}"),
     }
-    groups::card(&resp, name, &card, None, false);
+    groups::card(&resp, name, &groups::kept(&card), None, false);
 }
 
 // ---------------------------------------------------------------- app

@@ -27,7 +27,7 @@ use flatcraft_materials::setting::SettingState;
 use super::list::{Conv, Units};
 use super::{Do, MaterialsWindowState, text};
 use crate::ui::canvas::{Wheel, wheel_events};
-use crate::ui::groups::{card, card_ui};
+use crate::ui::groups::{card, card_at_pointer};
 use crate::ui::icons::Icon;
 use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, icon_button, metrics, outcome};
@@ -1310,10 +1310,10 @@ pub(super) fn show(
                 .map_or_else(|| id.clone(), |(_, n)| n.clone())
         });
         let hint = text::envelope_hint(inp.machine_name);
-        bg.on_hover_ui_at_pointer(|ui| match &name {
-            Some(n) => card_ui(ui, n, &hint, None),
-            None => card_ui(ui, text::PLOT_TITLE, text::PLOT_HINT, None),
-        });
+        match &name {
+            Some(n) => card_at_pointer(&bg, n, &hint, None, false),
+            None => card_at_pointer(&bg, text::PLOT_TITLE, text::PLOT_HINT, None, false),
+        }
     }
     select
 }

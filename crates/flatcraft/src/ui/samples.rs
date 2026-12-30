@@ -635,7 +635,7 @@ fn card(
     if ui.is_rect_visible(rect) {
         paint(ui, t, sample, thumb, rect, &resp);
     }
-    groups::card_inside(&resp, sample.title, &sample.hint());
+    groups::card_inside(&resp, sample.title, &groups::kept(&sample.hint()));
     if resp.clicked() {
         actions.push(Action::OpenSample(sample.files[0].id));
     }
@@ -662,7 +662,13 @@ fn card(
         let b = ui.add(button(OPEN).sense(Sense::CLICK));
         let name = open_name(sample);
         super::settings::set_name(&ui, &b, &name);
-        groups::card(&b, &name, &sample.choice_hint(file), None, false);
+        groups::card(
+            &b,
+            &name,
+            &groups::kept(&sample.choice_hint(file)),
+            None,
+            false,
+        );
         if b.clicked() {
             actions.push(Action::OpenSample(file.id));
         }
@@ -677,7 +683,13 @@ fn card(
             let b = ui.add(button(file.choice));
             let title = sample.choice_title(file);
             super::settings::set_name(&ui, &b, &title);
-            groups::card(&b, &title, &sample.choice_hint(file), None, false);
+            groups::card(
+                &b,
+                &title,
+                &groups::kept(&sample.choice_hint(file)),
+                None,
+                false,
+            );
             focused |= b.gained_focus();
             if b.clicked() {
                 actions.push(Action::OpenSample(file.id));

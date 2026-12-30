@@ -348,7 +348,7 @@ impl ToolFacts {
         } else {
             BLADE_LIST_CARD
         };
-        format!("{card}\n\n{}", self.why)
+        groups::with_note(card, &format!("\n\n{}", self.why))
     }
 }
 

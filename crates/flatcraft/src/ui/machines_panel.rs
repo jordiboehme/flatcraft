@@ -850,7 +850,10 @@ fn usb_meta(
         ),
         Plug::NotConnected => (
             not_connected(last.as_deref()),
-            Some(("Not connected", super::devices::not_connected_here())),
+            Some((
+                "Not connected",
+                super::groups::kept(&super::devices::not_connected_here()),
+            )),
         ),
     }
 }
@@ -966,7 +969,7 @@ fn job_line_ui(ui: &mut Ui, t: &Tokens, name: &str, j: &JobView, out: &mut Vec<D
                 // job paused on the plotter goes on.
                 if paused_on_plotter(j) {
                     let text = format!("{PAUSED_ON_PLOTTER}\n{SHOW_IN_JOBS_HINT}");
-                    card(&r, &line, &text, None, false);
+                    card(&r, &line, &super::groups::kept(&text), None, false);
                 } else {
                     card(&r, &line, SHOW_IN_JOBS_HINT, None, false);
                 }

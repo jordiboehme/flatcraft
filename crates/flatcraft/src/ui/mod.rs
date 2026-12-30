@@ -7297,6 +7297,10 @@ fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let (theme, warning, tips) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
+        groups::set_always_full(
+            ctx,
+            s.prefs.hover_cards == flatcraft_engine::prefs::HoverCards::AlwaysFull,
+        );
         // Also after `Session::update_prefs` read back another window's.
         let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.

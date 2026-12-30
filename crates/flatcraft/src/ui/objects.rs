@@ -30,11 +30,10 @@ use super::{Action, ICON_SIZE, metrics};
 
 /// A small icon with an accessible name.
 fn badge(ui: &mut Ui, icon: Icon, name: &str, colour: egui::Color32) {
-    badge_with(ui, icon, name, name, colour);
+    badge_icon(ui, icon, name, colour).on_hover_text(name);
 }
 
-/// [`badge`] whose hover text is `card`.
-fn badge_with(ui: &mut Ui, icon: Icon, name: &str, card: &str, colour: egui::Color32) {
+fn badge_icon(ui: &mut Ui, icon: Icon, name: &str, colour: egui::Color32) -> egui::Response {
     let tex = icons::texture_colored(ui.ctx(), icon, metrics::ICON_COMPACT, colour);
     ui.add(
         egui::Image::from_texture(egui::load::SizedTexture::new(
@@ -43,7 +42,16 @@ fn badge_with(ui: &mut Ui, icon: Icon, name: &str, card: &str, colour: egui::Col
         ))
         .alt_text(name),
     )
-    .on_hover_text(card);
+}
+
+/// [`badge`] with a hover card that says more than its name.
+fn badge_with(ui: &mut Ui, icon: Icon, name: &str, card: &str, colour: egui::Color32) {
+    let r = badge_icon(ui, icon, name, colour);
+    super::groups::card(&r, name, card, None, false);
+    // A screen reader has it without the pointer, too.
+    let whole = super::groups::full(card);
+    ui.ctx()
+        .accesskit_node_builder(r.id, |n| n.set_description(whole));
 }
 
 /// The icon and kind name of `o`'s row.
@@ -213,12 +221,7 @@ pub fn projection_mark(from: Option<&str>) -> String {
 }
 
 /// The hover card of a projection's link mark: what a projection is.
-pub fn projection_card(from: Option<&str>) -> String {
-    format!(
-        "{}: a live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both. Its cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border. Step > Detach from original in its right-click menu makes it a plain object.",
-        projection_mark(from)
-    )
-}
+pub const PROJECTION_CARD: &str = "A live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both. Its cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border. Step > Detach from original in its right-click menu makes it a plain object.";
 
 /// A step heading dragged in the list: it changes the cut order.
 #[derive(Debug, Clone)]
@@ -517,10 +520,10 @@ fn step_heading(
         ),
         egui::Vec2::splat(TOGGLE),
     );
-    let (icon, hint, eye_name) = if step.hidden {
-        (Icon::EyeOff, "Show", format!("Show step {}", step.name))
+    let (icon, eye_name) = if step.hidden {
+        (Icon::EyeOff, format!("Show step {}", step.name))
     } else {
-        (Icon::Eye, "Hide", format!("Hide step {}", step.name))
+        (Icon::Eye, format!("Hide step {}", step.name))
     };
     let eye = toggle(
         ui,
@@ -528,7 +531,7 @@ fn step_heading(
         u64::from(step.id),
         icon,
         &eye_name,
-        hint,
+        "",
         step.hidden,
         true,
         step.active,
@@ -1307,7 +1310,7 @@ static LIST_KEYS: std::sync::LazyLock<String> =
 pub const GROUP_MEMBER_HINT: &str = "Double-click a member on the mat to change it alone.";
 
 /// The card of the mark on a row whose file changed.
-pub const SOURCE_CHANGED_CARD: &str = "Source file changed: the file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";
+pub const SOURCE_CHANGED_CARD: &str = "The file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";
 
 /// The card of an object row.
 pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors set it to Skip, so the job leaves it out.";
@@ -2252,7 +2255,7 @@ fn object_row(
                     ui,
                     Icon::Linked,
                     &projection_mark(from),
-                    &projection_card(from),
+                    PROJECTION_CARD,
                     t.text_dim,
                 );
             }
@@ -2371,6 +2374,7 @@ fn object_row(
 
 /// A small icon toggle. Quiet (faint) until the row is hovered, clear when
 /// `on` (the object is skipped or hidden), with a hover fill of its own.
+/// An empty `hint` leaves the hover text to the caller.
 #[allow(clippy::too_many_arguments)]
 fn toggle(
     ui: &mut Ui,
@@ -2390,7 +2394,10 @@ fn toggle(
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name.clone())
     });
-    let resp = resp.on_hover_text(hint);
+    let resp = match hint {
+        "" => resp,
+        hint => resp.on_hover_text(hint),
+    };
     if ui.is_rect_visible(rect) {
         let loud = on || resp.hovered();
         let alpha = if loud {

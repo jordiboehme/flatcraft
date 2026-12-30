@@ -2432,7 +2432,7 @@ impl Setting {
                 "FlatCraft slows down before sharp corners and tight curves and speeds up again after them, so the trailing tip of a drag blade has more time to turn. It is meant for small text, stars and other shapes with many corners. Careful cutting takes longer. It never goes faster than the speed you set, and at the plotter's lowest speed there is nothing left to slow down. A pen always draws at one speed."
             }
             Setting::Keep => {
-                "What you keep after cutting, so the blade starts and turns only in the waste, the part you throw away. Pieces keeps the cut shapes, like stickers you peel off the sheet. Stencil keeps the sheet with the holes, like a stencil you paint through: the shapes fall out. Both keeps both sides: the shapes and the sheet around them, like a puzzle you cut but take apart later. The blade never starts or overshoots there, it only turns on the spot. The sheet is shared, so other objects on it keep both sides too. A stencil with a cut frame around it uses Pieces: Stencil is for shapes cut out of a sheet that stays. Where objects meet, kept wins. Turn on Show kept and waste in View to see it on the mat. Not sure? The pipette button next to it lets you click the part that stays, right on the mat."
+                "What you keep after cutting, so the blade starts and turns only in the waste.\nPieces keeps the cut shapes, like stickers. Stencil keeps the sheet with the holes. Both keeps both sides, like a puzzle."
             }
             Setting::Threshold => {
                 "Tracing turns the picture into black and white first. Pixels darker than this become cut shapes."

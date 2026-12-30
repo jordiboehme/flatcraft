@@ -495,20 +495,18 @@ pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Ve
         )
         .on_hover_text(d.path.display().to_string());
     }
-    if !view.diagnostics.is_empty()
-        && ui
-            .button("Reload presets")
-            .on_hover_ui(|ui| {
-                super::groups::card_ui(
-                    ui,
-                    "Reload presets",
-                    "Fixed the file? This reads the preset folder again.",
-                    None,
-                )
-            })
-            .clicked()
-    {
-        actions.push(Action::Profiles(Request::ReloadPresets));
+    if !view.diagnostics.is_empty() {
+        let b = ui.button("Reload presets");
+        super::groups::card(
+            &b,
+            "Reload presets",
+            "Fixed the file? This reads the preset folder again.",
+            None,
+            false,
+        );
+        if b.clicked() {
+            actions.push(Action::Profiles(Request::ReloadPresets));
+        }
     }
 }
 

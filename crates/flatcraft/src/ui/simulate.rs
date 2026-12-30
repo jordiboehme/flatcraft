@@ -1597,7 +1597,8 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, shown: bool, t: &Tokens) -> Op
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-            let card = format!("{NOT_GRADED_CARD}\n\n{}", simulate::FIRMWARE_NOTE);
+            let note = format!("\n\n{}", simulate::FIRMWARE_NOTE);
+            let card = super::groups::with_note(NOT_GRADED_CARD, &note);
             let r = ui.label(RichText::new(FIRMWARE_TITLE).font(metrics::section_title()));
             super::groups::card(&r, FIRMWARE_TITLE, &card, None, false);
             ui.add(egui::Label::new(FIRMWARE_TEACH).wrap());
