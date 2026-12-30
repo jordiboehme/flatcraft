@@ -133,6 +133,7 @@ fn with_reader(h: &mut AppHarness, reader: Arc<dyn Fn(&std::path::Path) -> CutLo
 
 /// Hovers the node labelled `label` and returns whether `card` shows.
 fn card_shows(h: &mut AppHarness, label: &str, card: &str) -> bool {
+    let card = &flatcraft::ui::groups::full(card);
     h.get_by_label(label).hover();
     h.run_plan();
     h.run_plan();
@@ -155,7 +156,7 @@ fn the_texts_are_as_written() {
     assert_eq!(jb::OPEN_JOURNAL, "Open the journal");
     assert_eq!(
         jb::OPEN_JOURNAL_CARD,
-        "Goes to the Journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again."
+        "Goes to the Journal: every job you ever sent, with its settings and where its project file is.\nUse it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again."
     );
     assert_eq!(
         [
@@ -751,6 +752,7 @@ fn choices(h: &mut AppHarness, combo: &str) -> Vec<String> {
 
 /// Hovers the text field `name` and returns whether `card` shows.
 fn field_card(h: &mut AppHarness, name: &str, card: &str) -> bool {
+    let card = &flatcraft::ui::groups::full(card);
     node(h, Role::TextInput, name).hover();
     h.run_plan();
     h.run_plan();
@@ -854,7 +856,7 @@ fn the_bar_texts_are_as_written() {
     );
     assert_eq!(
         jn::RATING_CARD,
-        "Good: every rated step worked. Not good: a step was too shallow, too deep or went wrong in another way. A force ladder alone counts as rated, but not as good or not good."
+        "Good: every rated step worked. Not good: a step was too shallow, too deep or went wrong in another way.\nA force ladder alone counts as rated, but not as good or not good."
     );
     assert_eq!(
         jn::KIND_CHOICES,
@@ -1419,6 +1421,7 @@ fn every_control_of_the_journal_bar_has_a_card_and_takes_tab() {
         node(&h, role, name).hover();
         h.run_plan();
         h.run_plan();
+        let card = &flatcraft::ui::groups::full(card);
         assert!(
             h.query_all_by_label_contains(card).next().is_some(),
             "{name}: its card"
@@ -1707,7 +1710,7 @@ fn the_remove_card_says_the_data_goes_for_good() {
         (
             jn::REMOVE_CARD,
             &[
-                "deletes the data to run these jobs again",
+                "deletes the data to run them again",
                 "for good",
                 "Undo",
                 jn::PUT_BACK,
@@ -1716,7 +1719,7 @@ fn the_remove_card_says_the_data_goes_for_good() {
         ),
         (
             jn::PUT_BACK_CARD,
-            &["data to run these jobs again", "deleted", "stays gone"][..],
+            &["data to run them again", "deleted", "stays gone"][..],
         ),
     ] {
         for fact in facts {
@@ -1735,7 +1738,7 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::REMOVE, "Remove");
     assert_eq!(
         jn::REMOVE_CARD,
-        "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run these jobs again, for good. Undo in the notice (while you are in the Journal) and Put back bring the jobs back, but not that data."
+        "Takes the picked jobs out of the journal and out of Jobs, and deletes the data to run them again for good.\nTheir ratings stop counting for your settings. Undo in the notice (while you are in the Journal) and Put back bring the jobs back, but not that data."
     );
     assert_eq!(
         jn::NOTHING_PICKED,
@@ -1746,12 +1749,12 @@ fn the_remove_texts_are_as_written() {
     assert_eq!(jn::REMOVED, "Show removed");
     assert_eq!(
         jn::REMOVED_CARD,
-        "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed."
+        "Shows the jobs you removed from the journal, so you can put one back.\nTheir ratings do not count for your settings while they are removed."
     );
     assert_eq!(jn::PUT_BACK, "Put back");
     assert_eq!(
         jn::PUT_BACK_CARD,
-        "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run these jobs again was deleted when you removed them and stays gone."
+        "Brings the picked jobs back into the journal and Jobs, with settings and ratings. The data to run them again stays gone.\nIt was deleted when you removed them."
     );
     assert_eq!(jn::put_back(1), "Put 1 job back into the journal.");
     assert_eq!(jn::put_back(2), "Put 2 jobs back into the journal.");
@@ -2286,6 +2289,7 @@ fn reveal(h: &mut AppHarness, role: Role, name: &str) {
 
 /// Scrolls the note line that holds `text` into the detail's view.
 fn reveal_note(h: &mut AppHarness, text: &str) {
+    let text = &flatcraft::ui::groups::full(text);
     let rect = app(h).ui.journal.detail.expect("the detail is drawn");
     if let Some(n) = h.query_all_by_label_contains(text).find(|n| {
         n.accesskit_node().role() == Role::Label && rect.x_range().contains(n.rect().center().x)
@@ -2309,6 +2313,7 @@ fn detail_button<'a>(h: &'a mut AppHarness, name: &'a str) -> egui_kittest::Node
 /// Hovers the button `name` of the detail and returns whether its card
 /// says `card`; the pointer goes away again.
 fn detail_card(h: &mut AppHarness, name: &str, card: &str) -> bool {
+    let card = &flatcraft::ui::groups::full(card);
     detail_button(h, name).hover();
     h.run_plan();
     h.run_plan();
@@ -2360,7 +2365,7 @@ fn the_detail_texts_are_as_written() {
     assert_eq!(jn::USE, "Use these settings");
     assert_eq!(
         jn::USE_CARD,
-        "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare."
+        "Opens this job's project file and puts its settings back on it, as one change you can undo.\nThese are the material and passes, and speed and force where FlatCraft sent them. Then change what you like and send it from Prepare."
     );
     // One name, one text, also in Jobs.
     assert_eq!(
@@ -3541,7 +3546,7 @@ fn use_on_the_open_design_says_which_and_when_not() {
     assert!(detail_card(
         &mut h,
         jn::USE_HERE,
-        "Puts this job's material and passes on Owl, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
+        "Puts this job's material and passes on Owl, step by step, as one change you can undo.\nSpeed and force go along where FlatCraft sent them. Use it to make another design the same way."
     ));
     // Fox itself.
     exec(&s, "project.open", serde_json::json!({ "path": path }));
@@ -4205,7 +4210,7 @@ fn the_recipe_and_note_texts_are_as_written() {
         (jn::KEEP, "Keep as a recipe"),
         (
             jn::KEEP_CARD,
-            "Pins this job as a recipe, so it sits at the top of the journal and on Home under Make it again. One click there opens the file and puts these settings back.",
+            "Pins this job as a recipe, so it sits at the top of the journal and on Home under Make it again.\nOne click there opens the file and puts these settings back.",
         ),
         (jn::RENAME, "Rename"),
         (jn::RENAME_CARD, "Gives the recipe the name in the field."),
@@ -4476,6 +4481,7 @@ fn the_recipes_toggle_shows_only_recipes() {
 
 /// The detail's labels that contain `text`.
 fn detail_lines(h: &AppHarness, text: &str) -> Vec<String> {
+    let text = &flatcraft::ui::groups::full(text);
     let Some(rect) = app(h).ui.journal.detail else {
         return Vec::new();
     };
@@ -4705,6 +4711,7 @@ fn every_new_control_has_a_card_and_takes_tab() {
         node(&h, role, name).hover();
         h.run_plan();
         h.run_plan();
+        let card = &flatcraft::ui::groups::full(card);
         assert!(
             h.query_all_by_label_contains(card).next().is_some(),
             "{name}: its card"
@@ -4762,7 +4769,7 @@ fn every_new_control_has_a_card_and_takes_tab() {
 fn the_recipe_title_card_is_as_written() {
     assert_eq!(
         jn::RECIPE_CARD,
-        "A recipe is a job you keep to make again. It sits at the top of the journal and on Home under Make it again. Give it a name you will know."
+        "A recipe is a job you keep to make again. Give it a name you will know.\nIt sits at the top of the journal and on Home under Make it again."
     );
     assert!(!jn::RECIPE_CARD.contains('\u{2014}'));
 }
@@ -6256,7 +6263,7 @@ fn the_texts_of_the_earlier_job_are_as_written() {
         [
             "Run again from",
             "Shows the earlier job that this one repeats, with its settings, its rating and your notes.",
-            "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.",
+            "You removed the earlier job. A click shows it in the list of removed jobs, where you can put it back.",
             "An earlier job that is not in the journal any more.",
             "An earlier job that is not in the journal any more, or in a part that could not be read.",
             "This job was run again from an earlier one, maybe only one step of it. The earlier job has the settings of all its steps: pick this job in the Journal and click the one after Run again from.",

@@ -1787,20 +1787,20 @@ fn the_recall_texts_are_plain() {
     assert_eq!(recall::HEADING, "Different from your last good cut");
     assert_eq!(
         recall::HEADING_CARD,
-        "FlatCraft compares these values with your newest cut of this material on this machine that you rated Worked, a kiss cut with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
+        "Compares these values with your newest cut of this material on this machine that you rated Worked.\nA kiss cut is compared with a kiss cut and a through cut with a through cut. It is only a hint: what you set now is what gets cut."
     );
     assert_eq!(recall::USE, "Use those");
     assert_eq!(
         recall::USE_CARD,
-        "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo. Handy when something changed by accident, or when you want what worked last time."
+        "Puts the force, speed, passes and blade depth of your last good cut back on this step, as one change you can undo.\nHandy when something changed by accident, or when you want what worked last time."
     );
     assert_eq!(
         recall::USE_CHECK_CARD,
-        "Puts the force, speed, passes and blade depth of your last good cut back on the design, as one change you can undo, and sends it again. This card goes, and a new one with those values shows once the job, now at the end of this machine's line, has its turn. Nothing is cut until you start it."
+        "Puts the values of your last good cut back on the design and sends it again. Nothing is cut until you start it.\nThese are force, speed, passes and blade depth, as one change you can undo. This card goes, and a new one shows once the job, now at the end of this machine's line, has its turn."
     );
     assert_eq!(
         recall::USE_CHECK_CARD_HPGL,
-        "Puts the passes and the blade depth of the last good cut back on the design and sends it again, as one step you can undo. Force and speed stay with the cutter."
+        "Puts the passes and the blade depth of the last good cut back on the design and sends it again.\nIt is one step you can undo. Force and speed stay with the cutter."
     );
     assert_eq!(
         recall::ONE_OFF_WHY,

@@ -190,14 +190,14 @@ fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
         .events
         .push(egui::Event::PointerMoved(egui::pos2(1.0, 1.0)));
     h.run_plan();
-    let before = h.query_all_by_label_contains(text).count();
+    let before = common::cards_saying(h, text);
     h.query_all_by_label(label)
         .next()
         .unwrap_or_else(|| panic!("no {label}"))
         .hover();
     h.run_plan();
     h.run_plan();
-    h.query_all_by_label_contains(text).count() > before
+    common::cards_saying(h, text) > before
 }
 
 /// The labels that start with `start` (a "Connected, ..." line is not a
@@ -453,7 +453,7 @@ fn an_untested_model_says_so_in_add_card_and_check() {
     assert!(card_says(
         &mut h,
         "Silhouette Cameo 4",
-        usb_ui::UNTESTED_CARD
+        &usb_ui::add_card_with("Silhouette Cameo 4", Some(usb_ui::UNTESTED_CARD), "")
     ));
     h.get_by_role_and_label(Role::Button, "Silhouette Cameo 4")
         .click();
@@ -668,7 +668,9 @@ fn the_reset_button_says_it_like_the_help_desk() {
     );
     // It still says plainly what the button does and why a re-plug is
     // not enough.
-    assert!(usb_ui::RESET_HINT.contains("Click this"));
+    assert!(
+        usb_ui::RESET_HINT.contains("Tells FlatCraft that you switched the plotter off and on")
+    );
     assert!(usb_ui::RESET_HINT.contains("cable"));
     assert!(!usb_ui::RESET_HINT.contains("on its own"));
     assert!(
@@ -1918,7 +1920,7 @@ fn worked_in_the_note_records_the_rating_and_says_thanks() {
     ));
     assert_eq!(
         outcome::CHANGE_TAP_CARD,
-        "Opens How did it go? with your answer in it, so you can change it or add a note. Clicked the wrong one? No worries, it happens to everyone."
+        "Opens How did it go? with your answer in it, so you can change it or add a note.\nClicked the wrong one? No worries, it happens to everyone."
     );
 }
 
@@ -2718,7 +2720,7 @@ fn only_the_system_preset_says_how_to_make_a_copy() {
     assert!(
         h.query_all_by_label_contains(&format!(
             "{} {}",
-            manage::PRESET_HINT,
+            flatcraft::ui::groups::full(manage::PRESET_HINT),
             manage::PRESET_ONLY_SYSTEM
         ))
         .next()
@@ -3028,15 +3030,21 @@ fn a_shared_usb_id_offers_every_model_and_picks_none() {
     h.get_by_role_and_label(Role::Button, skycut).hover();
     h.run_plan();
     h.run_plan();
-    let card = format!("{} {untested}", usb_ui::add_card(skycut));
+    let card = usb_ui::add_card_with(skycut, Some(untested), usb_ui::SKYCUT_WIDER);
+    assert!(card.contains("Nobody has cut with this model") && card.contains("100 mm"));
+    let card = flatcraft::ui::groups::full(&card);
     assert!(h.query_all_by_label_contains(&card).next().is_some());
     h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
         .hover();
     h.run_plan();
     h.run_plan();
-    let card = usb_ui::add_card("Jinka XL Pro 1351");
+    let card = flatcraft::ui::groups::full(&usb_ui::add_card("Jinka XL Pro 1351"));
     assert!(h.query_all_by_label_contains(&card).next().is_some());
-    assert!(h.query_all_by_label_contains(untested).next().is_none());
+    assert!(
+        h.query_all_by_label_contains("Nobody has cut")
+            .next()
+            .is_none()
+    );
     h.get_by_role_and_label(Role::Button, "Jinka XL Pro 1351")
         .click();
     h.run_plan();
@@ -3080,18 +3088,23 @@ fn the_skycut_card_says_it_cuts_wider() {
         h.run_plan();
     };
     hover(&mut h, "Skycut / Monoprice MakerCraft");
-    let card = format!(
-        "{} {} {}",
-        usb_ui::add_card("Skycut / Monoprice MakerCraft"),
-        usb_ui::UNTESTED_HPGL_CARD,
-        usb_ui::SKYCUT_WIDER
+    let card = usb_ui::add_card_with(
+        "Skycut / Monoprice MakerCraft",
+        Some(usb_ui::UNTESTED_HPGL_CARD),
+        usb_ui::SKYCUT_WIDER,
     );
+    assert!(card.contains(usb_ui::SKYCUT_WIDER), "{card}");
+    let card = flatcraft::ui::groups::full(&card);
     assert!(h.query_all_by_label_contains(&card).next().is_some());
     hover(&mut h, "Vevor EH-720TS");
     assert!(
-        h.query_all_by_label_contains(&usb_ui::add_card("Vevor EH-720TS"))
-            .next()
-            .is_some()
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(&usb_ui::add_card_with(
+            "Vevor EH-720TS",
+            Some(usb_ui::UNTESTED_HPGL_CARD),
+            ""
+        )))
+        .next()
+        .is_some()
     );
     assert!(
         h.query_all_by_label_contains(usb_ui::SKYCUT_WIDER)
@@ -3186,7 +3199,7 @@ fn a_ch554_cdc_cutter_offer_says_it_needs_a_later_version() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(usb_ui::PICK_MODEL_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(usb_ui::PICK_MODEL_CARD))
             .next()
             .is_some()
     );
@@ -3232,11 +3245,15 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
     );
     tag(&mut h, 1);
     assert!(
-        h.query_all_by_label_contains(usb_ui::UNTESTED_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(usb_ui::UNTESTED_CARD))
             .next()
             .is_some()
     );
-    assert!(card_says(&mut h, "Silhouette Cameo", usb_ui::UNTESTED_CARD));
+    assert!(card_says(
+        &mut h,
+        "Silhouette Cameo",
+        &usb_ui::add_card_with("Silhouette Cameo", Some(usb_ui::UNTESTED_CARD), "")
+    ));
     // The start check of a Vevor machine says it too.
     let dir = tempfile::tempdir().unwrap();
     let bus = Arc::new(FakeFinder::new(vec![(jinka(), Vec::new())]));
@@ -3277,7 +3294,7 @@ fn hpgl_untested_card_asks_for_a_100_mm_line() {
 fn no_plotter_card_names_the_printer_usb_mode() {
     assert!(
         usb_ui::NO_PLOTTER_DESC.ends_with(
-            " A Jinka XL Pro shows up only when its panel's USB mode is set to Printer."
+            "\nA Jinka XL Pro shows up only when its panel's USB mode is set to Printer."
         )
     );
     let dir = tempfile::tempdir().unwrap();

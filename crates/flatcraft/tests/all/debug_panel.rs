@@ -73,6 +73,7 @@ fn window(dir: &tempfile::TempDir) -> (AppHarness, Clock) {
 
 /// Whether a node's label or value holds `text`.
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.root().children_recursive().any(|n| {
         let a = n.accesskit_node();
         a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))

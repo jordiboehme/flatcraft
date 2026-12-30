@@ -340,7 +340,7 @@ fn the_indicator_counts_running_and_waiting_jobs() {
     h.get_by_role_and_label(Role::Button, "1 cutting").hover();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains("See what each machine is doing")
+        h.query_all_by_label_contains("The panel shows what each machine is doing")
             .next()
             .is_some()
     );

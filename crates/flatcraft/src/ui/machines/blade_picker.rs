@@ -24,7 +24,7 @@ use crate::ui::{groups, metrics};
 
 pub const SEARCH: &str = "Search the blades";
 const SEARCH_EMPTY: &str = "Type to find...";
-pub const SEARCH_CARD: &str = "Type a maker, a number from the packet, an angle or what you cut, for example \"roland 60\". Enter takes the first blade of the list.";
+pub const SEARCH_CARD: &str = "Finds a blade by its maker, a number from the packet, an angle or what you cut, for example \"roland 60\".\nEnter takes the first blade of the list.";
 /// Beside a blade that is only an angle.
 const ANY_MAKER: &str = "any maker";
 pub const OTHER: &str = "Other blade";
@@ -498,7 +498,7 @@ pub fn use_half(half_mm: f64) -> String {
 
 pub fn use_half_card(half_mm: f64) -> String {
     format!(
-        "Puts {} mm into the field above. 0.9 and 1.5 mm are how thick such blades are. The tip stands half of that off the middle.",
+        "Puts {} mm into the field above.\n0.9 and 1.5 mm are how thick such blades are. The tip stands half of that off the middle.",
         millimetres(half_mm)
     )
 }

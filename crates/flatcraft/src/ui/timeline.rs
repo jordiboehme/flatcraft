@@ -85,7 +85,7 @@ impl Timeline {
 
 /// The button beside Play that opens the knife simulator, and its card.
 pub const SIMULATE: &str = "Simulate";
-pub const SIMULATE_CARD: &str = "Opens the knife simulator: it plays the job with a model of the real blade and shows where the tip strays from your line. Nothing is cut and nothing changes. Back to the job or Esc closes it.";
+pub const SIMULATE_CARD: &str = "Opens the knife simulator: it shows where the tip of the blade strays from your line. Nothing is cut and nothing changes.\nIt plays the job with a model of the real blade. Back to the job or Esc closes it.";
 
 /// Why Simulate (and View > Simulation) is dimmed on an empty document.
 pub const NOTHING_TO_SIMULATE: &str = "The document is empty, so there is nothing to simulate. Import a design or open a sample first.";
@@ -147,7 +147,7 @@ pub const STOP: &str = "Stop playback";
 pub const STOP_CARD: &str =
     "Stops the playback where it is. Only the picture stops: a job that runs goes on.";
 /// The hover card of Play under the cut plan.
-pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after the other, the way the knife cuts them. It starts over when it is at the end.";
+pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after the other, the way the knife cuts them.\nIt starts over when it is at the end.";
 /// The hover card of the slider under the cut plan.
 pub const PLAN_SLIDER_CARD: &str = "Shows the plan up to one path: drag it to see what is cut when. The number beside it counts the paths.";
 /// Why Play and the slider under the cut plan are dimmed.
@@ -161,24 +161,24 @@ pub const SIM_RATE_MM_S: f64 = 50.0;
 pub const SIM_SPEEDS: [f64; 3] = [0.25, 1.0, 4.0];
 
 /// The hover card of the simulation time slider.
-pub const SIM_SLIDER_CARD: &str = "Drag to move the head along the job. Everything up to this point is drawn: the head's path in thin grey and the blade tip in green, amber or red. The clock beside it says how far into the job that is.";
+pub const SIM_SLIDER_CARD: &str = "Moves the head along the job when you drag it. Everything up to this point is drawn.\nThe head's path is thin grey, the blade tip green, amber or red. The clock beside it says how far into the job that is.";
 /// The hover card of the speed buttons.
-pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the whole job takes about as long here as on the plotter. The head moves at one even speed, so it does not show where the plotter slows down at corners. The time is an estimate until the plotter is measured. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
+pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the whole job takes about as long here as on the plotter.\nSlow it to 0.25x to watch a corner, speed it up to 4x for a big job. The head moves at one even speed, also where the plotter slows down at corners. The time is an estimate until the plotter is measured.";
 /// The hover card of Play in Simulate.
 pub const SIM_PLAY_CARD: &str = "Plays the cut from the start, the head and the blade tip as they move. It starts over when it is at the end.";
 /// The hover card of the time slider in firmware mode, where the sent
 /// path plays.
-pub const SENT_SLIDER_CARD: &str = "Drag to move the head along the path the plotter is sent. Everything up to this point is drawn: the cuts, and dotted the travel where the knife is up. The clock beside it says how far into the job that is.";
+pub const SENT_SLIDER_CARD: &str = "Moves the head along the path the plotter is sent when you drag it. Everything up to this point is drawn.\nYou see the cuts, and dotted the travel where the knife is up. The clock beside it says how far into the job that is.";
 /// The hover card of Play in firmware mode.
-pub const SENT_PLAY_CARD: &str = "Plays the path the plotter is sent, from the start: the cut order, the travel and each time the knife goes up and down. It starts over when it is at the end.";
+pub const SENT_PLAY_CARD: &str = "Plays the path the plotter is sent, from the start.\nYou see the cut order, the travel and each time the knife goes up and down. It starts over when it is at the end.";
 /// The title of the clock beside the time slider.
 pub const CLOCK_TITLE: &str = "Job time (estimate)";
 /// The hover card of the clock beside the time slider.
-pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes on the plotter, in minutes and seconds. The first number spreads the time evenly over the way of the head; the plotter takes more of it at corners and less on straight lines. It is an estimate from a rough speed model until the plotter is measured, so a real cut can be a bit faster or slower.";
+pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes, in minutes and seconds. It is an estimate.\nThe first number spreads the time evenly, but the plotter takes more of it at corners and less on straight lines. The speed model is rough until the plotter is measured: a cut can differ.";
 /// The note while a send to the simulator plays.
 pub const HOLODECK: &str = "Cutting on the holodeck...";
 /// The hover card of [`HOLODECK`].
-pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing, and takes about as long as on the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop playback or a drag on the time slider ends it quietly. The time is an estimate.";
+pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing. Nothing is cut, no material is used.\nIt takes about as long as on the plotter, but the time is an estimate. When it reaches the end, a note says it is done. Stop playback or a drag on the time slider ends it quietly.";
 
 /// Why the simulation timeline is dimmed.
 pub const SIM_NOTHING: &str = "Nothing to play yet: the simulation has not finished.";

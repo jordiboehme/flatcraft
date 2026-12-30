@@ -174,20 +174,20 @@ pub fn step_heading_name(name: &str) -> String {
 }
 
 /// The card of the Add step button.
-pub const ADD_STEP_CARD: &str = "Adds a step after the active one and makes it active, so new objects go into it. Use a step when part of the design needs another tool, material or force: a pen drawing first, then the blade cuts around it. Steps are cut one after the other, like layers.";
+pub const ADD_STEP_CARD: &str = "Adds a step after the active one and makes it active, so new objects go into it.\nUse a step when part of the design needs another tool, material or force: a pen drawing first, then the blade cuts around it. Steps are cut one after the other, like layers.";
 /// Why Add step is dimmed at the most steps.
 pub const ADD_STEP_FULL: &str =
     "A project has at most 9 steps. Remove one first, or move its objects into another step.";
 /// The card of a step heading.
-pub const STEP_HEADING_CARD: &str = "A step: these objects are cut together with one tool and one set of settings. Steps are cut from top to bottom. Click to make it the active step: new objects go into it and the mat shows it on top. Click the active step again to see all steps at full strength. Double-click to rename. Drag it up or down to change the cut order, and drop objects on it to move them into it. Right-click for more.";
+pub const STEP_HEADING_CARD: &str = "These objects are cut together with one tool and one set of settings. A click makes the step active: new objects go into it.\nSteps are cut top to bottom. Click the active one to see all steps at full strength. Double-click renames. Drag it to change the order, drop objects on it to move them. Right-click for more.";
 /// The card of a step's eye.
-pub const STEP_EYE_CARD: &str = "Hides this step on the mat, so you can work on the others without its lines in the way. It is only a view: a hidden step is still cut.";
+pub const STEP_EYE_CARD: &str = "Hides this step on the mat, so its lines are not in the way. A hidden step is still cut.\nIt is only a view, to work on the others.";
 /// The card of the colour swatches of a step.
-pub const STEP_COLOUR_CARD: &str = "The colour of this step's lines on the mat and in the preview. It only helps you tell the steps apart; the plotter never sees it.";
+pub const STEP_COLOUR_CARD: &str = "The colour of this step's lines on the mat and in the preview. The plotter never sees it.\nIt only helps you tell the steps apart.";
 /// The row label of a step's material colour.
 pub const MATERIAL_COLOUR: &str = "Material colour";
 /// The card of the material colour row and of its named colours.
-pub const MATERIAL_COLOUR_CARD: &str = "The colour of the sheet this step is cut from, or of the pen it draws with, like red vinyl for step 1 and gold for step 2. FlatCraft shows it in Layout, Prepare and Jobs and asks for it when the step's turn comes. With one sheet you can leave it at None. It changes no line of your design.";
+pub const MATERIAL_COLOUR_CARD: &str = "The colour of the sheet this step is cut from, or of the pen it draws with. It changes no line of your design.\nLike red vinyl for step 1 and gold for step 2. FlatCraft shows it in Layout, Prepare and Jobs and asks for it at the step's turn. With one sheet, leave it at None.";
 /// The card of the None choice of the material colour.
 pub const MATERIAL_COLOUR_NONE_CARD: &str =
     "No colour: FlatCraft shows no swatch for this step and does not ask for a colour.";
@@ -195,7 +195,7 @@ pub const MATERIAL_COLOUR_NONE_CARD: &str =
 pub const MATERIAL_COLOUR_OTHER: &str = "Other colour...";
 /// The card of [`MATERIAL_COLOUR_OTHER`].
 pub const MATERIAL_COLOUR_OTHER_CARD: &str =
-    "Pick any colour, for a sheet that is not in the list.";
+    "Opens a picker with any colour, for a sheet that is not in the list.";
 
 /// The accessible name of the material colour choice `name` ("None" or
 /// one of `theme::MATERIAL_COLOUR_NAMES`).
@@ -221,7 +221,7 @@ pub fn projection_mark(from: Option<&str>) -> String {
 }
 
 /// The hover card of a projection's link mark: what a projection is.
-pub const PROJECTION_CARD: &str = "A live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both. Its cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border. Step > Detach from original in its right-click menu makes it a plain object.";
+pub const PROJECTION_CARD: &str = "A live copy of an object of another step. Its shape, place, turn and size follow the original, so moving either one moves both.\nIts cut settings and shape edits are its own, and it can have an outline of its own, like a sticker border. Step > Detach from original in its right-click menu makes it a plain object.";
 
 /// A step heading dragged in the list: it changes the cut order.
 #[derive(Debug, Clone)]
@@ -959,10 +959,10 @@ fn heading_drop(
 }
 
 /// The card of Move them to in the Remove step question.
-pub const REMOVE_MOVE_HINT: &str = "Remove the step and keep its objects: they go into the step named on the button, with its settings.";
+pub const REMOVE_MOVE_HINT: &str = "Removes the step and keeps its objects: they go into the step named on the button, with its settings.";
 /// The card of Delete them too.
 pub const REMOVE_DELETE_HINT: &str =
-    "Remove the step and delete its objects with it. Undo brings both back.";
+    "Removes the step and deletes its objects with it. Undo brings both back.";
 
 /// The question before a step with objects is removed: move them into
 /// the step before (the primary action), delete them too, or cancel. It
@@ -1016,7 +1016,7 @@ pub const FILTER_NAME: &str = "Filter objects by name";
 /// What the empty filter field says.
 pub const FILTER_PLACEHOLDER: &str = "Find the droids you seek...";
 /// The card of the filter field.
-pub const FILTER_CARD: &str = "Type part of a name to show only the rows that have it. Upper and lower case do not matter. A group whose name matches shows all its members. The filter only hides rows in this list: what is selected stays selected, and the mat shows everything. Press Esc in the field to clear it.";
+pub const FILTER_CARD: &str = "Shows only the rows that have your text in their name. It only hides rows in this list.\nUpper and lower case do not matter. A group whose name matches shows all its members. What is selected stays selected, and the mat shows everything. Press Esc in the field to clear it.";
 /// The card of the filter field while there is nothing to filter.
 pub const FILTER_EMPTY_WHY: &str =
     "There are no objects yet. Import a design, then type here to find one by its name.";
@@ -1159,11 +1159,11 @@ pub fn notes_summary(notes: &str, description: &str) -> String {
 }
 
 /// The card of the Notes heading in the Objects panel.
-pub const NOTES_HINT: &str = "Shows or hides the notes of this project: a one-line description and what to remember the next time you cut it. Folded, the header shows their first words.";
+pub const NOTES_HINT: &str = "Shows or hides the notes of this project: a one-line description and what to remember the next time you cut it.\nFolded, the header shows their first words.";
 /// The card of the description field.
-pub const DESCRIPTION_HINT: &str = "One line that says what this project is. The Start page shows it under the name, and so does the tab's card. It is saved in the project file.";
+pub const DESCRIPTION_HINT: &str = "One line that says what this project is. It is saved in the project file.\nThe Start page shows it under the name, and so does the tab's card.";
 /// The card of the notes field.
-pub const NOTES_FIELD_HINT: &str = "Things to remember the next time you cut this: the mat, which side goes up, a force that worked. They are saved in the project file and show again in the Prepare workspace, right above the send button. Undo takes back what you typed.";
+pub const NOTES_FIELD_HINT: &str = "Things to remember the next time you cut this: the mat, which side goes up, a force that worked.\nThey are saved in the project file and show again in the Prepare workspace, right above the send button. Undo takes back what you typed.";
 
 /// A heading that opens and closes a section: a chevron and the title. Its
 /// accessible name is `title`. Returns true when clicked.
@@ -1184,11 +1184,12 @@ pub fn section_toggle(ui: &mut Ui, title: &str, open: bool, hint: &str) -> bool 
     );
     super::settings::set_name(ui, &resp, title);
     let state = if open {
-        "Click to fold it away."
+        "A click folds it away."
     } else {
-        "Click to open it."
+        "A click opens it."
     };
-    super::groups::card(&resp, title, &format!("{hint} {state}"), None, false);
+    let hint = super::groups::with_more(hint, state);
+    super::groups::card(&resp, title, &hint, None, false);
     resp.clicked()
 }
 
@@ -1290,16 +1291,16 @@ struct RowDrag {
 }
 
 /// The card of a group's fold arrow while a filter is on.
-pub const FOLD_WHILE_FILTERING: &str = "While you filter the list, every group that shows is open, so you see what matches. Clear the filter (Esc in the field) to fold or open groups again.";
+pub const FOLD_WHILE_FILTERING: &str = "While you filter the list, every group that shows is open, so you see what matches.\nClear the filter (Esc in the field) to fold or open groups again.";
 
 /// The card of a group row.
-pub const GROUP_ROW_HINT: &str = "A group: its objects act as one. Click to select the whole group, click the arrow to see its members. Drag a row onto a group to put it in, or below the list to take it out; drag it above or below another row to change which lies in front. Double-click to rename.";
+pub const GROUP_ROW_HINT: &str = "A group: its objects act as one. A click selects them all, the arrow shows its members.\nDrag a row onto it to put it in, below the list to take it out. Double-click renames.";
 
 /// How clicks pick rows, with the keys of `os` (see [`row_click`]).
 pub fn list_keys_hint(os: super::help::Os) -> String {
     let cmd = super::help::modifier_names(egui::Modifiers::COMMAND, os);
     format!(
-        "{cmd}+click adds a row to the selection or takes it out; Shift+click selects every row from the last one you clicked, and {cmd}+Shift+click adds those rows."
+        "{cmd}+click adds or removes a row, Shift+click takes all up to it, {cmd}+Shift+click adds those."
     )
 }
 
@@ -1313,7 +1314,18 @@ pub const GROUP_MEMBER_HINT: &str = "Double-click a member on the mat to change 
 pub const SOURCE_CHANGED_CARD: &str = "The file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";
 
 /// The card of an object row.
-pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors set it to Skip, so the job leaves it out.";
+pub const OBJECT_ROW_HINT: &str = "An object on the mat. A click selects it, a double-click renames it.\nDrag it up or down to change which lies in front: lower rows do. The eye hides it, the scissors set it to Skip, so the job leaves it out.";
+
+/// The card of a group row with the keys of the list.
+pub fn group_row_card() -> String {
+    let card = super::groups::with_more(GROUP_ROW_HINT, GROUP_MEMBER_HINT);
+    super::groups::with_more(&card, &LIST_KEYS)
+}
+
+/// The card of an object row with the keys of the list.
+pub fn object_row_card() -> String {
+    super::groups::with_more(OBJECT_ROW_HINT, &LIST_KEYS)
+}
 
 /// The rows of the children of `parent` (the top level for `None`), in
 /// order, with the members of open groups under their group. With `step`,
@@ -1409,7 +1421,7 @@ pub fn bridges_name(n: usize) -> String {
 }
 
 /// The card of a Bridges row.
-pub const BRIDGES_ROW_HINT: &str = "The bridges here, in one row so the list stays short. A bridge holds a part that would fall out, such as the middle of an O. Click to select them all, click the arrow to see each one.";
+pub const BRIDGES_ROW_HINT: &str = "The bridges here, in one row so the list stays short. A click selects them all, the arrow shows each one.\nA bridge holds a part that would fall out, such as the middle of an O.";
 
 /// One row for the bridges of `parent`: the fold arrow, the bridge icon,
 /// "Bridges" and their count. A click selects them all (Cmd or Ctrl+click
@@ -1756,7 +1768,7 @@ fn top_level_drop(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Ac
     super::groups::card(
         &resp,
         DROP_OUT,
-        "Let go here to take the row out of its group, to the top of the list. It stays where it is on the mat and acts on its own again.",
+        "Takes the row out of its group when you let go here, to the top of the list.\nIt stays where it is on the mat and acts on its own again.",
         None,
         false,
     );
@@ -2090,16 +2102,7 @@ fn group_row(
         actions.push(set_visible_action(doc_id, &[id], !visible));
     }
     let why = waits.map(|v| waits_why(&v.name));
-    super::groups::card(
-        &row,
-        &name,
-        &format!(
-            "{GROUP_ROW_HINT} {GROUP_MEMBER_HINT} {}",
-            LIST_KEYS.as_str()
-        ),
-        why.as_deref(),
-        false,
-    );
+    super::groups::card(&row, &name, &group_row_card(), why.as_deref(), false);
     if row.clicked() && !fold.clicked() {
         let mods = ui.input(|i| i.modifiers);
         row_click(st, snap, id, mods, actions);
@@ -2347,13 +2350,7 @@ fn object_row(
     } else {
         nothing_cut
     };
-    super::groups::card(
-        &row,
-        &o.name,
-        &format!("{OBJECT_ROW_HINT} {}", LIST_KEYS.as_str()),
-        why.as_deref(),
-        false,
-    );
+    super::groups::card(&row, &o.name, &object_row_card(), why.as_deref(), false);
     if row.clicked() {
         let mods = ui.input(|i| i.modifiers);
         row_click(st, snap, o.id, mods, actions);

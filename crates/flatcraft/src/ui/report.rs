@@ -35,7 +35,7 @@ pub const DISMISS_HINT: &str = "Hides this report. Nothing in the document chang
 /// design (`object.place_beside`).
 pub const BESIDE: &str = "Place beside the design";
 /// The card of [`BESIDE`].
-pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design. If they stick out past the cutting area, it brings them back inside. Undo puts them back.";
+pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design.\nIf they stick out past the cutting area, it brings them back inside. Undo puts them back.";
 /// The import card's lead when it shows only [`BESIDE`], for several new
 /// objects.
 pub const BESIDE_LEAD: &str =
@@ -53,11 +53,11 @@ pub const BESIDE_LEAD_ONE_ROLL: &str = "It landed on your design. Want it next d
 /// (`object.split_by_colour`).
 pub const SPLIT_BUTTON: &str = "Make one step per colour";
 /// The card of [`SPLIT_BUTTON`].
-pub const SPLIT_BUTTON_CARD: &str = "Puts every colour of your design into its own step, so you load one sheet or pen after the other. A shape under another colour stays whole, like stickers on top of each other. Not now? Split by colour is in the Edit list whenever you want it.";
+pub const SPLIT_BUTTON_CARD: &str = "Puts every colour of your design into its own step, so you load one sheet or pen after the other.\nA shape under another colour stays whole, like stickers on top of each other. Not now? Split by colour is in the Edit list whenever you want it.";
 /// The most colours the offer names; "+5" stands for the others.
 pub const MAX_NAMED: usize = 9;
 /// The card of the "N more below" line.
-pub const MORE_HINT: &str = "More lines are below. Click to scroll down, or scroll the list.";
+pub const MORE_HINT: &str = "More lines are below. A click scrolls down, or scroll the list.";
 
 /// How many lines are not fully visible below the bottom of `view`.
 pub fn hidden_below(rows: &[egui::Rect], view: egui::Rect) -> usize {

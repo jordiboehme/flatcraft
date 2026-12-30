@@ -593,7 +593,10 @@ fn the_layers_have_cards() {
         for _ in 0..6 {
             h.run_plan();
         }
-        assert!(h.query_by_label(export_dialog::layers_hint(l)).is_some());
+        assert!(
+            h.query_by_label(&flatcraft::ui::groups::full(export_dialog::layers_hint(l)))
+                .is_some()
+        );
     }
 }
 

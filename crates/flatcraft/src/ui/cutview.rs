@@ -308,7 +308,7 @@ impl Shown {
 /// The hover card of an object of which nothing is cut ([`Look::Faint`]).
 pub const FAINT_TITLE: &str = "Nothing of this is cut";
 /// What the card says about the faint drawing itself.
-pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint and dashed so you can still find it, pick it and fix it, but the knife passes it by.";
+pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint and dashed, and the knife passes it by.\nThat way you can still find it, pick it and fix it.";
 
 impl Shown {
     /// The objects of `objects` drawn faint (nothing of them is cut), each

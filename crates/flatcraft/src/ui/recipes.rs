@@ -40,7 +40,7 @@ pub const HEADING: &str = "Make it again";
 pub const HEADING_CARD: &str = "Your recipes: jobs you kept in the journal to cut again. One click opens the file and puts the job's settings back.";
 /// The button of a recipe, on Home and in the Journal, and its card.
 pub const MAKE_AGAIN: &str = "Make it again";
-pub const MAKE_AGAIN_CARD: &str = "Opens the file of this job and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Check the mat, then send.";
+pub const MAKE_AGAIN_CARD: &str = "Opens the file of this job and puts its settings back on it, as one change you can undo. Check the mat, then send.\nThese are its material and passes, and speed and force where FlatCraft sent them.";
 /// The card of the link to the Journal with only the recipes.
 pub const ALL_RECIPES_CARD: &str = "Goes to the Journal and shows only your recipes.";
 

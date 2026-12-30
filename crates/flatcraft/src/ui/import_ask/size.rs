@@ -555,7 +555,7 @@ impl ImportAsk {
             let label = format!("Use {} for all", name.to_lowercase());
             set_name(&ui, &r, &label);
             let hint = format!(
-                "Sets {} for every drawing in this window. Use it when all of them come from the same program. You can still change single ones after that.",
+                "Sets {} for every drawing in this window.\nUse it when all of them come from the same program. You can still change single ones after that.",
                 name.to_lowercase()
             );
             card(&r, &label, &hint, None, false);

@@ -37,16 +37,16 @@ pub const PER_OBJECT: &str = "One per object, in black";
 pub const BODY: &str = "Saves the shapes the blade will cut, placed as on the mat, in millimetres. No overcut, passes or blade moves, just the shapes.";
 
 /// The card of the Export button.
-pub const EXPORT_HINT: &str = "Pick where to save the file, then write the shapes into it.";
+pub const EXPORT_HINT: &str = "Asks where to save the file, then writes the shapes into it.";
 /// The card of Cancel.
-pub const CANCEL_HINT: &str = "Close this dialog without exporting anything.";
+pub const CANCEL_HINT: &str = "Closes this dialog without exporting anything.";
 
 /// The hover card of File > Export... and the menu items.
-pub const MENU_HINT: &str = "Save the shapes that will be cut as SVG, DXF or PDF, placed as on the mat, to use them in other apps or to print them 1:1.";
+pub const MENU_HINT: &str = "Saves the shapes that will be cut, placed as on the mat, as SVG, DXF or PDF, for other apps or to print 1:1.";
 
 /// The hover card of "Export selected...".
 pub const SELECTED_HINT: &str =
-    "Save the shapes of the selected objects as SVG, DXF or PDF, placed as on the mat.";
+    "Saves the shapes of the selected objects as SVG, DXF or PDF, placed as on the mat.";
 
 /// Why Export is dimmed: no document is open (Home).
 pub const NO_DOCUMENT: &str =
@@ -89,10 +89,10 @@ pub fn format_hint(f: ExportFormat) -> &'static str {
             "A vector drawing for Inkscape, Illustrator, Affinity, the web and FlatCraft itself. Sizes are in mm, so it imports at the right size."
         }
         ExportFormat::Dxf => {
-            "A CAD drawing. DXF opens in Silhouette Studio's free edition, laser and CAD tools. DXF has a fixed list of colours, so a layer in colour gets the closest one."
+            "A CAD drawing, the kind programs for technical drawings save. DXF opens in Silhouette Studio's free edition, laser and CAD tools.\nDXF has a fixed list of colours, so a layer in colour gets the closest one."
         }
         ExportFormat::Pdf => {
-            "One page the size of the mat at 1:1, to print or to look at. Print at 100% (not \"fit to page\") and a ruler agrees with the cut. With one layer per step, apps that know PDF layers, like Acrobat, can switch each step on and off."
+            "One page the size of the mat at 1:1, to print or to look at.\nPrint at 100% (not \"fit to page\") and a ruler agrees with the cut. With one layer per step, apps that know PDF layers, like Acrobat, can switch each step on and off."
         }
     }
 }
@@ -117,10 +117,10 @@ pub fn layers_label(l: ExportLayers) -> &'static str {
 pub fn layers_hint(l: ExportLayers) -> &'static str {
     match l {
         ExportLayers::Steps => {
-            "Layers are like clear sheets in the file that other apps can show, hide or pick one by one. Each step gets one, in cut order, with its number, its name and its lines in the colour of the step, so you see which line belongs to which step. A weed box and weed lines get a layer of their own next to it."
+            "Puts each step on a layer of its own. Layers are like clear sheets that other apps show, hide or pick one by one.\nThey come in cut order, with the number, name and colour of the step, so you see which line belongs to it. A weed box and weed lines get their own layer next to it."
         }
         ExportLayers::Objects => {
-            "All lines are black. In a DXF every object gets a layer of its own, in an SVG a group of its own: lines the other app picks and moves as one. A PDF has neither. Good for a design with one step, or to pick single objects in the other app."
+            "All lines are black. Good for a design with one step, or to pick single objects in the other app.\nIn a DXF every object gets a layer of its own, in an SVG a group of its own: lines the other app picks and moves as one. A PDF has neither."
         }
     }
 }

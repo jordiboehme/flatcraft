@@ -64,7 +64,7 @@ pub const NOW_CARD: &str = "Jobs on a machine right now: running, paused, or wai
 pub const NEXT_TITLE: &str = "NEXT";
 pub const NEXT_CARD: &str = "Jobs that wait their turn behind another job on the same machine.";
 pub const RECENT_TITLE: &str = "RECENT";
-pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says. For each job that can run again, FlatCraft keeps the data to run it again and its design, until the job is too old for this list. The journal keeps every job with its settings.";
+pub const RECENT_CARD: &str = "The latest jobs that ended, as many as Settings > Jobs > Recent jobs says.\nFor each job that can run again, FlatCraft keeps the data to run it again and its design, until the job is too old for this list. The journal keeps every job with its settings.";
 /// The state words of a row.
 pub const WAITS: &str = "Waits for you";
 pub const PICK_FOLDER: &str = "Pick a folder";
@@ -105,7 +105,7 @@ pub const NOT_STARTED: &str =
 /// The card of the button that shows a job's file.
 pub const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the file selected.";
 /// The card of a machine row.
-pub const MACHINE_CARD: &str = "This plotter has no job, but it needs you before the next one. The line under it says what to do. Press the button once you did it.";
+pub const MACHINE_CARD: &str = "This plotter has no job, but it needs you before the next one. The line under it says what to do.\nPress the button once you did it.";
 /// The most material colour squares a job row shows; the rest is "+n".
 pub const MAX_SWATCHES: usize = 4;
 

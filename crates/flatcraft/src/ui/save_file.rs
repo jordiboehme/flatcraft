@@ -31,7 +31,7 @@ use super::{FlatCraftApp, lock, person_text};
 /// The item of the Send menu, and the button of an older job.
 pub const ITEM: &str = "Save as file...";
 /// Its card in the Send menu.
-pub const CARD: &str = "Saves what FlatCraft would send to this plotter as a file, for example for a USB stick. Nothing is cut now. The blade offset and your preset are already in it.";
+pub const CARD: &str = "Saves what FlatCraft would send to this plotter as a file, for example for a USB stick. Nothing is cut now.\nThe blade offset and your preset are already in it.";
 /// The card of [`ITEM`] under an older job in Jobs.
 pub const OLD_CARD: &str = "Saves this job as a file, exactly as it was then. Nothing is cut now.";
 /// What the card adds for a plotter that is not known to cut such a file.

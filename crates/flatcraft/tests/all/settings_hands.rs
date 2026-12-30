@@ -702,7 +702,10 @@ fn a_lost_hand_of_a_full_list_says_what_comes_first() {
     std::fs::remove_file(own::path(d.dir.path(), &id(0))).unwrap();
     d.s.lock().unwrap().follow_hand();
     d.open();
-    assert!(d.card_says(OWN_LOST, "The list is full, so remove a hand first"));
+    assert!(d.card_says(
+        OWN_LOST,
+        "the list is full. Remove a hand, then add the same file again."
+    ));
     d.click("Remove Hand 2");
     d.click(REMOVE);
     assert!(d.card_says(OWN_LOST, OWN_LOST_CARD));

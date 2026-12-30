@@ -42,7 +42,7 @@ pub fn save_for_card(copy: &str, machine: &str) -> String {
     let copy = crate::ui::groups::kept(copy);
     let machine = crate::ui::groups::kept(machine);
     format!(
-        "Makes your own preset {copy} with these values and uses it for {machine}. The built-in one stays as it is, so you can always go back."
+        "Makes your own preset {copy} with these values and uses it for {machine}.\nThe built-in one stays as it is, so you can always go back."
     )
 }
 

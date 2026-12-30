@@ -68,13 +68,13 @@ pub const CUT: &str = "Cut together";
 pub const CUT_MENU: &str = "Cut together menu";
 pub const CUT_MENU_CARD: &str = "More ways to use this sheet: as a file for a USB stick.";
 pub const LAYOUT: &str = "Edit in Layout";
-pub const LAYOUT_CARD: &str = "Opens this sheet as a new project in Layout, where you can move the pieces and send it yourself. It is not saved yet. The cut list stays as it is.";
+pub const LAYOUT_CARD: &str = "Opens this sheet as a new project in Layout, where you can move the pieces and send it yourself.\nIt is not saved yet. The cut list stays as it is.";
 pub const GAP: &str = "Gap";
-pub const GAP_CARD: &str = "The smallest distance between two pieces, 0 to 100 mm. With 0 they may touch. It starts with \"Distance between objects\" in Settings, and a new number there counts here too. With One box per object FlatCraft keeps more: each piece has its own weed box, a cut around it that helps you lift the waste, and two boxes need twice the box margin plus 5.1 mm.";
+pub const GAP_CARD: &str = "The smallest distance between two pieces, 0 to 100 mm. With 0 they may touch.\nIt starts with \"Distance between objects\" in Settings, and a new number there counts here too. With One box per object each piece has a weed box, a cut that helps you lift the waste: FlatCraft then keeps twice the box margin plus 5.1 mm.";
 pub const TURN: &str = "May turn the pieces";
-pub const TURN_CARD: &str = "Turns a piece by 90 degrees when that saves room. Switch it off for material with a direction, like felt or a film with a pattern. A piece that would not be cut the same after a turn stays as it is: with the mirror Each group in place when its parts are not one group, and when only some of its steps are mirrored.";
+pub const TURN_CARD: &str = "Turns a piece by 90 degrees when that saves room. Switch it off for material with a direction, like felt or patterned film.\nA piece that would not be cut the same after a turn stays as it is: with the mirror Each group in place when its parts are not one group, or when only some steps are mirrored.";
 /// The card of the numbers at the top of the foot.
-pub const SUM_CARD: &str = "What you ticked, and the size of what is cut when all of it lies on one sheet. Click here to see the sheet again after you looked at a job.";
+pub const SUM_CARD: &str = "What you ticked, and the size of what is cut when all of it lies on one sheet.\nA click shows the sheet again after you looked at a job.";
 /// The name of that click.
 pub const SHOW_SHEET: &str = "Show the packed sheet";
 /// Why the buttons are dimmed while the sheet is packed.
@@ -83,7 +83,7 @@ pub const PACKING: &str = "FlatCraft is packing the ticked designs. This is read
 pub const PACKING_NOTE: &str = "Packing the ticked designs...";
 /// The quiet line of the foot while the cut is planned.
 pub const PLANNING: &str = "Planning the cut...";
-pub const PLANNING_CARD: &str = "FlatCraft works out in which order it cuts the pieces. You can cut the sheet already. If the plan has something to watch out for, it shows here when it is ready.";
+pub const PLANNING_CARD: &str = "FlatCraft works out in which order it cuts the pieces. You can cut the sheet already.\nIf the plan has something to watch out for, it shows here when it is ready.";
 /// The body of the mirror question, under the question itself.
 pub const ANSWER_NOTE: &str = "Your answer goes into all ticked designs.";
 /// The note when the answer changed what fits.
@@ -138,7 +138,7 @@ pub fn no_plan_text(e: &dyn std::fmt::Display) -> String {
 pub fn cut_card(machine: &str) -> String {
     let machine = crate::ui::groups::kept(machine);
     format!(
-        "Makes one job of the ticked designs for {machine}. The start check comes first, so nothing moves yet. The ticks go away, and what does not fit stays ticked for the next sheet."
+        "Makes one job of the ticked designs for {machine}. The start check comes first, so nothing moves yet.\nThe ticks go away, and what does not fit stays ticked for the next sheet."
     )
 }
 

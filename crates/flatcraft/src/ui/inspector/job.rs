@@ -1680,9 +1680,11 @@ pub fn this_job_text(now: &CutValues, base: &flatcraft_materials::MaterialProfil
 /// is based on, and last the type's setting when there is one.
 pub fn suggestion_card(s: &Suggestion, type_hint: Option<&str>) -> String {
     let mut card = format!(
-        "{} {}",
+        "{}\n{}",
         suggestion_detail(s),
-        super::super::materials_window::text::SUGGESTION_HINT
+        crate::ui::groups::kept(&crate::ui::groups::full(
+            super::super::materials_window::text::SUGGESTION_HINT
+        ))
     );
     if !s.based_on.trim().is_empty() {
         card = crate::ui::groups::with_note(&card, &format!(" {}", s.based_on.trim()));

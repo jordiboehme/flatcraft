@@ -66,7 +66,7 @@ use super::{Action, FlatCraftApp, IconLook, icon_toggle, lock};
 /// The panel's title, and the indicator's name while nothing is going on.
 pub const TITLE: &str = "Machines";
 /// The indicator's hover card.
-pub const INDICATOR_HINT: &str = "See what each machine is doing, find its job and manage your machines. While jobs are going, it counts the jobs that run right now. A click opens or folds the panel. When something waits for you, the click goes there instead.";
+pub const INDICATOR_HINT: &str = "Opens or folds the panel with your machines. When something waits for you, the click goes there instead.\nThe panel shows what each machine is doing. Find its job there and manage your machines. While jobs are going, this counts the ones that run right now.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 /// Why the indicator is dimmed in Jobs.
@@ -104,7 +104,7 @@ pub(crate) const RESUME_HINT: &str = "Goes on with the paused job. On a machine 
 pub const STOP: &str = "Stop";
 pub(crate) const STOP_HINT: &str = "Ends this job here. FlatCraft asks first. The steps that did not run are dropped, and the job stays unfinished.";
 /// The card of Stop on a job to a plotter over USB: what Stop reaches.
-pub const STOP_USB_HINT: &str = "Stop ends the sending. The plotter still finishes what it already holds unless you cancel on its touchscreen. Only the touchscreen or the power switch stops it.";
+pub const STOP_USB_HINT: &str = "Stops the sending. The plotter finishes what it already holds: only its touchscreen or its power switch stops it.";
 pub const CANCEL: &str = "Cancel";
 pub(crate) const CANCEL_HINT: &str =
     "Takes this job out of the queue. Nothing of it was sent, so nothing is lost on the mat.";
@@ -121,7 +121,7 @@ const SHOW_HINT: &str =
 const SHOWS_WHY: &str = super::jobs::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
-const DOT_HINT: &str = "Magenta: a job is running. Amber: waiting for you, also a paused job and a plotter that needs a reset or waits for Eject. Green: ready. An empty ring: not connected.";
+const DOT_HINT: &str = "Magenta: a job is running. Amber: waiting for you. Green: ready. An empty ring: not connected.\nAmber also means a paused job, or a plotter that needs a reset or waits for Eject.";
 
 /// The indicator's name and text for `c`: the title while nothing is
 /// going on, else what runs and what waits.
@@ -206,7 +206,7 @@ pub const SENT_STEP_ALL: &str = "Sent: the plotter has all of this step";
 /// watches it cut.
 pub const PAUSED_ON_PLOTTER: &str = "Paused on the plotter. Go on or cancel on its touchscreen.";
 /// The card of the sent and time left lines.
-pub const WATCH_CARD: &str = "Sent counts the bytes that went down the cable. Cutting or drawing is what the plotter does with them: it has a buffer and goes on after the last byte. FlatCraft keeps asking it until it says it is done. The time left is a guess from the paths and the speed, like a GPS arrival time.";
+pub const WATCH_CARD: &str = "Sent counts the bytes that went down the cable. Cutting or drawing is what the plotter does with them.\nIt has a buffer and goes on after the last byte, so FlatCraft keeps asking until it says it is done. The time left is a guess from the paths and the speed, like a GPS arrival time.";
 
 /// The sent line of a job to a plotter over USB: "Sent 45%", or
 /// [`SENT_ALL`] once every byte went out.

@@ -169,7 +169,7 @@ pub const SAVE_AS_TITLE: &str = "Save as a new preset";
 
 /// The card of [`SAVE_AS`] on a built-in preset, and on one of the person's.
 pub const SAVE_AS_CARD: &str = "Saves this preset under a new name as your own preset. It inherits from this one, so everything you leave alone keeps up with it.";
-pub const SAVE_AS_OWN_CARD: &str = "Saves this preset under a new name as another preset of your own, with the same values. Later changes to this one do not change the copy.";
+pub const SAVE_AS_OWN_CARD: &str = "Saves this preset under a new name as another preset of your own, with the same values.\nLater changes to this one do not change the copy.";
 
 /// What the dialog says about the machines.
 pub const SAVE_AS_LINE: &str = "This makes a new plotter preset. Your machines stay as they are until you pick it for one of them.";
@@ -1562,7 +1562,7 @@ pub(crate) fn plotters_page(
                     action_card(
                         &r,
                         "Delete preset",
-                        "Removes your preset's file, after you say yes. A preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
+                        "Removes your preset's file, after you say yes.\nA preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
                         None,
                     );
                     if r.clicked() {
@@ -2421,7 +2421,7 @@ fn mats(
                 action_card(
                     &r,
                     "Delete mat",
-                    "Removes this mat of your own. Built-in mats cannot be deleted, only hidden. A mat in use is not deleted: pick another mat in the job first.",
+                    "Removes this mat of your own. Built-in mats cannot be deleted, only hidden.\nA mat in use is not deleted: pick another mat in the job first.",
                     None,
                 );
                 (i, r.clicked())
@@ -2814,7 +2814,7 @@ fn save_as_dialog(
             action_card(
                 &c,
                 "Create",
-                "Saves your new preset under this name. The name needs at least one letter or digit. Its file is named after it, starting with user-, so it never clashes with a built-in preset.",
+                "Saves your new preset under this name. The name needs at least one letter or digit.\nIts file is named after it, starting with user-, so it never clashes with a built-in preset.",
                 None,
             );
             if c.clicked() || enter {

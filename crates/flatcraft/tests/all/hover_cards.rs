@@ -536,7 +536,7 @@ fn a_line_break_in_a_name_ends_no_short_part() {
             flatcraft::ui::report::colour_card(&(odd.to_string(), None, 1)),
             false,
         ),
-        (flatcraft::ui::devices::add_card(odd), false),
+        (flatcraft::ui::devices::add_card(odd), true),
         (
             flatcraft::ui::manage_machines::row_card("Plotters", odd, None),
             false,
@@ -554,8 +554,10 @@ fn an_empty_note_adds_nothing() {
     assert_eq!(with_note(&text(), ""), text());
     assert_eq!(with_note(SHORT, ""), SHORT);
     let marked = flatcraft::ui::manage_machines::row_card("Plotters", "Cameo 2", Some("Odd\none."));
-    assert_eq!(parts(&marked).1, None, "{marked}");
-    assert!(full(&marked).ends_with("Untested: Odd\none."), "{marked}");
+    // Its short part shows at once, its rest is the rest of the card.
+    assert!(full(&marked).contains(". Untested: Odd\n"), "{marked}");
+    let rest = parts(&marked).1.unwrap_or_default();
+    assert!(rest.ends_with("one.") && !rest.contains("Odd"), "{marked}");
 }
 
 /// The state of a row shows with the short part of its card.
@@ -766,10 +768,6 @@ fn too_long(text: &str) -> Option<String> {
     (both > BOTH_WORDS).then(|| format!("{both} words, at most {BOTH_WORDS}: {text}"))
 }
 
-/// The start of a long text on a drawn card that waits for its turn: of
-/// `switcher.rs` in [`LATER`]. Only its keys make it long.
-const ELSEWHERE: &[&str] = &["You are in "];
-
 /// The start of texts of the engine whose first sentence is longer than a
 /// short part. Agents read these texts too, so their words stay.
 const ENGINE_NO_REST: &[&str] = &[
@@ -832,74 +830,24 @@ fn the_texts_of_the_engine_have_a_short_part() {
     }
 }
 
-/// The files whose texts are not shortened yet, one per line. The list only
-/// gets shorter: a file without a long text has to go.
-const LATER: &[&str] = &[
-    "about.rs",
-    "blade_question.rs",
-    "canvas.rs",
-    "cutview.rs",
-    "debug.rs",
-    "devices.rs",
-    "earlier/mod.rs",
-    "export_dialog.rs",
-    "handwriting/tool.rs",
-    "home.rs",
-    "import_ask/pages.rs",
-    "import_ask/size.rs",
-    "import_dialog.rs",
-    "jobs/again.rs",
-    "jobs/bar.rs",
-    "jobs/cut_list.rs",
-    "jobs/mod.rs",
-    "jobs/panel.rs",
-    "jobs/preview.rs",
-    "jobs/together.rs",
-    "jobs/together/earlier.rs",
-    "jobs/tree.rs",
-    "journal/mod.rs",
-    "keep_pick.rs",
-    "long.rs",
-    "machines/blade_picker.rs",
-    "machines/mod.rs",
-    "machines/roll.rs",
-    "machines/save_bar.rs",
-    "machines/tools.rs",
-    "machines/uses.rs",
-    "machines_panel.rs",
-    "manage_machines.rs",
-    "materials.rs",
-    "materials_window/text.rs",
-    "mod.rs",
-    "objects.rs",
-    "offset_card.rs",
-    "outcome.rs",
-    "profiles_window.rs",
-    "put_on_list.rs",
-    "rails.rs",
-    "rated_step.rs",
-    "recall.rs",
-    "recipes.rs",
-    "report.rs",
-    "samples.rs",
-    "save_file.rs",
-    "save_offer.rs",
-    "settings_handwriting.rs",
-    "shape_tool.rs",
-    "simulate.rs",
-    "start_check.rs",
-    "step_tool.rs",
-    "switcher.rs",
-    "sysclip.rs",
-    "text_edit.rs",
-    "timeline.rs",
-    "toasts.rs",
-    "troubleshoot.rs",
-];
-
 /// Long texts that are no hover cards: the file and the start of each. They show on the
 /// screen as they are, or they are the reason of a dimmed thing.
 const NO_CARDS: &[(&str, &str)] = &[
+    ("about.rs", "You want to make something that the very next"),
+    (
+        "blade_question.rs",
+        "The tip of a blade trails a little behind",
+    ),
+    (
+        "blade_question.rs",
+        "FlatCraft knows no offset for a {angle_deg}° blade on",
+    ),
+    ("canvas.rs", "One of these objects is turned by an angle"),
+    ("canvas.rs", "This object is turned by an angle that is"),
+    (
+        "canvas.rs",
+        "Linked copies here are turned different ways and share",
+    ),
     (
         "cut.rs",
         "FlatCraft hit an internal error while it planned this",
@@ -918,9 +866,31 @@ const NO_CARDS: &[(&str, &str)] = &[
         "cut_bar.rs",
         "FlatCraft sends no speed to this cutter, so it",
     ),
+    ("cutview.rs", "Objects in front of it cover all of it,"),
+    ("cutview.rs", "It has nothing to cut around: no filled area"),
+    (
+        "cutview.rs",
+        "All of its filled shapes are thinner than {},",
+    ),
+    (
+        "devices.rs",
+        "Your machine {name} is this model already. This plotter",
+    ),
+    (
+        "earlier/mod.rs",
+        "Each group is mirrored in place when it is",
+    ),
+    (
+        "export_dialog.rs",
+        "These originals are greyed out by their outline, so",
+    ),
     (
         "help.rs",
         "Close the panel, cancel the lasso, stop typing a",
+    ),
+    (
+        "import_ask/pages.rs",
+        "This page has only pictures and no lines to",
     ),
     (
         "inspector/handwriting.rs",
@@ -955,8 +925,143 @@ const NO_CARDS: &[(&str, &str)] = &[
         "An outline is cut along its line, so there",
     ),
     (
+        "jobs/again.rs",
+        "This design had no project file when the job",
+    ),
+    (
+        "jobs/again.rs",
+        "This job was cut together from your cut list,",
+    ),
+    ("jobs/again.rs", "The project file of this job is not there"),
+    (
+        "jobs/again.rs",
+        "To get its settings back, open a design in",
+    ),
+    ("jobs/bar.rs", "The start check of the picked job is still"),
+    (
+        "jobs/bar.rs",
+        "The start check of the picked job is folded.",
+    ),
+    ("jobs/bar.rs", "The picked job waits for a folder to save"),
+    ("jobs/panel.rs", "A job waits for you in this panel, so"),
+    (
+        "jobs/preview.rs",
+        "The machine no longer has the mat this job",
+    ),
+    (
+        "jobs/together.rs",
+        "There is no room next to the earlier cuts.",
+    ),
+    (
+        "jobs/together.rs",
+        "There is no room next to the earlier cuts",
+    ),
+    (
+        "jobs/tree.rs",
+        "The Simulator only plays a job, so there is",
+    ),
+    (
+        "journal/mod.rs",
+        "This design had no project file when the job",
+    ),
+    (
+        "journal/mod.rs",
+        "This job was cut together from your cut list,",
+    ),
+    (
+        "journal/mod.rs",
+        "This job was run again from an earlier one,",
+    ),
+    ("keep_pick.rs", "A letter like O has a middle. Keep the"),
+    ("long.rs", "Wait a moment: FlatCraft is still busy with the"),
+    (
+        "machines/tools.rs",
+        "How steep the tip stands, counted from the material:",
+    ),
+    (
+        "machines/uses.rs",
+        "This preset does not fit any plotter FlatCraft knows:",
+    ),
+    (
+        "manage_machines.rs",
+        "Plug the plotter in and switch it on, then",
+    ),
+    (
+        "materials_window/text.rs",
+        "This machine cuts from its own app, so FlatCraft",
+    ),
+    (
+        "materials_window/text.rs",
+        "These numbers are for the {shown}, and this step",
+    ),
+    (
+        "materials_window/text.rs",
+        "This square was cut with another blade than the",
+    ),
+    ("mod.rs", "FlatCraft quits by itself when it is done. If"),
+    (
+        "outcome.rs",
+        "Through in some places and into the backing in",
+    ),
+    (
         "prepare.rs",
         "You changed shapes inside it. FlatCraft keeps your changes",
+    ),
+    (
+        "profiles_window.rs",
+        "An export preset always writes a file for other",
+    ),
+    (
+        "profiles_window.rs",
+        "Your plotter steers the blade itself right now, and",
+    ),
+    (
+        "profiles_window.rs",
+        "Nobody has found out yet which speed unit this",
+    ),
+    (
+        "profiles_window.rs",
+        "The Jinka form has no command for the speed:",
+    ),
+    (
+        "profiles_window.rs",
+        "The blade offset is 0, so this preset is",
+    ),
+    (
+        "profiles_window.rs",
+        "This cutter stores every speed it gets in its",
+    ),
+    (
+        "profiles_window.rs",
+        "Some cutters listen only to the speed on their",
+    ),
+    (
+        "profiles_window.rs",
+        "How small a detail may be is counted from",
+    ),
+    (
+        "profiles_window.rs",
+        "With this on, an agent can start a USB",
+    ),
+    (
+        "rated_step.rs",
+        "This job was cut together from your cut list,",
+    ),
+    ("recall.rs", "A job of this design waits at its start"),
+    ("recall.rs", "A job of this design waits in line, with"),
+    ("recall.rs", "A job of this design waits for a folder,"),
+    ("recall.rs", "An agent sent a job of this design that"),
+    ("recall.rs", "A job with only a part of this design"),
+    ("recall.rs", "This job runs as it did then, so other"),
+    (
+        "recall.rs",
+        "The blade differs from your last good cut, and",
+    ),
+    ("recall.rs", "This job was cut together from your cut list,"),
+    ("save_offer.rs", "This job was made from the design as it"),
+    (
+        "settings_handwriting.rs",
+        "The built-in hand is not here. A .fchw file",
     ),
     (
         "settings_window.rs",
@@ -973,6 +1078,27 @@ const NO_CARDS: &[(&str, &str)] = &[
     (
         "settings_window.rs",
         "With --window you watch the agent work. An agent",
+    ),
+    (
+        "switcher.rs",
+        "Drop an SVG, PDF, Illustrator or DXF file, a",
+    ),
+    (
+        "sysclip.rs",
+        "The clipboard holds {found}. FlatCraft takes shapes (SVG or",
+    ),
+    (
+        "sysclip.rs",
+        "The clipboard holds shapes (SVG or PDF) with no",
+    ),
+    ("sysclip.rs", "The clipboard holds a file link to a file"),
+    (
+        "sysclip.rs",
+        "What you picked is no longer on the clipboard:",
+    ),
+    (
+        "text_edit.rs",
+        "The Auto-copy group makes its copies from this text,",
     ),
     ("tools.rs", "You are picking what stays, and a fill would"),
     (
@@ -1071,7 +1197,6 @@ fn the_guard_reads_the_texts_of_a_file() {
 #[test]
 fn no_card_is_too_long() {
     let mut wrong = Vec::new();
-    let mut later = std::collections::BTreeSet::new();
     let mut no_cards = std::collections::BTreeSet::new();
     let mut seen = 0;
     for (file, src) in ui_files() {
@@ -1083,9 +1208,8 @@ fn no_card_is_too_long() {
             let named = |(f, start): &&(&str, &str)| *f == file && text.starts_with(start);
             if let Some(entry) = NO_CARDS.iter().find(named) {
                 no_cards.insert(*entry);
-            } else if let Some(f) = LATER.iter().find(|f| **f == file) {
-                later.insert(*f);
-            } else {
+            } else if !(text.starts_with('M') && text.ends_with(" Z")) {
+                // Not the path of a drawing.
                 wrong.push(format!("{file}: {why}"));
             }
         }
@@ -1097,12 +1221,6 @@ fn no_card_is_too_long() {
         wrong.len(),
         wrong.join("\n\n")
     );
-    for f in LATER {
-        assert!(
-            later.contains(f),
-            "{f} has no long text any more: take it off"
-        );
-    }
     for s in NO_CARDS {
         assert!(no_cards.contains(s), "not needed any more: {s:?}");
     }
@@ -1229,7 +1347,59 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
         h.get_by_role_and_label(Role::Tab, page.name()).click();
         show(&mut h);
     }
+    let settings = h.query_all_by_role_and_label(Role::Button, "Cancel").last();
+    settings.expect("Cancel of Settings").click();
+    show(&mut h);
+    for workspace in [
+        Workspace::Home,
+        Workspace::Jobs,
+        Workspace::Journal,
+        Workspace::Materials,
+        Workspace::Machines,
+    ] {
+        common::app_mut(&mut h).ui.workspace = workspace;
+        show(&mut h);
+    }
     log.lock().unwrap().clone()
+}
+
+/// The cards the window puts together out of several texts or with names,
+/// for every state a test window cannot reach.
+fn cards_with_names() -> Vec<(&'static str, String)> {
+    use flatcraft::ui::{Workspace, devices, jobs, materials, objects, samples, switcher};
+    let mut out = vec![
+        ("group row", objects::group_row_card()),
+        ("object row", objects::object_row_card()),
+        ("job again", jobs::again::run_card(None, false)),
+        ("step again", jobs::again::run_card(None, true)),
+        ("which cutter", devices::pick_model_card(false)),
+        ("which cutter, CH554", devices::pick_model_card(true)),
+        ("not on Linux", devices::not_connected_card(false)),
+        ("one waits", switcher::marker_card(Workspace::Machines, 1)),
+        ("more wait", switcher::marker_card(Workspace::Machines, 12)),
+    ];
+    for untested in [None, Some(false), Some(true)] {
+        let untested = untested.map(devices::untested_card);
+        let card = devices::add_card_with("Silhouette Cameo 4 Pro", untested, "");
+        out.push(("add", card));
+    }
+    let skycut = devices::add_card_with(
+        "Skycut / Monoprice MakerCraft",
+        Some(devices::untested_card(true)),
+        devices::SKYCUT_WIDER,
+    );
+    out.push(("add a Skycut", skycut));
+    for backing in [false, true] {
+        for values in [false, true] {
+            let card = materials::test_cut_text("Oracal 651 Intermediate Vinyl", backing, values);
+            out.push(("test cut", card));
+        }
+    }
+    for sample in samples::ROWS.iter().flat_map(|r| r.samples) {
+        out.push((sample.title, sample.hint()));
+        out.extend(sample.files.iter().map(|f| (f.id, sample.choice_hint(f))));
+    }
+    out
 }
 
 /// Every text of the tables, and every card the window puts together in many
@@ -1278,38 +1448,29 @@ fn no_card_put_together_is_too_long() {
         let (title, card) = panel_card(line);
         check(title, card);
     }
+    for (title, text) in cards_with_names() {
+        check(title, &text);
+    }
+    // On Linux it ends in the lines of the udev rule and a command, which
+    // are longer than a card and cannot be shorter.
+    let linux = flatcraft::ui::devices::not_connected_card(true);
+    assert_eq!(
+        parts(&linux).0,
+        parts(&flatcraft::ui::devices::not_connected_card(false)).0
+    );
     let drawn = drawn_cards();
     println!("{} cards drawn", drawn.len());
-    // The cards of the files that wait for their turn.
-    let mut waiting = Vec::new();
-    for (file, src) in ui_files() {
-        if LATER.contains(&file.as_str()) {
-            waiting.extend(written(&src).into_iter().filter_map(|t| {
-                too_long(&t)?;
-                t.split('{').next().map(str::to_string)
-            }));
-        }
-    }
-    waiting.retain(|t| words(t) > 5);
-    let waits = |text: &str| waiting.iter().any(|t| text.contains(t.as_str()));
-    for g in GROUPS.iter().filter(|g| !waits(g.description)) {
+    for g in GROUPS {
         check(g.title, g.description);
     }
-    for t in TOOLS.iter().filter(|t| !waits(t.description)) {
+    for t in TOOLS {
         check(t.title, t.description);
     }
-    let mut checked = 0;
-    let mut elsewhere = std::collections::BTreeSet::new();
     for (title, text) in &drawn {
-        if let Some(e) = ELSEWHERE.iter().find(|e| text.starts_with(**e)) {
-            elsewhere.insert(*e);
-        } else if !waits(text) {
-            checked += 1;
-            check(title, text);
-        }
+        check(title, text);
     }
     println!(
-        "{checked} checked, longest short part {}, longest card {}",
+        "longest short part {}, longest card {}",
         longest.0, longest.1
     );
     assert!(drawn.len() > 300, "only {} cards", drawn.len());
@@ -1319,9 +1480,6 @@ fn no_card_put_together_is_too_long() {
         wrong.len(),
         wrong.join("\n\n")
     );
-    for e in ELSEWHERE {
-        assert!(elsewhere.contains(e), "not needed any more: {e}");
-    }
 }
 
 /// The marks around a note never show: not in the text for screen readers,

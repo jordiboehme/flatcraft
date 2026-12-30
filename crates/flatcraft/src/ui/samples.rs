@@ -62,13 +62,13 @@ pub const ROWS: [Row; 2] = [
     Row {
         title: "To cut",
         note: "Samples for the blade. Each one opens as a copy.",
-        hint: "Samples for the blade. Each one opens as a copy, so you can change all of it. The notes say what to do, step by step. They are under Notes, below the Objects list.",
+        hint: "Samples for the blade. Each one opens as a copy, so you can change all of it.\nThe notes say what to do, step by step. They are under Notes, below the Objects list.",
         samples: TO_CUT,
     },
     Row {
         title: "To draw with a pen",
         note: "Samples for a pen in place of the blade. Each one opens as a copy.",
-        hint: "Samples for a plotter with a pen in the holder in place of the blade. Nothing is cut. Each one opens as a copy, so you can change all of it. The notes say what to do, step by step. They are under Notes, below the Objects list.",
+        hint: "Samples for a plotter with a pen in the holder in place of the blade. Nothing is cut.\nEach one opens as a copy, so you can change all of it. The notes say what to do, step by step. They are under Notes, below the Objects list.",
         samples: TO_DRAW,
     },
 ];
@@ -78,7 +78,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Make something",
         sentence: "Ringed planets, a rocket and a stencil headline - FlatCraft's best tricks on one mat. Ignition!",
-        about: "Shows how things are done. The headline is a stencil: the letters fall out, and Auto bridges hold the middles of letters like O and A. The rocket gets a stand with a fold line, cut in short dashes so the card bends there. The frames of the sparkles are linked outlines (Offset). The stars are an Auto-copy group, which fills its frame with copies. The pen writes one line as Centre line, one stroke along the middle of each letter, and one in Handwriting.",
+        about: "Shows a stencil headline with bridges, a rocket on a folded stand, Offset frames, Auto-copy stars, and pen writing as Centre line and Handwriting.",
         files: &[File {
             id: "make-something",
             choice: "",
@@ -92,7 +92,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Space stickers",
         sentence: "24 stickers from out there. One of the UFOs has your missing sock.",
-        about: "Pixel aliens, planets, rockets and a cat in space. Each sticker is one piece with its details cut out, so you can peel it off with your fingers.",
+        about: "Pixel aliens, planets, rockets and a cat in space. Each sticker is one piece, so you can peel it off with your fingers.",
         files: &[File {
             id: "space-stickers",
             choice: "",
@@ -106,7 +106,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Eat, sleep, make, repeat",
         sentence: "The maker's day for a tote bag or a T-shirt. FlatCraft mirrors the cut for you.",
-        about: "Four lines of big letters for iron-on vinyl. This vinyl is cut from the back, so the cut has to be mirrored. On the mat you see the words the right way round, and FlatCraft flips only the cut.",
+        about: "Big letters for iron-on vinyl, which is cut from the back. The mat shows the words the right way round, FlatCraft flips only the cut.",
         files: &[File {
             id: "eat-sleep-make-repeat",
             choice: "",
@@ -145,7 +145,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Disk labels",
         sentence: "Fresh labels for old floppy disks. I promise not to format anything.",
-        about: "Nine labels for 3.5 inch disks, eight for 5 1/4 inch and eight tabs for the notch at the side. Two pens draw them, then the blade cuts them. The titles are text, so you can type your own.",
+        about: "Nine labels for 3.5 inch disks, eight for 5 1/4 inch and eight tabs for the notch. The titles are text, so type your own.",
         files: &[File {
             id: "disk-labels",
             choice: "",
@@ -159,7 +159,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Workshop warning signs",
         sentence: "Hot, sharp, loud or still printing: tell people before they touch it. For a home workshop, not in place of certified signs.",
-        about: "Nine signs, like hot surface, laser, ear protection and camera in use. The pictures are cut out, so they look best on a dark surface. You can type your name on the camera sign.",
+        about: "Nine signs, like hot surface, laser and camera in use. The pictures are cut out, so they look best on a dark surface.",
         files: &[File {
             id: "workshop-warning-signs",
             choice: "",
@@ -187,7 +187,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Labels for parts boxes",
         sentence: "Every screw knows its place. Hold an M3 against the label to be sure.",
-        about: "24 labels for drawers and boxes. The screws are drawn in their true size. The names are text, so you can type your own, and five labels have no name yet.",
+        about: "24 labels for drawers and boxes, the screws in their true size. The names are text: type your own, five have no name yet.",
         files: &[File {
             id: "labels-for-parts-boxes",
             choice: "",
@@ -201,7 +201,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Folded paper star",
         sentence: "Sixteen leaves, some glue and a string. It looks like a lot more work than it is.",
-        about: "Sixteen equal leaves make a star with 8 points, about 18 cm wide. The fold lines are cut as short dashes, so the paper folds there by itself. The notes say how to fold and glue it, step by step. They are under Notes, below the Objects list.",
+        about: "Sixteen leaves make a star, about 18 cm wide. The notes say how to glue it. They are under Notes, below the Objects list.",
         files: &[File {
             id: "folded-paper-star",
             choice: "",
@@ -215,7 +215,7 @@ const TO_CUT: &[Sample] = &[
     Sample {
         title: "Maker quotes",
         sentence: "Maker wisdom to stick on your toolbox, laptop or shirt. For iron-on, FlatCraft mirrors the cut for you.",
-        about: "Seven stickers: solid letters inside a frame. Every line and gap is at least 1 mm wide, so they are easy to weed (to peel away the vinyl you don't want). Each name is its own object: use Skip on it to cut only the quote. For a shirt, pick heat transfer vinyl and choose Whole layout under Mirror in Prepare. Leave the design on the mat as it is: only the cut is flipped.",
+        about: "Seven stickers with solid letters inside a frame. For a shirt, choose Whole layout under Mirror in Prepare: only the cut is flipped.",
         files: &[File {
             id: "maker-quotes",
             choice: "",
@@ -233,7 +233,7 @@ const TO_DRAW: &[Sample] = &[
     Sample {
         title: "The Isle of Kerf",
         sentence: "A treasure map drawn with a pen and labelled by hand. Change the names and it is your island.",
-        about: "A map of an island that does not exist, with hills, a ship and a red X. The names are Handwriting, so you can write your own.",
+        about: "A map of an island that does not exist, with hills, a ship and a red X. The names are Handwriting: write your own.",
         files: &[
             File {
                 id: "isle-of-kerf-a4",
@@ -530,18 +530,19 @@ impl Sample {
         let first = &self.files[0];
         let opens = match self.files {
             [_] => String::new(),
-            _ => format!("\nA click on the picture opens {}.", first.choice),
+            _ => format!("A click on the picture opens {}.\n", first.choice),
         };
-        format!("{}{opens}\n{}", self.about, first.facts())
+        let facts = groups::kept(&format!("\n{opens}{}", first.facts()));
+        format!("{}\n{facts}", self.about)
     }
 
     /// The hover card of the button of `file`.
     pub fn choice_hint(&self, file: &File) -> String {
-        let extra = match file.extra {
-            "" => String::new(),
-            text => format!("{text}\n"),
+        let text = match file.extra {
+            "" => OPENS_COPY,
+            text => text,
         };
-        format!("{extra}{}", file.facts())
+        format!("{text}\n{}", groups::kept(&format!("\n{}", file.facts())))
     }
 
     /// The title of `file` in this sample, "The Isle of Kerf, A4": the
@@ -553,6 +554,9 @@ impl Sample {
         }
     }
 }
+
+/// The short part of the card of a button that has nothing more to say.
+const OPENS_COPY: &str = "Opens the sample as a copy, so you can change all of it.";
 
 /// Before the choice on a card, and the button of a card without one.
 pub const OPEN: &str = "Open";
@@ -635,7 +639,7 @@ fn card(
     if ui.is_rect_visible(rect) {
         paint(ui, t, sample, thumb, rect, &resp);
     }
-    groups::card_inside(&resp, sample.title, &groups::kept(&sample.hint()));
+    groups::card_inside(&resp, sample.title, &sample.hint());
     if resp.clicked() {
         actions.push(Action::OpenSample(sample.files[0].id));
     }
@@ -662,13 +666,7 @@ fn card(
         let b = ui.add(button(OPEN).sense(Sense::CLICK));
         let name = open_name(sample);
         super::settings::set_name(&ui, &b, &name);
-        groups::card(
-            &b,
-            &name,
-            &groups::kept(&sample.choice_hint(file)),
-            None,
-            false,
-        );
+        groups::card(&b, &name, &sample.choice_hint(file), None, false);
         if b.clicked() {
             actions.push(Action::OpenSample(file.id));
         }
@@ -683,13 +681,7 @@ fn card(
             let b = ui.add(button(file.choice));
             let title = sample.choice_title(file);
             super::settings::set_name(&ui, &b, &title);
-            groups::card(
-                &b,
-                &title,
-                &groups::kept(&sample.choice_hint(file)),
-                None,
-                false,
-            );
+            groups::card(&b, &title, &sample.choice_hint(file), None, false);
             focused |= b.gained_focus();
             if b.clicked() {
                 actions.push(Action::OpenSample(file.id));

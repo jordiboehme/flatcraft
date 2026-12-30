@@ -417,7 +417,7 @@ pub fn objects_summary_filtered(snap: &Snapshot, filter: &str) -> Summary {
 /// What the rail's card adds while the Objects list is filtered.
 pub fn filtered_card(filter: &str) -> String {
     format!(
-        "The list is filtered by \"{filter}\": it shows only the rows whose name has it. The filter changes nothing on the mat and nothing in the selection. Open the panel and press Esc in the filter field to see every row again."
+        "The list is filtered by \"{filter}\". Open the panel and press Esc in the filter field to see every row again."
     )
 }
 
@@ -765,7 +765,7 @@ pub fn collapse_name(kind: SidePanel) -> String {
 /// The hover card of the button that collapses the panel `kind`.
 pub fn collapse_card(kind: SidePanel) -> String {
     format!(
-        "Folds this panel into a thin strip to give {} more room. The strip still shows a short summary. Click it to open the panel again. This is {}.",
+        "Folds this panel into a thin strip to give {} more room.\nThe strip still shows a short summary. Click it to open the panel again. This is {}.",
         super::panel::panel(kind).room,
         kind.what()
     )

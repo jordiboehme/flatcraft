@@ -64,10 +64,10 @@ pub const OPEN: &str = "Manage machines...";
 /// The button in Settings that goes there.
 pub const SETTINGS_OPEN: &str = "Go to Machines";
 /// The card of both.
-pub const OPEN_HINT: &str = "Goes to Machines: your machines with their plotter presets and mats. Rename one, pick its plotter, its blades and pens, choose where a file machine saves, add one or remove one.";
+pub const OPEN_HINT: &str = "Goes to Machines: your machines with their plotter presets and mats.\nRename one, pick its plotter, its blades and pens, choose where a file machine saves, add one or remove one.";
 /// The name field.
 pub const NAME: &str = "Name";
-const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Prepare bar and in the Machines panel. Press Enter to keep a new name. Two machines cannot share a name.";
+const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Prepare bar and in the Machines panel.\nPress Enter to keep a new name. Two machines cannot share a name.";
 /// "Where to save" and its choices.
 pub const WHERE: &str = "Where to save";
 pub const ALWAYS_ASK: &str = "Always ask";
@@ -84,7 +84,7 @@ pub const NO_FOLDER_YET: &str = "No folder yet. FlatCraft asks the first time yo
 pub const MISSING_NOTE: &str = "When the folder is missing, FlatCraft asks where to save.";
 /// The Add machine menu and its groups.
 pub const ADD: &str = "Add machine";
-pub const ADD_HINT: &str = "Adds a machine of the kind you pick, named after it. You can rename it right away. A plotter over USB with your own copy of its preset asks which preset to cut with. A kind you have already can be added again, for a second plotter or another folder.";
+pub const ADD_HINT: &str = "Adds a machine of the kind you pick, named after it. You can rename it right away.\nA plotter over USB with your own copy of its preset asks which preset to cut with. A kind you have already can be added again, for a second plotter or another folder.";
 /// The caption over the presets of a plotter on USB, in its submenu of
 /// Add machine.
 pub const ADD_WITH_PRESET: &str = "Plotter preset";
@@ -99,7 +99,7 @@ pub const HPGL_MENU_CARD: &str = "Plotter commands in HPGL, the language most vi
 /// The Format row of a File Output machine: the preset it writes with,
 /// and its card.
 pub const FORMAT: &str = "Format";
-pub const FORMAT_CARD: &str = "The plotter language this machine writes into its files. GPGL is what a Silhouette Cameo 1 or 2 reads. HPGL is what most vinyl cutters read, in three forms. The folder stays the same.";
+pub const FORMAT_CARD: &str = "The plotter language this machine writes into its files.\nGPGL is what a Silhouette Cameo 1 or 2 reads. HPGL is what most vinyl cutters read, in three forms. The folder stays the same.";
 /// The caption at the top of the HPGL submenu. It carries
 /// [`HPGL_MENU_CARD`] too: the submenu opens on hover, which hides the
 /// card of its button.
@@ -148,7 +148,7 @@ pub const BLADE: &str = "Blade";
 /// The Plotter row of a USB machine: which plotter on USB it is.
 pub const PLOTTER: &str = "Plotter";
 /// The card of [`PLOTTER`].
-pub const PLOTTER_HINT: &str = "The plotter on USB that is this machine, by its serial number. FlatCraft sends this machine's jobs to that plotter only. Pick another one after you swap plotters, or when several of this model are plugged in. Plotters without a serial number cannot be told apart, so they are not listed: connect only one of them at a time.";
+pub const PLOTTER_HINT: &str = "The plotter on USB that is this machine, by its serial number. FlatCraft sends this machine's jobs to that plotter only.\nPick another one after you swap plotters, or when several of this model are plugged in. Plotters without a serial number cannot be told apart, so they are not listed: connect only one of them at a time.";
 /// Why [`PLOTTER`] is dimmed while a job of the machine is being sent.
 pub const PLOTTER_BUSY: &str =
     "A job is going to this plotter now. You can pick another plotter once the job ends.";
@@ -159,7 +159,7 @@ pub const PLOTTER_EJECT: &str = "This plotter needs your attention first. Do wha
 /// The Plotter preset row of a USB machine: the preset it cuts with.
 pub const PRESET: &str = "Plotter preset";
 /// The card of [`PRESET`].
-pub const PRESET_HINT: &str = "The preset this machine cuts with: the values FlatCraft sends to the plotter, like the FC value and the speed and force ranges. Pick your own copy to try other values. Only presets made for this plotter model are listed.";
+pub const PRESET_HINT: &str = "The preset this machine cuts with: the values FlatCraft sends to the plotter. Pick your own copy to try other values.\nThese are values like the FC value and the speed and force ranges. Only presets made for this plotter model are listed.";
 /// Added to the card of [`PRESET`] while the model has only its system
 /// preset.
 pub const PRESET_ONLY_SYSTEM: &str = "To try other values, press Show its settings.";
@@ -169,10 +169,10 @@ pub const ANY_PLOTTER: &str = "The one plugged in";
 /// The card of the blade's name when the machine takes only one blade.
 pub const BLADE_HINT: &str = "The blade in this machine. Your settings belong to a blade: FlatCraft uses the settings you made with the blade that is in the machine.";
 /// The card of the blade choice.
-pub const BLADE_PICK_HINT: &str = "Pick the blade that is in this machine now. Your settings belong to a blade: after a switch, FlatCraft uses the settings you made with that blade. Switch back and the earlier settings come back.";
+pub const BLADE_PICK_HINT: &str = "The blade that is in this machine now. FlatCraft uses the settings you made with it.\nYour settings belong to a blade. Switch back to an earlier one and its settings come back.";
 /// The button that marks a fresh blade.
 pub const NEW_BLADE: &str = "I put in a new blade";
-pub const NEW_BLADE_HINT: &str = "Tell FlatCraft when the blade is fresh. It counts the metres since then and keeps the age with your ratings, so an old blade is not mistaken for a hard material.";
+pub const NEW_BLADE_HINT: &str = "Tells FlatCraft that the blade is fresh. It counts the metres from now on.\nIt keeps the age with your ratings, so an old blade is not mistaken for a hard material.";
 /// The line under it while no new blade was marked.
 pub const NO_NEW_BLADE: &str = "No new blade marked yet";
 /// The line under it with a mark: the metres cut since the day.
@@ -1127,9 +1127,16 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> egui::Response {
 /// marked "Untested", if it is.
 pub fn row_card(kind: &str, preset: &str, untested: Option<&str>) -> String {
     let preset = super::groups::kept(preset);
-    let text = format!("{kind}: {preset}. Click to see and change it on the right.");
-    let mark = |why| format!(" {}: {why}", super::devices::UNTESTED);
-    super::groups::with_note(&text, &untested.map(mark).unwrap_or_default())
+    let text = format!("{kind}: {preset}. A click shows it on the right, where you can change it.");
+    let Some(why) = untested else {
+        return text;
+    };
+    let (short, rest) = super::groups::parts(why);
+    let text = match rest {
+        Some(rest) => format!("{text}\n{rest}"),
+        None => text,
+    };
+    super::groups::with_note(&text, &format!(" {}: {short}", super::devices::UNTESTED))
 }
 
 /// A label in the details' label column.
@@ -1361,7 +1368,7 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
             let hint = if p.choices.is_empty() {
                 PRESET_HINT.to_string()
             } else {
-                crate::ui::groups::with_note(PRESET_HINT, &format!(" {PRESET_ONLY_SYSTEM}"))
+                crate::ui::groups::with_more(PRESET_HINT, PRESET_ONLY_SYSTEM)
             };
             let text = egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover());
             let r = text_value(ui, |ui| ui.add(text));
@@ -1546,16 +1553,10 @@ fn usb_offers(ui: &mut Ui, t: &Tokens, usb: &[UsbOffer], out: &mut Vec<Do>) {
             (true, None) => None,
         };
         ui.horizontal(|ui| {
-            let mut text = d::add_card(&o.label);
-            if let Some(untested) = o.untested {
-                text = format!("{text} {untested}");
-            }
+            let text = d::add_card_with(&o.label, o.untested, "");
             if why.is_none() && !o.models.is_empty() {
                 // Several models share this USB id: the person picks.
-                let mut pick = d::PICK_MODEL_CARD.to_string();
-                if o.ch554 {
-                    pick = format!("{pick} {}", d::CH554_LATER);
-                }
+                let pick = d::pick_model_card(o.ch554);
                 let r = ui.menu_button(&o.label, |ui| model_menu(ui, t, o, &pick, out));
                 card(&r.response, &o.label, &pick, None, true);
             } else if why.is_none() && o.presets.len() > 1 {
@@ -1624,13 +1625,11 @@ fn model_menu(ui: &mut Ui, t: &Tokens, o: &UsbOffer, pick: &str, out: &mut Vec<D
     // caption carries it too.
     card(&h, d::PICK_MODEL, pick, None, true);
     for m in &o.models {
-        let mut text = d::add_card(&m.name);
-        if let Some(untested) = m.untested {
-            text = format!("{text} {untested}");
-        }
-        if m.id == "skycut-makercraft" {
-            text = format!("{text} {}", d::SKYCUT_WIDER);
-        }
+        let more = match m.id == "skycut-makercraft" {
+            true => d::SKYCUT_WIDER,
+            false => "",
+        };
+        let text = d::add_card_with(&m.name, m.untested, more);
         if m.presets.len() > 1 {
             let r = ui.menu_button(&m.name, |ui| {
                 preset_menu(ui, t, &m.name, &m.id, &m.presets, &o.serial, out);

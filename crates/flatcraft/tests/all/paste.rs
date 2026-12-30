@@ -1279,7 +1279,7 @@ fn paste_as_is_dimmed_with_one_kind_or_nothing() {
         let r = row.rect();
         hover(&mut h, r);
         h.get_by_label(why);
-        h.get_by_label(sysclip::PASTE_AS_CARD);
+        h.get_by_label(&flatcraft::ui::groups::full(sysclip::PASTE_AS_CARD));
         // A click on the dimmed row pastes nothing.
         paste_as_row(&h).click();
         h.run_plan();

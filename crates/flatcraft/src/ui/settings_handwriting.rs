@@ -38,28 +38,28 @@ pub const PURPOSE: &str =
 /// The section of the rows, for the search.
 pub const SECTION: &str = "Hands";
 pub const HANDS: &str = "Your handwritings";
-pub const HANDS_CARD: &str = "The list of all hands: the built-in one and those you added, each with its name, the result of its check and a sample. New handwriting starts with the hand you used last. Handwriting you already have keeps its hand and its look.";
+pub const HANDS_CARD: &str = "The list of all hands: the built-in one and those you added.\nEach has its name, the result of its check and a sample. New handwriting starts with the hand you used last. Handwriting you already have keeps its hand and its look.";
 
 pub const BUILT_IN: &str = BUILT_IN_NAME;
 pub const BUILT_IN_LINE: &str = "The hand that comes with FlatCraft";
 pub const BUILT_IN_CARD: &str = "This hand is a part of FlatCraft and is always here. That is why it has no Rename and no Remove.";
 pub const BUILT_IN_BROKEN: &str = "Missing or damaged";
-pub const BUILT_IN_BROKEN_CARD: &str = "The model of the built-in hand is not here or cannot be read, so nothing can be written with it. Install FlatCraft again to get it back. Hands you add yourself work without it.";
+pub const BUILT_IN_BROKEN_CARD: &str = "Nothing can be written with the built-in hand: its model is not here or cannot be read. Install FlatCraft again to get it back.\nHands you add yourself work without it.";
 
 /// The title of the card of a name.
 pub const NAME_CARD_TITLE: &str = "Name of the hand";
 pub const NAME_CARD: &str = "{name}: you find this hand by its name when you pick one for a handwriting. The name came from the file, and Rename changes it.";
 pub const RESULT_TITLE: &str = "Result of the check";
-pub const RESULT_CARD: &str = "FlatCraft wrote test words with this hand and tried to read them again. The built-in hand gets about 2 of 3. The check learned on other people's writing, so misses are normal and say nothing against your hand.";
+pub const RESULT_CARD: &str = "FlatCraft wrote test words with this hand and tried to read them again. The built-in hand gets about 2 of 3.\nThe check learned on other people's writing, so misses are normal and say nothing against your hand.";
 pub const NO_RESULT: &str = "The result of the check is not known";
 pub const OWN_LOST: &str = "Its model cannot be read";
-pub const OWN_LOST_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. Add the same file again, or remove this hand. Handwriting you already have keeps its look.";
+pub const OWN_LOST_CARD: &str = "FlatCraft's copy of this model is gone or damaged. Add the same file again, or remove this hand.\nUntil then nothing can be written with it. Handwriting you already have keeps its look.";
 
 /// The same when there is no room to add it.
-pub const OWN_LOST_FULL_CARD: &str = "FlatCraft's copy of this model is gone or damaged, so nothing can be written with it. The list is full, so remove a hand first: this one or another one. Then add the same file again. Handwriting you already have keeps its look.";
+pub const OWN_LOST_FULL_CARD: &str = "FlatCraft's copy of this model is gone or damaged, and the list is full. Remove a hand, then add the same file again.\nIt can be this hand or another one. Until then nothing can be written with this one. Handwriting you already have keeps its look.";
 
 pub const RENAME: &str = "Rename";
-pub const RENAME_CARD: &str = "Changes what this hand is called, for example \"Grandma\". A project holds the name of each hand it uses, so everybody you give the project to can read that name. The model itself never goes into a project. Apply or OK stores the new name. Projects you saved before keep the old name until you save them again.";
+pub const RENAME_CARD: &str = "Changes what this hand is called, for example \"Grandma\". Everybody you give a project to can read that name.\nA project holds the name of each hand it uses, never the model itself. Apply or OK stores the new name. Projects you saved before keep the old name until you save them again.";
 pub const RENAME_FIELD: &str = "New name";
 pub const RENAME_DONE: &str = "Done";
 pub const RENAME_DONE_CARD: &str =
@@ -81,21 +81,21 @@ pub const REMOVE_NEW_BODY: [&str; 2] = [
 pub const REMOVE_LAST: &str =
     "You used this hand last. New handwriting starts with the built-in one then.";
 pub const REMOVE_HINT: &str =
-    "Take the hand out of the list. Nothing is deleted before you press Apply or OK.";
-pub const REMOVE_NEW_HINT: &str = "Take the hand out of the list. Its copy is deleted at once.";
+    "Takes the hand out of the list. Nothing is deleted before you press Apply or OK.";
+pub const REMOVE_NEW_HINT: &str = "Takes the hand out of the list. Its copy is deleted at once.";
 pub const KEEP: &str = "Keep it";
-pub const KEEP_HINT: &str = "Close this question. The hand stays in the list.";
+pub const KEEP_HINT: &str = "Closes this question. The hand stays in the list.";
 
 /// The question before the window closes with hands that could not be saved.
 pub const LEAVE_TITLE: &str = "Cancel without saving?";
 pub const LEAVE: &str = "Cancel anyway";
 pub const LEAVE_HINT: &str =
-    "Close Settings and drop your changes. The copies of the hands you added are deleted.";
+    "Closes Settings and drops your changes. The copies of the hands you added are deleted.";
 pub const STAY: &str = "Keep open";
-pub const STAY_HINT: &str = "Go back to Settings, so you can press Apply once more.";
+pub const STAY_HINT: &str = "Goes back to Settings, so you can press Apply once more.";
 
 pub const ADD: &str = "Add handwriting...";
-pub const ADD_CARD: &str = "Takes a model of a handwriting: a .fchw file from Notedown or Gargot, or a .pth file you trained on your own writing with Ductus. You can pick several files at once. FlatCraft checks each one and keeps a copy, so you can move or delete the original. It only reads numbers from the file and never runs anything in it. This is new: if your file is refused, please report it with the message you see.";
+pub const ADD_CARD: &str = "Takes a model of a handwriting: a .fchw file from Notedown or Gargot, or a .pth file you trained with Ductus.\nYou can pick several files at once. FlatCraft keeps a copy, so you can delete the original. It only reads numbers from the file and never runs anything in it. This is new: please report refused files.";
 pub const ADD_NOTE: &str = "A file from Notedown or Gargot (.fchw), or from Ductus (.pth). FlatCraft keeps a copy on this computer.";
 /// Why Add is dimmed.
 pub const CHECK_RUNS: &str =
@@ -106,10 +106,10 @@ pub const NO_ROOM: &str = "The list is full now, so the other files were not add
 /// Why OK is dimmed: it would throw the check away.
 pub const OK_WAITS: &str = "FlatCraft is still checking your file for handwriting. Wait until it is done, or press Stop on the Handwriting page.";
 pub const HOW_TO: &str = "How to make your own";
-pub const HOW_TO_CARD: &str = "Opens the page of Gargot in your browser. Gargot is a free program for the command line: it learns your handwriting from lines you wrote with a digital pen and makes a .fchw file. If you have a Supernote and a Mac, Notedown does it for you. A .pth file you trained with Ductus works, too. FlatCraft itself does not make a model from a photo or a scan.";
+pub const HOW_TO_CARD: &str = "Opens the page of Gargot in your browser: a free program for the command line that learns your handwriting.\nFrom lines of a digital pen it makes a .fchw file. With a Supernote and a Mac, Notedown does it for you. A .pth file from Ductus works, too. FlatCraft does not make a model from a photo or a scan.";
 pub const HOW_TO_URL: &str = "https://github.com/jordiboehme/gargot#teach-it-your-hand";
 pub const REPORT: &str = "Report this file";
-pub const REPORT_CARD: &str = "Opens the form for a bug report in your browser, with the message filled in. The file itself and its name are not sent, and nothing is sent before you press the button there.";
+pub const REPORT_CARD: &str = "Opens the form for a bug report in your browser, with the message filled in. The file and its name are not sent.\nNothing is sent before you press the button there.";
 pub const PROGRESS: &str = "Progress of the check";
 pub const STOP: &str = "Stop";
 pub const STOP_CARD: &str =

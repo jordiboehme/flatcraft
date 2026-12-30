@@ -54,17 +54,17 @@ use crate::ui::{IconLook, Workspace, calc, journal, lock, metrics, number_box, s
 // ---------------------------------------------------------------- texts
 
 pub const TITLE: &str = "CUT LIST";
-pub const CARD: &str = "Designs you collected from your projects, to cut several of them together. Being on this list starts nothing and sends nothing. The list is still here when you open FlatCraft again.";
+pub const CARD: &str = "Designs you collected from your projects, to cut several of them together. Being on this list starts nothing and sends nothing.\nThe list is still here when you open FlatCraft again.";
 /// Right of the title.
 pub const NOTE: &str = "Only on your list. Nothing is sent yet.";
 pub const EMPTY: &str =
     "Nothing here yet. Right-click a design in Layout and choose \"Put on the cut list\".";
-pub const TICK_CARD: &str = "Ticked designs are cut together. The first one you tick sets the machine, the material and the settings, and only what has the same ones fits with it. A tick alone sends nothing.";
+pub const TICK_CARD: &str = "Ticked designs are cut together. A tick alone sends nothing.\nThe first one you tick sets the machine, the material and the settings, and only what has the same ones fits with it.";
 /// What to do about a design that does not fit with the first ticked one.
 pub const UNFIT_CARD: &str =
     "The first ticked design sets what fits together. Untick it to go on with this one.";
-pub const UNFIT_ENTRY_CARD: &str = "The first ticked design sets what fits together. Untick it to go on with this one. Or change the settings in the project of this design and put it on the cut list again.";
-/// The end of the card of a design's row.
+pub const UNFIT_ENTRY_CARD: &str = "The first ticked design sets what fits together. Untick it to go on with this one.\nOr change the settings in the project of this design and put it on the cut list again.";
+/// The card of a design's row, above its facts.
 pub const ROW_CARD: &str = "Double-click the name to change it.";
 pub const REMOVE: &str = "Remove";
 pub const REMOVE_CARD: &str = "Takes this design off the cut list. Your project stays as it is. The note that comes has an Undo.";
@@ -856,7 +856,7 @@ fn size(e: &Entry) -> String {
     format!("{} x {} mm", w.round(), h.round())
 }
 
-fn row_card(e: &Entry, tz: &jiff::tz::TimeZone) -> String {
+fn row_facts(e: &Entry, tz: &jiff::tz::TimeZone) -> String {
     let line = |what: &str, is: &str| (!is.is_empty()).then(|| format!("{what}: {is}"));
     let lines = [
         line("Machine", &e.machine_name),
@@ -864,7 +864,6 @@ fn row_card(e: &Entry, tz: &jiff::tz::TimeZone) -> String {
         line("Material", &materials(e)),
         line("Size", &size(e)),
         line("On the list since", &journal::sent_text(&e.date, tz)),
-        Some(ROW_CARD.to_string()),
     ];
     lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
 }
@@ -979,15 +978,15 @@ fn entry_row(
         .into_iter()
         .any(|b| ui.rect_contains_pointer(b));
     if !on_other && !on_square && !renaming {
-        let what = match &cell.why {
-            Some(_) if cell.says.is_some() => format!("{UNFIT_ENTRY_CARD}\n{}", row_card(e, tz)),
-            _ => row_card(e, tz),
+        let text = match &cell.why {
+            Some(_) if cell.says.is_some() => UNFIT_ENTRY_CARD,
+            _ => ROW_CARD,
         };
-        let what = match also {
-            Some(also) => format!("{also}\n{what}"),
-            None => what,
-        };
-        let what = crate::ui::groups::kept(&what);
+        let mut facts = row_facts(e, tz);
+        if let Some(also) = also {
+            facts = format!("{also}\n{facts}");
+        }
+        let what = crate::ui::groups::with_note(text, &format!("\n\n{facts}"));
         card(&r, &name, &what, cell.why.as_deref(), true);
     }
     // The keys of the row that has them; its fields have their own.

@@ -515,16 +515,15 @@ fn suggestion(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
 /// The card of the suggestion's values line: the suggestion card, the
 /// grams, and last the type's setting when there is one.
 pub(super) fn values_hint(d: &Detail, s: &Suggestion) -> String {
-    let mut h = text::SUGGESTION_HINT.to_string();
-    match s.speed_mm_s {
-        Some(v) => h.push_str(&format!(" About {:.0} g at {v:.0} mm/s.", s.grams)),
-        None => h.push_str(&format!(" About {:.0} g.", s.grams)),
-    }
+    let mut now = match s.speed_mm_s {
+        Some(v) => format!(" About {:.0} g at {v:.0} mm/s.", s.grams),
+        None => format!(" About {:.0} g.", s.grams),
+    };
     if let Some(t) = &d.type_hint {
-        h.push(' ');
-        h.push_str(t);
+        now.push(' ');
+        now.push_str(t);
     }
-    h
+    crate::ui::groups::with_note(text::SUGGESTION_HINT, &now)
 }
 
 fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out: &mut Vec<Do>) {

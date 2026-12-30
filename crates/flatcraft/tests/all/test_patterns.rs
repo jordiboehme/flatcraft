@@ -18,7 +18,7 @@ use flatcraft_engine::session::Origin;
 use serde_json::json;
 
 /// The hover card of Home's Test patterns card (the spec's text).
-const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.";
+const CARD_HINT: &str = "Opens a new project with numbered tests to cut before the real thing. Trust, but verify.\nIt starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test.";
 
 #[test]
 fn home_test_patterns_makes_a_quick_check_at_once() {
@@ -79,7 +79,7 @@ fn the_home_card_says_it_fits_any_piece() {
         .hover();
     h.run_plan();
     h.run_plan();
-    h.get_by_label(CARD_HINT);
+    h.get_by_label(&flatcraft::ui::groups::full(CARD_HINT));
 }
 
 #[test]

@@ -489,6 +489,7 @@ fn dimmed(h: &AppHarness, role: Role, name: &str) -> bool {
 }
 
 fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     let at = h.get_by_role_and_label(role, name).rect().center();
     h.hover_at(at + egui::vec2(1.0, 1.0));
     for _ in 0..4 {
@@ -537,7 +538,7 @@ fn the_machine_tab_says_where_the_roll_comes_from() {
         let row = h.query_by_role_and_label(Role::ComboBox, ROW);
         assert_eq!(row.is_some(), has, "{id:?}");
     }
-    let card = "Stand in front of the cutter and look where the roll hangs. FlatCraft turns the whole job by 180 degrees to match, so the cut looks like the picture in Prepare. It never mirrors anything.";
+    let card = "Where the roll hangs when you stand in front of the cutter. FlatCraft turns the whole job to match.\nIt turns by 180 degrees, so the cut looks like the picture in Prepare. It never mirrors anything.";
     assert!(card_says(&mut h, Role::ComboBox, ROW, card));
     let row = |h: &AppHarness| h.get_by_role_and_label(Role::ComboBox, ROW).value();
     assert_eq!(row(&h).as_deref(), Some(BEHIND));

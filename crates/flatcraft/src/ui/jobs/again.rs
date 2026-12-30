@@ -84,29 +84,29 @@ pub const USE_IN_JOURNAL: &str = "To get its settings back, open a design in Lay
 
 /// What a repeat on a roll does not do: its cutter may start behind the last
 /// cut by now, and the bytes say nothing of where the roll lies.
-pub const ROLL_MOVED_ON: &str = "On a roll it may miss the old lines, as the plotter can start somewhere else by now. To go over the lines twice, set more passes in the step.";
-
-/// What the button does, up to its last sentence, for a job or one step.
-fn puts(what: &str, how: &str) -> String {
-    format!(
-        "Puts {what} in the line again, exactly as it was {how} then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design."
-    )
-}
+pub const ROLL_MOVED_ON: &str = "On a roll it may miss the old lines.";
+/// Why, and what to do about it.
+const ROLL_MORE: &str =
+    "On a roll the plotter can start elsewhere: to go over the lines twice, set more passes.";
+/// What the button is for.
+const ONE_MORE: &str = "Makes one more of the same; your open design stays as it is.";
 
 /// The card of [`RUN_AGAIN`] for the picked `row`, or for one `step` of it.
 pub fn run_card(row: Option<&JobRow>, step: bool) -> String {
-    let lasts = if row.is_some_and(|r| r.writes_file) {
-        "It writes a new file and replaces none.".to_string()
-    } else {
-        format!("{ROLL_MOVED_ON} The start check comes first, so nothing moves yet.")
-    };
     let what = if step { "only this step" } else { "this job" };
     let how = if row.is_some_and(|r| r.saved) {
         "saved"
     } else {
         "sent"
     };
-    format!("{} {lasts}", puts(what, how))
+    let puts = format!("Puts {what} in the line again, as it was {how} then.");
+    if row.is_some_and(|r| r.writes_file) {
+        format!("{puts} It writes a new file and replaces none.\n{ONE_MORE}")
+    } else {
+        format!(
+            "{puts} Nothing moves yet. {ROLL_MOVED_ON}\n{ONE_MORE} The start check comes first. {ROLL_MORE}"
+        )
+    }
 }
 
 /// Queues the job of a log entry, or one step of it, again.

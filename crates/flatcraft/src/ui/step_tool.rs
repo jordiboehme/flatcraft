@@ -40,9 +40,9 @@ pub const USE_PEN: &str = "Use the pen's";
 /// The button that stores the step's values as the pen's.
 pub const KEEP: &str = "Keep for this pen";
 
-const BLADE_LIST_CARD: &str = "Which blade of this machine cuts this step. Automatic takes the one this material was last cut well with, else the one that was last in the machine. Pick a blade when a material needs a certain one: the start check asks you to put it in. Add or change blades on the Machine tab.";
-const PEN_LIST_CARD: &str = "Which pen of this machine draws this step. Picking a pen gives the step its speed and force. Another pen is for a pen that is not in the list. Add or change pens on the Machine tab.";
-const ANOTHER_PEN_CARD: &str = "Draws with any pen: the step keeps its speed and force, and the start check asks for no certain pen. Use it for a pen that is not in the list.";
+const BLADE_LIST_CARD: &str = "Which blade of this machine cuts this step. Pick one when a material needs a certain blade.\nThe start check asks you to put it in. Automatic takes the one this material was last cut well with, else the one that was last in the machine. Add or change blades on the Machine tab.";
+const PEN_LIST_CARD: &str = "Which pen of this machine draws this step. Picking a pen gives the step its speed and force.\nAnother pen is for a pen that is not in the list. Add or change pens on the Machine tab.";
+const ANOTHER_PEN_CARD: &str = "Draws with any pen: the step keeps its speed and force, and the start check asks for no certain pen.\nUse it for a pen that is not in the list.";
 
 /// The widest name in the open list; the card has the whole one.
 const NAME_W: f32 = 264.0;
@@ -223,11 +223,11 @@ impl ToolFacts {
         let auto = s.tool_of(&unpicked, plotter, machine);
         let automatic = match (&auto.why, auto.name.as_deref()) {
             (ToolWhy::Worked { .. }, _) => format!(
-                "Leaves the choice to FlatCraft: it takes the blade this material was last cut well with. {} Use it to cut the way that worked.",
+                "Leaves the choice to FlatCraft: it takes the blade this material was last cut well with.\n{} Use it to cut the way that worked.",
                 s.tool_note(&unpicked, plotter, machine).unwrap_or_default()
             ),
             (_, Some(name)) => format!(
-                "Leaves the choice to FlatCraft: it takes the blade that was last in the machine, now the {name}. Once you rate a cut of this material \"Worked\", it takes the blade of that cut. Use it when the blade you leave in is the right one."
+                "Leaves the choice to FlatCraft: it takes the blade that was last in the machine, now the {name}.\nOnce you rate a cut of this material \"Worked\", it takes the blade of that cut. Use it when the blade you leave in is the right one."
             ),
             (_, None) => String::new(),
         };
@@ -244,10 +244,11 @@ impl ToolFacts {
                 .flatten()
                 .collect();
                 let card = s.values_note(step, plotter, machine).1.unwrap_or_default();
+                let card = super::groups::kept(&card);
                 Some((
                     format!("Your setting: {}, set for {was}", values.join(", ")),
                     format!(
-                        "{card} They stay until you change them. Back to the suggestion, or Back to my setting, in the Material list, takes the values of this blade."
+                        "{card}\nThey stay until you change them. Back to the suggestion, or Back to my setting, in the Material list, takes the values of this blade."
                     ),
                 ))
             }
@@ -421,7 +422,7 @@ fn take_this_one(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         let card = if tool.used.is_some() {
             "Picks the tool this step uses now, in one undo step. Use it when that one is right: the line goes away."
         } else {
-            "Picks no pen, so the step draws with any pen, at its own speed and force, in one undo step. Use it when that is right: the line goes away."
+            "Picks no pen, so the step draws with any pen, at its own speed and force, in one undo step.\nUse it when that is right: the line goes away."
         };
         groups::card(&r, USE_THIS, card, None, false);
         if r.clicked() {
@@ -488,7 +489,7 @@ pub fn lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>
         }
         let r = ui.add_enabled(tool.keep_why.is_none(), egui::Button::new(KEEP));
         let card = format!(
-            "Stores this step's speed and force as those of {} on this machine, so new pen steps start with them. Use it when these numbers draw better. Undo does not take it back: change the pen on the Machine tab.",
+            "Stores this step's speed and force as those of {} on this machine. Undo does not take it back.\nNew pen steps start with them. Use it when these numbers draw better. To change them again, change the pen on the Machine tab.",
             pen.name
         );
         groups::card(&r, KEEP, &card, tool.keep_why, false);

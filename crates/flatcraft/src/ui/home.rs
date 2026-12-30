@@ -74,7 +74,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::Import,
         title: "Import design...",
         line: || "SVG, PDF, Illustrator, DXF or a picture".into(),
-        hint: "Pick one or more design files. They land in a new project, ready to place. SVG, PDF, Illustrator and DXF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
+        hint: "Brings one or more design files into a new project, ready to place.\nSVG, PDF, Illustrator and DXF shapes are cut as drawn; a picture (PNG, JPEG, WebP or GIF) is traced into cut lines first.",
     },
     NewCard {
         start: Start::Open,
@@ -88,7 +88,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::TestPatterns,
         title: "Test patterns",
         line: || "Check force, blade and size".into(),
-        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test. Trust, but verify.",
+        hint: "Opens a new project with numbered tests to cut before the real thing. Trust, but verify.\nIt starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Plan panel in Prepare says how to read each test.",
     },
 ];
 
@@ -915,7 +915,7 @@ fn recent_row(
         )
     } else if row.open.is_some() {
         format!(
-            "{name} is open in a tab. Click to go there. Right-click to take it off the list.\n{}",
+            "{name} is open in a tab. A click goes there. Right-click to take it off the list.\n{}",
             row.path.display()
         )
     } else {

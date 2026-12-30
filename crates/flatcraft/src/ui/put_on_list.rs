@@ -23,13 +23,13 @@ use super::{Action, FlatCraftApp, Workspace, lock, person_text};
 
 pub const ITEM: &str = "Put on the cut list";
 /// The card of the item for the selected objects.
-pub const SELECTED_CARD: &str = "Puts a copy of the selected objects on the cut list in Jobs, as one design. There you collect designs, also from other projects, and cut them together. It sends nothing, and what you change here later does not change the copy.";
+pub const SELECTED_CARD: &str = "Puts a copy of the selected objects on the cut list in Jobs, as one design. It sends nothing.\nThere you collect designs, also from other projects, and cut them together. What you change here later does not change the copy.";
 /// The card of the item for the whole design, in the Send menu.
-pub const WHOLE_CARD: &str = "Puts a copy of the whole design, with its machine and settings, on the cut list in Jobs. There you collect designs, also from other projects, and cut them together. It sends nothing, and what you change here later does not change the copy.";
+pub const WHOLE_CARD: &str = "Puts a copy of the whole design, with its machine and settings, on the cut list in Jobs. It sends nothing.\nThere you collect designs, also from other projects, and cut them together. What you change here later does not change the copy.";
 /// The card of the item for a job under Recent.
-pub const JOB_CARD: &str = "Puts a copy of this job's design, with its machine and settings, on the cut list above. Use it to keep a design at hand that you cut again and again. It sends nothing.";
+pub const JOB_CARD: &str = "Puts a copy of this job's design, with its machine and settings, on the cut list above. It sends nothing.\nUse it to keep a design at hand that you cut again and again.";
 /// The same while one step of the job is picked: a design goes as a whole.
-pub const JOB_STEP_CARD: &str = "Puts a copy of the whole design, with all its steps, its machine and settings, on the cut list above. Use it to keep a design at hand that you cut again and again. It sends nothing.";
+pub const JOB_STEP_CARD: &str = "Puts a copy of the whole design, with all its steps, machine and settings, on the cut list above. It sends nothing.\nUse it to keep a design at hand that you cut again and again.";
 
 /// What the note adds for a design that goes to no machine, a simulator's
 /// for example: it cannot be ticked.

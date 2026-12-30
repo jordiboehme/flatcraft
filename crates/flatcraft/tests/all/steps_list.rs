@@ -269,13 +269,13 @@ fn the_square_of_a_heading_has_its_card() {
     h.run_plan();
     h.get_by_label_contains(SWATCH_CARD);
     assert!(
-        h.query_by_label_contains(objects::STEP_HEADING_CARD)
+        h.query_by_label_contains(&flatcraft::ui::groups::full(objects::STEP_HEADING_CARD))
             .is_none()
     );
     h.hover_at(square.center() + egui::vec2(20.0, 0.0));
     h.run_plan();
     h.run_plan();
-    h.get_by_label_contains(objects::STEP_HEADING_CARD);
+    h.get_by_label_contains(&flatcraft::ui::groups::full(objects::STEP_HEADING_CARD));
     assert!(h.query_by_label_contains(SWATCH_CARD).is_none());
 }
 

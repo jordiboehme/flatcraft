@@ -3484,7 +3484,7 @@ fn the_recall_texts_of_the_review_are_as_written() {
     );
     assert_eq!(
         recall::USE_CARD_HPGL,
-        "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo. Force and speed stay with the cutter."
+        "Puts the passes and the blade depth of the last good cut back on the design, as one step you can undo.\nForce and speed stay with the cutter."
     );
     for text in [recall::WAITING_CHECK_WHY, recall::USE_CARD_HPGL] {
         assert!(!text.contains('\u{2014}'), "{text}");

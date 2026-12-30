@@ -756,6 +756,7 @@ fn hover(h: &mut common::AppHarness, at: egui::Pos2) {
 }
 
 fn shows(h: &common::AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.query_by_label(text).is_some()
 }
 
@@ -1151,6 +1152,7 @@ fn make_again_buttons(h: &common::AppHarness) -> Vec<egui::Rect> {
 /// Hovers the node labelled `label` and returns whether a card that holds
 /// `card` shows.
 fn card_shows(h: &mut common::AppHarness, role: Role, label: &str, card: &str) -> bool {
+    let card = &flatcraft::ui::groups::full(card);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     h.hover_at(egui::pos2(1.0, 1.0));
@@ -1174,7 +1176,7 @@ fn the_make_it_again_texts_are_as_written() {
     assert_eq!(recipes::MAKE_AGAIN, "Make it again");
     assert_eq!(
         recipes::MAKE_AGAIN_CARD,
-        "Opens the file of this job and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Check the mat, then send."
+        "Opens the file of this job and puts its settings back on it, as one change you can undo. Check the mat, then send.\nThese are its material and passes, and speed and force where FlatCraft sent them."
     );
     assert_eq!(
         recipes::made_again("Fox"),

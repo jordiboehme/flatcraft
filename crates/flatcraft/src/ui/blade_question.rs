@@ -22,9 +22,9 @@ use super::{FlatCraftApp, Toast, groups, lock, metrics};
 /// The text of the card.
 pub const WHY_IT_MATTERS: &str = "The tip of a blade trails a little behind its middle, and how far depends on the blade. With the wrong value small circles do not close.";
 pub const ANOTHER: &str = "Another one...";
-pub const ANOTHER_CARD: &str = "For a blade you know by its maker and name, one with another angle, or when you know its offset. Opens the list of blades in Machines.";
+pub const ANOTHER_CARD: &str = "Opens the list of blades in Machines.\nFor a blade you know by its maker and name, one with another angle, or when you know its offset.";
 pub const UNKNOWN: &str = "I don't know";
-pub const UNKNOWN_CARD: &str = "Puts this question away and changes nothing. The angle stands on the packet of the blade. Or cut a small circle: when its start and end meet, the offset fits.";
+pub const UNKNOWN_CARD: &str = "Puts this question away and changes nothing.\nThe angle stands on the packet of the blade. Or cut a small circle: when its start and end meet, the offset fits.";
 /// The X of the card.
 pub const PUT_AWAY: &str = "Put this question away";
 pub const PUT_AWAY_CARD: &str =

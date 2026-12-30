@@ -512,6 +512,7 @@ fn the_units_switch_is_dimmed_for_an_export_machine() {
 
 /// True when some node's label or value contains `text` (a hover card).
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.root().children_recursive().any(|n| {
         let a = n.accesskit_node();
         a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
@@ -819,13 +820,12 @@ fn press(h: &mut AppHarness, name: &str) {
 /// Hovers the node `role` named `name` and tells whether a shown text
 /// contains `text`; then moves the pointer away.
 fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
-    let text = &flatcraft::ui::groups::full(text);
     in_window(h, role, name).scroll_to_me();
     h.run_plan();
     in_window(h, role, name).hover();
     h.run_plan();
     h.run_plan();
-    let found = shows(h, text);
+    let found = common::cards_saying(h, text) > 0;
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     found
@@ -1538,7 +1538,8 @@ fn the_suggestion_card_names_the_type_setting() {
         Some(v) => format!("About {:.0} g at {v:.0} mm/s.", sug.grams),
         None => format!("About {:.0} g.", sug.grams),
     };
-    let card = format!("{} {grams} {hint}", text::SUGGESTION_HINT);
+    let card = flatcraft::ui::groups::with_note(text::SUGGESTION_HINT, &format!(" {grams} {hint}"));
+    let card = flatcraft::ui::groups::full(&card);
     assert!(card_is(&mut h, Role::Label, &line, &card), "{card}");
     assert!(card_says(&mut h, Role::Button, text::SUGGESTS_TITLE, hint));
 }
@@ -2633,7 +2634,7 @@ fn plain_words(c: &str) {
         !c.contains('_') && !c.contains(".toml") && !c.contains('/'),
         "{c}"
     );
-    for sentence in c.split(". ") {
+    for sentence in flatcraft::ui::groups::full(c).split(". ") {
         assert!(sentence.split_whitespace().count() <= 30, "{sentence}");
     }
 }
@@ -4366,7 +4367,7 @@ fn the_line_names_the_step_and_the_design() {
         assert!(shows(&h, text::TARGET_HINT), "its card");
         assert_eq!(
             text::TARGET_HINT,
-            "This is the step a material goes on when you press Use this material. To pick another one, go to Prepare or Layout, or click the tab of another design."
+            "The step a material goes on when you press Use this material.\nTo pick another one, go to Prepare or Layout, or click the tab of another design."
         );
         assert_eq!(
             h.query_all_by_label(&whole).count(),
