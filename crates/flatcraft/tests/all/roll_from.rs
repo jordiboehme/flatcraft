@@ -631,7 +631,7 @@ fn others_have_no_word_about_the_roll() {
 #[test]
 fn the_mirror_cards_lead_to_the_row() {
     use flatcraft::ui::tools::Setting;
-    let tip = "Not sure? Cut a small F and look from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines.";
+    let tip = "Test with a small F, seen from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines.";
     for s in [Setting::MirrorX, Setting::MirrorY] {
         assert!(s.card().ends_with(tip), "{}", s.card());
         assert!(

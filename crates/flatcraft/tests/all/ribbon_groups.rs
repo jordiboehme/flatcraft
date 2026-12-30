@@ -677,7 +677,7 @@ fn auto_arrange_panel_says_what_it_packs_and_shows_what_stays() {
     let card = flatcraft::ui::arrange::ARRANGE_ONCE_CARD;
     assert_eq!(
         card,
-        "Select the objects you want packed. Everything else stays where you put it, and the packed objects fit around it."
+        "Packs the objects you select. Everything else stays where you put it, and the packed objects fit around it."
     );
     // The card is in the panel and on its title.
     let shown = h.query_all_by_label(card).count();

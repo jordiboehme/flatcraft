@@ -23,7 +23,7 @@ pub const ROW: &str = "Line style";
 pub const ROW_CARD: &str = "How the lines are cut. Inside an object it sets the picked lines only; the others keep the object's style.";
 
 /// The card of the context menu's submenu.
-pub const MENU_CARD: &str = "Pick how the lines are cut.";
+pub const MENU_CARD: &str = "Decides how the lines are cut.";
 
 /// What the row shows when the lines differ.
 pub const MIXED: &str = "Mixed";

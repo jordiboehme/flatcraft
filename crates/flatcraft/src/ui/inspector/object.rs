@@ -294,12 +294,12 @@ pub const ALIGN_TO_AREA: &str = "Align to the cutting area";
 pub const CUT_CARD: &str = "Which lines of the selected objects are cut or drawn, and which side of a cut you keep. Each change is one step to undo.";
 pub const POSITION_CARD: &str = "Where the selection sits on the mat and how big it is: the same fields as Position and size in the ribbon.\nType a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
 pub const POSITION_INSIDE_CARD: &str = "Where the picked shapes sit on the mat and how big they are: the same fields as Position and size in the ribbon.\nType a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
-pub const ARRANGE_CARD: &str = "Line the objects up, space them evenly, put them in front of or behind others, or group them so they act as one.";
+pub const ARRANGE_CARD: &str = "Lines the objects up, spaces them evenly, puts them in front of or behind others, or groups them so they act as one.";
 pub const SOURCE_CARD: &str = "The file the objects were imported from.\nFlatCraft keeps its own copy in the project, so a change in the file only shows after you read it again.";
 pub const HINTS_CARD: &str = "What FlatCraft noticed about these objects before you cut: things that will not cut well, and objects very close to or over each other.\nA button fixes it, Ignore keeps it the way it is.";
 
 /// The card of the Overcut row.
-pub const OVERCUT_CARD: &str = "How far the blade runs past the start of a closed shape, so the cut really closes and the piece comes out.\nRaise it when a shape still hangs on; lower it, or set 0, when a small tail shows. Material takes the overcut your material has. From 0 to 5 mm.";
+pub const OVERCUT_CARD: &str = "How far the blade runs past the start of a closed shape, so the cut closes and the piece comes out.\nRaise it when a shape still hangs on; lower it, or set 0, when a small tail shows. Material takes the overcut your material has. From 0 to 5 mm.";
 
 /// The Overcut card's note when the selected objects differ.
 pub const OVERCUT_MIXED: &str = "The selected objects have different overcuts. The field shows the first one's; a typed value sets all of them.";
@@ -546,11 +546,9 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
     };
     let why = nothing_cut(snap);
     if !why.is_empty() {
-        card = format!(
-            "{}. {} {card}",
-            super::super::cutview::FAINT_TITLE,
-            why.join(" ")
-        );
+        let faint = super::super::cutview::FAINT_TITLE;
+        let why = format!("{faint}. {} ", why.join(" "));
+        card = crate::ui::groups::with_note("", &why) + &card;
     }
     // The lengths of the line style wait under Advanced.
     let mut more = Vec::new();

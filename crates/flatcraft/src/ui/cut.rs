@@ -1590,7 +1590,7 @@ fn plan_texts(snap: &Snapshot) -> [(&'static str, &'static str); 4] {
 /// the blade, with or without such a cut.
 pub const WARM_UP: &str = "Warm-up cut";
 /// Its card.
-pub const WARM_UP_CARD: &str = "A short cut in the waste right before the first shape, so the tip of the blade turns the right way first.\nThe waste is the part you throw away. A larger blade offset makes a larger curve; a tight spot gets a short straight cut. It counts in Cut length, but not in Paths.";
+pub const WARM_UP_CARD: &str = "A short curved cut in the waste right before the first shape, so the tip of the blade turns the right way first.\nThe waste is the part you throw away. A larger blade offset makes a larger curve; a tight spot gets a short straight cut. It counts in Cut length, but not in Paths.";
 /// The value of that row when there is no such cut.
 pub const NO_WARM_UP: &str = "no free spot";
 /// Its card then.
@@ -2026,7 +2026,7 @@ pub(crate) fn cut_panel(
 
 /// Why the plotter-only parts of the Plan panel (the plan's numbers, the
 /// order and the simulation) are dimmed for an export machine.
-pub const EXPORT_NO_PLAN: &str = "This machine writes a file. The other cutting software plans the cut and the knife moves itself, so FlatCraft has no plan to show here.";
+pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut and the knife moves itself, so FlatCraft has no plan to show here.";
 
 /// The title of the card that says what an export machine writes.
 pub const EXPORT_TITLE: &str = "Written as a file";

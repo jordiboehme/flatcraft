@@ -887,7 +887,7 @@ fn the_suggestion_card_names_the_type_setting() {
     assert!(card.starts_with(&job::suggestion_detail(&sug)), "{card}");
     assert!(card.contains(text::SUGGESTION_HINT), "{card}");
     assert!(card.contains(&sug.based_on), "{card}");
-    assert!(card.ends_with(hint), "{card}");
+    assert!(flatcraft::ui::groups::full(&card).ends_with(hint), "{card}");
     assert!(card_says(
         &mut h,
         Role::Label,

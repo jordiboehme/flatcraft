@@ -9,9 +9,11 @@ use egui::{Pos2, Rect, Response, Sense, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::groups::{self, full, kept, parts, with_note};
+use flatcraft::ui::help::{self, Os};
 use flatcraft::ui::settings_window::HOVER_CARDS;
 use flatcraft::ui::tools::Setting;
 use flatcraft::ui::{MIN_WINDOW, cut_bar, fonts, metrics, theme};
+use flatcraft_engine::materials::{NO_PANEL_VALUE, panel_card};
 use flatcraft_engine::prefs::{HoverCards, Preferences};
 
 const TITLE: &str = "Warp drive";
@@ -110,7 +112,7 @@ fn card(h: &BenchHarness) -> Option<Rect> {
 }
 
 /// Every text on the screen.
-fn drawn(h: &BenchHarness) -> Vec<(String, Pos2)> {
+fn drawn<S>(h: &Harness<'_, S>) -> Vec<(String, Pos2)> {
     fn add(s: &egui::Shape, out: &mut Vec<(String, Pos2)>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| add(s, out)),
@@ -127,7 +129,7 @@ fn drawn(h: &BenchHarness) -> Vec<(String, Pos2)> {
     out
 }
 
-fn texts(h: &BenchHarness) -> Vec<String> {
+fn texts<S>(h: &Harness<'_, S>) -> Vec<String> {
     drawn(h).into_iter().map(|(t, _)| t).collect()
 }
 
@@ -511,17 +513,36 @@ fn the_two_examples_keep_what_matters() {
 /// A name or a path from a disk may hold a line break. It ends no short part.
 #[test]
 fn a_line_break_in_a_name_ends_no_short_part() {
-    use flatcraft::ui::{cut, home, save_offer};
+    use flatcraft::ui::inspector::blocks::{JobSummary, job_line_card};
+    use flatcraft::ui::{cut, home, rails::Dot, save_offer};
     let odd = "Death\nStar.svg";
     let path = std::path::Path::new("plans").join(odd);
-    for t in [
-        cut::cut_selected_card(&[odd.to_string()]),
-        save_offer::saves_into(&path),
-        home::locate_card(odd, &path),
-        flatcraft::ui::report::colour_card(&(odd.to_string(), None, 1)),
-        flatcraft::ui::devices::add_card(odd),
-        flatcraft::ui::manage_machines::row_card("Plotters", odd, None),
+    let job = JobSummary {
+        plotter: odd.into(),
+        plotter_short: None,
+        material: odd.into(),
+        mat: "Mat 12x12".into(),
+        strategy: "Quality".into(),
+        dot: Dot::Ready,
+        selection: true,
+        open: false,
+    };
+    for (t, rest) in [
+        (cut::cut_selected_card(&[odd.to_string()]), true),
+        (job_line_card(&job), true),
+        (save_offer::saves_into(&path), false),
+        (home::locate_card(odd, &path), false),
+        (
+            flatcraft::ui::report::colour_card(&(odd.to_string(), None, 1)),
+            false,
+        ),
+        (flatcraft::ui::devices::add_card(odd), false),
+        (
+            flatcraft::ui::manage_machines::row_card("Plotters", odd, None),
+            false,
+        ),
     ] {
+        assert_eq!(parts(&t).1.is_some(), rest, "{t}");
         assert!(full(parts(&t).0).contains(odd), "{t}");
     }
 }
@@ -669,34 +690,66 @@ fn search_finds_the_setting() {
     }
 }
 
-/// The most words of a card's short part, and of both parts together.
-const SHORT_WORDS: usize = 25;
+/// The most words of both parts of a card together. The short part has at
+/// most [`groups::SHORT_WORDS`].
 const BOTH_WORDS: usize = 60;
-/// What the notes of a card may add to its text at run time: states and
-/// facts that show at once ([`groups::with_note`]), like the reason of a
-/// dimmed thing. The longest are on the Lines section: why nothing is cut,
-/// and what a folded section holds.
-const NOTE_WORDS: usize = 40;
 
 /// A word is what stands between two spaces.
 fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
+/// The words of the short part of `text` and of both parts. The notes, states
+/// put in at run time, show at once like a reason and do not count.
+fn counted(text: &str) -> (usize, usize) {
+    let text = groups::without_notes(text);
+    (words(parts(&text).0), words(&full(&text)))
+}
+
 /// What is too long in `text`, with the count and the limit.
-fn too_long(text: &str, note: usize) -> Option<String> {
-    let short = words(parts(text).0);
-    let both = words(&full(text));
-    if short > SHORT_WORDS + note {
-        let limit = SHORT_WORDS + note;
+fn too_long(text: &str) -> Option<String> {
+    let (short, both) = counted(text);
+    let limit = groups::SHORT_WORDS;
+    if short > limit {
         return Some(format!("short part {short} words, at most {limit}: {text}"));
     }
-    if both > BOTH_WORDS + note {
-        let limit = BOTH_WORDS + note;
-        return Some(format!("{both} words, at most {limit}: {text}"));
-    }
-    None
+    (both > BOTH_WORDS).then(|| format!("{both} words, at most {BOTH_WORDS}: {text}"))
 }
+
+/// Settings and fields that are no numbers and whose texts would be too long
+/// with the hint about calculations.
+const NO_NUMBERS: &[&str] = &[
+    "KeepAspect",
+    "KeepAspectLinked",
+    "EachObject",
+    "SelectTool",
+    "CutMode",
+    "CornerSpeed",
+    "MirrorX",
+    "MirrorY",
+    "CutFromBack",
+    "Dialect",
+    "Protocol",
+    "Transport",
+    "RingDirection",
+    "CornerMode",
+    "MatColour",
+    "WeedBox",
+    "WeedPerObject",
+    "WeedLines",
+    "Snap",
+    "HpglForm",
+];
+
+/// The start of long texts on drawn cards that are no card texts of the app:
+/// the engine writes them, and agents and notes on the screen show them too.
+/// The last one is of `switcher.rs` in [`LATER`]: only its keys make it long.
+const ELSEWHERE: &[&str] = &[
+    "Two 20 mm squares, one with a triangle",
+    "This blade has no numbered cap.",
+    "Overlapping objects can be part",
+    "You are in ",
+];
 
 /// The files whose texts are not shortened yet, one per line. The list only
 /// gets shorter: a file without a long text has to go.
@@ -763,30 +816,88 @@ const LATER: &[&str] = &[
     "troubleshoot.rs",
 ];
 
-/// Long texts that are no hover cards: the start of each. They show on the
+/// Long texts that are no hover cards: the file and the start of each. They show on the
 /// screen as they are, or they are the reason of a dimmed thing.
-const NO_CARDS: &[&str] = &[
-    "FlatCraft hit an internal error while it planned this",
-    "This machine writes a file for another app, and",
-    "This step draws with a pen: it draws every",
-    "The simulation shows what is kept and what is",
-    "FlatCraft sends no speed to this cutter, so it",
-    "Close the panel, cancel the lasso, stop typing a",
-    "Made for a pen, but its step cuts with",
-    "Made for a pen, but its step cuts with",
-    "No tips for this material, and no notes yet.",
-    "FlatCraft has no suggestion for this material on this",
-    "This step draws with a pen, at the pen's",
-    "This is the last step: the job ends after",
-    "A text is cut once around its letters, or",
-    "An outline is cut along its line, so there",
-    "You changed shapes inside it. FlatCraft keeps your changes",
-    "The new distance between objects is saved, but the",
-    "machine plotter file output export cricut silhouette scanncut folder",
-    "Auto opens a panel when the window is wide",
-    "With --window you watch the agent work. An agent",
-    "You are picking what stays, and a fill would",
-    "Nothing can be planned yet: every object is hidden,",
+const NO_CARDS: &[(&str, &str)] = &[
+    (
+        "cut.rs",
+        "FlatCraft hit an internal error while it planned this",
+    ),
+    ("cut.rs", "This machine writes a file for another app, and"),
+    (
+        "cut.rs",
+        "This machine writes a file for other cutting software.",
+    ),
+    ("cut_bar.rs", "This step draws with a pen: it draws every"),
+    (
+        "cut_bar.rs",
+        "The simulation shows what is kept and what is",
+    ),
+    (
+        "cut_bar.rs",
+        "FlatCraft sends no speed to this cutter, so it",
+    ),
+    (
+        "help.rs",
+        "Close the panel, cancel the lasso, stop typing a",
+    ),
+    (
+        "inspector/handwriting.rs",
+        "Made for a pen, but its step cuts with a blade. Move it into a step",
+    ),
+    (
+        "inspector/handwriting.rs",
+        "Made for a pen, but its step cuts with a blade. Click on the empty mat",
+    ),
+    (
+        "inspector/job.rs",
+        "No tips for this material, and no notes yet.",
+    ),
+    (
+        "inspector/job.rs",
+        "FlatCraft has no suggestion for this material on this",
+    ),
+    (
+        "inspector/job.rs",
+        "This step draws with a pen, at the pen's",
+    ),
+    (
+        "inspector/job.rs",
+        "This is the last step: the job ends after",
+    ),
+    (
+        "inspector/object.rs",
+        "A text is cut once around its letters, or",
+    ),
+    (
+        "inspector/object.rs",
+        "An outline is cut along its line, so there",
+    ),
+    (
+        "prepare.rs",
+        "You changed shapes inside it. FlatCraft keeps your changes",
+    ),
+    (
+        "settings_window.rs",
+        "The new distance between objects is saved, but the",
+    ),
+    (
+        "settings_window.rs",
+        "machine plotter file output export cricut silhouette scanncut folder",
+    ),
+    (
+        "settings_window.rs",
+        "Auto opens a panel when the window is wide",
+    ),
+    (
+        "settings_window.rs",
+        "With --window you watch the agent work. An agent",
+    ),
+    ("tools.rs", "You are picking what stays, and a fill would"),
+    (
+        "tools.rs",
+        "Nothing can be planned yet: every object is hidden,",
+    ),
 ];
 
 /// The texts a file writes out, up to its unit tests, as the program reads
@@ -868,10 +979,10 @@ fn the_guard_reads_the_texts_of_a_file() {
     let src = "// \"no\"\nconst A: &str = \"one\\ntwo \\\"x\\\"\";\nfn f<'a>(c: char) { c == '\"'; \"a \\\n    b\" }\n#[cfg(test)]\nmod t { \"no\" }";
     assert_eq!(written(src), ["one\ntwo \"x\"", "a b"]);
     let many = |n: usize| "word ".repeat(n);
-    assert_eq!(too_long(&many(25), 0), None);
-    assert!(too_long(&many(26), 0).unwrap().contains("26 words"));
-    assert_eq!(too_long(&format!("{}\n{}", many(25), many(35)), 0), None);
-    assert!(too_long(&format!("{}\n{}", many(25), many(36)), 0).is_some());
+    assert_eq!(too_long(&many(25)), None);
+    assert!(too_long(&many(26)).unwrap().contains("26 words"));
+    assert_eq!(too_long(&format!("{}\n{}", many(25), many(35))), None);
+    assert!(too_long(&format!("{}\n{}", many(25), many(36))).is_some());
 }
 
 /// Every text written out in the window's files: the short part and the
@@ -885,11 +996,12 @@ fn no_card_is_too_long() {
     for (file, src) in ui_files() {
         for text in written(&src) {
             seen += 1;
-            let Some(why) = too_long(&text, 0) else {
+            let Some(why) = too_long(&text) else {
                 continue;
             };
-            if let Some(start) = NO_CARDS.iter().find(|s| text.starts_with(**s)) {
-                no_cards.insert(*start);
+            let named = |(f, start): &&(&str, &str)| *f == file && text.starts_with(start);
+            if let Some(entry) = NO_CARDS.iter().find(named) {
+                no_cards.insert(*entry);
             } else if let Some(f) = LATER.iter().find(|f| **f == file) {
                 later.insert(*f);
             } else {
@@ -911,7 +1023,7 @@ fn no_card_is_too_long() {
         );
     }
     for s in NO_CARDS {
-        assert!(no_cards.contains(s), "not needed any more: {s}");
+        assert!(no_cards.contains(s), "not needed any more: {s:?}");
     }
 }
 
@@ -982,6 +1094,9 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
     let show = |h: &mut AppHarness| {
         h.run_plan();
         common::wait_for_workers(h);
+        for t in texts(h) {
+            assert!(!t.contains(['\u{fdd0}', '\u{fdd1}']), "a mark shows: {t:?}");
+        }
     };
     for ids in [
         vec![],
@@ -996,6 +1111,9 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
         run("object.select", json!({ "ids": ids }));
         show(&mut h);
     }
+    // The simulation of all of them takes long.
+    let ids = [copy, words, star, outline];
+    run("object.delete", json!({ "ids": ids }));
     run("object.select", json!({ "ids": [] }));
     run(
         "job.set_overrides",
@@ -1038,17 +1156,48 @@ fn drawn_cards() -> std::collections::BTreeSet<(String, String)> {
 #[test]
 fn no_card_put_together_is_too_long() {
     use flatcraft::ui::tools::{FIELD_CARDS, GROUPS, TOOLS};
+    use flatcraft::ui::{calc, inspector::handwriting};
+    use flatcraft_core::numexpr::Kind;
     let mut wrong = Vec::new();
-    let mut check = |what: &str, text: &str, note: usize| {
-        if let Some(why) = too_long(text, note) {
+    let mut longest = (0, 0);
+    let mut check = |what: &str, text: &str| {
+        let (short, both) = counted(text);
+        longest = (longest.0.max(short), longest.1.max(both));
+        if let Some(why) = too_long(text) {
             wrong.push(format!("{what}: {why}"));
         }
     };
-    for s in Setting::ALL {
-        check(&format!("{s:?}"), s.card(), 0);
+    let mut no_numbers = std::collections::BTreeSet::new();
+    let settings = Setting::ALL.map(|s| (format!("{s:?}"), s.card()));
+    let fields = FIELD_CARDS
+        .iter()
+        .map(|(owner, key, card)| (format!("{owner} {key}"), *card));
+    for (name, card) in settings.into_iter().chain(fields) {
+        check(&name, card);
+        // As a number field shows it. Every hint is as long as this one.
+        let hinted = calc::with_hint(card, Kind::Length);
+        match NO_NUMBERS.iter().find(|n| **n == name) {
+            Some(n) if too_long(&hinted).is_some() => _ = no_numbers.insert(*n),
+            _ => check(&name, &hinted),
+        }
     }
-    for (owner, key, card) in FIELD_CARDS {
-        check(&format!("{owner} {key}"), card, 0);
+    for os in Os::ALL {
+        check("Resize", &help::handle_card(os));
+        check("Rotate", &help::rotate_card(os));
+        check("Select", &help::select_card(os));
+        check("Lasso", &help::lasso_card(os));
+        check("Snap", &help::snap_card(os));
+        check(
+            "Angle",
+            &calc::with_hint(&help::angle_card(os), Kind::Angle),
+        );
+    }
+    for note in [handwriting::PEN_ONLY, handwriting::PEN_ONLY_ONE_STEP] {
+        check(note, &handwriting::pen_note_card(note).expect("a card"));
+    }
+    for line in [NO_PANEL_VALUE, "Set on the panel: about 70 g."] {
+        let (title, card) = panel_card(line);
+        check(title, card);
     }
     let drawn = drawn_cards();
     println!("{} cards drawn", drawn.len());
@@ -1057,7 +1206,7 @@ fn no_card_put_together_is_too_long() {
     for (file, src) in ui_files() {
         if LATER.contains(&file.as_str()) {
             waiting.extend(written(&src).into_iter().filter_map(|t| {
-                too_long(&t, 0)?;
+                too_long(&t)?;
                 t.split('{').next().map(str::to_string)
             }));
         }
@@ -1065,25 +1214,66 @@ fn no_card_put_together_is_too_long() {
     waiting.retain(|t| words(t) > 5);
     let waits = |text: &str| waiting.iter().any(|t| text.contains(t.as_str()));
     for g in GROUPS.iter().filter(|g| !waits(g.description)) {
-        check(g.title, g.description, 0);
+        check(g.title, g.description);
     }
     for t in TOOLS.iter().filter(|t| !waits(t.description)) {
-        check(t.title, t.description, 0);
+        check(t.title, t.description);
     }
-    let mut counted = 0;
+    let mut checked = 0;
+    let mut elsewhere = std::collections::BTreeSet::new();
     for (title, text) in &drawn {
-        if !waits(text) {
-            counted += 1;
-            check(title, text, NOTE_WORDS);
+        if let Some(e) = ELSEWHERE.iter().find(|e| text.starts_with(**e)) {
+            elsewhere.insert(*e);
+        } else if !waits(text) {
+            checked += 1;
+            check(title, text);
         }
     }
-    println!("{counted} counted");
+    println!(
+        "{checked} checked, longest short part {}, longest card {}",
+        longest.0, longest.1
+    );
     assert!(drawn.len() > 300, "only {} cards", drawn.len());
     assert!(
         wrong.is_empty(),
         "{}\n\n{}",
         wrong.len(),
         wrong.join("\n\n")
+    );
+    for e in ELSEWHERE {
+        assert!(elsewhere.contains(e), "not needed any more: {e}");
+    }
+    for n in NO_NUMBERS {
+        assert!(no_numbers.contains(n), "not needed any more: {n}");
+    }
+}
+
+/// The marks around a note never show: not in the text for screen readers,
+/// nor on the card, short or full.
+#[test]
+fn the_marks_of_a_note_never_show() {
+    let marked = with_note(&with_note(&text(), " It is on."), " So is that.");
+    assert_eq!(
+        groups::without_notes(&marked).split_whitespace().count(),
+        words(&text())
+    );
+    let plain = |t: &str| t.chars().all(|c| !('\u{fdd0}'..='\u{fdef}').contains(&c));
+    assert!(!plain(&marked));
+    assert!(plain(&full(&marked)), "{marked:?}");
+    let mut h = bench(middle(), true, move |r| {
+        groups::card(r, TITLE, &marked, None, false)
+    });
+    h.hover_at(middle().center());
+    for _ in 0..12 {
+        h.step();
+        for t in texts(&h) {
+            assert!(plain(&t), "{t:?}");
+        }
+    }
+    assert!(
+        texts(&h)
+            .iter()
+            .any(|t| t.contains("It is on. So is that."))
     );
 }
 

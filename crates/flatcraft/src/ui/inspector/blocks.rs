@@ -59,7 +59,7 @@ pub fn job_line_card(s: &JobSummary) -> String {
     };
     format!(
         "What this job uses: {}. {}.\n{back} The job is the plotter, the mat, the material and the order of the cut.",
-        s.text(),
+        groups::kept(&s.text()),
         s.dot.label()
     )
 }
@@ -696,7 +696,7 @@ fn header_row(
         "Click to open it."
     };
     let text = if summary.is_empty() {
-        format!("{card} {what}")
+        groups::with_note(card, &format!(" {what}"))
     } else {
         groups::with_note(card, &format!("\n\nNow: {summary}. {what}"))
     };
@@ -1448,7 +1448,7 @@ pub enum Dismiss<'a> {
 
 /// The name and the card of a hint card's X.
 pub const HIDE_TIP: &str = "Hide this tip";
-pub const HIDE_TIP_CARD: &str = "Hide this tip. You can show it again in Settings.";
+pub const HIDE_TIP_CARD: &str = "Hides this tip. You can show it again in Settings.";
 
 /// A hint: an issue in a soft amber box, with a title (and its card), the
 /// text and buttons that fix it. Returns the index of the clicked button.

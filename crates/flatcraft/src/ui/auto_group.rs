@@ -36,7 +36,7 @@ pub const FRAME_PROMPT: &str =
     "Drag a frame on the mat. Click to use the box of the selection. Esc cancels.";
 
 /// The hover card of a handle of a frame.
-pub const FRAME_HANDLE_CARD: &str = "Drag to resize the frame. The objects inside arrange again while you drag and keep their own size. Let go to keep it.";
+pub const FRAME_HANDLE_CARD: &str = "Resizes the frame as you drag. The objects inside arrange again while you drag and keep their own size. Let go to keep it.";
 
 /// What a toast says when a drag held objects of an Auto-arrange group
 /// together with other objects (members of two groups, or a member with
@@ -58,7 +58,7 @@ pub const COPY_FRAME_PROMPT: &str = "Drag a frame on the mat to fill it with cop
 
 /// The hover card of a handle of an Auto-copy group's frame.
 pub const COPY_FRAME_HANDLE_CARD: &str =
-    "Drag to resize the frame. Copies come and go while you drag. Let go to keep it.";
+    "Resizes the frame as you drag. Copies come and go while you drag. Let go to keep it.";
 
 /// The hover card over an Auto-copy group on the canvas and in the
 /// layers list.

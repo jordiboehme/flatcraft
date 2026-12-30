@@ -541,13 +541,10 @@ fn tests_of(s: &flatcraft_mcp::SharedSession, id: u64) -> std::collections::BTre
 /// Hovers the node `role` named `label` and tells whether a shown text
 /// contains `text`; then moves the pointer away.
 fn card_says(h: &mut common::AppHarness, role: Role, label: &str, text: &str) -> bool {
-    // The state of the section stands between the short part and the rest.
-    let (short, rest) = flatcraft::ui::groups::parts(text);
     h.get_by_role_and_label(role, label).hover();
     h.run_plan();
     h.run_plan();
-    let shows = |t: &str| h.query_all_by_label_contains(t).next().is_some();
-    let found = shows(short) && rest.is_none_or(shows);
+    let found = common::cards_saying(h, text) > 0;
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     found
@@ -643,7 +640,8 @@ fn the_ladder_card_on_an_export_machine_names_the_layers() {
     let export = profiles.plotter("cricut-design-space-svg").unwrap();
     let knife = profiles.plotter("silhouette-cameo-2").unwrap();
     let line = flatcraft_engine::jobs::check::LADDER_EXPORT_LINE;
-    assert!(switch_card(PatternTest::ForceLadder, Some(&export)).ends_with(line));
+    let card = switch_card(PatternTest::ForceLadder, Some(&export));
+    assert!(flatcraft::ui::groups::full(&card).ends_with(line));
     assert!(!switch_card(PatternTest::ForceLadder, Some(&knife)).contains(line));
     assert!(!switch_card(PatternTest::Peel, Some(&export)).contains(line));
     assert!(!switch_card(PatternTest::ForceLadder, Some(&export)).contains('\u{2014}'));

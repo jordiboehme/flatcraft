@@ -84,7 +84,7 @@ pub const ALIGN_CARD: &str =
 pub const DRAW_CARD: &str = "Outline cuts around each letter, for vinyl and stencils. Centre line draws one line through the middle of each stroke, for a pen.\nSingle-line fonts are made for this.";
 pub const TRIM_CARD: &str = "Cuts off short side lines of the centre line, like the feet of serif letters. Auto suits most fonts.";
 pub const JOIN_CARD: &str = "Letters that touch are cut as one piece, as script fonts need. Turn it off to cut every letter on its own.";
-pub const CONVERT_CARD: &str = "Turns the text into plain shapes. You can then edit single letters as shapes, but not the words any more. Undo brings the text back.";
+pub const CONVERT_CARD: &str = crate::ui::tools::CONVERT_CARD;
 
 /// The Size card's sentence while the font is missing.
 pub const SIZE_MISSING_CARD: &str =

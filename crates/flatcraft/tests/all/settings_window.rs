@@ -1112,7 +1112,7 @@ fn the_recent_jobs_card_says_what_is_kept_and_where() {
         "lines, picture, settings, names, notes and design",
         "where your project is",
         "No agent or debug report gets them",
-        "A job that leaves the list, also by a smaller number, loses its files for good",
+        "A job that leaves the list, also by a smaller number, can never run again",
         "The journal keeps every job",
         "a debug report has the newest 20",
     ] {

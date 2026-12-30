@@ -1066,3 +1066,20 @@ pub fn jinka_with_blade(
     s.put_tool_in(&machine, &blade).unwrap();
     (machine, blade)
 }
+
+/// How many texts on the screen hold the short part of `text` and, after it,
+/// its rest. A state may stand between the two.
+pub fn cards_saying(h: &AppHarness, text: &str) -> usize {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let (short, rest) = flatcraft::ui::groups::parts(text);
+    let says = |t: &str| {
+        t.split_once(short)
+            .is_some_and(|(_, after)| rest.is_none_or(|r| after.contains(r)))
+    };
+    h.query_all_by_label_contains(short)
+        .filter(|n| {
+            let n = n.accesskit_node();
+            n.label().or(n.value()).is_some_and(|t| says(&t))
+        })
+        .count()
+}

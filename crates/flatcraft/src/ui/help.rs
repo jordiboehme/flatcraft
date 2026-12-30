@@ -319,7 +319,7 @@ pub fn suspend_sentence(os: Os) -> String {
 /// The hover card of the ribbon's Snap switch on `os`.
 pub fn snap_card(os: Os) -> String {
     format!(
-        "Snap pulls what you drag onto the grid and lines it up with other objects. Click, like a LEGO brick.\nA thin line shows what it lined up with. {suspend} A turn never lines up with other things. Pick what it snaps to with the arrow beside it.",
+        "Pulls what you drag onto the grid and lines it up with other objects. Click, like a LEGO brick.\nA thin line shows what it lined up with. {suspend} A turn never lines up with other things. Pick what it snaps to with the arrow beside it.",
         suspend = suspend_sentence(os)
     )
 }
@@ -330,13 +330,13 @@ pub fn handle_card(os: Os) -> String {
     let flip = drag_key(os, PrepareKey::FlipKeepAspect);
     let rotate = drag_key(os, PrepareKey::RotateOnCorner);
     let mut s = format!(
-        "Drag to resize the selection. A corner changes width and height, a side only its own.\nHold {flip} for the opposite of Keep aspect, {centre} to grow from the centre, or {rotate} on a corner to rotate."
+        "Resizes the selection. A corner changes width and height, a side only one unless Keep aspect is on.\nHold {flip} to flip Keep aspect, {centre} to grow from the centre, {rotate} on a corner to rotate."
     );
     s.push(' ');
     s.push_str(&suspend_sentence(os));
     if os == Os::Linux {
         s.push_str(&format!(
-            " If {centre}-drag moves a window, change that key in your desktop settings."
+            " If {centre}-drag moves a window, change it in your desktop settings."
         ));
     }
     s
@@ -347,7 +347,7 @@ pub fn rotate_card(os: Os) -> String {
     let rotate = drag_key(os, PrepareKey::RotateOnCorner);
     let snap = drag_key(os, PrepareKey::SnapAngle);
     format!(
-        "Drag to rotate the selection about its centre, clockwise or the other way round.\nHold {snap} to turn in 15 degree steps. You can also hold {rotate} and drag a corner handle, or type the angle in Position and size."
+        "Rotates the selection about its centre as you drag, clockwise or the other way round.\nHold {snap} to turn in 15 degree steps. You can also hold {rotate} and drag a corner handle, or type the angle in Position and size."
     )
 }
 
@@ -355,7 +355,7 @@ pub fn rotate_card(os: Os) -> String {
 pub fn angle_card(os: Os) -> String {
     let rotate = drag_key(os, PrepareKey::RotateOnCorner);
     format!(
-        "How far the selection is turned, in degrees clockwise (0 to 360).\nType an angle to turn each selected object about its own centre. Objects turned different ways show Mixed. Esc puts the old value back. To turn by hand, drag just outside a corner, or hold {rotate} and drag a corner."
+        "How far the selection is turned, in degrees clockwise (0 to 360).\nType an angle to turn each selected object about its own centre. Esc puts the old value back. To turn by hand, drag just outside a corner, or hold {rotate} and drag a corner."
     )
 }
 
@@ -366,7 +366,7 @@ pub fn select_card(os: Os) -> String {
     let key = key_name(PrepareKey::SelectTool);
     let suspend = suspend_sentence(os);
     format!(
-        "Click an object to select it, on its line or where it is filled. Drag on the empty mat to draw a box.\nThe box takes what lies fully inside. Hold {toggle} to flip objects in or out, {lasso} at the start for a lasso. Key: {key}. {suspend}"
+        "Selects the object you click, on its line or where it is filled. A drag on the empty mat draws a box.\nThe box takes what lies fully inside. Hold {toggle} to flip objects in or out, {lasso} at the start for a lasso. Key: {key}. {suspend}"
     )
 }
 
@@ -382,7 +382,7 @@ pub fn lasso_card(os: Os) -> String {
         _ => "",
     };
     format!(
-        "Draw a free shape, like a cowboy's rope: it takes every object the line touches or encloses.\nGood for packed layouts. Inside a shape, cross its line to pick it. Hold {toggle} to flip objects in or out. Key: {key} (back with {back} or Esc), or {lasso}-drag with Select{window}."
+        "Selects what you circle, cowboy style: every object the line touches or encloses.\nGood for packed layouts. A lasso inside a shape does not pick it: cross its line. Hold {toggle} to flip objects in or out. Key: {key} (back with {back} or Esc), or {lasso}-drag with Select{window}."
     )
 }
 

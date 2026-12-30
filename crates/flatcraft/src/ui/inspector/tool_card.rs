@@ -634,11 +634,11 @@ pub struct ToolCard<'a> {
 pub const CLOSE: &str = "Close card";
 /// The cards of the close button, OK and Cancel.
 pub const CLOSE_CARD: &str =
-    "Close this card and change nothing. The preview on the mat goes away. Esc does the same.";
+    "Closes this card and changes nothing. The preview on the mat goes away. Esc does the same.";
 pub const OK_CARD: &str =
-    "Do it now, with these values, on the objects the preview shows. One step to undo.";
+    "Does it now, with these values, on the objects the preview shows. One step to undo.";
 pub const CANCEL_CARD: &str =
-    "Close this card and change nothing. The preview on the mat goes away.";
+    "Closes this card and changes nothing. The preview on the mat goes away.";
 
 /// Draws the card; returns what was clicked and the card's rect.
 pub fn show(

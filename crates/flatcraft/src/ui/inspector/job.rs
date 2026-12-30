@@ -77,15 +77,15 @@ pub fn blade_setting_choice(n: u8) -> String {
 /// material's suggestion (`None` when it has none).
 pub fn from_material_card(hint: Option<&str>) -> String {
     match hint {
-        Some(h) => format!("Use the setting the material suggests, {h}. It follows the material when you change it.\nPick this unless a test cut told you to go deeper or shallower."),
-        None => "Use the setting the material suggests. This material has none, so FlatCraft names no number.\nDo a test cut and pick a setting that cuts through the vinyl but not the backing.".to_string(),
+        Some(h) => format!("Uses the setting the material suggests, {h}. It follows the material when you change it.\nPick this unless a test cut told you to go deeper or shallower."),
+        None => "Uses the setting the material suggests. This material has none, so FlatCraft names no number.\nDo a test cut and pick a setting that cuts through the vinyl but not the backing.".to_string(),
     }
 }
 
 /// The card of the blade setting choice "Setting n".
 pub fn blade_setting_choice_card(n: u8) -> String {
     format!(
-        "Turn the blade's cap to {n} before this step. A higher number lets the blade stick out further, for thicker material.\nThis step keeps {n} even when you change its material."
+        "Gives this step setting {n}: turn the blade's cap to {n} first. A higher number lets the blade stick out further, for thicker material.\nThis step keeps {n} even when you change its material."
     )
 }
 
@@ -279,7 +279,7 @@ pub fn combo<T: Clone + PartialEq>(
 /// Layout's way on to Prepare, pinned at the foot of the right panel, and
 /// its card.
 pub const GO_TO_PREPARE: &str = "Go to Prepare";
-pub const GO_TO_PREPARE_CARD: &str = "Check the cut and send it: Prepare shows the cut order, the machine and the Send button.\nCmd+3 (Ctrl+3 on Windows and Linux) does the same.";
+pub const GO_TO_PREPARE_CARD: &str = "Goes to Prepare, where you check the cut and send it. It shows the cut order, the machine and the Send button.\nCmd+3 (Ctrl+3 on Windows and Linux) does the same.";
 
 /// The Go to Prepare button, `w` wide, in the cut colour like Send.
 pub fn go_to_prepare(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {

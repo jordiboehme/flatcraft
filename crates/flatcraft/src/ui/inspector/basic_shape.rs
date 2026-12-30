@@ -71,7 +71,7 @@ pub struct KeepRegular {
     pub ids: Vec<u64>,
     pub on: bool,
 }
-pub const CONVERT_CARD: &str = "Turns the shape into plain lines. Its settings are gone then, but you can edit its shapes one by one.";
+pub const CONVERT_CARD: &str = crate::ui::tools::CONVERT_CARD;
 
 /// The accessible name of the section's header for `kind`: the ribbon's
 /// shape buttons carry the plain names already.

@@ -2855,7 +2855,7 @@ fn the_not_now_card_is_true_for_an_unchanged_file() {
     assert!(reload_ask(&h));
     assert_eq!(
         prepare::RELOAD_NOT_NOW_HINT,
-        "Keep everything as it is. You can reload it later."
+        "Keeps everything as it is. You can reload it later."
     );
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();

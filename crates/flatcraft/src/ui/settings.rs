@@ -79,11 +79,11 @@ pub fn keep_name(k: KeepMode) -> &'static str {
 pub fn keep_hint(k: KeepMode) -> &'static str {
     match k {
         KeepMode::Pieces => {
-            "Keep the shapes, like stickers. The sheet around them and their holes are waste."
+            "Keeps the shapes, like stickers. The sheet around them and their holes are waste."
         }
-        KeepMode::Stencil => "Keep the sheet, like a stencil. The shapes fall out and are waste.",
+        KeepMode::Stencil => "Keeps the sheet, like a stencil. The shapes fall out and are waste.",
         KeepMode::Both => {
-            "Keep both sides of every cut: the shapes and the sheet around them.\nThe blade never starts or overshoots there; it only turns on the spot."
+            "Keeps both sides of every cut: the shapes and the sheet around them.\nThe blade never starts or overshoots there; it only turns on the spot."
         }
     }
 }

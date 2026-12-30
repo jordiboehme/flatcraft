@@ -4016,7 +4016,7 @@ pub const RELOAD_ASK_BODY: &str = "You changed shapes inside it. FlatCraft keeps
 /// The card of its Reload button.
 pub const RELOAD_ASK_HINT: &str = "Reads the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them.\nUndo takes the whole reload back.";
 /// The card of its Not now button.
-pub const RELOAD_NOT_NOW_HINT: &str = "Keep everything as it is. You can reload it later.";
+pub const RELOAD_NOT_NOW_HINT: &str = "Keeps everything as it is. You can reload it later.";
 
 /// The question before a reload of objects with shape edits (the shared
 /// [`super::dialog`]). Reload, the default, runs the `object.reload`; Not
@@ -4063,9 +4063,9 @@ fn reload_window(
 }
 
 /// The card of the Rename dialog's Rename button.
-pub const RENAME_HINT: &str = "Give the object the name in the field.";
+pub const RENAME_HINT: &str = "Gives the object the name in the field.";
 /// The card of its Cancel button.
-pub const RENAME_CANCEL_HINT: &str = "Keep the old name.";
+pub const RENAME_CANCEL_HINT: &str = "Keeps the old name.";
 /// Why Rename is dimmed with an empty field.
 pub const RENAME_NEEDS_NAME: &str = "Type a name first. An object needs a name you can find again.";
 

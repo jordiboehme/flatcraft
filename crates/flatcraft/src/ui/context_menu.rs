@@ -248,27 +248,27 @@ impl Item {
         }
         match self {
             Item::LinkCopies => {
-                "Make these copies of one design linked: they share the source, the cut options, the keep mode and the scale. Each keeps its own place."
+                "Makes these copies of one design linked: they share the source, the cut options, the keep mode and the scale. Each keeps its own place."
             }
             Item::UnlinkCopies => {
-                "Make these objects independent again, so you can change one without the others."
+                "Makes these objects independent again, so you can change one without the others."
             }
             Item::Align => {
-                "Line up the objects with each other or with the cutting area, the part of the mat the blade can reach."
+                "Lines up the objects with each other or with the cutting area, the part of the mat the blade can reach."
             }
             Item::Distribute => {
                 "Equal gaps between 3 or more objects. The two outer objects stay where they are."
             }
-            Item::Hide => "Hide the objects on the canvas. Hidden objects are not cut.",
-            Item::Show => "Show the hidden objects again, so they are cut.",
+            Item::Hide => "Hides the objects on the canvas. Hidden objects are not cut.",
+            Item::Show => "Shows the hidden objects again, so they are cut.",
             Item::SkipCutting => {
-                "Keep the objects on the mat but leave them out of the job, for example a print you only trace around."
+                "Keeps the objects on the mat but leaves them out of the job, for example a print you only trace around."
             }
-            Item::CutAgain => "Take these objects back into the job with the rest.",
+            Item::CutAgain => "Takes these objects back into the job with the rest.",
             Item::PickKeep => super::keep_pick::HINT,
-            Item::Rename => "Give the object a name you will recognise in the Objects panel.",
-            Item::TraceAgain => "Trace the picture again with other settings.",
-            Item::Reload => "Read the linked file again after you changed it in another app.",
+            Item::Rename => "Gives the object a name you will recognise in the Objects panel.",
+            Item::TraceAgain => "Traces the picture again with other settings.",
+            Item::Reload => "Reads the linked file again after you changed it in another app.",
             Item::Reconnect => "The linked file moved or is gone. Show FlatCraft where it is now.",
             Item::RevealSource => {
                 "Opens the folder of the design file this object was imported from, with the file selected."
@@ -279,7 +279,7 @@ impl Item {
             Item::UnlinkFile => {
                 "Forgets the file these objects were imported from. FlatCraft no longer watches it or reads it again.\nThe objects stay as they are. One step to undo."
             }
-            Item::SelectAll => "Select every visible object on the mat.",
+            Item::SelectAll => "Selects every visible object on the mat.",
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
             Item::PutOnCutList => super::put_on_list::SELECTED_CARD,
             Item::PasteAs => super::sysclip::PASTE_AS_CARD,
@@ -442,7 +442,7 @@ pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the obje
 /// The submenu of the object menu with the rotate and mirror rows, as
 /// Object > Transform in the menu bar.
 pub const TRANSFORM: &str = "Transform";
-pub const TRANSFORM_CARD: &str = "Turn the objects a quarter turn either way, or flip them like a pancake, left to right or top to bottom.";
+pub const TRANSFORM_CARD: &str = "Turns the objects a quarter turn either way, or flips them like a pancake, left to right or top to bottom.";
 
 /// The rows of [`Item::Transform`], in order.
 pub const TRANSFORM_ROWS: [Item; 4] = [
@@ -455,7 +455,7 @@ pub const TRANSFORM_ROWS: [Item; 4] = [
 /// The submenu of the object menu with the stacking order rows.
 pub const ORDER: &str = "Order";
 pub const ORDER_CARD: &str =
-    "Move the objects in front of or behind the others, one step at a time or all the way.";
+    "Moves the objects in front of or behind the others, one step at a time or all the way.";
 
 /// The submenu of the object menu with the rows about the linked file.
 pub const SOURCE_FILE: &str = "Source file";

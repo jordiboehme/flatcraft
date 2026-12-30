@@ -32,7 +32,7 @@ pub const SECTION_CARD: &str = "This outline follows its original: move, turn, r
 
 /// The Select original button and its card.
 pub const SELECT: &str = "Select original";
-pub const SELECT_CARD: &str = "Select the object this outline follows.";
+pub const SELECT_CARD: &str = "Selects the object this outline follows.";
 
 /// The Detach button and its card.
 pub const DETACH: &str = "Detach";

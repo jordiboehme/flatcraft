@@ -71,7 +71,7 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
-pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent. A job that leaves the list, also by a smaller number, loses its files for good.\nThey hold its lines, picture, settings, names, notes and design, and where your project is. No agent or debug report gets them. The journal keeps every job; a debug report has the newest 20.";
+pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent. A job that leaves the list, also by a smaller number, can never run again.\nUntil then FlatCraft keeps its lines, picture, settings, names, notes and design, and where your project is. No agent or debug report gets them. The journal keeps every job; a debug report has the newest 20.";
 
 /// How a hover card starts: the row and its section.
 pub const HOVER_CARDS: &str = "Hover cards";
@@ -283,7 +283,7 @@ const fn hint_row(
 
 /// The default distance between objects, in Arranging.
 pub const OBJECT_DISTANCE: &str = "Distance between objects";
-pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. 5 mm is enough to cut the pieces apart with scissors.\nLarge pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. A new number counts everywhere again, also where you typed another one. Groups you already have keep theirs. 5 mm by default.";
+pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. A new number counts everywhere again, also where you typed another one.\n5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. Groups you already have keep theirs. 5 mm by default.";
 
 /// The setting is stored, the file of the machines could not be.
 pub const CUTS_DID_NOT_FOLLOW: &str = "The new distance between objects is saved, but the distance to earlier cuts stayed as it was. You can change it under \"Place next to earlier cuts\".";
@@ -1286,7 +1286,7 @@ fn header_ui(
         |ui| {
             let x = ui.add(egui::Button::image(icon_image(ui, Icon::Close, metrics::ICON_COMPACT, t.text_dim).alt_text(CLOSE_NAME)).frame_when_inactive(false));
             set_name(ui, &x, CLOSE_NAME);
-            super::groups::card(&x, "Close", "Close Settings and drop the changes you did not apply.", None, false);
+            super::groups::card(&x, "Close", "Closes Settings and drops the changes you did not apply.", None, false);
             clicked = x.clicked();
             ui.add_space(metrics::SPACE_8);
             let key = if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" };
@@ -1301,7 +1301,7 @@ fn header_ui(
             super::groups::card(
                 &r,
                 "Search settings",
-                "Type a word, like theme or blade, then pick a result or press Enter. Search looks at the names and at the hover cards.",
+                "Finds settings by a word, like theme or blade, in their names and hover cards. Pick a result or press Enter.",
                 None,
                 false,
             );
@@ -1476,7 +1476,7 @@ fn footer_ui(
                 super::groups::card(
                     &cancel,
                     "Cancel",
-                    "Close Settings and drop the changes you did not apply.",
+                    "Closes Settings and drops the changes you did not apply.",
                     None,
                     false,
                 );
@@ -1624,9 +1624,9 @@ fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, 
         egui::Stroke::new(1.0, t.border),
     );
     let what = if open {
-        "Click to fold this section away."
+        "Folds this section away."
     } else {
-        "Click to show this section again."
+        "Shows this section again."
     };
     super::groups::card(&resp, title, what, None, false);
     if resp.clicked() {

@@ -64,7 +64,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Files",
         icon: Icon::FolderOpen,
-        description: "Brings designs and pictures onto the mat, and saves your design as a file.\nIt reads SVG, PDF, Illustrator and DXF files (CAD programs save those). A picture gets traced into cut lines. An imported object stays linked to its file: change the file in another app, then Reload reads it again.",
+        description: "Brings designs and pictures onto the mat, and saves your design as a file.\nIt reads SVG, PDF and Illustrator files, and DXF files from CAD programs. A picture gets traced into cut lines. An imported object stays linked to its file: change the file in another app, then Reload reads it again.",
         fold: fold(6, Some(11)),
     },
     GroupDef {
@@ -80,7 +80,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Edit",
         icon: Icon::Pencil,
-        description: "Pick what to work on, then copy, outline, edit or remove it.\nEdit shapes goes inside a design to work on one shape. Break apart makes separate objects, one per shape. A drag on the empty mat draws a box with Select and a free shape with Lasso. Undo takes back any step.",
+        description: "Copies, outlines, edits or removes what you select.\nEdit shapes goes inside a design to work on one shape. Break apart makes separate objects, one per shape. A drag on the empty mat draws a box with Select and a free shape with Lasso. Undo takes back any step.",
         fold: fold(5, Some(7)),
     },
     GroupDef {
@@ -104,7 +104,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Arrange",
         icon: Icon::Arrange,
-        description: "Line objects up, space them evenly, pack them onto the cutting area, or group them so they act as one.\nPin the ones you use most to the ribbon.",
+        description: "Lines objects up, spaces them evenly, packs them onto the cutting area, or groups them so they act as one.\nPin the ones you use most to the ribbon.",
         fold: fold(1, Some(2)),
     },
     GroupDef {
@@ -128,7 +128,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::View,
         title: "Panels",
         icon: Icon::Panels,
-        description: "Show or hide the side panels to make room for the mat.\nThe Debug panel lives in Prepare now, at the right end of its bar.",
+        description: "Shows or hides the side panels to make room for the mat.\nThe Debug panel lives in Prepare now, at the right end of its bar.",
         fold: fold(1, Some(2)),
     },
 ];
@@ -456,7 +456,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Import,
         G::Files,
         Big,
-        "Brings a design or a picture onto the mat. A picture gets traced into cut lines.\nDesigns are SVG files (most design apps save them), PDF, Illustrator or DXF files (CAD programs save them). You can pick several at once. A window asks when a file has several pages, or when a DXF file names no unit.",
+        "Brings a design or a picture onto the mat. A picture gets traced into cut lines.\nDesigns are SVG files (most design apps save them), PDF and Illustrator files, and DXF files from CAD programs. You can pick several at once. A window asks when a file has several pages, or when a DXF file names no unit.",
     ),
     tool(
         "trace",
@@ -465,7 +465,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Trace,
         G::Files,
         Big,
-        "Turn the selected picture into cut lines with your own settings. Tracing follows the edges between dark and light.",
+        "Turns the selected picture into cut lines with your own settings. Tracing follows the edges between dark and light.",
     ),
     tool(
         "reload",
@@ -474,7 +474,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Reload,
         G::Files,
         Big,
-        "Read the linked files again after you changed them in another app. Works on the selection, or on every linked object when nothing is selected.",
+        "Reads the linked files again after you changed them in another app. Works on the selection, or on every linked object when nothing is selected.",
     ),
     tool(
         "export",
@@ -601,7 +601,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Duplicate,
         G::Edit,
         Big,
-        "Make one copy of the selection, a little to the side.",
+        "Makes one copy of the selection, a little to the side.",
     ),
     tool(
         "copies",
@@ -736,7 +736,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Delete,
         G::Edit,
         Big,
-        "Remove the selection from the mat. Undo brings it back.",
+        "Removes the selection from the mat. Undo brings it back.",
     ),
     tool(
         "move_copy",
@@ -745,7 +745,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Move,
         G::Transform,
         Big,
-        "Move the selection by an exact distance in mm, or leave copies behind at every step.",
+        "Moves the selection by an exact distance in mm, or leaves copies behind at every step.",
     ),
     tool(
         "rotate",
@@ -754,7 +754,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Rotate,
         G::Transform,
         Big,
-        "Turn the selection by an exact angle in degrees. A positive angle turns clockwise.",
+        "Turns the selection by an exact angle in degrees. A positive angle turns clockwise.",
     ),
     tool(
         "rotate.left",
@@ -782,7 +782,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::Mirror,
             G::Transform,
             Small,
-            "Flip left and right. Use it for iron-on vinyl, which is cut from the back.",
+            "Flips left and right. Use it for iron-on vinyl, which is cut from the back.",
         ),
         Section::Mirror,
     ),
@@ -794,7 +794,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::MirrorVertical,
             G::Transform,
             Small,
-            "Flip top and bottom, like a reflection in a lake.",
+            "Flips top and bottom, like a reflection in a lake.",
         ),
         Section::Mirror,
     ),
@@ -1045,7 +1045,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::SendToBack,
             G::Arrange,
             Small,
-            "Put the selection behind every other object, like the bottom layer of a layered sticker.",
+            "Puts the selection behind every other object, like the bottom layer of a layered sticker.",
         ),
         Section::Order,
     ),
@@ -1056,7 +1056,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::ZoomFit,
         G::Zoom,
         Big,
-        "Show the whole mat in the window.",
+        "Shows the whole mat in the window.",
     ),
     tool(
         "zoom.100",
@@ -1074,7 +1074,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Grid,
         G::Show,
         Big,
-        "Show the grid printed on the mat, to place things by eye.",
+        "Shows the grid printed on the mat, to place things by eye.",
     ),
     tool(
         "view.rulers",
@@ -1083,7 +1083,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Ruler,
         G::Show,
         Big,
-        "Show rulers in millimetres along the edges of the canvas.",
+        "Shows rulers in millimetres along the edges of the canvas.",
     ),
     labelled(
         tool(
@@ -2411,7 +2411,7 @@ impl Setting {
                 "On: the selected objects turn, flip and scale each on its own. Off: the selection moves as one piece, like Voltron.\nEach turns about its own centre and scales from its own top-left corner. A group counts as one object. The Angle field always turns each object on its own. Turning by hand always turns all as one piece."
             }
             Setting::Search => {
-                "Type a few letters of what you want to do, then pick it from the list or press Enter."
+                "Finds what you want to do: type a few letters, then pick it from the list or press Enter."
             }
             Setting::CutMode => {
                 "Which lines the knife or the pen follows.\nObject outlines goes around every shape you see, holes included. All lines follows every line as drawn. Merged outline makes one piece of overlapping objects with the same Keep; it belongs to the one furthest back. Visible outline leaves out what objects in front cover."
@@ -2447,9 +2447,9 @@ impl Setting {
                 "Tracing turns the picture into black and white first. Pixels darker than this become cut shapes."
             }
             Setting::AutoThreshold => {
-                "Let FlatCraft pick the threshold. A good start for most pictures.\nIt counts the dark and the light pixels and splits them where they separate best (this is called Otsu's method)."
+                "Lets FlatCraft pick the threshold. A good start for most pictures.\nIt counts the dark and the light pixels and splits them where they separate best (this is called Otsu's method)."
             }
-            Setting::Invert => "Cut the light parts instead of the dark ones.",
+            Setting::Invert => "Cuts the light parts instead of the dark ones.",
             Setting::Despeckle => {
                 "Specks smaller than this area are dropped, so dust and noise in the picture are not cut."
             }
@@ -2463,16 +2463,16 @@ impl Setting {
                 "Shapes thinner than this are dropped, because the blade cannot cut such thin parts cleanly. They would tear or stay stuck."
             }
             Setting::AutoMinFeature => {
-                "Let FlatCraft pick it: the smallest shape the blade of your plotter cuts cleanly."
+                "Lets FlatCraft pick it: the smallest shape the blade of your plotter cuts cleanly."
             }
             Setting::KnifeCompensation => {
                 "Who steers the blade around corners. Firmware lets the plotter do it, Host lets FlatCraft do it, None cuts the plain lines."
             }
             Setting::MirrorX => {
-                "Flips the cut left to right. Turn it on only when this plotter counts x the other way round. Off on the Cameo 2.\nA roll (Job card) flips across its width. Not sure? Cut a small F and look from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines."
+                "Flips the cut left to right. Turn it on only when this plotter counts x the other way. Off on the Cameo 2.\nOn a roll (Job card) it flips across the roll width. Test with a small F, seen from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines."
             }
             Setting::MirrorY => {
-                "Flips the cut top to bottom. Turn it on only when this plotter counts y the other way round. Off on the Cameo 2.\nA roll (Job card) flips in the used part. Not sure? Cut a small F and look from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines."
+                "Flips the cut top to bottom. Turn it on only when this plotter counts y the other way. Off on the Cameo 2.\nOn a roll (Job card) it flips within what your design uses. Test with a small F, seen from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines."
             }
             Setting::TrackEnhancingSupport => {
                 "Says whether this plotter has track enhancing, which is meant to help long or heavy material run straight.\nIt is a mode for the feed rollers, the rubber wheels that move the mat or sheet. A material can only use Steady feed when this is on."
@@ -2484,7 +2484,7 @@ impl Setting {
                 "Says whether this plotter sets the blade depth by itself (an auto blade). FlatCraft does not use this yet, so this changes nothing today.\nWithout one, like on the Cameo 2, you turn the blade cap by hand to set the depth."
             }
             Setting::Calibrated => {
-                "Turn this on once you know the grid values above match this mat exactly.\nWhile it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe."
+                "Says that the grid values above match this mat exactly. Turn it on once you know they do.\nWhile it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe."
             }
             Setting::HiddenMat => {
                 "Hides this built-in mat from the mat lists, so you only see the mats you own.\nUntick it to bring the mat back. A mat in use cannot be hidden: that is a mat an open document cuts on, or the mat new documents start on."
@@ -2508,7 +2508,7 @@ impl Setting {
                 "The model name of this plotter, for your own reference. It does not change the cut."
             }
             Setting::Protocol => {
-                "The command language the plotter understands.\nGPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An HPGL preset writes HPGL into a file. An export preset writes an SVG or DXF file for Cricut Design Space, Silhouette Studio or ScanNCut, and it cuts there."
+                "The command language the plotter understands.\nGPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An HPGL preset writes HPGL into a file. An export preset writes an SVG or DXF file for Cricut Design Space, Silhouette Studio or ScanNCut, and that app does the cutting."
             }
             Setting::HpglForm => {
                 "How the HPGL file is laid out. Plain is what most cutters read.\nWith pen select adds SP1 at the start and SP0 at the end, for cutters that wait for a tool. One command per line puts every command on its own line, for cheap cutters that mix up long lines."
@@ -2562,7 +2562,7 @@ impl Setting {
                 "At a corner that turns more than this many degrees, the blade swivels before the next line. 0 swivels at every corner.\nIt counts for Host compensation. The Fast cut strategy uses at least 0.5 degrees."
             }
             Setting::RingDirection => {
-                "Which way round the blade cuts closed shapes, like a circle or the outline of a letter, as you see them on the canvas.\nCounter-clockwise (against the hands of a clock) is the usual choice. All the same way gives the same corners everywhere. Change it only when test cuts come out cleaner. It never changes the shape."
+                "Which way round the blade cuts closed shapes (rings), like a circle or the outline of a letter, as you see them on the canvas.\nCounter-clockwise (against the hands of a clock) is usual. All the same way gives the same corners everywhere. Change it only when test cuts come out cleaner the other way. It never changes the shape."
             }
             Setting::CornerMode => {
                 "What the blade does at a sharp corner: turn on the spot, or cut a little past it and lift.\nTurn in place is fine for vinyl and thin paper. Lift and overshoot gives cleaner corners in thick material like heavy card. The extra cut lands in the waste. It counts only when FlatCraft steers the blade (Host knife compensation)."
@@ -2618,7 +2618,7 @@ impl Setting {
             }
             Setting::Snap => SNAP_CARD.as_str(),
             Setting::SnapTo => {
-                "Pick what Snap lines things up with: the grid, centres or edges of other objects, equal gaps, equal sizes or edges of the cutting area."
+                "Decides what Snap lines things up with: the grid, centres or edges of other objects, equal gaps, equal sizes or edges of the cutting area."
             }
             Setting::SnapGrid => {
                 "Lines the edges and the middle of what you drag up with the grid printed on the mat, every 10 mm.\nGood for placing things by the numbers on your real mat. Zoomed far out, the grid lines sit too close to pull, so zoom in to snap to them."
@@ -2654,13 +2654,13 @@ impl Setting {
                 "Tips that come with this built-in material: which side goes up, and how to weed.\nA preset made from it keeps them. Write your own experience in the notes below."
             }
             Setting::PresetNotes => {
-                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked.\nOn a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
+                "Your own notes on this preset: what worked, what to watch out for. Agents can read them but never change them.\nThe job settings show them whenever this preset is picked. On a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships."
             }
             Setting::AddOverride => {
-                "Pick a plotter to give this material its own speed, force, passes, overcut or corner mode on that plotter only.\nEverything you leave alone keeps the material's value."
+                "Gives this material its own speed, force, passes, overcut or corner mode on the plotter you pick, and only there.\nEverything you leave alone keeps the material's value."
             }
             Setting::OverrideSet => {
-                "Tick this to use a different value with this one plotter.\nWhile it is ticked, the value next to it counts for that plotter; untick it and the material's own value applies again."
+                "Uses a different value with this one plotter.\nWhile it is ticked, the value next to it counts for that plotter; untick it and the material's own value applies again."
             }
         }
     }
@@ -2817,7 +2817,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.offset",
         "cut_original",
-        "Off: only the outline is cut, and the original shows greyed out as a guide. On: the original is cut too, inside its outline.\nPut the original into a step with a pen, and the pen draws it while the blade cuts the outline.",
+        "Off: only the outline is cut, and the original shows greyed out as a guide. On: both are cut, one inside the other.",
     ),
     (
         "arrange.auto",

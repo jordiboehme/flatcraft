@@ -31,7 +31,7 @@ use super::{Action, metrics};
 pub const EDIT_SHAPES: &str = "Edit shapes";
 
 /// Its card for a basic shape.
-pub const EDIT_SHAPES_BASIC_CARD: &str = "Go inside this shape and work on its lines one by one: set a line style, or move lines to another step.\nConvert to paths unlocks moving, resizing, turning and hiding single lines. Esc brings you back out. Also: double-click the shape, or press Enter.";
+pub const EDIT_SHAPES_BASIC_CARD: &str = "Goes inside this shape, where you work on its lines one by one: set a line style, or move lines to another step.\nConvert to paths unlocks moving, resizing, turning and hiding single lines. Esc brings you back out. Also: double-click the shape, or press Enter.";
 
 /// The card of Edit shapes for `ids`: [`EDIT_SHAPES_BASIC_CARD`] for one
 /// basic shape, else [`EDIT_SHAPES_CARD`].
@@ -43,7 +43,7 @@ pub fn edit_shapes_card(snap: &Snapshot, ids: &[u64]) -> &'static str {
 }
 
 /// The card of Edit shapes for an object that is not a basic shape.
-pub const EDIT_SHAPES_CARD: &str = "Go inside this object and work on its shapes one by one: move, resize, turn or hide a shape, or a single hole.\nThe object stays one object, with its settings and linked copies. Esc brings you back out. Also: double-click the object, or press Enter.";
+pub const EDIT_SHAPES_CARD: &str = "Goes inside this object, where you work on its shapes one by one: move, resize, turn or hide a shape, or a single hole.\nThe object stays one object, with its settings and linked copies. Esc brings you back out. Also: double-click the object, or press Enter.";
 
 /// Why Edit shapes waits: not exactly one object selected.
 pub const EDIT_SEVERAL: &str = "Select one object to edit its shapes.";
@@ -954,7 +954,7 @@ pub fn banner_card(name: &str) -> String {
 
 /// Show all on the banner, and its card.
 pub const SHOW_ALL: &str = "Show all";
-pub const SHOW_ALL_CARD: &str = "Bring back every hidden shape of this object.";
+pub const SHOW_ALL_CARD: &str = "Brings back every hidden shape of this object.";
 
 /// The banner's note on an object with linked copies, and its card.
 pub const LINKED: &str = "Linked copies change too";
@@ -964,10 +964,10 @@ pub const LINKED_CARD: &str = "This object has linked copies. They share their s
 pub const DONE: &str = "Done";
 
 /// The card of a group's name in the banner's path.
-pub const GROUP_CRUMB_CARD: &str = "Leave the object and pick this whole group.";
+pub const GROUP_CRUMB_CARD: &str = "Leaves the object and picks this whole group.";
 
 /// The card of the object's name in the banner's path.
-pub const OBJECT_CRUMB_CARD: &str = "Clear the pick and stay inside.";
+pub const OBJECT_CRUMB_CARD: &str = "Clears the pick and stays inside.";
 
 /// The banner over the top of the canvas `rect` while inside an object,
 /// only as wide as its content and centred: the path (its groups, the

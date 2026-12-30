@@ -30,12 +30,12 @@ pub const TITLE: &str = "Shape";
 
 /// The Hidden switch.
 pub const HIDDEN: &str = "Hidden";
-pub const HIDDEN_CARD: &str = "Hide this shape: it is not cut, and you see it only while inside the object.\nDelete does the same. Switch it off to cut the shape again.";
+pub const HIDDEN_CARD: &str = "Hides this shape: it is not cut, and you see it only while inside the object.\nDelete does the same. Switch it off to cut the shape again.";
 
 /// The Reset shape button.
 pub const RESET: &str = "Reset shape";
 pub const RESET_CARD: &str =
-    "Put this shape back where, how big and how turned it was in the picture or file.";
+    "Puts this shape back where, how big and how turned it was in the picture or file.";
 
 /// The Shapes line outside, and its card when shapes were changed or
 /// hidden.
@@ -44,7 +44,7 @@ pub const SHAPES_EDITED_CARD: &str = "Some shapes of this object were changed or
 
 /// The Reset all button.
 pub const RESET_ALL: &str = "Reset all";
-pub const RESET_ALL_CARD: &str = "Put every shape of this object back as the picture or file has it, and show the hidden ones again. One step to undo.";
+pub const RESET_ALL_CARD: &str = "Puts every shape of this object back as the picture or file has it, and shows the hidden ones again. One step to undo.";
 
 /// The Shapes row's value while the shapes of a big object are still read.
 pub const READING: &str = "still being read";

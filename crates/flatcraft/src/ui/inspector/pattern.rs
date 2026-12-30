@@ -411,6 +411,7 @@ mod tests {
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
         let jinka = profiles.plotter("jinka-xl-pro-721").unwrap();
         let card = switch_card(PatternTest::ForceLadder, Some(&jinka));
+        let card = crate::ui::groups::full(&card);
         assert!(card.ends_with(LADDER_HPGL_USB_LINE), "{card}");
         assert!(!card.contains("file"), "{card}");
         assert!(!LADDER_HPGL_USB_LINE.contains('\u{2014}'));
@@ -423,6 +424,7 @@ mod tests {
         let hpgl = profiles.plotter("file-output-hpgl").unwrap();
         let knife = profiles.plotter("silhouette-cameo-2").unwrap();
         let card = switch_card(PatternTest::ForceLadder, Some(&hpgl));
+        let card = crate::ui::groups::full(&card);
         assert!(card.ends_with(LADDER_HPGL_LINE), "{card}");
         assert!(!card.contains(LADDER_EXPORT_LINE), "{card}");
         assert_eq!(

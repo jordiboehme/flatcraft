@@ -138,9 +138,7 @@ impl BarGroup {
             BarGroup::CutOrder => {
                 "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
             }
-            BarGroup::Weeding => {
-                "Extra cuts through the waste, so it peels off in small pieces after cutting (that is weeding).\nThey are a box around your design and lines across the waste. Click for the box margin, one box per object and the line spacing."
-            }
+            BarGroup::Weeding => super::settings::WEEDING_HINT,
             BarGroup::Show => {
                 "What the mat shows of the planned cut. It changes nothing in the cut itself. Click for the same switches with their names."
             }

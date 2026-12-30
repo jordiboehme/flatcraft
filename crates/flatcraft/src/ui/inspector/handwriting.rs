@@ -128,7 +128,7 @@ pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your wor
 pub const STOP_NEW_CARD: &str = "Stops writing. Your words stay here.";
 pub const STOP_AGENT_CARD: &str = "Stops the agent's writing. Nothing changes on the mat.";
 pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. Yours waits until this one is done.\nOne handwriting is written at a time. Stop ends it, and nothing changes on the mat.";
-pub const CONVERT_CARD: &str = "Turns the handwriting into plain strokes you can edit one by one. The words cannot be changed after that.";
+pub const CONVERT_CARD: &str = crate::ui::tools::CONVERT_CARD;
 
 pub const DISCARD_CARD: &str = "Forgets what you changed here and shows the writing as it is.";
 /// The same for a new handwriting.
@@ -176,7 +176,7 @@ pub const PEN_HOW: &str = "\nTo write with a pen, right-click it, then Move to s
 /// card makes it a pen step.
 pub const PEN_ONLY_ONE_STEP: &str = "Made for a pen, but its step cuts with a blade. Click on the empty mat and set Tool to Pen in the Job card, or move it into a new step with a pen. To cut the words out of vinyl, use Offset.";
 /// The way to a pen with one step, in the card of [`PEN_ONLY_ONE_STEP`].
-pub const PEN_HOW_ONE_STEP: &str = "\nFor a pen, click on the empty mat and set Tool to Pen in the Job card. That draws everything in the step; to keep other things cut, move it to a new step first.";
+pub const PEN_HOW_ONE_STEP: &str = "\nFor a pen, click the empty mat and set Tool to Pen in the Job card. That draws the whole step: to cut other things, move it to a new step first.";
 /// More was typed or pasted than the field takes.
 pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
@@ -512,18 +512,22 @@ fn body(
             ui.add_space(metrics::SPACE_4);
         }
         let r = blocks::note(ui, text, *colour);
-        let how = match text.as_str() {
-            PEN_ONLY => Some(PEN_HOW),
-            PEN_ONLY_ONE_STEP => Some(PEN_HOW_ONE_STEP),
-            _ => None,
-        };
-        if let Some(how) = how {
-            let all = format!("{FOR_A_PEN}{how} {VINYL_NEEDS_OFFSET}");
-            groups::card(&r, TITLE, &all, None, false);
+        if let Some(card) = pen_note_card(text) {
+            groups::card(&r, TITLE, &card, None, false);
         }
     }
     let Some(o) = o else { return };
     convert_row(ui, snap, o, writes, differs, actions);
+}
+
+/// The card of the note `note` when it says that a pen is needed.
+pub fn pen_note_card(note: &str) -> Option<String> {
+    let how = match note {
+        PEN_ONLY => PEN_HOW,
+        PEN_ONLY_ONE_STEP => PEN_HOW_ONE_STEP,
+        _ => return None,
+    };
+    Some(format!("{FOR_A_PEN}{how} {VINYL_NEEDS_OFFSET}"))
 }
 
 /// What is written now: here, or by an agent.

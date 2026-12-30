@@ -62,6 +62,10 @@ pub fn pin_name(tool: &Tool, pinned: bool) -> String {
 
 /// A line break inside one part of a card's text, see [`kept`].
 const KEPT: char = '\u{2028}';
+/// Around each note of [`with_note`]. Nobody sees them: [`full`] and the
+/// drawing take them out.
+const NOTE_STARTS: char = '\u{fdd0}';
+const NOTE_ENDS: char = '\u{fdd1}';
 
 /// The short part of a card's text and its rest: the first line break
 /// separates them. A text without one has no rest.
@@ -81,7 +85,7 @@ pub fn full(text: &str) -> String {
         Some(rest) => format!("{short} {rest}"),
         None => short.to_string(),
     };
-    whole.replace(KEPT, "\n")
+    kept_shown(&whole)
 }
 
 /// `text` as one part, with its line breaks: for lines of facts, a path or
@@ -98,7 +102,7 @@ pub fn with_note(text: &str, note: &str) -> String {
         return text.to_string();
     }
     let (short, rest) = parts(text);
-    let note = kept(note);
+    let note = format!("{NOTE_STARTS}{}{NOTE_ENDS}", kept(note));
     match rest {
         Some(rest) => {
             let rest = rest.trim_start_matches(KEPT);
@@ -106,6 +110,19 @@ pub fn with_note(text: &str, note: &str) -> String {
         }
         None => format!("{short}{note}"),
     }
+}
+
+/// `text` as it was before [`with_note`] put its notes in: what a person
+/// wrote for the card. Only a test asks for it, to count the words.
+#[doc(hidden)]
+pub fn without_notes(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(NOTE_STARTS) {
+        out.push_str(before);
+        rest = after.split_once(NOTE_ENDS).map_or("", |(_, r)| r);
+    }
+    out + rest
 }
 
 /// The most words a short part has. A text of so many words has no rest.
@@ -284,6 +301,7 @@ pub fn set_always_full(ctx: &egui::Context, on: bool) {
 
 /// Every card of the window with its title and its text, the open ones and
 /// the others, for the test that counts their words.
+#[doc(hidden)]
 pub type CardLog = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<(String, String)>>>;
 
 fn card_log_id() -> Id {
@@ -399,6 +417,7 @@ fn show_card(
 /// One part of a text with its line breaks as they show.
 fn kept_shown(part: &str) -> String {
     part.replace(KEPT, "\n")
+        .replace([NOTE_STARTS, NOTE_ENDS], "")
 }
 
 /// The size of what [`card_in`] draws in `room`.
