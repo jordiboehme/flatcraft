@@ -1231,7 +1231,12 @@ fn loose_box(geometry: &[CutPath], transform: &Transform, local_bounds: Rect) ->
     let mut drawn: Option<Rect> = None;
     let mut widest = 0.0_f64;
     for p in geometry.iter() {
-        let b = p.path.bounding_box();
+        // `M x y Z` has no segment and may still show as a dot: its points
+        // are the box, not the 0,0 kurbo gives a path without segments.
+        let b = match flatcraft_core::geometry::has_segments(&p.path) {
+            true => p.path.bounding_box(),
+            false => p.path.control_box(),
+        };
         drawn = Some(drawn.map_or(b, |d| d.union(b)));
         if let Some(s) = p.paint.stroke {
             // How far past the path a corner of the stroke reaches, in
@@ -1663,16 +1668,13 @@ fn shape_bounds(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<
 /// What [`shape_bounds`] measures.
 fn drawn_shape(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Drawn> {
     let placed = affine * &path.path;
-    if !flatcraft_core::geometry::has_segments(&placed) {
-        return None;
-    }
     let outlines = options.mode.cuts_outlines();
     let filled = outlines && path.paint.fill.is_some();
     let style = outlines
         .then(|| outline_style(path.paint, options, affine))
         .flatten();
     let Some(style) = style.filter(|_| is_finite(&placed)) else {
-        return Some(Drawn {
+        return flatcraft_core::geometry::has_segments(&placed).then(|| Drawn {
             line: Some((placed, filled)),
             ..Drawn::default()
         });
@@ -1684,7 +1686,11 @@ fn drawn_shape(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<D
         &StrokeOpts::default(),
         BOUNDS_TOLERANCE_MM,
     );
-    Some(Drawn {
+    // A line without length has edges only when its ends are round or square.
+    // With flat ends nothing of it shows, and the empty band would have its
+    // box at 0,0.
+    let filled = filled && flatcraft_core::geometry::has_segments(&placed);
+    flatcraft_core::geometry::has_segments(&band).then(|| Drawn {
         band: Some(band),
         line: filled.then_some((placed, true)),
         pieces: Vec::new(),

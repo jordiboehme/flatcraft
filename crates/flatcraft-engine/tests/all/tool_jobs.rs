@@ -834,6 +834,34 @@ fn a_stored_job_of_0_4_0_runs_again() {
     assert_eq!(b.sent()[2..], bytes(&kept.frozen));
 }
 
+/// The kept file of a job with strokes cut as outlines, bridges and a pen
+/// step, made with kurbo 0.13.1. The lines of the design are other points on
+/// the same edges since. The job sends the bytes it sent then: it is never
+/// planned again from the design.
+#[test]
+fn a_stored_job_of_the_old_outlines_sends_the_same_bytes() {
+    let fixture = include_bytes!("../fixtures/job-0.5.0.fcjob");
+    let mut entries = unpack(fixture);
+    let old: Value = serde_json::from_slice(entry(&mut entries, "job.json")).unwrap();
+    let mut b = bench(JINKA);
+    let id = MachineId(old["machine"].as_str().unwrap().into());
+    let m = b.s.machines.list.iter_mut().find(|m| m.id == b.m).unwrap();
+    m.id = id.clone();
+    b.s.machines.save(b.d.config.path()).unwrap();
+    b.m = id;
+    let file = stored::path(b.d.config.path(), ID).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, fixture).unwrap();
+    run_again(&b);
+    let steps: Vec<Vec<u8>> = entries
+        .iter()
+        .filter(|(name, _)| name.ends_with(".bin"))
+        .map(|(_, data)| data.clone())
+        .collect();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(b.sent(), steps);
+}
+
 /// A machine without tools writes what 0.4.0 wrote, so that one reads it.
 #[test]
 fn a_job_without_tools_is_kept_as_0_4_0_kept_it() {
