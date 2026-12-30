@@ -504,6 +504,64 @@ fn the_undo_of_a_notice_takes_an_ok_back() {
     assert_eq!(lies(&s), start);
 }
 
+/// "Use their own places" does so at the first click. An OK that waits was for
+/// the places before: it is taken back, and the card shows the new ones.
+#[test]
+fn own_places_come_at_once_and_an_ok_goes() {
+    // As a step of its own, and in one step with the import.
+    for one_step in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let ids = bays(&s);
+        let start = lies(&s);
+        let by = json!({ "ids": [ids[0]], "dx_mm": 1.0, "dy_mm": 0.0 });
+        run(&s, "object.move", by);
+        let (mut h, gate, _) = held(&dir, &s, &ids);
+        let (doc_id, revision) = {
+            let s = s.lock().unwrap();
+            (s.doc().id(), s.doc().revision())
+        };
+        let back = if one_step {
+            vec![(ids[0], -1.0, 0.0)]
+        } else {
+            Vec::new()
+        };
+        let own = ToastAction::OwnPlaces {
+            doc_id,
+            revision,
+            after: None,
+            asked: None,
+            split: None,
+            back,
+            came: flatcraft::ui::import_ask::said::kinds(&json!({})),
+        };
+        app_mut(&mut h).toast(Toast::info("Side by side.").sticky().with_action(own));
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.step();
+        h.step();
+        assert!(says(&h, TAKEN));
+        h.get_by_role_and_label(Role::Button, "Use their own places")
+            .click();
+        for _ in 0..3 {
+            h.step();
+        }
+        let own = lies(&s);
+        let off = (own[&ids[0]].center_mm - start[&ids[0]].center_mm).hypot();
+        assert!(off < 1e-9, "one step: {one_step}");
+        assert!(!says(&h, TAKEN), "one step: {one_step}");
+        gate.0.open();
+        wait_for_workers(&mut h);
+        assert_eq!(lies(&s), own, "nothing moves later");
+        assert!(app(&h).ui.prepare.panel.is_some());
+        // It is shown for the new places, and the next OK takes it.
+        assert!(app(&h).ui.prepare.shape_preview.shown().is_some());
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_plan();
+        wait_for_workers(&mut h);
+        assert_ne!(lies(&s), own);
+    }
+}
+
 /// How the objects of the open project `doc_id` lie.
 fn lies_in(s: &SharedSession, doc_id: u64) -> BTreeMap<u64, Transform> {
     let s = s.lock().unwrap();

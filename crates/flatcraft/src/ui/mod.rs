@@ -6977,16 +6977,17 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(
                 id,
-                toasts::ToastAction::Undo {
+                ref action @ (toasts::ToastAction::Undo {
                     doc_id, revision, ..
                 }
                 | toasts::ToastAction::OwnPlaces {
                     doc_id, revision, ..
-                },
+                }),
             ) => {
                 // An OK of Arrange once that waits is the last step, as for
                 // Undo: only that is taken back, and the notice stays.
-                if app.ui.prepare.shape_preview.take_back(doc_id) {
+                let is_undo = matches!(action, toasts::ToastAction::Undo { .. });
+                if is_undo && app.ui.prepare.shape_preview.take_back(doc_id) {
                     ctx.request_repaint();
                     continue;
                 }
@@ -6996,6 +6997,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
+                // The own places come at the first click. An OK that waits was
+                // for the places before: the card stays and shows the new ones.
+                if !is_undo && current == Some(revision) {
+                    app.ui.prepare.shape_preview.take_back(doc_id);
+                }
                 let (mut again, mut places) = (None, Vec::new());
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
                     && let Some(toasts::ToastAction::OwnPlaces {
