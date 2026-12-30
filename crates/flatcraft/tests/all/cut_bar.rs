@@ -1197,6 +1197,23 @@ fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
     });
 }
 
+/// A pen without a speed of its own draws at that of a new pen step, not at
+/// the one its material is cut with: the note about the clamped speed goes.
+#[test]
+fn the_note_of_a_clamped_speed_goes_with_the_speed_of_a_pen() {
+    let (_d, s, mut h) = cut_with_square();
+    // It is cut at the top speed.
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    h.run_plan();
+    type_into(&mut h, "Speed", "99");
+    assert!(app(&h).ui.prepare.speed_eleven.is_some());
+    run(&s, "job.set_overrides", json!({ "speed": null }));
+    h.run_plan();
+    assert_eq!(s.lock().unwrap().doc().document.job.primary().speed, None);
+    assert!(app(&h).ui.prepare.speed_eleven.is_none());
+}
+
 #[test]
 fn cut_texts_have_no_em_dash() {
     let (_d, s, mut h) = cut_with_square();

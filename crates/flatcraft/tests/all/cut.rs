@@ -3579,6 +3579,13 @@ fn the_line_follows_the_default_material() {
     s.lock().unwrap().prefs.default_material = "cardstock-light".into();
     h.run_plan();
     assert_eq!(line(&h), None, "the line follows the default material");
+    // Copy paper has no good cut: the line names what it cuts with now.
+    s.lock().unwrap().prefs.default_material = "copy-paper".into();
+    h.run_plan();
+    assert_eq!(
+        line(&h).as_deref(),
+        Some("Force 15 (last good: 5), speed 10 (last good: 3)")
+    );
 }
 
 /// Waits for the start check card of the held window: the job waits in

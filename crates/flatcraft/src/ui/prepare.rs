@@ -748,12 +748,11 @@ impl Eleven {
     }
 }
 
-/// The speed the job cuts at: the override, else the material's own.
+/// The speed the step runs at, as the job sends it.
 fn effective_speed(snap: &Snapshot) -> Option<u32> {
-    snap.step()
-        .speed
-        .or(snap.material.as_ref().map(|m| m.speed))
-        .map(u32::from)
+    let step = snap.step();
+    let of = |m| flatcraft_engine::materials::speed_of(step, m);
+    (snap.material.as_ref().map(of).or(step.speed)).map(u32::from)
 }
 
 impl Default for PrepareState {
