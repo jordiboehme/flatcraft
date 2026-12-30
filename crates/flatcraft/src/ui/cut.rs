@@ -1416,11 +1416,16 @@ pub fn issue_cards(
             .iter()
             .filter_map(|f| Some((f, super::report::fix_action(doc_id, f)?)))
             .collect();
+        let cards: Vec<String> = fixes
+            .iter()
+            .map(|(f, _)| super::groups::by_sentence(&f.description))
+            .collect();
         let mut buttons: Vec<blocks::HintButton> = fixes
             .iter()
-            .map(|(f, _)| blocks::HintButton {
+            .zip(&cards)
+            .map(|((f, _), card)| blocks::HintButton {
                 label: &f.label,
-                card: &f.description,
+                card,
                 why: None,
             })
             .collect();
@@ -1437,7 +1442,7 @@ pub fn issue_cards(
             ui,
             t,
             None,
-            Some((issue.code.title(), &issue.hint)),
+            Some((issue.code.title(), &super::groups::by_sentence(&issue.hint))),
             &issue.message,
             &[],
             detail,
@@ -2384,7 +2389,13 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                         .font(metrics::subsection_title())
                         .color(t.text),
                 );
-                super::groups::card(&r, &heading, test.look, None, false);
+                super::groups::card(
+                    &r,
+                    &heading,
+                    &super::groups::by_sentence(test.look),
+                    None,
+                    false,
+                );
                 blocks::note(ui, test.look, t.text_dim);
                 let plotter = snap.plotter.as_ref();
                 if let Some(note) = test.note_on(plotter, tool) {

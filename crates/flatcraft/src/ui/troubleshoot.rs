@@ -18,7 +18,7 @@ use flatcraft_engine::troubleshoot::{self, Check, Checklist, Item, LastGood, Sym
 
 use super::Action;
 use super::dialog::{Dialog, Kind};
-use super::groups::card;
+use super::groups::{by_sentence, card};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
 
@@ -289,7 +289,7 @@ fn item_row(
     let mut leave = false;
     let title = format!("{number}. {}", it.title);
     let r = ui.label(RichText::new(&title).font(metrics::section_title()));
-    card(&r, &it.title, &it.hint, None, false);
+    card(&r, &it.title, &by_sentence(&it.hint), None, false);
     if it.likely {
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(
@@ -304,7 +304,7 @@ fn item_row(
         });
     }
     let r = ui.add(egui::Label::new(it.message.as_str()).wrap());
-    card(&r, &it.title, &it.hint, None, false);
+    card(&r, &it.title, &by_sentence(&it.hint), None, false);
     if it.check == Check::LastGood
         && let Some(g) = &list.last_good
     {
@@ -341,7 +341,7 @@ fn item_row(
                 continue;
             };
             let r = ui.button(fix.label.as_str());
-            card(&r, &fix.label, &fix.description, None, false);
+            card(&r, &fix.label, &by_sentence(&fix.description), None, false);
             if r.clicked() {
                 actions.push(Action::run(doc_id, command.id(), fix.args.clone()));
             }

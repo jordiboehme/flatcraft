@@ -1384,7 +1384,7 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode.\nThey come from the material's type, or from the product when it sets its own. Lower, Standard and Higher try another force for this step, and Save as my setting keeps the step's values for next time.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode.\nThey come from the material's type, or from the product itself. Lower, Standard and Higher try another force for this step, and Save as my setting keeps the step's values for next time.",
         &summary,
         false,
         |ui| advanced_rows(ui, snap, t, actions),
@@ -1422,7 +1422,10 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let from = format!(" It comes from the material {}.", m.name);
     let depth_card = crate::ui::groups::with_note(Setting::BladeDepthHint.card(), &from);
     let (depth, depth_card) = match m.blade_depth {
-        _ if m.no_cap => ("No numbered cap".to_string(), NO_NUMBERED_CAP.to_string()),
+        _ if m.no_cap => (
+            "No numbered cap".to_string(),
+            crate::ui::groups::by_sentence(NO_NUMBERED_CAP),
+        ),
         Some(d) => (d.to_string(), depth_card),
         None => ("Not known yet".to_string(), depth_card),
     };

@@ -140,6 +140,39 @@ pub fn with_more(text: &str, more: &str) -> String {
     format!("{text}{between}{more}")
 }
 
+/// A text of the engine as a card shows it. Agents read these texts too, so
+/// they have no parts: here the last whole sentence that ends within
+/// [`SHORT_WORDS`] ends the short part. A text whose first sentence is longer
+/// has no rest.
+pub fn by_sentence(text: &str) -> String {
+    let text = kept(text);
+    if text.split_whitespace().count() <= SHORT_WORDS {
+        return text;
+    }
+    // "e.g." and "Rate..." end no sentence, "0.5." does.
+    let ends = |word: &str| {
+        let word = word.trim_end_matches(['"', '\'', ')']);
+        word.strip_suffix(['.', '!', '?'])
+            .is_some_and(|w| !w.is_empty() && (!w.contains('.') || w.parse::<f64>().is_ok()))
+    };
+    let starts = |rest: &str| {
+        let rest = rest.trim_start_matches(['"', '\'', '(']);
+        rest.starts_with(char::is_uppercase)
+    };
+    let short = text
+        .match_indices(' ')
+        .map(|(at, _)| (&text[..at], &text[at + 1..]))
+        .take_while(|(before, _)| before.split_whitespace().count() <= SHORT_WORDS)
+        .filter(|(before, after)| {
+            before.split_whitespace().next_back().is_some_and(ends) && starts(after)
+        })
+        .last();
+    match short {
+        Some((before, after)) => format!("{before}\n{after}"),
+        None => text,
+    }
+}
+
 /// Where a card opens.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {

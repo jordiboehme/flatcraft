@@ -96,7 +96,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Transform",
         icon: Icon::Transform,
-        description: "Move, turn and flip the selection by exact amounts.\nTo scale it, use the Position and size fields. The Each object switch decides if several objects scale, turn and flip each on its own or as one piece. Moving always moves them as one piece. Pin what you use most to the ribbon.",
+        description: "Moves, turns and flips the selection by exact amounts.\nTo scale it, use the Position and size fields. The Each object switch decides if several objects scale, turn and flip each on its own or as one piece. Moving always moves them as one piece. Pin what you use most to the ribbon.",
         fold: fold(3, Some(8)),
     },
     GroupDef {

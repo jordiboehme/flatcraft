@@ -691,15 +691,14 @@ fn header_row(
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let what = if open {
-        "Click to fold it."
+        "A click folds it."
     } else {
-        "Click to open it."
+        "A click opens it."
     };
-    let text = if summary.is_empty() {
-        groups::with_note(card, &format!(" {what}"))
-    } else {
-        groups::with_note(card, &format!("\n\nNow: {summary}. {what}"))
-    };
+    let mut text = groups::with_more(card, what);
+    if !summary.is_empty() {
+        text = groups::with_note(&text, &format!("\n\nNow: {summary}."));
+    }
     groups::card(&resp, title, &text, None, false);
     open
 }

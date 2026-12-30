@@ -690,6 +690,56 @@ fn search_finds_the_setting() {
     }
 }
 
+/// A text of the engine has no parts: the last whole sentence that ends
+/// within the limit ends the short one.
+#[test]
+fn a_text_of_the_engine_breaks_after_a_sentence() {
+    use groups::by_sentence;
+    let tail = "word ".repeat(25);
+    let tail = tail.trim();
+    // As short as it is, it stays as it is.
+    for same in ["", "Cut it again. Then look.", "no full stop at all"] {
+        assert_eq!(by_sentence(same), same);
+    }
+    // The last sentence that still fits, not the first.
+    assert_eq!(
+        by_sentence(&format!("One is short. Two is short too. Three {tail}.")),
+        format!("One is short. Two is short too.\nThree {tail}.")
+    );
+    // A number, a short form and three dots end no sentence.
+    assert_eq!(
+        by_sentence(&format!("Keep 0.5 mm of room, e.g. Two cuts. Then {tail}.")),
+        format!("Keep 0.5 mm of room, e.g. Two cuts.\nThen {tail}.")
+    );
+    assert_eq!(
+        by_sentence(&format!("It is 0.5. Then {tail}.")),
+        format!("It is 0.5.\nThen {tail}.")
+    );
+    let open = format!("Keep 0.5 mm, e.g. HTV, with Rate... in Jobs {tail}.");
+    assert_eq!(by_sentence(&open), open);
+    // Other ends, and a quotation behind one.
+    assert_eq!(
+        by_sentence(&format!("Did it cut? \"Yes\" {tail}.")),
+        format!("Did it cut?\n\"Yes\" {tail}.")
+    );
+    // No full stop, or one that comes too late.
+    let long = "word ".repeat(30);
+    let long = long.trim();
+    assert_eq!(by_sentence(long), long);
+    let late = format!("{long}. Then stop.");
+    assert_eq!(by_sentence(&late), late);
+    // Exactly at the limit.
+    assert_eq!(
+        by_sentence(&format!("{tail}. Then stop.")),
+        format!("{tail}.\nThen stop.")
+    );
+    // Its own line breaks end no short part.
+    assert_eq!(
+        by_sentence("One line.\nTwo lines."),
+        kept("One line.\nTwo lines.")
+    );
+}
+
 /// The most words of both parts of a card together. The short part has at
 /// most [`groups::SHORT_WORDS`].
 const BOTH_WORDS: usize = 60;
@@ -716,40 +766,71 @@ fn too_long(text: &str) -> Option<String> {
     (both > BOTH_WORDS).then(|| format!("{both} words, at most {BOTH_WORDS}: {text}"))
 }
 
-/// Settings and fields that are no numbers and whose texts would be too long
-/// with the hint about calculations.
-const NO_NUMBERS: &[&str] = &[
-    "KeepAspect",
-    "KeepAspectLinked",
-    "EachObject",
-    "SelectTool",
-    "CutMode",
-    "CornerSpeed",
-    "MirrorX",
-    "MirrorY",
-    "CutFromBack",
-    "Dialect",
-    "Protocol",
-    "Transport",
-    "RingDirection",
-    "CornerMode",
-    "MatColour",
-    "WeedBox",
-    "WeedPerObject",
-    "WeedLines",
-    "Snap",
-    "HpglForm",
+/// The start of a long text on a drawn card that waits for its turn: of
+/// `switcher.rs` in [`LATER`]. Only its keys make it long.
+const ELSEWHERE: &[&str] = &["You are in "];
+
+/// The start of texts of the engine whose first sentence is longer than a
+/// short part. Agents read these texts too, so their words stay.
+const ENGINE_NO_REST: &[&str] = &[
+    "Where the shapes of a merged outline touch",
+    "Two 25 mm squares: the left one (the right one",
 ];
 
-/// The start of long texts on drawn cards that are no card texts of the app:
-/// the engine writes them, and agents and notes on the screen show them too.
-/// The last one is of `switcher.rs` in [`LATER`]: only its keys make it long.
-const ELSEWHERE: &[&str] = &[
-    "Two 20 mm squares, one with a triangle",
-    "This blade has no numbered cap.",
-    "Overlapping objects can be part",
-    "You are in ",
+/// The start of texts of the engine with more words than a card has.
+const ENGINE_LONG: &[&str] = &[
+    "Both edges of such a thin strip lie inside",
+    "Both edges of a part that is left out",
+    "Where the shapes of a merged outline touch",
 ];
+
+/// The texts of the engine that show as cards: a card breaks them after a
+/// sentence, and only the ones named above are longer than a card of the app.
+#[test]
+fn the_texts_of_the_engine_have_a_short_part() {
+    use flatcraft_engine::{materials, patterns, report, troubleshoot};
+    let hints = [
+        report::FLOATING_ISLANDS_HINT,
+        report::OBJECTS_OVERLAP_HINT,
+        report::OVERFLOW_HINT,
+        report::OVERFLOW_HINT_PACKED,
+        report::PATTERN_LARGER_HINT,
+        report::SHAPES_CROSS_HINT,
+        report::SHAPES_HIDDEN_HINT,
+        report::THIN_SLIVERS_AND_STRIPS_HINT,
+        report::THIN_SLIVERS_AND_STRIPS_HINT_PLAIN,
+        report::THIN_SLIVERS_HINT,
+        report::THIN_STRIPS_HINT,
+        report::THIN_STRIPS_HINT_PLAIN,
+        report::THIN_TEXT_STRIPS_HINT,
+        report::WELD_SPLIT_HINT,
+        materials::NO_NUMBERED_CAP,
+        troubleshoot::LAST_GOOD_CARD,
+        troubleshoot::TEST_CUT_HINT,
+    ];
+    let (mut no_rest, mut long) = (Vec::new(), Vec::new());
+    for text in hints
+        .into_iter()
+        .chain(patterns::GUIDE.iter().map(|g| g.look))
+    {
+        let (short, both) = counted(&groups::by_sentence(text));
+        assert_eq!(both, words(text), "a word is lost: {text}");
+        if short > groups::SHORT_WORDS {
+            no_rest.push(text);
+        }
+        if both > BOTH_WORDS {
+            long.push(text);
+        }
+    }
+    for (found, named) in [(no_rest, ENGINE_NO_REST), (long, ENGINE_LONG)] {
+        for t in &found {
+            assert!(named.iter().any(|n| t.starts_with(n)), "{t}");
+        }
+        for n in named {
+            assert!(found.iter().any(|t| t.starts_with(n)), "not needed: {n}");
+        }
+    }
+}
 
 /// The files whose texts are not shortened yet, one per line. The list only
 /// gets shorter: a file without a long text has to go.
@@ -1167,18 +1248,16 @@ fn no_card_put_together_is_too_long() {
             wrong.push(format!("{what}: {why}"));
         }
     };
-    let mut no_numbers = std::collections::BTreeSet::new();
-    let settings = Setting::ALL.map(|s| (format!("{s:?}"), s.card()));
+    let settings = Setting::ALL.map(|s| (format!("{s:?}"), s.card(), s.number_kind()));
+    // The table does not say which fields are numbers: each could be one.
     let fields = FIELD_CARDS
         .iter()
-        .map(|(owner, key, card)| (format!("{owner} {key}"), *card));
-    for (name, card) in settings.into_iter().chain(fields) {
+        .map(|(owner, key, card)| (format!("{owner} {key}"), *card, Some(Kind::Length)));
+    for (name, card, number) in settings.into_iter().chain(fields) {
         check(&name, card);
-        // As a number field shows it. Every hint is as long as this one.
-        let hinted = calc::with_hint(card, Kind::Length);
-        match NO_NUMBERS.iter().find(|n| **n == name) {
-            Some(n) if too_long(&hinted).is_some() => _ = no_numbers.insert(*n),
-            _ => check(&name, &hinted),
+        // As a number field shows it.
+        if let Some(kind) = number {
+            check(&name, &calc::with_hint(card, kind));
         }
     }
     for os in Os::ALL {
@@ -1242,9 +1321,6 @@ fn no_card_put_together_is_too_long() {
     );
     for e in ELSEWHERE {
         assert!(elsewhere.contains(e), "not needed any more: {e}");
-    }
-    for n in NO_NUMBERS {
-        assert!(no_numbers.contains(n), "not needed any more: {n}");
     }
 }
 

@@ -35,6 +35,7 @@ use flatcraft_engine::materials::{force_of, speed_of};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::start::{MAX_START_GAP_MM, Stay, wanted};
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -126,8 +127,8 @@ impl BarGroup {
     }
 
     /// The card of the group's footer and of its tile.
-    pub fn card(self) -> &'static str {
-        match self {
+    pub fn card(self) -> Cow<'static, str> {
+        let text = match self {
             BarGroup::Machine => {
                 "The machine this job goes to and the mat the material sits on. Click for where the job goes."
             }
@@ -138,11 +139,15 @@ impl BarGroup {
             BarGroup::CutOrder => {
                 "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
             }
-            BarGroup::Weeding => super::settings::WEEDING_HINT,
+            BarGroup::Weeding => {
+                let click = "Click for all weeding values.";
+                return groups::with_more(super::settings::WEEDING_HINT, click).into();
+            }
             BarGroup::Show => {
                 "What the mat shows of the planned cut. It changes nothing in the cut itself. Click for the same switches with their names."
             }
-        }
+        };
+        text.into()
     }
 
     /// Its place in the bar's fold order: Show folds first, then Weeding,
@@ -294,7 +299,7 @@ fn signature(snap: &Snapshot) -> u64 {
 fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
     if matches!(mode, Mode::Collapsed | Mode::List) {
         let resp = groups::tile_of(ui, g.id(), g.icon(), g.title(), CUT_TOOLS_ROW);
-        groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
+        groups::card(&resp, g.title(), &card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| {
             super::theme::cut_selection(ui.visuals_mut());
             fields(ui, Mode::List, g, cx);
@@ -321,7 +326,7 @@ fn group(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
             .rect;
         let resp = groups::footer_button(ui, g.id(), footer_title(g, cx.snap), top.width());
         set_name(ui, &resp, &footer_name(g));
-        groups::card(&resp, g.title(), card_of(g, cx.snap), None, false);
+        groups::card(&resp, g.title(), &card_of(g, cx.snap), None, false);
         list_popup(&resp, |ui| {
             super::theme::cut_selection(ui.visuals_mut());
             footer_list(ui, g, cx);
@@ -1562,9 +1567,9 @@ fn exports(snap: &Snapshot) -> bool {
 
 /// The card of a group's footer and tile for `snap`: Mirror says on an
 /// export machine that the file is not flipped.
-pub fn card_of(g: BarGroup, snap: &Snapshot) -> &'static str {
+pub fn card_of(g: BarGroup, snap: &Snapshot) -> Cow<'static, str> {
     if g == BarGroup::Mirror && exports(snap) {
-        MIRROR_EXPORT_CARD
+        MIRROR_EXPORT_CARD.into()
     } else {
         g.card()
     }

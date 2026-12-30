@@ -18,7 +18,7 @@ use flatcraft_engine::report::{self, Issue, Report, Severity};
 use serde_json::{Value, json};
 
 use super::Action;
-use super::groups::card;
+use super::groups::{by_sentence, card};
 use super::prepare::{ObjView, Snapshot};
 use super::theme::Tokens;
 
@@ -776,7 +776,13 @@ fn issue_rows(
                 .circle_filled(dot.center(), 3.5, severity_colour(issue.severity, t));
             ui.vertical(|ui| {
                 let r = ui.add(egui::Label::new(issue.message.as_str()).wrap());
-                card(&r, issue.code.title(), &issue.hint, None, false);
+                card(
+                    &r,
+                    issue.code.title(),
+                    &by_sentence(&issue.hint),
+                    None,
+                    false,
+                );
                 if issue.fixes.is_empty() {
                     ui.add(
                         egui::Label::new(RichText::new(issue.hint.as_str()).color(t.text_dim))
@@ -796,7 +802,7 @@ fn issue_rows(
                             continue;
                         };
                         let r = ui.button(fix.label.as_str());
-                        card(&r, &fix.label, &fix.description, None, false);
+                        card(&r, &fix.label, &by_sentence(&fix.description), None, false);
                         if r.clicked() {
                             actions.push(action);
                             clicked = true;

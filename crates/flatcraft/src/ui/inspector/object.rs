@@ -1281,7 +1281,7 @@ fn arrange_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &m
     blocks::actions_row(
         ui,
         "Groups",
-        "Group objects so they move, scale and turn as one. Linked copies share their source, cut options and scale.",
+        "Groups objects so they move, scale and turn as one. Linked copies share their source, cut options and scale.",
         |ui| {
             for (item, icon) in GROUP_ITEMS {
                 item_button(ui, item, icon, st, snap, &ids, actions);
@@ -2013,11 +2013,16 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                     .filter(|(f, _)| x.is_none() || !hide::hides(f))
                     .collect();
                 let why = view.stale.then_some(STALE_FIX);
+                let cards: Vec<String> = fixes
+                    .iter()
+                    .map(|(f, _)| groups::by_sentence(&f.description))
+                    .collect();
                 let buttons: Vec<HintButton> = fixes
                     .iter()
-                    .map(|(f, _)| HintButton {
+                    .zip(&cards)
+                    .map(|((f, _), card)| HintButton {
                         label: &f.label,
-                        card: &f.description,
+                        card,
                         why,
                     })
                     .collect();
@@ -2031,7 +2036,7 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
                     ui,
                     t,
                     dismiss,
-                    Some((issue.code.title(), &issue.hint)),
+                    Some((issue.code.title(), &groups::by_sentence(&issue.hint))),
                     &issue.message,
                     &[],
                     detail,
