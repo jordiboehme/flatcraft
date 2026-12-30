@@ -296,8 +296,13 @@ fn a_card_at_an_edge_grows_in_the_window_and_off_its_thing() {
                     let small = card(&h).expect(&what);
                     steps(&mut h, 2.2);
                     let large = card(&h).expect(&what);
-                    assert!(large.height() > small.height(), "{what}");
-                    assert_eq!(large.min, small.min, "{what}");
+                    // Above its thing it is full from the start.
+                    if large.bottom() <= at.top() {
+                        assert_eq!(large, small, "{what}");
+                    } else {
+                        assert!(large.height() > small.height(), "{what}");
+                        assert_eq!(large.min, small.min, "{what}");
+                    }
                     for r in [small, large] {
                         assert!(window.contains_rect(r), "{what}: {r}");
                         assert!(!r.intersects(at), "{what}: {r}");
@@ -308,20 +313,47 @@ fn a_card_at_an_edge_grows_in_the_window_and_off_its_thing() {
     }
 }
 
-/// The size the place is chosen by is the size the card gets.
+/// Above its thing a short card would leave a gap or move its text when it
+/// grows, so it has the full text at once.
 #[test]
-fn a_card_low_in_the_window_ends_at_its_thing() {
+fn a_card_above_its_thing_shows_all_at_once() {
     let at = Rect::from_min_size(pos2(300.0, 570.0), vec2(90.0, 28.0));
-    let mut h = bench(at, false, |r| {
-        groups::card(r, TITLE, &text(), Some(WHY), false)
+    for why in [None, Some(WHY)] {
+        let mut h = bench(at, why.is_none(), move |r| {
+            groups::card(r, TITLE, &text(), why, false)
+        });
+        hover(&mut h, at.center());
+        h.step();
+        let all: Vec<String> = [Some(TITLE), why, Some(whole().as_str())]
+            .into_iter()
+            .flatten()
+            .map(String::from)
+            .collect();
+        assert_eq!(texts(&h), all);
+        let r = card(&h).unwrap();
+        assert!(
+            (at.top() - r.bottom() - metrics::SPACE_4).abs() < 1.5,
+            "{r}"
+        );
+        // Nothing is to come.
+        assert_eq!(next_frame(&h), std::time::Duration::MAX);
+        let before = drawn(&h);
+        steps(&mut h, 2.5);
+        assert_eq!(drawn(&h), before);
+        assert_eq!(card(&h), Some(r));
+    }
+}
+
+/// The same above the pointer, on the canvas.
+#[test]
+fn a_card_above_the_pointer_shows_all_at_once() {
+    let at = Rect::from_min_size(pos2(50.0, 50.0), vec2(800.0, 500.0));
+    let mut h = bench(at, true, |r| {
+        groups::card_at_pointer(r, TITLE, &text(), None, true)
     });
-    hover(&mut h, at.center());
-    steps(&mut h, 2.2);
-    let r = card(&h).unwrap();
-    assert!(
-        (at.top() - r.bottom() - metrics::SPACE_4).abs() < 1.5,
-        "{r}"
-    );
+    hover(&mut h, pos2(400.0, 400.0));
+    assert!(card(&h).unwrap().bottom() < 400.0);
+    assert_eq!(texts(&h), [TITLE, &whole()]);
 }
 
 /// The card of a list row stands beside it, so the next row stays free.
@@ -347,9 +379,9 @@ fn another_handle_starts_the_time_again() {
         let title = if p.x < 400.0 { "Left" } else { "Right" };
         groups::card_at_pointer(r, title, &text(), None, p.y < 200.0);
     });
-    hover(&mut h, pos2(390.0, 540.0));
+    hover(&mut h, pos2(390.0, 300.0));
     steps(&mut h, 1.5);
-    h.hover_at(pos2(410.0, 540.0));
+    h.hover_at(pos2(410.0, 300.0));
     steps(&mut h, 1.0);
     assert_eq!(texts(&h), ["Right", SHORT]);
     steps(&mut h, 1.2);
@@ -419,6 +451,21 @@ fn the_two_examples_have_two_parts() {
         assert!(rest.is_some_and(|r| !r.contains('\n')), "{t}");
         assert!(full(t).split_whitespace().count() <= 60, "{t}");
     }
+}
+
+/// The short texts lose no warning and leave no word unexplained.
+#[test]
+fn the_two_examples_keep_what_matters() {
+    let start = full(cut_bar::START_CARD);
+    assert!(
+        start.contains("Set the origin again before the next job."),
+        "{start}"
+    );
+    let keep = full(Setting::Keep.card());
+    assert!(
+        keep.contains("The waste is what you pull off and throw away."),
+        "{keep}"
+    );
 }
 
 fn load(toml: &str) -> Preferences {

@@ -206,12 +206,11 @@ impl Opened {
         resp.id.with("flatcraft-card-opened")
     }
 
-    /// The card of `resp` is open in this pass. While the pointer rests on
-    /// the widget this asks for the one frame in which the card grows.
+    /// The card of `resp` is open in this pass.
     fn follow(resp: &Response, thing: u64) -> Self {
         let ctx = &resp.ctx;
         let pass = ctx.cumulative_pass_nr();
-        let (now, at) = ctx.input(|i| (i.time, i.pointer.hover_pos()));
+        let now = ctx.input(|i| i.time);
         let mut o = ctx
             .data(|d| d.get_temp::<Self>(Self::id(resp)))
             .filter(|o| o.thing == thing && pass <= o.pass + 1)
@@ -223,20 +222,27 @@ impl Opened {
                 extra: egui::Vec2::ZERO,
             });
         o.pass = pass;
-        if !o.grown {
-            // On the way to a button in the card nothing moves.
-            if !at.is_some_and(|p| resp.rect.contains(p)) {
-                o.since = now;
-            } else {
-                let left = metrics::CARD_GROWS_AFTER_S - (now - o.since);
-                o.grown = left <= 0.0;
-                if !o.grown {
-                    ctx.request_repaint_after_secs(left as f32);
-                }
-            }
-        }
-        o.store(resp);
         o
+    }
+
+    /// Grows the card when its time is over. While the pointer rests on the
+    /// widget this asks for the one frame in which that happens.
+    fn wait(&mut self, resp: &Response) {
+        if self.grown {
+            return;
+        }
+        let ctx = &resp.ctx;
+        let (now, at) = ctx.input(|i| (i.time, i.pointer.hover_pos()));
+        // On the way to a button in the card nothing moves.
+        if !at.is_some_and(|p| resp.rect.contains(p)) {
+            self.since = now;
+            return;
+        }
+        let left = metrics::CARD_GROWS_AFTER_S - (now - self.since);
+        self.grown = left <= 0.0;
+        if !self.grown {
+            ctx.request_repaint_after_secs(left as f32);
+        }
     }
 
     fn store(self, resp: &Response) {
@@ -257,7 +263,8 @@ pub fn set_always_full(ctx: &egui::Context, on: bool) {
 /// The one way a hover card is drawn. A text with a rest starts with its
 /// short part and grows after [`metrics::CARD_GROWS_AFTER_S`]: the full text
 /// chooses the place, and the short one starts at the same corner, so nothing
-/// moves when it grows.
+/// moves when it grows. Above its thing the card is full from the start: a
+/// short one would leave a gap there.
 fn show_card(
     resp: &Response,
     side: Side,
@@ -314,10 +321,14 @@ fn show_card(
         let content = text_size(ctx, &style, room(&style), title, &whole, reason);
         let content = egui::vec2(content.x.max(open.extra.x), content.y + open.extra.y);
         let size = content + egui::Frame::popup(&style).total_margin().sum();
-        let at = side.place(anchor, size, ctx.content_rect()).min;
+        let place = side.place(anchor, size, ctx.content_rect());
+        if place.bottom() <= anchor.top() {
+            open.grown = true;
+        }
+        open.wait(resp);
         tip.popup = tip
             .popup
-            .at_position(at)
+            .at_position(place.min)
             .align(RectAlign::BOTTOM_START)
             .align_alternatives(&[])
             .gap(0.0);

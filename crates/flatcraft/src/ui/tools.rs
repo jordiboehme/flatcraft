@@ -2432,7 +2432,7 @@ impl Setting {
                 "FlatCraft slows down before sharp corners and tight curves and speeds up again after them, so the trailing tip of a drag blade has more time to turn. It is meant for small text, stars and other shapes with many corners. Careful cutting takes longer. It never goes faster than the speed you set, and at the plotter's lowest speed there is nothing left to slow down. A pen always draws at one speed."
             }
             Setting::Keep => {
-                "What you keep after cutting, so the blade starts and turns only in the waste.\nPieces keeps the cut shapes, like stickers. Stencil keeps the sheet with the holes. Both keeps both sides, like a puzzle."
+                "What you keep after cutting, so the blade starts and turns only in the waste.\nThe waste is what you pull off and throw away. Pieces keeps the cut shapes, like stickers. Stencil keeps the sheet with the holes. Both keeps both sides, like a puzzle."
             }
             Setting::Threshold => {
                 "Tracing turns the picture into black and white first. Pixels darker than this become cut shapes."

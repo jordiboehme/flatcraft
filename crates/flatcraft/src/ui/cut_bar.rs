@@ -514,7 +514,7 @@ pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and 
 pub const START: &str = "Start at the origin";
 
 /// Its card.
-pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted.\nYour objects in Layout stay where they are. Turn it off for a roll that is partly used.";
+pub const START_CARD: &str = "Moves the whole job to the corner of the roll where the cut starts, so no material is wasted.\nYour objects in Layout stay where they are. Turn it off for a roll that is partly used. Set the origin again before the next job.";
 
 /// The project's own distance, in the Machine group's list.
 pub const START_GAP: &str = "Distance from the edge";
