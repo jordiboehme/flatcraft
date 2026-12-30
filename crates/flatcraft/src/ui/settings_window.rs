@@ -294,7 +294,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 43] = [
+pub const ROWS: [Row; 44] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
