@@ -512,6 +512,21 @@ impl Session {
         })
     }
 
+    /// The person says that the blade in `machine`, which has no list of
+    /// tools, has a numbered cap: the blade goes on a list with it. Returns
+    /// its id.
+    pub fn give_the_blade_a_cap(&mut self, machine: &MachineId) -> Result<String, String> {
+        self.update_machine(machine, |s, m| {
+            s.no_job_cuts(machine)?;
+            let id = on_the_list(s, m)?.0;
+            let unless_said = s.cap_unless_said(m, &id);
+            if let Some(blade) = m.tools.iter_mut().find(|t| t.id == id) {
+                blade.set_cap(true, unless_said);
+            }
+            Ok(id)
+        })
+    }
+
     /// Whether [`Session::ask_blades_again`] brings a question back.
     pub fn blade_questions_left(&self) -> bool {
         let mut all = self.machines.list.iter();

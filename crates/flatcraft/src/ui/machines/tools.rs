@@ -130,6 +130,8 @@ pub(crate) struct ToolsRow {
     firmware: bool,
     /// The plotter sets the depth of the blade itself.
     no_caps: bool,
+    /// A blade has a numbered cap only when the person says so.
+    cap_if_said: bool,
     speed_range: [u8; 2],
     force_range: [u8; 2],
 }
@@ -247,6 +249,7 @@ pub(crate) fn read(
             KnifeCompensation::Firmware { .. }
         ),
         no_caps: preset.capabilities.auto_blade,
+        cap_if_said: flatcraft_engine::materials::caps_only_if_said(preset),
         speed_range: preset.speed_range,
         force_range: preset.force_range,
     }
@@ -401,7 +404,7 @@ pub(crate) fn ui(
 ) {
     match &row.one {
         Some(one) => {
-            blade_ui(ui, t, machine, one, row.why, out);
+            blade_ui(ui, t, machine, (one, row), out);
             question_ui(ui, t, row, out);
         }
         None => list_ui(ui, t, st, machine, row, out),
@@ -443,15 +446,16 @@ fn metres_line(ui: &mut Ui, t: &Tokens, since: Option<&(f64, String)>) {
 }
 
 /// The Blade row: the blade (a combo with two or more, else its name),
-/// "I put in a new blade", the metres since and "Add tool...".
+/// "I put in a new blade", the metres since, the box for a numbered cap where
+/// a blade has none by itself, and "Add tool...".
 fn blade_ui(
     ui: &mut Ui,
     t: &Tokens,
     machine: &MachineId,
-    b: &BladeRow,
-    why: Option<&str>,
+    (b, row): (&BladeRow, &ToolsRow),
     out: &mut Vec<Do>,
 ) {
+    let why = row.why;
     ui.horizontal_top(|ui| {
         manage::label(ui, t, manage::BLADE);
         ui.vertical(|ui| {
@@ -492,6 +496,13 @@ fn blade_ui(
                 out.push(Do::NewBlade(machine.clone(), None));
             }
             metres_line(ui, t, b.since.as_ref());
+            if row.cap_if_said {
+                // The tick puts the blade on a list, which has the box too.
+                let mut cap = false;
+                if cap_choice(ui, &mut cap, why, row.no_caps) {
+                    out.push(Do::CapOfTheBlade(machine.clone()));
+                }
+            }
             ui.add_space(metrics::ROW_GAP);
             add_button(ui, machine, why, out);
         });

@@ -241,7 +241,7 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
 /// Whether a blade of `plotter` has a cap with numbers only when the person
 /// says so: the numbers of the materials are those of Silhouette caps, and an
 /// HPGL cutter has none of them.
-pub(crate) fn caps_only_if_said(plotter: &PlotterProfile) -> bool {
+pub fn caps_only_if_said(plotter: &PlotterProfile) -> bool {
     matches!(plotter.protocol, Protocol::Hpgl { .. })
 }
 
