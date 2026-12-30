@@ -255,16 +255,28 @@ pub struct GroupSize {
     /// Width and height of every unit, added up, mm.
     pub sides_mm: f64,
     pub spacing_mm: f64,
+    /// Its objects may turn, so there is more to try.
+    #[serde(default)]
+    pub turning: bool,
+    /// The width of the frame, mm: a wider one is filled in fewer rows.
+    #[serde(default)]
+    pub width_mm: f64,
+    /// The limit of work it was too much for.
+    #[serde(default)]
+    pub limit: u64,
 }
 
 impl GroupSize {
-    /// True when it is less than `was` in anything. Less than 0.01 mm of the
-    /// sides is only rounding.
+    /// True when there is less to do than for `was` in anything, or more may be
+    /// done. Less than 0.01 mm of the sides or of the frame is only rounding.
     pub fn is_smaller_than(&self, was: &Self) -> bool {
         self.objects < was.objects
             || self.lines < was.lines
             || self.sides_mm < was.sides_mm - 0.01
             || self.spacing_mm < was.spacing_mm
+            || (was.turning && !self.turning)
+            || self.width_mm > was.width_mm + 0.01
+            || self.limit > was.limit
     }
 }
 
@@ -436,12 +448,18 @@ mod tests {
             lines: 12,
             sides_mm: 100.0,
             spacing_mm: 2.0,
+            turning: true,
+            width_mm: 80.0,
+            limit: 40,
         };
         let more = GroupSize {
             objects: 4,
             lines: 20,
             sides_mm: 100.0 - 1e-9,
             spacing_mm: 2.0,
+            turning: true,
+            width_mm: 80.0 + 1e-9,
+            limit: 40,
         };
         assert!(!was.is_smaller_than(&was) && !more.is_smaller_than(&was));
         for less in [
@@ -455,9 +473,22 @@ mod tests {
                 spacing_mm: 1.9,
                 ..more
             },
+            GroupSize {
+                turning: false,
+                ..more
+            },
+            GroupSize {
+                width_mm: 80.1,
+                ..more
+            },
+            // A later FlatCraft may do more.
+            GroupSize { limit: 41, ..more },
         ] {
             assert!(less.is_smaller_than(&was), "{less:?}");
         }
+        // One that does not say its limit is tried again.
+        let old = r#"{"objects":3,"lines":12,"sides_mm":100.0,"spacing_mm":2.0}"#;
+        assert!(more.is_smaller_than(&serde_json::from_str(old).unwrap()));
     }
 
     #[test]
@@ -491,6 +522,9 @@ mod tests {
                 lines: 14_000,
                 sides_mm: 1234.5,
                 spacing_mm: 5.0,
+                turning: true,
+                width_mm: 280.0,
+                limit: 40_000_000,
             }),
             ..boxes
         };

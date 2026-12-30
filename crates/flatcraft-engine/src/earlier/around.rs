@@ -219,6 +219,17 @@ pub(super) fn needed(doc: &Document) -> impl Iterator<Item = &flatcraft_core::do
     (doc.job.steps.iter()).filter(move |s| s.id == active || used.contains(&s.id))
 }
 
+/// The sheets of the steps of `st` on which earlier jobs are ticked.
+pub(crate) fn sheets_with_cuts(s: &Session, st: &DocState) -> BTreeMap<StepId, SheetKey> {
+    let doc = &st.document;
+    let Some(at) = switched_on(s, st) else {
+        return BTreeMap::new();
+    };
+    let sheets = needed(doc).map(|step| (step.id, at.key(doc, step)));
+    let ticked = |(_, key): &(StepId, SheetKey)| !sheet(s, key).jobs.is_empty();
+    sheets.filter(ticked).collect()
+}
+
 // ------------------------------------------------------------- around the cuts
 
 /// What earlier cuts take on the sheets of a design.

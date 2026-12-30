@@ -226,9 +226,10 @@ fn nothing_falls_out_of_a_new_group() {
             let f = settings(&shop, &g).frame.inflate(0.003, 0.003);
             let ends = ids.iter().map(|id| at(&shop.s, *id).y1);
             let ends = ends.fold(f64::MIN, f64::max);
-            // No longer than its pieces need.
+            // As long as its pieces needed with all the room there is. In the
+            // shorter frame they may lie a little better.
             if g["frame_made_longer"] == json!(true) && g["fit_used"] == "shapes" {
-                assert!(f.y1 < ends + 10.1, "{seed} {spacing}: {f:?}, {ends}");
+                assert!(f.y1 < ends + 5.0, "{seed} {spacing}: {f:?}, {ends}");
             }
             for id in &ids {
                 let b = at(&shop.s, *id);

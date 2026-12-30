@@ -7,12 +7,13 @@ use flatcraft_engine::session::Origin;
 use kurbo::Rect;
 use serde_json::{Value, json};
 
-use crate::by_shape::{all, bays, cee, cut_cee, design, keeps, undo};
+use crate::by_shape::{all, bays, cee, cut_cee, design, drawing, keeps, undo};
 use crate::by_shape_groups::{FRAME, frame, gears, group, settings, stays};
 use crate::common::{own_type, run};
 use crate::cut_list_sheet::Shop;
 use crate::earlier::MAT;
 use crate::earlier_place::at;
+use crate::shape_pack::Rng;
 
 /// What one command may do for a group.
 const MOST: u64 = 40_000_000;
@@ -36,7 +37,7 @@ fn packs<T>(shop: &mut Shop, change: impl FnOnce(&mut Shop) -> T) -> usize {
 }
 
 /// A group by shape, and a wall in its frame.
-fn with_wall() -> (Shop, Value, u64) {
+pub(crate) fn with_wall() -> (Shop, Value, u64) {
     let mut shop = Shop::new(MAT);
     bays(&mut shop);
     let ids = all(&shop);
@@ -64,10 +65,9 @@ fn a_group_that_is_too_large_is_tried_once() {
     });
     assert_eq!(g["fit_used"], "boxes", "{}", g["why_boxes"]);
     assert_eq!(g["overflow"], json!([]));
-    // In its own frame and in a longer one, with one limit for both.
-    assert!(first.packs <= 2, "{first:?}");
-    // A look or two more than allowed is how the packer ends.
-    assert!(first.work <= MOST + MOST / 50, "{first:?}");
+    // Once with the whole limit to find a frame, then not again.
+    assert_eq!(first.packs, 1, "{first:?}");
+    assert!(first.work <= MOST + MOST / 2, "{first:?}");
     let g = &g["group_id"];
 
     let set = |key: &str, value: Value| {
@@ -81,23 +81,33 @@ fn a_group_that_is_too_large_is_tried_once() {
         let wall = packs(shop, |shop| shop.rect("wall", beside));
         let gap = set("spacing_mm", json!(100.0));
         let same = packs(shop, |shop| shop.run("group.set_auto_arrange", gap));
-        let turning = set("allow_turning", json!(false));
-        let turning = packs(shop, |shop| shop.run("group.set_auto_arrange", turning));
         let larger = json!({ "ids": [ids[3]], "factor": 1.5 });
         let larger = packs(shop, |shop| shop.run("object.scale", larger));
-        [wall, same, turning, larger]
+        [wall, same, larger]
     };
-    assert_eq!(changes(&mut shop), [0; 4]);
+    assert_eq!(changes(&mut shop), [0; 3]);
     let path = shop.d.out.path().join("large.flatcraft");
     shop.run("project.save", json!({ "path": path }));
     let mut again = Shop::new(MAT);
     let open = json!({ "path": path });
     assert_eq!(packs(&mut again, |shop| shop.run("project.open", open)), 0);
-    assert_eq!(changes(&mut again), [0; 4]);
-    // With less spacing there is less to do, so it is tried again.
-    let nearer = set("spacing_mm", json!(99.0));
-    let nearer = |shop: &mut Shop| shop.run("group.set_auto_arrange", nearer);
-    assert_eq!(packs(&mut again, nearer), 1);
+    assert_eq!(changes(&mut again), [0; 3]);
+    // With less spacing, with no turns to try or in a wider frame there is less
+    // to do, so it is tried again. The other way round it is not.
+    let f = settings(&again, &json!({ "group_id": g })).frame;
+    let wide = |by: f64| json!(frame(Rect::new(f.x0, f.y0, f.x1 + by, f.y1)));
+    for (key, value, tried) in [
+        ("spacing_mm", json!(99.0), 1),
+        ("spacing_mm", json!(100.0), 0),
+        ("allow_turning", json!(false), 1),
+        ("allow_turning", json!(true), 0),
+        ("frame", wide(-5.0), 0),
+        ("frame", wide(5.0), 1),
+    ] {
+        let params = set(key, value);
+        let change = |shop: &mut Shop| shop.run("group.set_auto_arrange", params.clone());
+        assert_eq!(packs(&mut again, change), tried, "{params}");
+    }
 
     // With a few of them it is tried again.
     let gone = json!({ "ids": ids[8..] });
@@ -106,6 +116,46 @@ fn a_group_that_is_too_large_is_tried_once() {
     let done = shop.run("group.set_auto_arrange", near);
     let why = done["why_boxes"].as_str().unwrap_or_default();
     assert!(!why.contains("too many shapes"), "{done}");
+}
+
+/// The frame of a new group is found with one limit and filled with another: as
+/// many small pieces as fit into one limit go by shape, and the frame ends where
+/// they end.
+#[test]
+fn many_small_pieces_without_a_frame_go_by_shape() {
+    for (n, spacing) in [(90, 5.0), (120, 2.0), (120, 5.0), (150, 5.0)] {
+        let r = &mut Rng(77);
+        let mut shop = Shop::new(MAT);
+        for i in 0..n {
+            let k = r.range(8.0, 30.0);
+            let path = drawing(r, k);
+            let (x, y) = (6.0 + 1.5 * f64::from(i), 6.0 + 3.0 * f64::from(i % 7));
+            shop.shape("d", [x, y, k, k], &path);
+        }
+        let ids = all(&shop);
+        let (made, g) = took(&mut shop, |shop| {
+            group(shop, &ids, json!({ "spacing_mm": spacing }))
+        });
+        let what = format!("{n} at {spacing}: {made:?}");
+        assert_eq!(g["fit_used"], "shapes", "{what} {}", g["why_boxes"]);
+        assert_eq!(g["overflow"], json!([]), "{what}");
+        assert!(made.packs <= 2, "{what}");
+        // And one look at how they lie now, a quarter of a limit at most.
+        assert!(made.work <= 2 * (MOST + MOST / 50) + MOST / 4, "{what}");
+        let a = settings(&shop, &g);
+        assert_eq!(a.too_much, None, "{what}");
+        let ends = places(&shop).iter().map(|b| b.y1).fold(f64::MIN, f64::max);
+        // The packer looks for places on cells of 0.5 mm, then pushes the piece
+        // up, here by less than two of them.
+        let more = a.frame.y1 - ends;
+        assert!((-0.01..=1.01).contains(&more), "{what}: {more}");
+        assert_eq!(packs(&mut shop, |shop| stays(shop, &g)), 0, "{what}");
+        let path = shop.d.out.path().join("many.flatcraft");
+        shop.run("project.save", json!({ "path": path }));
+        let mut again = Shop::new(MAT);
+        again.run("project.open", json!({ "path": path }));
+        stays(&mut again, &g);
+    }
 }
 
 // ------------------------------------------------------- packed once, or not
@@ -232,7 +282,7 @@ fn many_groups_are_all_remembered() {
 // ------------------------------------------------------------ while it moves
 
 /// One step of a run of moves, as the arrow keys send it.
-fn nudge(shop: &mut Shop, id: u64, dy: f64, origin: Origin) {
+pub(crate) fn nudge(shop: &mut Shop, id: u64, dy: f64, origin: Origin) {
     let step = json!({ "ids": [id], "dx_mm": 0.0, "dy_mm": dy, "coalesce_key": "nudge-1" });
     shop.s.execute("object.move", step, origin).unwrap();
 }
@@ -354,4 +404,79 @@ fn weeding_counts_only_beside_earlier_cuts() {
     group(&mut shop, &[r], json!({ "frame": frame(FRAME) }));
     let on = |shop: &mut Shop| shop.weed(weed.clone());
     assert!(took(&mut shop, on).0.plans > 0);
+}
+
+/// A piece for the group, beside the cuts of an earlier job, and the change of a
+/// step that cuts it from another sheet.
+fn beside_cuts(what: &str) -> (Shop, u64, Value) {
+    let mut shop = cut_cee(5.0);
+    let r = shop.rect("r", [10.0, 10.0, 80.0, 50.0]);
+    let red = json!({ "id": 1, "material_colour": "#ff0000" });
+    let change = match what {
+        "colour" => red,
+        "material" => json!({ "id": 1, "material_id": "copy-paper" }),
+        "tool" => {
+            // A pen draws on whatever sheet lies there, its colour is the ink.
+            shop.run("steps.set", red);
+            json!({ "id": 1, "tool": "pen" })
+        }
+        _ => {
+            // The group is cut in the second step, which has the colour of the
+            // first one while the mat stays loaded after that.
+            shop.rect("first", [250.0, 150.0, 5.0, 5.0]);
+            shop.run("steps.add", json!({ "ids": [r] }));
+            shop.run("steps.set", red);
+            json!({ "id": 1, "mat_stays_loaded": false })
+        }
+    };
+    (shop, r, change)
+}
+
+/// The colour of the sheet, the tool and what lies on the mat already say which
+/// sheet a step is cut from, and so which earlier cuts are in the way.
+#[test]
+fn another_sheet_plans_the_group_again() {
+    use crate::earlier_place::read;
+    let corner = |b: Rect| b.origin().distance((10.0, 10.0).into());
+    for what in ["colour", "tool", "loaded", "material"] {
+        let (mut shop, r, change) = beside_cuts(what);
+        // The window has read both sheets.
+        shop.run("steps.set", change.clone());
+        read(&mut shop.s);
+        undo(&mut shop);
+        read(&mut shop.s);
+        let g = group(&mut shop, &[r], json!({ "frame": frame(FRAME) }));
+        let was = design(&shop);
+        assert!(corner(at(&shop.s, r)) > 10.0, "{what}");
+        let (took, _) = took(&mut shop, |shop| shop.run("steps.set", change));
+        assert!(took.plans > 0, "{what}: {took:?}");
+        // Nothing was cut from another material yet, so its corner is free. A
+        // cut that names no colour may be on a sheet of any.
+        let there = corner(at(&shop.s, r));
+        assert_eq!(there < 0.01, what == "material", "{what}: {there}");
+        stays(&mut shop, &g);
+        undo(&mut shop);
+        assert!(design(&shop) == was, "{what}");
+    }
+}
+
+/// What was cut from the other sheet is not read yet: the group does not go
+/// blindly onto it. The next change finds its place.
+#[test]
+fn a_group_waits_until_the_cuts_of_the_other_sheet_are_read() {
+    let (mut shop, r, change) = beside_cuts("colour");
+    crate::earlier_place::read(&mut shop.s);
+    let g = group(&mut shop, &[r], json!({ "frame": frame(FRAME) }));
+    let was = at(&shop.s, r);
+    let (blind, _) = took(&mut shop, |shop| shop.run("steps.set", change));
+    assert_eq!(blind, Took::default());
+    assert_eq!(at(&shop.s, r), was);
+    let slow = |n: u32| json!({ "id": 1, "speed": n });
+    crate::earlier_place::read(&mut shop.s);
+    let (next, _) = took(&mut shop, |shop| shop.run("steps.set", slow(3)));
+    assert!(next.plans > 0, "{next:?}");
+    assert_eq!(at(&shop.s, r), was);
+    stays(&mut shop, &g);
+    let (after, _) = took(&mut shop, |shop| shop.run("steps.set", slow(4)));
+    assert_eq!(after, Took::default());
 }

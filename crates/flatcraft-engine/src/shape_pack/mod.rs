@@ -131,6 +131,10 @@ pub struct ShapePacking<K> {
     /// and `area.x0` when nothing is placed).
     pub bottom: f64,
     pub right: f64,
+    /// Where the area has to end at least, so that these pieces still go to the
+    /// same places: a little below `bottom`, as they are looked for on cells
+    /// and then pushed up.
+    pub needs: f64,
     /// What was used of the work, a pass that did not end counted too. Then
     /// it is a little more than the limit.
     pub work_done: Work,

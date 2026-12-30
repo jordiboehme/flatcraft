@@ -48,6 +48,9 @@ pub struct Better<K> {
     /// The extent of the exact boxes of the placed pieces, as in [`Packing`].
     pub bottom: f64,
     pub right: f64,
+    /// Where the area has to end at least for the same places
+    /// ([`crate::shape_pack::ShapePacking::needs`]).
+    pub needs: f64,
     pub fit_used: Fit,
     /// Set when shapes were asked for and boxes are the result.
     pub why_boxes: Option<WhyBoxes>,
@@ -107,6 +110,7 @@ pub(crate) fn by_boxes<K: Copy + Ord>(
         did_not_fit: packing.did_not_fit,
         bottom: packing.bottom,
         right: packing.right,
+        needs: packing.bottom,
         fit_used: Fit::Boxes,
         why_boxes: None,
         shorter_mm: 0.0,
@@ -270,6 +274,7 @@ pub(crate) fn better_of_both<K: Copy + Ord, O: AsRef<[Rect]>>(
         more: was - left,
         bottom,
         right,
+        needs: packed.needs.max(bottom),
         fit_used: Fit::Shapes,
         why_boxes: None,
         work_done: packed.work_done,

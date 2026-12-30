@@ -516,21 +516,20 @@ fn run_auto_arrange(
     let st = s.doc_mut();
     st.selection = leaves.into_iter().collect();
     let doc = &mut st.document;
-    let mut done = pass::arrange_group(doc, g, knife, &earlier, &with);
+    let ends = |doc: &Document| Some(doc.group_node(g)?.auto_arrange.as_ref()?.frame.y1);
+    let was = ends(doc);
     // Nobody chose this frame, so nothing may fall out of it.
-    let mut longer = false;
-    if p.frame.is_none()
-        && !done.0.overflow.is_empty()
-        && let Some(for_boxes) = pass::give_room(doc, g, knife, &earlier, &with)
-    {
-        longer = true;
+    let for_boxes = match p.frame {
+        Some(_) => None,
+        None => pass::find_frame(doc, g, knife, &earlier, &with),
+    };
+    let mut done = pass::arrange_group(doc, g, knife, &earlier, &with);
+    // What goes back to the boxes needs the room of the boxes.
+    if let Some(for_boxes) = for_boxes.filter(|_| !done.0.overflow.is_empty()) {
+        pass::end_frame(doc, g, for_boxes);
         done = pass::arrange_group(doc, g, knife, &earlier, &with);
-        // What goes back to the boxes needs the room of the boxes.
-        if !done.0.overflow.is_empty() {
-            pass::end_frame(doc, g, for_boxes);
-            done = pass::arrange_group(doc, g, knife, &earlier, &with);
-        }
     }
+    let longer = ends(doc) > was;
     Ok(shaped_json(&st.document, g, &done, longer))
 }
 

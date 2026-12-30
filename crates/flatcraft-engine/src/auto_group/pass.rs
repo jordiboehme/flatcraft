@@ -417,12 +417,12 @@ pub fn plan_for(
     layout::arrange(&settings, &p.members, &p.obstacles)
 }
 
-/// Makes the frame of `g` longer until all of its units fit, for a new group by
-/// shape whose frame nobody chose: nothing may fall out of it. It ends right
-/// under the units as they are packed by shape. Gives where it has to end when
-/// the group goes by boxes after all ([`end_frame`]), `None` when no frame is
-/// long enough.
-pub fn give_room(
+/// Finds the frame of `g`, a new group by shape that nobody gave one: nothing
+/// may fall out of it. Its units are packed once with all the room they may need,
+/// and the frame ends where they do, or stays when they fit into it or lie well
+/// in it already. Gives where it has to end when the group goes by boxes after
+/// all ([`end_frame`]), `None` when no frame is long enough.
+pub fn find_frame(
     doc: &mut Document,
     g: ObjectId,
     knife: Knife,
@@ -439,16 +439,33 @@ pub fn give_room(
         let (_, shown) = shapes::members(doc, &units, &a, knife);
         shown.iter().map(|(_, m)| *m).collect()
     };
+    let until = |y1: f64| AutoArrange {
+        frame: Rect { y1, ..frame },
+        ..a.clone()
+    };
     let by_boxes = |y1: f64| {
-        let frame = Rect { y1, ..frame };
-        let a = AutoArrange { frame, ..a.clone() };
+        let a = until(y1);
         let boxes = shapes::in_the_way(doc, &tree, g, &a, knife, earlier);
         layout::arrange(&a, &members, &boxes)
     };
     let for_boxes = shortest(frame, far, by_boxes).unwrap_or(far);
-    let by_shape = |y1: f64| plan_for(doc, g, Rect { y1, ..frame }, knife, earlier, with);
-    let y1 = shortest(frame, for_boxes, by_shape)?;
-    end_frame(doc, g, y1);
+    let tall = until(for_boxes);
+    let plan = shapes::plan(doc, &tree, g, &units, &tall, knife, earlier, with);
+    if !plan.arranged.overflow.is_empty() {
+        with.start_over(g);
+        return None;
+    }
+    let y1 = plan.needs.min(for_boxes);
+    let longer =
+        y1 > frame.y1 && !shapes::lie_well(doc, &tree, g, &units, &a, knife, earlier, with);
+    if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
+        // Not tried a second time when all the work was not enough.
+        a.too_much = plan.too_much;
+        if longer {
+            a.frame.y1 = y1;
+        }
+    }
+    with.start_over(g);
     Some(for_boxes)
 }
 

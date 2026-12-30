@@ -23,14 +23,16 @@ use crate::by_shape::{Better, ByShape, Outlines, Shaped, better_of_both, shapes_
 use crate::commands::arrange::{tidy_angles, turn_unit, turned_arrange_bounds};
 use crate::commands::{arrange_bounds, inside};
 use crate::cutgeom::{Knife, Traced, cut_outline};
-use crate::earlier::around::Around;
+use crate::earlier::SheetKey;
+use crate::earlier::around::{Around, sheets_with_cuts};
 use crate::mirror::MirrorFacts;
 use crate::placement::{AutoObject, PackItem, auto_units};
-use crate::session::Session;
+use crate::session::{DocState, Session};
 use crate::shape_pack::{Obstacle, Outline, Spacing, Work};
 
 /// How much one command may do for a group, however often it tries: well below a
-/// second.
+/// second. A new group without a frame gets it twice, once to find the frame
+/// ([`Shaping::start_over`]).
 pub const GROUP: Work = Work(40_000_000);
 
 /// How much a look at where the units lie may take ([`Input::lies_well`]).
@@ -65,81 +67,119 @@ pub struct Shaping {
     spent: Spent,
     /// Something of the job that the places by shape depend on has changed.
     pub(crate) job_changed: bool,
+    /// They are cut from another sheet now, whose earlier cuts are not read yet.
+    pub(crate) later: bool,
     /// Something is being moved, step by step: the groups by shape wait for the
     /// end of it.
     pub(crate) wait: bool,
 }
 
 /// All that a plan by shape reads of the job.
-#[derive(PartialEq)]
 struct OfTheJob<'a> {
     /// The steps that are cut the other way round, and how.
     flipped: Option<(Mirror, BTreeSet<StepId>)>,
-    /// What says where the earlier cuts are and what weeds over them, while
-    /// there are any.
-    beside_cuts: Option<BesideCuts<'a>>,
-}
-
-#[derive(PartialEq)]
-struct BesideCuts<'a> {
-    plotter_id: &'a str,
-    media_id: &'a str,
-    roll_width_mm: Option<f64>,
-    /// The step, its material and, for a blade, how it weeds.
-    steps: Vec<(StepId, &'a str, Option<WeedSettings>)>,
+    /// The steps of the groups that are cut from a sheet with earlier cuts: the
+    /// sheet and, for a blade, what weeds over it.
+    beside_cuts: Vec<(StepId, &'a SheetKey, Option<WeedSettings>)>,
 }
 
 impl<'a> OfTheJob<'a> {
-    fn of(doc: &'a Document, facts: &MirrorFacts, earlier: &Around) -> Self {
+    fn of(
+        doc: &Document,
+        facts: &MirrorFacts,
+        sheets: &'a CutSheets,
+        own: &BTreeSet<StepId>,
+    ) -> Self {
         let steps = facts.mirrored();
         let flips = facts.choice.filter(|m| m.flips() && !steps.is_empty());
-        let job = &doc.job;
-        let beside_cuts = (!earlier.is_idle()).then(|| BesideCuts {
-            plotter_id: &job.plotter_id,
-            media_id: &job.media_id,
-            roll_width_mm: job.roll_width_mm,
-            steps: (job.steps.iter())
-                .map(|s| {
-                    let weeds = s.tool == Tool::Blade && s.weed.any();
-                    (s.id, s.material_id.as_str(), weeds.then_some(s.weed))
-                })
-                .collect(),
-        });
+        let weeds = |id: StepId| {
+            let step = doc.job.step(id)?;
+            (step.tool == Tool::Blade && step.weed.any()).then_some(step.weed)
+        };
+        let sheets = sheets.0.iter().filter(|(id, _)| own.contains(id));
         Self {
             flipped: flips.map(|m| (m, steps)),
-            beside_cuts,
+            beside_cuts: sheets.map(|(id, key)| (*id, key, weeds(*id))).collect(),
         }
     }
+}
+
+/// The sheets with earlier cuts that the steps of a design are cut from.
+#[derive(Debug, Default)]
+pub(crate) struct CutSheets(BTreeMap<StepId, SheetKey>);
+
+impl CutSheets {
+    /// Of the design `st` as it is now; of none without a group by shape.
+    pub(crate) fn of(s: &Session, st: &DocState) -> Self {
+        match by_shape(&st.document).next() {
+            Some(_) => Self(sheets_with_cuts(s, st)),
+            None => Self::default(),
+        }
+    }
+}
+
+/// The groups of `doc` that arrange by shape.
+fn by_shape(doc: &Document) -> impl Iterator<Item = ObjectId> {
+    let own = |g: &&flatcraft_core::nodes::GroupNode| {
+        g.auto_arrange.as_ref().is_some_and(AutoArrange::by_shape)
+    };
+    doc.groups.iter().filter(own).map(|g| g.id)
 }
 
 impl Shaping {
     /// For the groups of `doc`, a design of `s`.
     pub fn of(s: &Session, doc: &Document) -> Self {
-        let by_shape = |g: &&flatcraft_core::nodes::GroupNode| {
-            g.auto_arrange.as_ref().is_some_and(AutoArrange::by_shape)
-        };
-        let groups = doc.groups.iter().filter(by_shape).count();
+        let groups = by_shape(doc).count();
         Self {
             outlines: s.outlines.clone(),
             facts: (groups > 0).then(|| MirrorFacts::from_session(doc, s)),
             groups,
             spent: s.shape_spent.clone(),
             job_changed: false,
+            later: false,
             wait: false,
         }
     }
 
-    /// [`Shaping::of`] after a command that made `doc` of `before`.
-    pub(crate) fn after(s: &Session, before: &Document, doc: &Document, earlier: &Around) -> Self {
+    /// [`Shaping::of`] after a command that made the design `st` of `before`,
+    /// which was cut from `sheets`. What is cut from another sheet now is planned
+    /// again, once the `earlier` cuts there are read: `late` says that it still is
+    /// to be planned for the last one.
+    pub(crate) fn after(
+        s: &Session,
+        (before, sheets): (&Document, &CutSheets),
+        st: &DocState,
+        earlier: &Around,
+        late: bool,
+    ) -> Self {
+        let doc = &st.document;
         let mut own = Self::of(s, doc);
-        if let Some(facts) = &own.facts
-            && before.job != doc.job
-        {
+        let Some(facts) = &own.facts else {
+            return own;
+        };
+        let now = CutSheets::of(s, st);
+        let (mut flipped, mut moved_on) = (false, late);
+        if before.job != doc.job || sheets.0 != now.0 {
+            let tree = doc.tree();
+            let held = by_shape(doc).flat_map(|g| tree.leaves_of(g));
+            let steps = held.filter_map(|id| Some(doc.get(id)?.step)).collect();
             let was = MirrorFacts::from_session(before, s);
-            own.job_changed =
-                OfTheJob::of(before, &was, earlier) != OfTheJob::of(doc, facts, earlier);
+            let was = OfTheJob::of(before, &was, sheets, &steps);
+            let is = OfTheJob::of(doc, facts, &now, &steps);
+            flipped = was.flipped != is.flipped;
+            moved_on |= was.beside_cuts != is.beside_cuts;
         }
+        // Without the cuts there it would go right onto them.
+        own.job_changed = flipped || (moved_on && !earlier.unread);
+        own.later = moved_on && earlier.unread;
         own
+    }
+
+    /// Gives `g` the whole of [`GROUP`] again: what came before only looked for
+    /// its frame.
+    pub(super) fn start_over(&self, g: ObjectId) {
+        let mut spent = self.spent.0.lock().unwrap_or_else(PoisonError::into_inner);
+        spent.remove(&g);
     }
 
     /// Notes what was done for `g`, and gives what is left of [`GROUP`].
@@ -200,8 +240,11 @@ pub(super) struct Plan {
     pub arranged: GroupArranged,
     pub fitted: Fitted,
     pub by_boxes: GroupArranged,
-    /// Set when it was too much work, for [`AutoArrange::too_much`].
+    /// Set when it was too much work for a whole [`GROUP`], for
+    /// [`AutoArrange::too_much`].
     pub too_much: Option<GroupSize>,
+    /// Where the frame has to end at least for the same places.
+    pub needs: f64,
 }
 
 /// `doc` with the units that `turned` names at their own angle, the turn of the
@@ -439,7 +482,43 @@ fn size_of(
             .map(|(_, m)| m.size.width + m.size.height)
             .sum(),
         spacing_mm: a.spacing_mm,
+        turning: a.allow_turning,
+        width_mm: a.frame.width(),
+        limit: GROUP.0,
     }
+}
+
+/// What the outlines and the boxes of a group of `size` take. Known before they
+/// are made.
+fn to_make(size: &GroupSize) -> u64 {
+    OBJECT_WORK * size.objects as u64 + LINE_WORK * size.lines as u64
+}
+
+/// Whether the units of `g` lie well in the frame of `a` where they are now.
+#[allow(clippy::too_many_arguments, reason = "as `plan`")]
+pub(super) fn lie_well(
+    doc: &Document,
+    tree: &Tree,
+    g: ObjectId,
+    units: &[Unit],
+    a: &AutoArrange,
+    knife: Knife,
+    earlier: &Around,
+    with: &Shaping,
+) -> bool {
+    let (own, shown) = members(doc, units, a, knife);
+    let boxes = in_the_way(doc, tree, g, a, knife, earlier);
+    let to_make = to_make(&size_of(doc, tree, (g, a), &shown, &boxes));
+    if to_make >= GROUP.0 {
+        return false;
+    }
+    with.spend(g, to_make);
+    let ga = (g, a);
+    let input = input(doc, &own, tree, ga, &shown, &boxes, knife, earlier, with);
+    let left = Cell::new(LOOK.0);
+    let there = as_they_lie(doc, &input, &shown, a, knife, &left);
+    with.outlines.worked(LOOK.0 - left.get());
+    there.is_some()
 }
 
 /// Arranges the units of `g` by shape into the frame of `a`. Nothing changes in
@@ -467,8 +546,7 @@ pub(super) fn plan(
 
     let size = size_of(doc, tree, (g, a), &shown, &boxes);
     let known = a.too_much.filter(|was| !size.is_smaller_than(was));
-    // What the outlines and the boxes take is known before they are made.
-    let to_make = OBJECT_WORK * size.objects as u64 + LINE_WORK * size.lines as u64;
+    let to_make = to_make(&size);
     let work = Work(GROUP.0.saturating_sub(to_make));
     let make = || {
         with.spend(g, to_make);
@@ -489,10 +567,13 @@ pub(super) fn plan(
     let may_make = work.0 > 0;
     let mut packed: Option<Input> = None;
     let mut better = None;
+    // Whether it had all the work that a group may take.
+    let mut in_full = true;
     if known.is_none() && may_make {
         let input = make();
         better = with.outlines.packed(&input, with.groups, || {
             let left = with.spend(g, 0).min(work.0);
+            in_full = left == work.0;
             if left == 0 {
                 return None;
             }
@@ -501,15 +582,16 @@ pub(super) fn plan(
             with.spend(g, made.work_done.0);
             // With less than it may take, the end of the work would say how
             // often it was tried. And by boxes all of it was for nothing.
-            let too_much = made.ran_out && (left < work.0 || made.fit_used == Fit::Boxes);
+            let too_much = made.ran_out && (!in_full || made.fit_used == Fit::Boxes);
             (!too_much).then_some(made)
         });
         packed = Some(input);
     }
     let too_much = match better {
         Some(_) => None,
-        None => known.or(Some(size)),
+        None => known.or(in_full.then_some(size)),
     };
+    let mut needs = a.frame.y1;
 
     let mut fitted = Fitted::boxes(WhyBoxes::TooMuchWork);
     let mut arranged = by_boxes.clone();
@@ -525,6 +607,8 @@ pub(super) fn plan(
                 more: by_boxes.overflow.len() - left,
             };
             arranged = placed(input, better, &only, a);
+            // The frame is measured on the grid.
+            needs = a.frame.y0 + better.needs + GRID_MM;
         }
     }
     // What lies well is never thrown out of the frame.
@@ -554,6 +638,7 @@ pub(super) fn plan(
         fitted,
         by_boxes,
         too_much,
+        needs,
     }
 }
 

@@ -108,6 +108,9 @@ struct Packer<K> {
     clip: Clip,
 }
 
+/// The turn and the place of a piece, and where the area has to end for it.
+type Found<'a> = (Quarter, &'a Turned, Vec2, f64);
+
 /// What passes are compared by: the smaller one is better.
 type Score = (usize, i64, i64);
 
@@ -117,6 +120,8 @@ struct Pass {
     left: Vec<usize>,
     bottom: f64,
     right: f64,
+    /// See [`ShapePacking::needs`].
+    needs: f64,
 }
 
 impl Pass {
@@ -188,6 +193,7 @@ pub fn pack_shapes<'a, K: Copy + Ord, O: AsRef<[Obstacle<'a>]>>(
         did_not_fit: items.iter().map(|i| i.key).collect(),
         bottom: area.y0,
         right: area.x0,
+        needs: area.y0,
         work_done: Work(0),
         passes: 0,
         ran_out: false,
@@ -474,6 +480,7 @@ impl<K: Copy + Ord> Packer<K> {
             left: Vec::new(),
             bottom: 0.0,
             right: 0.0,
+            needs: 0.0,
         };
         for &n in order {
             let piece = &self.pieces[n];
@@ -485,13 +492,14 @@ impl<K: Copy + Ord> Packer<K> {
                 found = self.find(piece, own, flush, &done, (by_bottom, true), meter)?;
             }
             match found {
-                Some((turn, t, at)) => {
+                Some((turn, t, at, needs)) => {
                     for taken in &mut taken {
                         self.take(taken, &t.shape, at, self.gap - self.mask_gap, meter)?;
                     }
                     done.push((&t.shape, at));
                     pass.bottom = pass.bottom.max(at.y + t.size.y);
                     pass.right = pass.right.max(at.x + t.size.x);
+                    pass.needs = pass.needs.max(needs);
                     pass.places.push((n, turn, at));
                 }
                 None => pass.left.push(n),
@@ -520,7 +528,7 @@ impl<K: Copy + Ord> Packer<K> {
         done: &[(&Shape, Vec2)],
         (by_bottom, flush): (bool, bool),
         meter: &mut Meter,
-    ) -> Result<Option<(Quarter, &'s Turned, Vec2)>, Halt> {
+    ) -> Result<Option<Found<'s>>, Halt> {
         let mut full = Vec::new();
         let kind = &self.kinds[piece.kind];
         // Where the search goes on when the exact distance says no to a
@@ -580,7 +588,8 @@ impl<K: Copy + Ord> Packer<K> {
             };
             let at = Vec2::new(column as f64, f64::from(row)) * self.cell;
             if let Some(at) = self.settle(piece, t, at, done, meter)? {
-                return Ok(Some((Quarter::ALL[k], t, at)));
+                let needs = f64::from(row) * self.cell + t.size.y;
+                return Ok(Some((Quarter::ALL[k], t, at, needs)));
             }
             start[k] = (row, column + 1);
         }
@@ -696,6 +705,7 @@ impl<K: Copy + Ord> Packer<K> {
         if !placed.is_empty() {
             out.bottom = self.corner.y + pass.bottom;
             out.right = self.corner.x + pass.right;
+            out.needs = self.corner.y + pass.needs.max(pass.bottom);
         }
     }
 }

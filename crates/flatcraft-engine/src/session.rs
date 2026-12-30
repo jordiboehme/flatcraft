@@ -251,6 +251,9 @@ pub struct DocState {
     /// The groups by shape that wait for the end of a run of moves
     /// ([`Session::settle_moves`]).
     waiting: Option<Waiting>,
+    /// The groups by shape are cut from another sheet since a change of the job,
+    /// and its earlier cuts were not read then: the next change plans them.
+    plan_later: bool,
     /// The cut geometry last built for this document, with its key (see
     /// [`DocState::cut_geometry`]). Behind a lock so a reader that holds
     /// the session only for reading can fill it.
@@ -386,6 +389,7 @@ impl Clone for DocState {
             bounds_cache: self.bounds_cache.clone(),
             burst: self.burst.clone(),
             waiting: self.waiting.clone(),
+            plan_later: self.plan_later,
             cut_cache: Mutex::new(self.cut_cache_entry()),
             sheet_cache: Mutex::default(),
         }
@@ -393,6 +397,11 @@ impl Clone for DocState {
 }
 
 impl DocState {
+    /// Whether a group by shape in it waits ([`Session::settle_moves`]).
+    pub(crate) fn waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     /// Stable id of this open document.
     pub fn id(&self) -> u64 {
         self.id
@@ -419,6 +428,7 @@ impl DocState {
             bounds_cache: HashMap::new(),
             burst: None,
             waiting: None,
+            plan_later: false,
             cut_cache: Mutex::default(),
             sheet_cache: Mutex::default(),
         }
@@ -686,6 +696,7 @@ impl DocState {
             bounds_cache: self.bounds_cache.clone(),
             burst: None,
             waiting: None,
+            plan_later: false,
             cut_cache: Mutex::new(self.cut_cache_entry()),
             sheet_cache: Mutex::default(),
         }
@@ -2407,6 +2418,12 @@ impl Session {
         changed
     }
 
+    /// Whether a group by shape in an open document waits for the end of a run
+    /// of moves ([`Session::settle_moves`]).
+    pub fn is_moving(&self) -> bool {
+        self.docs.iter().any(DocState::waits)
+    }
+
     /// Arranges the groups by shape that waited while something was moved beside
     /// them step by step ([`run_of_moves`]): it is packed once, at the end, and
     /// belongs to the undo step of the moves. The window calls it when the keys
@@ -2576,10 +2593,12 @@ impl Session {
             .filter(|d| d.id() != doc_id)
             .map(|d| (d.id(), d.document.clone()))
             .collect();
+        let sheets = crate::auto_group::shapes::CutSheets::of(self, &self.docs[index]);
         self.no_user_change = false;
         self.coalesce = None;
         self.shape_spent = Default::default();
         let mut waiting: Vec<ObjectId> = Vec::new();
+        let mut plan_later = false;
         // The Auto-copy groups selected whole: their new copies join the
         // selection after the passes.
         let whole = crate::auto_group::copies::whole_selected(&before, &self.docs[index].selection);
@@ -2666,7 +2685,10 @@ impl Session {
                 true => Around::of(self, &self.docs[index]),
                 false => Default::default(),
             };
-            let mut shaping = Shaping::after(self, &before, &self.docs[index].document, &earlier);
+            let state = &self.docs[index];
+            let was = (&before, &sheets);
+            let mut shaping = Shaping::after(self, was, state, &earlier, state.plan_later);
+            plan_later = shaping.later;
             shaping.wait = run.is_some();
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2859,6 +2881,7 @@ impl Session {
                     }
                 };
                 state.touch();
+                state.plan_later = plan_later;
                 // The groups by boxes among them have arranged already, and
                 // arranging them again changes nothing.
                 if let Some(run) = run.filter(|_| !waiting.is_empty()) {
@@ -2991,6 +3014,7 @@ impl Session {
                     bounds_cache: HashMap::new(),
                     burst: None,
                     waiting: None,
+                    plan_later: false,
                     cut_cache: Mutex::default(),
                     sheet_cache: Mutex::default(),
                 },
