@@ -130,7 +130,7 @@ The starting values of the Silhouette plotters, as blade / speed / force / passe
 | `window-cling` | 2/8/14/1 | 2/8/14/1 | 2/8/14/1 (g) | 2/8/9/1 (g) | 2/8/10/1 (g) |
 | `magnet-sheet-thin` | 4/1/30/1 | 4/1/15/1 | 4/1/25/1 | 4/1/15/1 (g) | 4/1/18/1 (g) |
 
-"(g)" is a careful guess: no list names that model. On the Portrait 3 and 4 it is the number of the Cameo 4, which presses the same. On the newer Cameos FlatCraft works it out, so that the blade presses about as hard as on the model before, never harder: the Cameo 5 and the Pro MK-II from the Cameo 4, and the Alpha models from the Cameo 5. Force and speed are rounded down to a whole step. The card in the app says "Worked out from the Cameo 4." The guesses for stencil film and magnet sheets on the Cameo 5 are picked by hand.
+"(g)" is a careful guess: no list names that model. On the Portrait 3 and 4 it is the number of the Cameo 4, which presses the same. On the newer Cameos FlatCraft works it out, so that the blade presses about as hard as on the model before, never harder except at force 1, the lowest there is: the Cameo 5 and the Pro MK-II from the Cameo 4, and the Alpha models from the Cameo 5. Force and speed are rounded down to a whole step. The card in the app says "Worked out from the Cameo 4." The guesses for stencil film and magnet sheets on the Cameo 5 are picked by hand.
 
 A material of your own often has a starting value for one plotter only. FlatCraft works it out for the other Silhouettes in the same way. It never does that for a cutter whose panel sets the force.
 
