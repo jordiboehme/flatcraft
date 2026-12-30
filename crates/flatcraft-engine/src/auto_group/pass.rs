@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use flatcraft_core::auto_arrange::{AutoArrange, Fit, Layout, WhyBoxes};
+use flatcraft_core::auto_arrange::{AutoArrange, Fit, Layout};
 use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::nodes::Tree;
 use kurbo::{Rect, Size, Vec2};
@@ -571,7 +571,7 @@ fn arrange_moving(
         let mut own = settle(doc, &tree, g, &units, &settings, &arranged, knife);
         if let Some(mut other) = as_it_was {
             let near = with.near(doc, knife, earlier);
-            if near > 0 {
+            if near.any() {
                 let by_boxes = settle(
                     &mut other,
                     &tree,
@@ -581,10 +581,10 @@ fn arrange_moving(
                     &plan.by_boxes,
                     knife,
                 );
-                if near > with.near(&other, knife, earlier) {
+                if let Some(why) = near.worse_than(with.near(&other, knife, earlier)) {
                     *doc = other;
                     (arranged, own) = (plan.by_boxes, by_boxes);
-                    fitted = Fitted::boxes(WhyBoxes::NearEarlierCuts);
+                    fitted = Fitted::boxes(why);
                 }
             }
         }

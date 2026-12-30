@@ -21,6 +21,7 @@ use super::icons::Icon;
 use super::prepare::{ObjView, PrepareState, RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::{Action, ribbon};
+use flatcraft_core::auto_arrange::Fit;
 use flatcraft_core::basic_shape::BasicKind;
 use flatcraft_engine::commands::group::ReorderTo;
 
@@ -2103,7 +2104,7 @@ pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so ther
 /// Why an action that needs the cutting area cannot run.
 pub const NO_AREA: &str = "There is no cutting area yet. Pick a machine and a mat first.";
 
-/// The one-click Arrange once, with the spacing and Allow turning of the
+/// The one-click Arrange once, with the spacing, Fit and Allow turning of the
 /// preferences.
 pub fn arrange_once_action(snap: &Snapshot) -> Action {
     Action::run(
@@ -2111,6 +2112,10 @@ pub fn arrange_once_action(snap: &Snapshot) -> Action {
         "arrange.auto",
         json!({
             "spacing_mm": snap.auto_spacing_mm,
+            "fit": match arrange::fit_why(snap) {
+                Some(_) => Fit::Boxes.key(),
+                None => snap.auto_fit.key(),
+            },
             "allow_turning": snap.auto_turning,
         }),
     )
@@ -2817,6 +2822,11 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     ),
     (
         "arrange.auto",
+        "fit",
+        "What counts when the objects are packed: the boxes around them, or their real outlines. A pinned Arrange once uses it too.",
+    ),
+    (
+        "arrange.auto",
         "allow_turning",
         "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
     ),
@@ -2864,6 +2874,11 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
         "group.auto_arrange",
         "spacing_mm",
         "The gap between the objects, and from other objects on the mat when Arrange around others is on. 0 lets them touch. A new group starts with \"Distance between objects\" in Settings, a group you already have keeps its own.",
+    ),
+    (
+        "group.auto_arrange",
+        "fit",
+        "What counts when the objects are packed: the boxes around them, or their real outlines.",
     ),
     (
         "group.auto_arrange",

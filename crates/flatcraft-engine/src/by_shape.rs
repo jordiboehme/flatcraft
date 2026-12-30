@@ -40,6 +40,60 @@ pub struct Place<K> {
     pub by: Vec2,
 }
 
+/// How much of a design is too near to earlier cuts.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Near {
+    objects: usize,
+    /// Steps whose weeding lines may run over one.
+    weeding: usize,
+}
+
+impl Near {
+    pub(crate) fn of(found: &crate::earlier::around::Found) -> Self {
+        Self {
+            objects: found.too_near.len(),
+            weeding: found.weeding.len(),
+        }
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// Why by shape is not taken when it lies like this and by boxes like
+    /// `boxes`; `None` when it is no worse.
+    pub(crate) fn worse_than(self, boxes: Self) -> Option<WhyBoxes> {
+        (self.objects + self.weeding > boxes.objects + boxes.weeding).then_some(
+            match self.objects > boxes.objects {
+                true => WhyBoxes::NearEarlierCuts,
+                false => WhyBoxes::WeedingNearEarlierCuts,
+            },
+        )
+    }
+}
+
+/// What a packing by shape saves against the one by boxes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Saved {
+    /// How long it is by boxes, from the top of the area, mm.
+    pub by_boxes_mm: f64,
+    pub shorter_mm: f64,
+    /// How many more there is room for.
+    pub more: usize,
+}
+
+impl Saved {
+    /// How much shorter it is, in whole percent.
+    pub fn percent(&self) -> u32 {
+        match self.by_boxes_mm > 0.0 {
+            true => (100.0 * self.shorter_mm / self.by_boxes_mm)
+                .round()
+                .max(0.0) as u32,
+            false => 0,
+        }
+    }
+}
+
 /// The better packing of the two.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Better<K> {

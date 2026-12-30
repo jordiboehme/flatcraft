@@ -11,7 +11,7 @@ use super::{
     cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, refuse_members,
     resolve_ids, translate, unit_leaves, units_named,
 };
-use crate::by_shape::{self, ByShape, WhyBoxes, shapes_of};
+use crate::by_shape::{self, ByShape, Near, WhyBoxes, shapes_of};
 use crate::earlier::around::{self, Around, Named};
 use crate::mirror::{MirrorFacts, cut_flip};
 use crate::offset::links::{joined, outline_sources, redirect};
@@ -652,23 +652,18 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         // The boxes are the measure here too: what By shape cannot keep, or
         // what the check before a cut would say of it alone, is not taken.
         let near = |doc: &Document| match earlier.is_idle() {
-            true => 0,
-            false => {
-                let found = earlier.found(doc, &facts, mw);
-                found.too_near.len() + found.weeding.len()
-            }
+            true => Near::default(),
+            false => Near::of(&earlier.found(doc, &facts, mw)),
         };
         let missing = done.did_not_fit.len() > plan.did_not_fit.len();
         let too_near = near(doc);
-        if missing || too_near > 0 {
+        if missing || too_near.any() {
             let by_shape = std::mem::replace(doc, as_it_was);
             let boxes = plan_by(None);
             let by_boxes = apply(doc, &boxes, &members, area, mw)?;
-            if missing || too_near > near(doc) {
-                let why = match missing {
-                    true => WhyBoxes::NotBetter,
-                    false => WhyBoxes::NearEarlierCuts,
-                };
+            let worse = too_near.worse_than(near(doc));
+            if missing || worse.is_some() {
+                let why = worse.filter(|_| !missing).unwrap_or(WhyBoxes::NotBetter);
                 plan = placement::AutoPlan {
                     why_boxes: Some(why),
                     ..boxes

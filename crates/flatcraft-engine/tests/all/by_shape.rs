@@ -85,7 +85,7 @@ pub(crate) fn keeps(shop: &Shop, spacing: f64) {
     }
 }
 
-fn bottom(shop: &Shop) -> f64 {
+pub(crate) fn bottom(shop: &Shop) -> f64 {
     let all = all(shop).into_iter().map(|id| at(&shop.s, id).y1);
     all.fold(0.0, f64::max)
 }
@@ -561,7 +561,10 @@ fn weeding_comes_no_nearer_than_by_boxes() {
     let done = arrange(&mut shop, json!({ "fit": "shapes" }));
     assert_eq!(done["fit_used"], "boxes", "{done}");
     let why = done["why_boxes"].as_str().unwrap();
-    assert!(why.contains("too near to an earlier cut"), "{why}");
+    assert!(
+        why.contains("the weeding lines would come too near"),
+        "{why}"
+    );
     assert_eq!(done["shorter_mm"], 0.0, "{done}");
     assert_eq!(done["earlier_cuts"], boxes["earlier_cuts"]);
     assert!(design(&shop) == there);

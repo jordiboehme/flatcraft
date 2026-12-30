@@ -12,6 +12,7 @@ mod autosave;
 mod basic_shapes;
 mod beside_the_roll;
 mod bridges;
+mod by_shape_window;
 mod calc_fields;
 mod canvas_cut;
 mod canvas_hints;

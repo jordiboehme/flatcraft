@@ -6,7 +6,9 @@ use flatcraft_core::document::ObjectId;
 use kurbo::Rect;
 use serde_json::{Value, json};
 
-use crate::by_shape::{all, arrange, bays, cee, cut, cut_cee, design, drawing, ell, keeps, undo};
+use crate::by_shape::{
+    all, arrange, bays, bottom, cee, cut, cut_cee, design, drawing, ell, keeps, undo,
+};
 use crate::common::run;
 use crate::cut_list_sheet::Shop;
 use crate::earlier::MAT;
@@ -531,4 +533,42 @@ fn it_keeps_the_distance_after_every_change() {
         keeps(&shop, spacing);
         stays(&mut shop, &g);
     }
+}
+
+/// By shape is measured against the places the group has by boxes, and the
+/// answer says how much shorter it is than those.
+#[test]
+fn a_group_is_never_longer_than_by_boxes() {
+    let mut r = Rng(11);
+    let mut by_shape = 0;
+    for _ in 0..30 {
+        let mut shop = Shop::new(MAT);
+        // Alike and not: packing by boxes breaks a tie another way when a size
+        // is off by a hair.
+        let k = r.range(40.0, 80.0);
+        for n in 0..8 {
+            let x = 6.0 + 20.0 * f64::from(n);
+            match n % 2 {
+                0 => shop.shape("c", [x, 6.0, k, 0.7 * k], &cee(k, 0.7 * k, 6.0)),
+                _ => shop.rect("r", [x, 150.0, 0.7 * k, 0.4 * k]),
+            };
+        }
+        let ids = all(&shop);
+        let turning = json!(r.below(2) == 0);
+        let with =
+            |fit: &str| json!({ "frame": frame(FRAME), "fit": fit, "allow_turning": turning });
+        group(&mut shop, &ids, with("boxes"));
+        let boxes = bottom(&shop);
+        undo(&mut shop);
+        let g = group(&mut shop, &ids, with("shapes"));
+        assert_eq!(g["overflow"], json!([]), "{g}");
+        let shorter = boxes - bottom(&shop);
+        assert!(shorter > -1e-6, "{k}: {shorter}");
+        assert!(
+            (g["shorter_mm"].as_f64().unwrap() - shorter).abs() < 0.1,
+            "{k}: {shorter} {g}"
+        );
+        by_shape += usize::from(g["fit_used"] == "shapes");
+    }
+    assert!(by_shape > 5, "{by_shape}");
 }

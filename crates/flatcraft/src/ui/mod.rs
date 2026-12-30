@@ -27,6 +27,7 @@ pub mod earlier;
 pub mod export_dialog;
 pub(crate) mod file_looks;
 pub mod files;
+pub mod fit;
 pub mod fonts;
 pub mod frame;
 pub mod groups;
@@ -81,6 +82,7 @@ pub mod sends;
 pub mod settings;
 pub mod settings_handwriting;
 pub mod settings_window;
+pub mod shape_preview;
 pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
@@ -2701,7 +2703,11 @@ impl FlatCraftApp {
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         // Also job.send and the job controls: the runner never runs under
         // the session lock.
-        if flatcraft_engine::unlocked::may_run_unlocked(command) {
+        let by_shape = command == "arrange.auto" && params["fit"] == "shapes";
+        if by_shape && self.long.has(command) {
+            return None;
+        }
+        if by_shape || flatcraft_engine::unlocked::may_run_unlocked(command) {
             // A second click on a split that runs: its design is gone when
             // the first one is done.
             if command == "object.split_by_colour" && self.long.has(command) {
@@ -2858,6 +2864,43 @@ impl FlatCraftApp {
         }
         if let Some(why) = why {
             self.toast(Toast::warning(why));
+        }
+    }
+
+    /// Takes what Arrange once by shape worked out, starts what waits, and
+    /// stores it once OK is taken. Every frame calls it.
+    fn pump_shapes(&mut self, ctx: &egui::Context) {
+        let p = &mut self.ui.prepare;
+        if (p.panel.as_ref()).is_none_or(|p| p.kind != arrange::PanelKind::ArrangeOnce) {
+            if p.shape_preview.stop() {
+                self.toast(Toast::info(shape_preview::DROPPED));
+            }
+            return;
+        }
+        p.shape_preview.poll(ctx, &self.session);
+        let Some((ask, made, remember)) = p.shape_preview.taken() else {
+            return;
+        };
+        match made.and_then(|made| made.store(&self.session)) {
+            Ok(Some(reply)) => {
+                p.panel = None;
+                p.panel_last.extend(remember.clone());
+                self.apply_one(ctx, Action::RememberCards(remember));
+                let active = lock(&self.session).doc().id();
+                if ask.doc_id == active {
+                    self.after_command("arrange.auto", &reply);
+                } else {
+                    // Another tab was picked in another workspace.
+                    self.landed_elsewhere("arrange.auto", ask.doc_id, &reply);
+                }
+            }
+            // Something changed since: once more, for the same OK.
+            Ok(None) => {
+                p.shape_preview.want(ask);
+                p.shape_preview.take(remember);
+                p.shape_preview.poll(ctx, &self.session);
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
         }
     }
 
@@ -3539,6 +3582,11 @@ impl FlatCraftApp {
                     clipboard::paste_card_title(name),
                     result,
                 );
+            }
+            "arrange.auto" => {
+                let by_shape = result["fit_used"] == "shapes";
+                let placed = ids(&result["placed"]).into_iter().collect();
+                p.packed_by_shape = by_shape.then_some((doc_id, placed));
             }
             "object.set_keep" => self.stencil_hint(doc_id),
             "job.set_material" => {
@@ -6598,6 +6646,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         arrange::keep_or_close(&mut app.ui.prepare, snap);
         app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
     }
+    app.pump_shapes(&ctx);
     switcher::ribbon(
         ui,
         &mut frame::FrameCx {
@@ -7467,6 +7516,7 @@ fn prepare_keys(
     // focus on Escape before this runs.
     if st.panel.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
         st.panel = None;
+        st.shape_preview.stop();
         return;
     }
     // Then Escape takes the Job panel shown over a selection back to the

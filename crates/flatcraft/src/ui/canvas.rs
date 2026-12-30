@@ -1937,10 +1937,18 @@ pub fn show(
     );
     let mut did_not_fit = Vec::new();
     if let Some(p) = st.panel.as_ref() {
+        // By shape, once it is worked out and still holds. Until then, and when
+        // it is not better, by boxes.
+        let by_shape = super::arrange::shape_ask(&mut st.auto_plan, snap, p)
+            .and_then(|ask| st.shape_preview.shown_for(&ask))
+            .filter(|shown| shown.saved().is_some());
         // Packed once per change, for the ghosts, the fixed objects and
         // the ones that do not fit alike.
         let preview = st.auto_plan.preview(snap, p);
-        if let Some((plan, _)) = preview {
+        if let Some(shown) = by_shape {
+            // Pieces go into the bays of what stays: its box says nothing here.
+            did_not_fit = shown.did_not_fit();
+        } else if let Some((plan, _)) = preview {
             draw_fixed(
                 &painter,
                 snap,
@@ -1951,13 +1959,11 @@ pub fn show(
             );
             did_not_fit.clone_from(&plan.did_not_fit);
         }
-        draw_ghosts(
-            &painter,
-            snap,
-            &view,
-            mat_rgb,
-            &super::arrange::ghosts_with(snap, p, preview),
-        );
+        let ghosts = match by_shape {
+            Some(shown) => shown.ghosts().to_vec(),
+            None => super::arrange::ghosts_with(snap, p, preview),
+        };
+        draw_ghosts(&painter, snap, &view, mat_rgb, &ghosts);
     }
     if let Some(rings) = &offset_rings {
         draw_outline_ghosts(&painter, &view, rings, t.accent_layout);

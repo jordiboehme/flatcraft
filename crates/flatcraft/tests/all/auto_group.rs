@@ -871,6 +871,15 @@ fn parent(s: &SharedSession, id: u64) -> Option<u64> {
         .map(|p| p.0)
 }
 
+/// Where the pointer shows the card of the row `label` with its widget at
+/// `rect`. Both ways of Fit have cards of their own: the row's is on its label.
+fn card_spot(label: &str, rect: egui::Rect) -> egui::Pos2 {
+    match label {
+        "Fit" => rect.left_center() - egui::vec2(40.0, 0.0),
+        _ => rect.center(),
+    }
+}
+
 /// Whether hovering the widget labelled `label` shows a card that holds
 /// `text`.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
@@ -878,13 +887,12 @@ fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();
     // The Layout tab has the name of the Layout row.
-    let at = h
+    let rect = h
         .query_all_by_label(label)
         .find(|n| n.accesskit_node().role() != Role::Tab)
         .unwrap_or_else(|| panic!("no {label}"))
-        .rect()
-        .center();
-    h.hover_at(at);
+        .rect();
+    h.hover_at(card_spot(label, rect));
     h.run_plan();
     h.run_plan();
     let shown = h.query_all_by_label_contains(text).count() > before;
@@ -3145,7 +3153,7 @@ fn field_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();
-    let at = field(h, label).center();
+    let at = card_spot(label, field(h, label));
     h.hover_at(at);
     h.run_plan();
     h.run_plan();

@@ -19,7 +19,7 @@ use kurbo::{Point, Rect, Vec2};
 
 use super::layout::{self, Member, Place};
 use super::pass::{self, GroupArranged, Unit};
-use crate::by_shape::{Better, ByShape, Outlines, Shaped, better_of_both, shapes_of};
+use crate::by_shape::{Better, ByShape, Near, Outlines, Saved, Shaped, better_of_both, shapes_of};
 use crate::commands::arrange::{tidy_angles, turn_unit, turned_arrange_bounds};
 use crate::commands::{arrange_bounds, inside};
 use crate::cutgeom::{Knife, Traced, cut_outline};
@@ -201,10 +201,10 @@ impl Shaping {
     }
 
     /// How much of `doc` is too near to an earlier cut, or weeds over one.
-    pub(super) fn near(&self, doc: &Document, knife: Knife, earlier: &Around) -> usize {
-        self.facts.as_ref().map_or(0, |facts| {
-            let found = earlier.found(doc, facts, knife);
-            found.too_near.len() + found.weeding.len()
+    pub(super) fn near(&self, doc: &Document, knife: Knife, earlier: &Around) -> Near {
+        let facts = self.facts.as_ref();
+        facts.map_or_else(Near::default, |facts| {
+            Near::of(&earlier.found(doc, facts, knife))
         })
     }
 }
@@ -439,6 +439,45 @@ pub(super) fn members<'a, 'u>(
     (own, shown)
 }
 
+/// How long the places of a group in `frame` are, from its top, without the row
+/// of those that do not fit.
+fn length(arranged: &GroupArranged, frame: Rect) -> f64 {
+    let row: BTreeSet<ObjectId> = arranged.overflow.iter().copied().collect();
+    let inside = arranged.places.iter().filter(|p| !row.contains(&p.key));
+    inside.map(|p| p.at.y1).fold(frame.y0, f64::max) - frame.y0
+}
+
+/// What the group `g` saves as it lies, against by boxes; `None` when it is by
+/// boxes. As much work as arranging it by boxes.
+pub fn saved(doc: &Document, g: ObjectId, knife: Knife, earlier: &Around) -> Option<Saved> {
+    let a = doc.group_node(g)?.auto_arrange.as_ref()?;
+    if !a.by_shape() || a.why_boxes.is_some() {
+        return None;
+    }
+    let tree = doc.tree();
+    let units = pass::units(doc, g);
+    let (_, shown) = members(doc, &units, a, knife);
+    let only: Vec<Member<ObjectId>> = shown.iter().map(|(_, m)| *m).collect();
+    let boxes = layout::arrange(a, &only, &in_the_way(doc, &tree, g, a, knife, earlier));
+    let waits = |u: &Unit| u.children.iter().any(|c| a.overflow.contains(c));
+    let left = shown.iter().filter(|(u, _)| waits(u)).count();
+    let more = boxes.overflow.len().saturating_sub(left);
+    let by_boxes_mm = length(&boxes, a.frame);
+    let lie = shown.iter().filter(|(u, _)| !waits(u));
+    let bottom = lie
+        .filter_map(|(u, _)| pass::unit_box(doc, &u.objects, knife))
+        .map(|b| b.y1)
+        .fold(a.frame.y0, f64::max);
+    Some(Saved {
+        by_boxes_mm,
+        shorter_mm: match more {
+            0 => by_boxes_mm - (bottom - a.frame.y0),
+            _ => 0.0,
+        },
+        more,
+    })
+}
+
 /// The boxes that are in the way of `g` in the frame of `a`.
 pub(super) fn in_the_way(
     doc: &Document,
@@ -597,14 +636,21 @@ pub(super) fn plan(
     let mut arranged = by_boxes.clone();
     if let (Some(better), Some(input)) = (&better, &packed) {
         fitted.why_boxes = better.why_boxes.or(Some(WhyBoxes::NotBetter));
-        let left = better.did_not_fit.len();
-        if better.fit_used == Fit::Shapes && left <= by_boxes.overflow.len() {
+        // The places by boxes are the measure. Those that `better` was compared
+        // with are on the grid, where a tie may go another way.
+        let (left, boxes_left) = (better.did_not_fit.len(), by_boxes.overflow.len());
+        let shorter_mm = length(&by_boxes, a.frame) - better.bottom;
+        let is_better = left < boxes_left || left == boxes_left && shorter_mm > GRID_MM;
+        if better.fit_used == Fit::Shapes && is_better {
             fitted = Fitted {
                 used: Fit::Shapes,
                 why_boxes: None,
                 kept: false,
-                shorter_mm: better.shorter_mm,
-                more: by_boxes.overflow.len() - left,
+                shorter_mm: match left == boxes_left {
+                    true => shorter_mm,
+                    false => 0.0,
+                },
+                more: boxes_left - left,
             };
             arranged = placed(input, better, &only, a);
             // The frame is measured on the grid.

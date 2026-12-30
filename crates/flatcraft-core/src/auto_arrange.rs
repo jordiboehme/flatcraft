@@ -96,12 +96,28 @@ pub enum WhyBoxes {
     /// The design is flipped as a whole when it is cut, so it goes to one
     /// place without earlier cuts.
     AsOne,
-    /// Its weeding lines or objects would come nearer to an earlier cut than
-    /// by boxes.
+    /// More of its objects would come too near to an earlier cut than by
+    /// boxes.
     NearEarlierCuts,
+    /// Only its weeding lines would.
+    WeedingNearEarlierCuts,
 }
 
 impl WhyBoxes {
+    pub const ALL: [Self; 6] = [
+        Self::NotBetter,
+        Self::TooMuchWork,
+        Self::Stopped,
+        Self::AsOne,
+        Self::NearEarlierCuts,
+        Self::WeedingNearEarlierCuts,
+    ];
+
+    /// The one that [`WhyBoxes::said`] says as `text`.
+    pub fn of_said(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|why| why.said() == text)
+    }
+
     /// For an answer: a sentence.
     pub fn said(self) -> &'static str {
         match self {
@@ -115,6 +131,9 @@ impl WhyBoxes {
             }
             Self::NearEarlierCuts => {
                 "By shape the design would come too near to an earlier cut, so I kept the result by boxes."
+            }
+            Self::WeedingNearEarlierCuts => {
+                "By shape the weeding lines would come too near to an earlier cut, so I kept the result by boxes."
             }
         }
     }

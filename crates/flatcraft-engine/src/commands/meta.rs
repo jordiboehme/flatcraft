@@ -202,6 +202,10 @@ pub const PARAMS: &[ParamMeta] = &[
         Unit::None,
     ),
     apart(p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm)),
+    ParamMeta {
+        choices: FIT_CHOICES,
+        ..p("arrange.auto", "fit", "Fit", Unit::None)
+    },
     p("arrange.auto", "allow_turning", "Allow turning", Unit::None),
     ParamMeta {
         choices: LAYOUT_CHOICES,
@@ -216,6 +220,10 @@ pub const PARAMS: &[ParamMeta] = &[
         ..p("group.auto_arrange", "down", "Down", Unit::None)
     },
     apart(p("group.auto_arrange", "spacing_mm", "Spacing", Unit::Mm)),
+    ParamMeta {
+        choices: FIT_CHOICES,
+        ..p("group.auto_arrange", "fit", "Fit", Unit::None)
+    },
     p(
         "group.auto_arrange",
         "allow_turning",
@@ -256,6 +264,14 @@ pub const PARAMS: &[ParamMeta] = &[
         p("group.set_auto_arrange", "spacing_mm", "Spacing", Unit::Mm),
         "group.auto_arrange",
         "spacing_mm",
+    ),
+    same(
+        ParamMeta {
+            choices: FIT_CHOICES,
+            ..p("group.set_auto_arrange", "fit", "Fit", Unit::None)
+        },
+        "group.auto_arrange",
+        "fit",
     ),
     same(
         p(
@@ -315,6 +331,9 @@ pub const SECTION_COMMANDS: &[&str] = &["group.auto_arrange", "group.set_auto_ar
 
 /// The Layout choices of an Auto-arrange group.
 const LAYOUT_CHOICES: &[(&str, &str)] = &[("pack", "Pack tight"), ("grid", "Grid")];
+
+/// What the objects are packed by, once and in an Auto-arrange group.
+const FIT_CHOICES: &[(&str, &str)] = &[("boxes", "By boxes"), ("shapes", "By shape")];
 
 /// The Across choices of an Auto-arrange group.
 const ACROSS_CHOICES: &[(&str, &str)] = &[

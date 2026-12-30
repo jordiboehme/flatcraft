@@ -43,6 +43,10 @@ use crate::session::{
     CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session, internal_error,
 };
 
+mod arrange;
+
+pub use arrange::{ArrangePreview, preview_arrange};
+
 /// What a command that runs off the lock was doing, for the error when
 /// the document changed on both tries ([`changed_error`]); `None` for a
 /// command that runs under the lock.

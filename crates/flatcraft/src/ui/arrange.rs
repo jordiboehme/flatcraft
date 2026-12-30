@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use egui::Ui;
+use flatcraft_core::auto_arrange::Fit;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::commands::arrange::frame_of;
 use flatcraft_engine::commands::meta;
@@ -26,9 +27,10 @@ use super::inspector::tool_card::{
     self, CardState, FieldKind, FieldSpec, Mode, Outcome, Special, ToolCard, Values,
 };
 use super::prepare::{ObjView, PrepareState, Snapshot};
+use super::shape_preview::{self, Ask, Phase};
 use super::theme::Tokens;
 use super::tools::{self, Act, Tool};
-use super::{bridge_preview, offset_card, offset_preview};
+use super::{bridge_preview, fit, offset_card, offset_preview};
 
 // ---------------------------------------------------------------- cards
 
@@ -196,6 +198,10 @@ impl ArrangePanel {
         if self.kind == PanelKind::Offset {
             offset_card::trim(card.around, &mut out.1);
         }
+        // Dimmed it does nothing, and the card keeps what was picked.
+        if self.kind == PanelKind::ArrangeOnce && fit_why(snap).is_some() {
+            out.1["fit"] = Fit::Boxes.key().into();
+        }
         *self.cache.0.borrow_mut() = Some((key, out.clone()));
         out
     }
@@ -268,6 +274,48 @@ pub fn follow_distance(
             *v = Value::from(now_mm);
         }
     }
+}
+
+/// What the one-click Arrange once packs by: the Arrange once card's last Fit,
+/// else the boxes.
+pub fn remembered_fit(memory: &Values) -> Fit {
+    fit_of(memory.get(&tool_card::key("arrange.auto", "fit")))
+}
+
+fn fit_of(value: Option<&Value>) -> Fit {
+    match value.and_then(Value::as_str) {
+        Some(key) if key == Fit::Shapes.key() => Fit::Shapes,
+        _ => Fit::Boxes,
+    }
+}
+
+/// Why Fit does nothing for what Arrange once would pack now.
+pub fn fit_why(snap: &Snapshot) -> Option<&'static str> {
+    let all = snap.selection.is_empty();
+    let packed = |o: &&ObjView| o.visible && (all || snap.selection.contains(&o.id));
+    let mut packed = snap.objects.iter().filter(packed).peekable();
+    let some = packed.peek().is_some();
+    (some && packed.all(ObjView::is_pattern)).then_some(fit::PATTERN_ONLY)
+}
+
+/// What the open card `p` has to work out by shape; `None` when it goes by
+/// boxes or cannot run.
+pub fn shape_ask(plans: &mut AutoPlanCache, snap: &Snapshot, p: &ArrangePanel) -> Option<Ask> {
+    if p.kind != PanelKind::ArrangeOnce {
+        return None;
+    }
+    let params = p.params(snap).1;
+    if fit_of(params.get("fit")) != Fit::Shapes {
+        return None;
+    }
+    plans.get(snap, p)?;
+    Some(Ask {
+        doc_id: snap.doc_id,
+        revision: snap.doc_rev,
+        selection: snap.selection.clone(),
+        changes: plans.changes,
+        params,
+    })
 }
 
 /// Whether the one-click Arrange once may turn objects: the Arrange once
@@ -523,6 +571,8 @@ impl PlanKey {
 pub struct AutoPlanCache {
     key: Option<PlanKey>,
     plan: Option<placement::AutoPlan<u64>>,
+    /// How often something it is made from changed.
+    pub changes: u64,
 }
 
 impl AutoPlanCache {
@@ -546,6 +596,7 @@ impl AutoPlanCache {
         if self.key.as_ref() != Some(&key) || self.plan.is_none() {
             self.plan = Some(key.plan());
             self.key = Some(key);
+            self.changes += 1;
         }
         Some((self.plan.as_ref()?, &self.key.as_ref()?.keys))
     }
@@ -816,6 +867,17 @@ pub const MAX_ROWS: u64 = MAX_COPIES as u64 + 1;
 /// The special widgets of these cards (see `tool_card::SPECIALS`).
 pub const SPECIALS: &[Special] = &[
     Special {
+        name: "fit",
+        command: "arrange.auto",
+        paths: &["fit"],
+        labels: &["Fit"],
+        owner: "arrange.auto",
+        draw: draw_fit,
+        sync: None,
+        load: None,
+        store: None,
+    },
+    Special {
         name: "group_or_each",
         command: "object.rotate",
         paths: &["about"],
@@ -906,6 +968,18 @@ pub fn loaded_by_a_special(k: &str) -> bool {
         .iter()
         .filter(|sp| sp.load.is_some())
         .any(|sp| sp.paths.iter().any(|p| tool_card::key(sp.command, p) == k))
+}
+
+/// "Fit": both ways next to each other, dimmed for test patterns alone.
+fn draw_fit(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
+    let Some(s) = tool_card::spec("arrange.auto", "fit") else {
+        return;
+    };
+    let now = fit_of(card.get("arrange.auto", "fit"));
+    let text = tool_card::card_text(&s);
+    if let Some(fit) = fit::row(ui, (s.label, &text), now, fit_why(snap)) {
+        card.set("arrange.auto", "fit", fit.key());
+    }
 }
 
 /// "Turn about": the enum's combo, dimmed below two objects.
@@ -1092,19 +1166,37 @@ fn note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -> Option<Stri
             .and_then(|k| st.bridge_preview.current(&k).cloned())
             .and_then(|plan| bridge_preview::note(&plan));
     }
-    if let Some(n) = st
-        .auto_plan
-        .get(snap, p)
-        .map(|plan| plan.did_not_fit.len())
-        .filter(|n| *n > 0)
-    {
-        return Some(did_not_fit_note(n));
+    if p.kind == PanelKind::ArrangeOnce {
+        return arrange_once_note(st, snap, p);
     }
     matches!(
         p.kind,
         PanelKind::RectangularPattern | PanelKind::CircularPattern
     )
     .then(|| "Copies that land off the mat still arrive. The red pill tells you how many.".into())
+}
+
+/// What Arrange once says: how far by shape is and what it saves, and how many
+/// objects do not fit.
+fn arrange_once_note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -> Option<String> {
+    let by_shape = shape_ask(&mut st.auto_plan, snap, p).is_some();
+    let phase = st.shape_preview.phase().filter(|_| by_shape);
+    let shown = st.shape_preview.shown().filter(|_| by_shape);
+    let mut lines: Vec<String> = Vec::new();
+    match phase {
+        Some(Phase::Working) => lines.push(shape_preview::BOXES_MEANWHILE.into()),
+        Some(Phase::Taken) => lines.push(shape_preview::TAKEN.into()),
+        Some(Phase::Done) => lines.extend(shown.and_then(shape_preview::said)),
+        None => {}
+    }
+    let left = match shown {
+        Some(shown) => shown.did_not_fit().len(),
+        None => (st.auto_plan.get(snap, p)).map_or(0, |plan| plan.did_not_fit.len()),
+    };
+    if left > 0 {
+        lines.push(did_not_fit_note(left));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The open tool's card on top of the inspector: title, close button,
@@ -1122,6 +1214,19 @@ pub fn card_ui(
     // params are made once per change (see `ParamsCache`).
     let mut p = st.panel.take()?;
     let title = panel_title(snap, &p);
+    let by_shape = match shape_ask(&mut st.auto_plan, snap, &p) {
+        Some(ask) => {
+            if st.shape_preview.want(ask) {
+                ui.ctx().request_repaint();
+            }
+            true
+        }
+        // Nobody waits for it any more.
+        None => {
+            st.shape_preview.stop();
+            false
+        }
+    };
     let mut note = note(st, snap, &p);
     let mut why = not_ready(snap, &p);
     // The previews of Offset and Auto bridges: asked for every frame
@@ -1130,6 +1235,10 @@ pub fn card_ui(
     let (working, refused) = match p.kind {
         _ if why.is_some() => (false, None),
         PanelKind::AutoBridges => st.bridge_preview.card_state(ui.ctx(), snap, &p),
+        _ if by_shape => {
+            let refused = st.shape_preview.refused().map(ToString::to_string);
+            (st.shape_preview.phase() != Some(Phase::Done), refused)
+        }
         _ => offset_preview::card_state(ui.ctx(), &mut st.offset_preview, snap, &p),
     };
     if let Some(r) = &refused {
@@ -1137,16 +1246,15 @@ pub fn card_ui(
         why = Some(r.clone());
     } else if working && p.kind == PanelKind::AutoBridges {
         why = Some(offset_preview::WORKING.into());
+    } else if by_shape && st.shape_preview.phase() == Some(Phase::Taken) {
+        why = Some(shape_preview::TAKEN.into());
     }
     let tc = ToolCard {
         icon: p.kind.tool().icon,
         title: &title,
         title_card: p.kind.title_card(),
-        description: if working {
-            offset_preview::WORKING
-        } else {
-            p.kind.description_of(p.card.around)
-        },
+        description: p.kind.description_of(p.card.around),
+        working: working.then_some(offset_preview::WORKING),
         note: note.as_deref(),
         ok_why: why.as_deref(),
     };
@@ -1155,7 +1263,11 @@ pub fn card_ui(
     match outcome {
         Some(Outcome::Ok) => {
             if let Some(a) = ok_action(snap, &p).filter(|_| refused.is_none()) {
-                actions.push(a);
+                // The values of this frame count, also one typed just now.
+                let ask = shape_ask(&mut st.auto_plan, snap, &p);
+                if ask.is_none() {
+                    actions.push(a);
+                }
                 p.card.store_prefs(st, actions);
                 // A field a special opens with a preference (Turn about:
                 // the Each object switch) is not remembered here: the
@@ -1168,13 +1280,24 @@ pub fn card_ui(
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
                 let remembered = offset_card::remembered(p.kind, &p.card, remembered);
-                st.panel_last.extend(remembered.clone());
-                actions.push(Action::RememberCards(remembered));
+                if let Some(ask) = ask {
+                    // Stored as it is shown, or once it is worked out
+                    // (`FlatCraftApp::pump_shapes`). Until then the card stays.
+                    st.shape_preview.want(ask);
+                    st.shape_preview.take(remembered);
+                    st.panel = Some(p);
+                    ui.ctx().request_repaint();
+                } else {
+                    st.panel_last.extend(remembered.clone());
+                    actions.push(Action::RememberCards(remembered));
+                }
             } else {
                 st.panel = Some(p);
             }
         }
-        Some(Outcome::Cancel) => {}
+        Some(Outcome::Cancel) => {
+            st.shape_preview.stop();
+        }
         None => st.panel = Some(p),
     }
     Some(rect)

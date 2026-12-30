@@ -1716,10 +1716,45 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     options: &[(T, &str)],
     dimmed: Option<(T, &str)>,
 ) -> bool {
+    let options: Vec<_> = options
+        .iter()
+        .map(|(v, label)| {
+            let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+            (*v, *label, hint, why)
+        })
+        .collect();
+    let (_, focused) = segments_of(ui, t, name, value, &options, Some(name));
+    focused
+}
+
+/// [`segments`] whose options each have a card of their own, titled with the
+/// option: its value, its label, its card, and why it cannot be picked now.
+/// Gives the response of all of them together too.
+pub(crate) fn segments_with<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    value: &mut T,
+    options: &[(T, &str, &str, Option<&str>)],
+) -> (egui::Response, bool) {
+    let out = segments_of(ui, t, name, value, options, None);
+    out.0
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::RadioGroup, true, name));
+    out
+}
+
+fn segments_of<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    value: &mut T,
+    options: &[(T, &str, &str, Option<&str>)],
+    title: Option<&str>,
+) -> (egui::Response, bool) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, label)| {
+        .map(|(_, label, ..)| {
             ui.painter()
                 .layout_no_wrap(label.to_string(), font.clone(), t.text)
                 .size()
@@ -1728,14 +1763,14 @@ pub(crate) fn segments<T: Copy + PartialEq>(
         })
         .collect();
     let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
+    let (rect, all) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
     let mut x = rect.left();
     let mut focused = false;
     let mut ring = None;
-    for (i, ((v, label), w)) in options.iter().zip(&widths).enumerate() {
+    for (i, ((v, label, hint, why), w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         x += w;
-        let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+        let why = *why;
         let sense = match why {
             Some(_) => Sense::hover(),
             None => Sense::click(),
@@ -1775,7 +1810,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             font.clone()
         };
         paint(ui, r.center(), egui::Align2::CENTER_CENTER, label, f, ink);
-        super::groups::card(&resp, name, hint, why, false);
+        super::groups::card(&resp, title.unwrap_or(label), hint, why, false);
         if resp.clicked() {
             *value = *v;
         }
@@ -1795,7 +1830,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             egui::StrokeKind::Inside,
         );
     }
-    focused
+    (all, focused)
 }
 
 /// A checkbox per hint that can be switched off, on = it shows, in two

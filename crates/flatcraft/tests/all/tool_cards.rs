@@ -13,7 +13,7 @@ use egui::{Event, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::arrange::{self, KINDS, PanelKind};
 use flatcraft::ui::inspector::tool_card::{self, FieldKind};
-use flatcraft::ui::{offset_card, prepare, tools};
+use flatcraft::ui::{fit, offset_card, prepare, tools};
 use flatcraft_engine::commands::meta;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
@@ -312,7 +312,11 @@ fn every_card_field_shows_with_its_card_and_dimmed_reason() {
         for label in labels {
             h.get_by_label(label).hover();
             h.run_plan();
-            let card = card_of(kind, label);
+            let card = match label {
+                // The pointer is on one of its two ways, and each has its own.
+                "Fit" => fit::SHAPES_CARD,
+                _ => card_of(kind, label),
+            };
             assert!(
                 h.query_by_label_contains(&card[..20]).is_some(),
                 "{kind:?} {label}: its card shows"
