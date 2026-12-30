@@ -515,7 +515,7 @@ fn values(
             };
             let speed = held(CutValue::Speed);
             let force = held(CutValue::Force);
-            // A picked pen's values are compared with the pen's.
+            // A pen's values are compared with the pen's.
             let pen = snap.tool.pen_values.as_ref();
             let speed_of = pen.and_then(|p| p.1).unwrap_or(m.speed);
             let force_of = pen.and_then(|p| p.2).unwrap_or(m.force);
@@ -630,6 +630,11 @@ fn values(
                 let (label_of, against) =
                     pen.unwrap_or_else(|| (format!("the material {}", material.name), base));
                 let changed = set.is_some_and(|v| v != against);
+                let back = match which {
+                    Override::Passes => None,
+                    _ => u8::try_from(against).ok(),
+                };
+                let back = snap.tool.reset_to(step, back);
                 let source = SourceValue {
                     label: label_of,
                     value: against.to_string(),
@@ -638,7 +643,7 @@ fn values(
                     reset: Action::run(
                         snap.doc_id,
                         "job.set_overrides",
-                        with_step(snap, json!({ override_key(which): null })),
+                        with_step(snap, json!({ override_key(which): back })),
                     ),
                 };
                 let setting = match which {

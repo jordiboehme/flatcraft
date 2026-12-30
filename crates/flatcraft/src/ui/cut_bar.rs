@@ -1375,7 +1375,13 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                         let against = pen.unwrap_or(("the material", preset));
                         let n = bar_number(ui, name, setting, value, against, range, note);
                         if let Some(v) = n.set {
-                            set.push((key, v));
+                            let value = match v {
+                                Some(n) => json!(n.round() as u32),
+                                // The arrow: null removes this override only.
+                                None if setting == Setting::Passes => serde_json::Value::Null,
+                                None => snap.tool.reset_to(&step, Some(against.1 as u8)),
+                            };
+                            set.push((key, value));
                         }
                         if let Some(o) = n.over {
                             over = Some((o, range.1));
@@ -1407,12 +1413,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             speed: top as u32,
         });
     }
-    for (key, v) in set {
-        // null removes this override only.
-        let value = match v {
-            Some(n) => json!(n.round() as u32),
-            None => serde_json::Value::Null,
-        };
+    for (key, value) in set {
         cx.run(
             "job.set_overrides",
             job::with_step(snap, json!({ key: value })),
