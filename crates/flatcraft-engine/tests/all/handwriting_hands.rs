@@ -155,6 +155,8 @@ impl Desk {
     fn add(&self, id: &str, name: &str, model: &str) {
         let file = own::path(self.d.config.path(), &id_of(id));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // As an import does: a sweep that still runs must not take it.
+        let _hold = own::hold(self.d.config.path(), &id_of(id)).unwrap();
         std::fs::write(file, model).unwrap();
         let hand = Hand {
             id: id_of(id),
