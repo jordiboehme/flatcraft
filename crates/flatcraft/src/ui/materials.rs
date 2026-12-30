@@ -338,15 +338,23 @@ pub fn card_text(c: &MaterialCard) -> String {
 }
 
 /// [`card_text`] as the card of a picker entry: the values are its short
-/// part, all that is known about the material its rest.
+/// part, with what to watch out for now behind them (the plotter cannot do
+/// these values, the material was never cut). All else is its rest.
 pub fn entry_text(c: &MaterialCard) -> String {
+    use super::groups::{kept, with_note};
     let (mut parts, values) = card_parts(c);
-    let values = parts.remove(values);
-    if parts.is_empty() {
-        return super::groups::kept(&values);
+    let mut text = kept(&parts.remove(values));
+    let clip = c.profile.as_ref().and_then(|m| m.clip.as_deref());
+    let warns = |p: &String| clip == Some(p.as_str()) || p == NEVER_CUT_TEXT;
+    let (now, rest): (Vec<String>, Vec<String>) = parts.into_iter().partition(warns);
+    if !rest.is_empty() {
+        let rest = kept(&format!("\n\n{}", rest.join("\n\n")));
+        text = format!("{text}\n{rest}");
     }
-    let rest = super::groups::kept(&format!("\n\n{}", parts.join("\n\n")));
-    format!("{}\n{rest}", super::groups::kept(&values))
+    for warning in now {
+        text = with_note(&text, &format!("\n\n{warning}"));
+    }
+    text
 }
 
 /// The parts of [`card_text`], and which of them says the values.

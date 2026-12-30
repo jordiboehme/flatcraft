@@ -1402,6 +1402,46 @@ fn cards_with_names() -> Vec<(&'static str, String)> {
     out
 }
 
+/// The card of a material in the picker, for every built-in material on every
+/// built-in plotter: the values and what to watch out for stand in its short
+/// part. Its rest is the data of the material and may be longer than a card.
+#[test]
+fn every_material_card_has_a_short_part() {
+    use flatcraft::ui::materials;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let g = s.lock().unwrap();
+    let warning = flatcraft_materials::resolved::clip_line("force", 40, 33);
+    let mut seen = 0;
+    let (mut longest, mut short) = ((0, String::new()), (0, String::new()));
+    let mut wrong = Vec::new();
+    for info in g.profiles.plotters().iter() {
+        let p = g.profiles.plotter(&info.id).unwrap();
+        for mut c in materials::cards(&g, Some(&p), None, &g.cut_log()) {
+            // More than this plotter takes: no built-in one is, so here it is.
+            if let Some(m) = &mut c.profile {
+                m.clip = Some(warning.clone());
+            }
+            let text = materials::entry_text(&c);
+            let (few, all) = counted(&text);
+            seen += 1;
+            short = short.max((few, format!("{} on {}: {text}", c.name, p.name)));
+            longest = longest.max((all, format!("{} on {}: {text}", c.name, p.name)));
+            let at_once = parts(&text).0;
+            let hidden =
+                !at_once.contains(&warning) || !at_once.contains(materials::NEVER_CUT_TEXT);
+            let twice = text.matches(&warning).count() != 1;
+            if few > groups::SHORT_WORDS || hidden || twice {
+                wrong.push(format!("{few} words, {}: {text}", p.name));
+            }
+        }
+    }
+    println!("{seen} cards of materials");
+    println!("longest short part: {short:?}\nlongest card: {longest:?}");
+    assert!(seen > 100, "{seen}");
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong[0]);
+}
+
 /// Every text of the tables, and every card the window puts together in many
 /// states: names, numbers and states stand in them.
 #[test]
@@ -1452,8 +1492,16 @@ fn no_card_put_together_is_too_long() {
         check(title, &text);
     }
     // On Linux it ends in the lines of the udev rule and a command, which
-    // are longer than a card and cannot be shorter.
+    // are longer than a card and cannot be shorter. Only its rest is: what
+    // to do first stands in the short part.
     let linux = flatcraft::ui::devices::not_connected_card(true);
+    assert!(counted(&linux).0 <= groups::SHORT_WORDS, "{linux}");
+    assert!(
+        parts(&linux)
+            .0
+            .ends_with("Plug the plotter in and switch it on."),
+        "{linux}"
+    );
     assert_eq!(
         parts(&linux).0,
         parts(&flatcraft::ui::devices::not_connected_card(false)).0
