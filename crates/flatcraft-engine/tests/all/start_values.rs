@@ -6,7 +6,7 @@ use crate::common;
 use std::path::Path;
 
 use common::{Dirs, dirs, import_svg, own_type, rate_all, run, session};
-use flatcraft_core::document::{Step, StepId};
+use flatcraft_core::document::{Step, StepId, Tool};
 use flatcraft_device::profile::PlotterProfile;
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::cutlog;
@@ -796,6 +796,43 @@ fn several_ratings_of_yours_bound_the_suggestion_together() {
     // Too deep at 9 and not through at 12 cannot both be true.
     let fit = paper(&[(9, "too_deep"), (12, "too_shallow")]);
     assert!((1..=33).contains(&fit), "{fit}");
+}
+
+/// A pen step without numbers of its own, as the arrow of 0.5.0 and
+/// `job.set_overrides` with null leave it, draws like a new pen step and not
+/// with what cuts the material.
+#[test]
+fn a_pen_step_without_numbers_draws_like_a_new_one() {
+    let old: Step = serde_json::from_value(json!({
+        "id": 1, "name": "Step 1", "tool": "pen", "material_id": PAPER,
+        "speed": null, "force": null, "passes": null, "strategy": "quality",
+    }))
+    .unwrap();
+    let d = dirs();
+    own_preset(d.config.path(), "user-two", CAMEO_2);
+    let mut s = session(&d);
+    import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_plotter", json!({ "id": "user-two" }));
+    run(&mut s, "job.set_material", json!({ "id": PAPER }));
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    let none = json!({ "speed": null, "force": null });
+    run(&mut s, "job.set_overrides", none);
+    let now = s.doc().document.job.primary().clone();
+    assert_eq!((now.tool, now.speed, now.force), (old.tool, None, None));
+    let m = s
+        .resolve_material(&old, &plotter(&s, "user-two"), None)
+        .unwrap();
+    assert_eq!((m.speed, m.force), (10, 15), "what cuts the paper");
+    let values = (materials::speed_of(&old, &m), materials::force_of(&old, &m));
+    assert_eq!(values, (5, 10));
+    run(&mut s, "job.send", json!({}));
+    let e = s.cut_log().entries.last().unwrap().clone();
+    assert_eq!((e.speed, e.force), (5, 10));
+    let blade = Step {
+        tool: Tool::Blade,
+        ..old
+    };
+    assert_eq!(materials::force_of(&blade, &m), 15);
 }
 
 /// An own material with values for several plotters and none in the row of

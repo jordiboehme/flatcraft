@@ -24,6 +24,7 @@ use flatcraft_materials::{
     Database, MaterialProfile, Materials, OwnLayer, Timestamp, ValueSource, mapping,
 };
 
+use crate::commands::steps::{PEN_FORCE, PEN_SPEED};
 use crate::cutlog::{CutEntry, CutLog, WorkedBlade};
 use crate::machine_tools::MachineTool;
 use crate::machines::{Machine, MachineId, blade_id};
@@ -126,23 +127,36 @@ pub(crate) fn find_material(materials: &Materials, step: &Step, default: &str) -
     )
 }
 
-/// The speed, the force and the passes `step` is cut with: its own values,
-/// else those of `m`, the material resolved for it. A pen draws each line
-/// once, whatever the passes say.
+/// The speed `step` runs with: its own, else that of `m`, the material
+/// resolved for it. A pen has nothing to do with the material: without a
+/// number of its own it draws like a new pen step ([`PEN_SPEED`]).
+pub fn speed_of(step: &Step, m: &MaterialProfile) -> u8 {
+    step.speed.unwrap_or(match step.tool {
+        Tool::Pen => PEN_SPEED,
+        Tool::Blade => m.speed,
+    })
+}
+
+/// The force `step` presses with: as [`speed_of`], with [`PEN_FORCE`].
+pub fn force_of(step: &Step, m: &MaterialProfile) -> u8 {
+    step.force.unwrap_or(match step.tool {
+        Tool::Pen => PEN_FORCE,
+        Tool::Blade => m.force,
+    })
+}
+
+/// The speed ([`speed_of`]), the force ([`force_of`]) and the passes `step`
+/// is cut with. A pen draws each line once, whatever the passes say.
 pub(crate) fn values_of_cut(step: &Step, m: &MaterialProfile) -> (u8, u8, u32) {
     let passes = match step.tool {
         Tool::Pen => 1,
         Tool::Blade => step.passes.unwrap_or(m.passes),
     };
-    (
-        step.speed.unwrap_or(m.speed),
-        step.force.unwrap_or(m.force),
-        passes,
-    )
+    (speed_of(step, m), force_of(step, m), passes)
 }
 
 /// Where the values `step` cuts with come from: [`ValueSource::Override`]
-/// when one of its speed, force or passes overrides differs from the
+/// when its speed, its force or its passes override differs from the
 /// resolved value in `m`, else `m`'s source. A pen draws each line once:
 /// its passes count for nothing. An export stays
 /// [`ValueSource::NoMachine`]: the other app sets the values.
@@ -150,8 +164,8 @@ pub fn source_with(step: &Step, m: &MaterialProfile) -> ValueSource {
     if m.source == ValueSource::NoMachine {
         return ValueSource::NoMachine;
     }
-    let differs = step.speed.is_some_and(|v| v != m.speed)
-        || step.force.is_some_and(|v| v != m.force)
+    let differs = speed_of(step, m) != m.speed
+        || force_of(step, m) != m.force
         || (step.tool == Tool::Blade && step.passes.is_some_and(|v| v != m.passes));
     if differs {
         ValueSource::Override
@@ -178,9 +192,7 @@ pub fn plain_step(step: &Step) -> Step {
 /// values, not where they come from. A pen draws each line once with no
 /// blade, so only its speed and force count.
 pub fn set_by_hand(step: &Step, m: &MaterialProfile, plain: &MaterialProfile) -> bool {
-    let speed = step.speed.unwrap_or(m.speed);
-    let force = step.force.unwrap_or(m.force);
-    if speed != plain.speed || force != plain.force {
+    if speed_of(step, m) != plain.speed || force_of(step, m) != plain.force {
         return true;
     }
     if step.tool == Tool::Pen {

@@ -845,8 +845,8 @@ fn job_context(
         }),
         machine: doc_machine,
         values: CutValues {
-            speed: st.speed.unwrap_or(m.speed),
-            force: st.force.unwrap_or(m.force),
+            speed: materials::speed_of(st, &m),
+            force: materials::force_of(st, &m),
             passes: st.passes.unwrap_or(m.passes),
             blade_depth: materials::step_depth(st, &m),
         },

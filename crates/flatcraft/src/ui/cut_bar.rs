@@ -31,6 +31,7 @@ use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
 use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::machine_preset::{PRESET_BUSY, PRESET_MARKED};
 use flatcraft_engine::machines::{self, Machine, MachineId, SaveTo};
+use flatcraft_engine::materials::{force_of, speed_of};
 use flatcraft_engine::session::Session;
 use flatcraft_engine::start::{MAX_START_GAP_MM, Stay, wanted};
 use serde_json::json;
@@ -1320,8 +1321,11 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     };
     // Unset, a field shows what the step cuts with: for passes that is
     // its own pool's value (a step with its own blade setting), as in the
-    // Job panel; the change dot still compares with the material's own.
+    // Job panel; the change dot still compares with the material's own. A
+    // pen draws with its own speed and force.
     let unset = |i: usize| match (i, &values) {
+        (0, Some((_, m))) => Some(f64::from(speed_of(&step, m))),
+        (1, Some((_, m))) => Some(f64::from(force_of(&step, m))),
         (2, Some((_, m))) => Some(f64::from(m.passes)),
         _ => None,
     };
