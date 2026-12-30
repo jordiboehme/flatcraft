@@ -2837,3 +2837,33 @@ fn a_window_follows_the_tools_of_another() {
         assert_eq!(a.machine().blade.as_deref(), Some(&*sixty));
     }
 }
+
+/// On a cutter whose panel sets the force the start check says what to set
+/// there, also when the job runs again. The kept job has no line, so an older
+/// FlatCraft reads it.
+#[test]
+fn the_check_says_what_to_set_on_the_panel() {
+    let mut b = bench(JINKA);
+    let to = json!({ "id": "adhesive-vinyl-permanent" });
+    run(&mut b.s, "job.set_material", to);
+    let pen = b.step("pen");
+    let job = b.frozen();
+    write(&b, &job);
+    let want = "Set on the panel: about 70 g and 200 mm/s. Let the blade stick out 0.15 mm.";
+    assert_eq!(job.steps[0].panel.as_deref(), Some(want));
+    assert_eq!(job.steps[1].step.id.0, pen);
+    let lines = |checks: &[Check]| -> Vec<Option<String>> {
+        checks.iter().map(|c| c.panel.clone()).collect()
+    };
+    let both = [Some(want.to_string()), None];
+    assert_eq!(lines(&b.run(job)), both, "a pen has none");
+    assert_eq!(lines(&run_again(&b)), both);
+    change(&b, |job| {
+        for step in job["steps"].as_array_mut().unwrap() {
+            assert!(step.get("panel").is_none());
+        }
+    });
+
+    let b = bench(CAMEO);
+    assert_eq!(b.frozen().steps[0].panel, None);
+}

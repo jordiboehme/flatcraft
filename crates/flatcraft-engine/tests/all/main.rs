@@ -97,6 +97,7 @@ mod one_pen_step;
 mod outlines;
 mod own_material_safe;
 mod own_materials;
+mod panel_line;
 mod panel_prefs;
 mod paste;
 mod patterns;

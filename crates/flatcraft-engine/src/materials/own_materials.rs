@@ -11,7 +11,7 @@ use std::io;
 use flatcraft_materials::Materials;
 use flatcraft_materials::facts::Band;
 use flatcraft_materials::layers::{Kind, MaterialRef};
-use flatcraft_materials::model::{FactsOverride, ProductFile, TypeFile};
+use flatcraft_materials::model::{FactsOverride, Panel, ProductFile, TypeFile};
 use flatcraft_materials::own::{self, OwnLayer};
 
 use crate::session::Session;
@@ -128,8 +128,14 @@ fn brand_of(f: &NewMaterial) -> String {
 }
 
 /// The own type `id` with `t`'s group and facts, `facts` over them, and a
-/// copy of `t`'s starting values.
-fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) -> TypeFile {
+/// copy of `t`'s starting values and of what to set on a panel (`panel`).
+fn own_type(
+    id: String,
+    name: String,
+    t: &MaterialRef,
+    panel: Vec<Panel>,
+    facts: &FactsOverride,
+) -> TypeFile {
     let mut f = t.facts.clone();
     f.overlay(facts);
     TypeFile {
@@ -150,6 +156,7 @@ fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) ->
         reverse_alternate_passes: f.reverse_alternate_passes,
         tips: f.tips,
         start: t.start.clone(),
+        panel,
     }
 }
 
@@ -248,7 +255,8 @@ impl Session {
         let id = self.fresh_own_id(&name)?;
         let facts = plain_facts(&f.facts);
         if f.new_kind {
-            let mut file = own_type(id.clone(), name, &t, &facts);
+            let panel = self.materials.data.panels_of(&t.type_id).to_vec();
+            let mut file = own_type(id.clone(), name, &t, panel, &facts);
             clear(&mut file, f.cleared);
             saved(own::save_type(&self.config_dir, &file))?;
         } else {
@@ -366,8 +374,10 @@ impl Session {
                 if !brand.is_empty() {
                     return Err(NEW_KIND_NO_BRAND.into());
                 }
-                // `m` is the own type itself: its facts, group and starts.
-                let mut file = own_type(own_id.to_string(), name, &m, &facts);
+                // `m` is the own type itself: its facts, group and starts, and
+                // what it has for a panel.
+                let panel = self.materials.data.panels_of(own_id).to_vec();
+                let mut file = own_type(own_id.to_string(), name, &m, panel, &facts);
                 clear(&mut file, f.cleared);
                 // Unused, but an older FlatCraft reads it.
                 file.min_radius_mm =

@@ -162,6 +162,10 @@ pub struct Check {
     /// The material line with the values and their source
     /// ([`super::check::values_line`]).
     pub values: String,
+    /// What to set on the panel of a cutter that takes no force from
+    /// FlatCraft ([`crate::session::Session::panel_line`]); `None` (null)
+    /// everywhere else and for a pen.
+    pub panel: Option<String>,
     /// Where the step's speed, force and passes come from.
     pub source: flatcraft_materials::ValueSource,
     pub speed: u8,
@@ -431,6 +435,8 @@ pub struct FrozenStep {
     /// What it says of a picked tool that is not the one that cuts or
     /// draws ([`crate::session::Session::tool_note`]).
     pub tool_note: Option<String>,
+    /// What to set on the cutter's panel ([`Check::panel`]).
+    pub panel: Option<String>,
     /// The speed and force of the step are those of its picked pen: the
     /// check does not call them set by hand.
     pub pen_values: bool,

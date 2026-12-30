@@ -31,6 +31,17 @@ Both machines need a `[force]` table. A cutter whose panel sets the force has no
 
 Every plotter model has a file of its own, also when the numbers are the same, because its name is what people read, and cuts of two models are not cuts of one machine.
 
+## What to set on a panel
+
+Some cutters take their force from their own panel. A `[[panel]]` in a type says what to set there, as a reminder in the app. It is never sent and never worked out from anything else:
+
+- `profiles`: the ids of the plotter profiles it is for. A preset of your own that comes from one of them has it too.
+- `force_g`: the force in grams.
+- `speed_mm_s`: the speed. The app leaves it out when the job sends one.
+- `blade_out_mm`: how far the tip of the blade sticks out of its holder.
+
+A type without one says "No value known yet. Start with the test cut."
+
 ## The two edges and the suggestion
 
 Every rated cut says one of three things: too shallow (it did not cut through), worked, or too deep (it cut into the backing or the mat). From these cuts FlatCraft finds two edges on the force scale: the force where the cut starts to go through, and the force where it starts to go too deep. The suggestion is the force with the lowest expected cost. A cut that goes too deep counts twice as bad as one that is too shallow, because a shallow cut costs one more pass, while a deep cut scores the mat and dulls the blade. So with data the suggestion leans a little shallow. The working range is the stretch around it where a cut has a good chance to work.

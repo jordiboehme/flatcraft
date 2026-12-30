@@ -727,6 +727,7 @@ pub fn build(
         material: step.material.clone(),
         material_colour: step.step.material_colour,
         values: values_line(step),
+        panel: step.panel.clone(),
         source: step.source,
         speed: step.speed,
         force: step.force,

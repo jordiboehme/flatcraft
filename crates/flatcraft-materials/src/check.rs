@@ -175,6 +175,24 @@ pub fn check_tree(root: &Path, profiles: &[(String, Option<String>)]) -> Vec<Pro
         }
     }
 
+    // A panel value is for a plotter profile that is there and that no
+    // machine with a force scale drives.
+    if !profiles.is_empty() {
+        for (id, t) in &db.types {
+            for p in t.panel.iter().flat_map(|p| &p.profiles) {
+                let what = match profiles.iter().find(|(preset, _)| preset == p) {
+                    Some((_, None)) => continue,
+                    Some((_, Some(_))) => "takes its force from FlatCraft",
+                    None => "does not exist",
+                };
+                problems.push(Problem::error(
+                    format!("types/{id}.toml"),
+                    format!("panel: the plotter profile \"{p}\" {what}"),
+                ));
+            }
+        }
+    }
+
     // The machines' profile lists agree with the plotter profiles.
     if !profiles.is_empty() {
         for (preset, machine) in profiles {

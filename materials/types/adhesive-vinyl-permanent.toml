@@ -43,3 +43,11 @@ speed = 5
 force = 8
 passes = 1
 source = "docs/materials.md: the gentle end, this model presses harder"
+
+# What to set on the panel of a cutter that takes no force from FlatCraft: a
+# first value for a test cut (docs/materials.md).
+[[panel]]
+profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351", "vevor-sk-720t", "vevor-eh-720ts", "uscutter-mh-mk2"]
+force_g = 70
+speed_mm_s = 200
+blade_out_mm = 0.15

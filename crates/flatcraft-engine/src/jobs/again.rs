@@ -574,6 +574,9 @@ pub struct Today {
     pub blade_cut_m: Option<f64>,
     /// The metres of the blade of each step of the stored job.
     pub steps_cut_m: Vec<Option<f64>>,
+    /// What to set on the cutter's panel for each step
+    /// ([`Session::panel_line_of`]): not in the file.
+    pub panels: Vec<Option<String>>,
 }
 
 /// The machine of `stored` with its preset as they are now. Refused when
@@ -599,6 +602,9 @@ pub fn today(s: &Session, stored: &StoredJob, origin: Origin) -> Result<Today, C
         previous: freeze::previous_setup(s, &machine, &profile),
         blade_cut_m: freeze::age_for_the_job(&log, &machine, &job.steps),
         steps_cut_m: job.steps.iter().map(age).collect(),
+        panels: (job.steps.iter())
+            .map(|st| s.panel_line_of(&st.step, &profile))
+            .collect(),
         machine,
         profile,
     })
@@ -654,6 +660,7 @@ pub fn rebuild(
         .zip(run.clone())
         .map(|(s, i)| FrozenStep {
             blade_cut_m: today.steps_cut_m.get(i).copied().flatten(),
+            panel: today.panels.get(i).cloned().flatten(),
             ..with_its_blade(s.clone(), &today.machine)
         })
         .collect();

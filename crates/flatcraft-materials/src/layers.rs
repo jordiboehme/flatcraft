@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::database::Database;
 use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack, MaterialGroup};
-use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFile};
+use crate::model::{Blade, FactsOverride, MachineFile, Panel, ProductFile, Start, TypeFile};
 use crate::own::{OwnLayer, slug};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -167,6 +167,26 @@ impl Materials {
                 .find_map(|d| d.products.get(id))
                 .map(|p| (p, false))
         })
+    }
+
+    /// Everything the type `type_id` says about panels.
+    pub fn panels_of(&self, type_id: &str) -> &[Panel] {
+        self.find_type(type_id).map_or(&[], |(t, _)| &t.panel)
+    }
+
+    /// What to set on the panel of a cutter with the plotter profile
+    /// `profile`, for the type `type_id`.
+    pub fn panel_of(&self, type_id: &str, profile: &str) -> Option<&Panel> {
+        let is_for = |p: &&Panel| p.profiles.iter().any(|id| id == profile);
+        self.panels_of(type_id).iter().find(is_for)
+    }
+
+    /// True for a plotter profile whose force is set on its panel in grams:
+    /// one that a shipped type has panel values for.
+    pub fn has_panel(&self, profile: &str) -> bool {
+        let types = self.read_only.iter().flat_map(|d| d.types.values());
+        let mut named = types.flat_map(|t| &t.panel).flat_map(|p| &p.profiles);
+        named.any(|id| id == profile)
     }
 
     /// A type or a product by id. A product whose type is gone is not found.

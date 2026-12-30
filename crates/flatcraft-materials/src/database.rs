@@ -1,13 +1,13 @@
 //! One read-only material tree: the shipped one, a fixture or a directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 
 use crate::SCHEMA;
-use crate::model::{Blade, MachineFile, Manifest, ProductFile, Start, TypeFile};
+use crate::model::{Blade, MachineFile, Manifest, Panel, ProductFile, Start, TypeFile};
 use crate::record::ResultRecord;
 use crate::validate::{DataError, check_axis, check_facts, check_id, check_text};
 
@@ -469,6 +469,31 @@ impl Database {
         Ok(())
     }
 
+    /// Checks what to set on a panel: real numbers, each for some plotter
+    /// profile, and no profile twice.
+    fn check_panel(path: &str, panel: &[Panel]) -> Result<(), DataError> {
+        let wrong = |text: String| Err(DataError::new(path, format!("panel: {text}")));
+        let mut seen = BTreeSet::new();
+        for p in panel {
+            if p.profiles.is_empty() {
+                return wrong("profiles is empty".into());
+            }
+            if let Some(twice) = p.profiles.iter().find(|id| !seen.insert(id.as_str())) {
+                return wrong(format!("the plotter profile \"{twice}\" is there twice"));
+            }
+            for (name, v) in [
+                ("force_g", p.force_g),
+                ("speed_mm_s", p.speed_mm_s),
+                ("blade_out_mm", p.blade_out_mm),
+            ] {
+                if !(v.is_finite() && v > 0.0) {
+                    return wrong(format!("{name} must be above 0"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Checks where the machine `m` takes its start values from: one machine
     /// that is there, in a row that ends.
     fn check_starts_of(&self, m: &MachineFile) -> Result<(), DataError> {
@@ -520,6 +545,7 @@ impl Database {
         for (id, t) in &self.types {
             let path = format!("types/{id}.toml");
             self.check_starts(&path, &t.start)?;
+            Self::check_panel(&path, &t.panel)?;
         }
         for (id, p) in &self.products {
             let path = format!("products/{id}.toml");

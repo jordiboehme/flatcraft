@@ -1215,3 +1215,57 @@ fn a_pen_step_says_one_pass() {
     h.run_plan();
     assert!(line_starting(&h, with_passes));
 }
+
+/// On a cutter whose panel sets the force, the Job card and the Material
+/// group of Prepare say in one quiet line what to set there, and the picker's
+/// card says it in place of a force the cutter never gets.
+#[test]
+fn a_cutter_with_a_panel_has_one_quiet_line() {
+    use flatcraft_engine::materials::{
+        NO_PANEL_VALUE, NO_PANEL_VALUE_CARD, PANEL_CARD, PANEL_TITLE,
+    };
+    let known = "Set on the panel: about 70 g and 200 mm/s. Let the blade stick out 0.15 mm.";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let set = |plotter: &str, material: &str| {
+        run(&s, "job.set_plotter", json!({ "id": plotter }));
+        run(&s, "job.set_material", json!({ "id": material }));
+    };
+    set("jinka-xl-pro-721", "adhesive-vinyl-permanent");
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    assert_eq!(h.query_all_by_label(known).count(), 1);
+    assert!(card_says(&mut h, Role::Label, known, PANEL_TITLE));
+    assert!(card_says(&mut h, Role::Label, known, PANEL_CARD));
+    set("jinka-xl-pro-721", "kraft-paper");
+    h.run_plan();
+    assert!(h.query_by_label(known).is_none());
+    assert_eq!(h.query_all_by_label(NO_PANEL_VALUE).count(), 1);
+    assert!(card_says(
+        &mut h,
+        Role::Label,
+        NO_PANEL_VALUE,
+        NO_PANEL_VALUE_CARD
+    ));
+    // The picker: no speed and force of another plotter.
+    open_picker(&mut h);
+    h.get_by_label("Vellum").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Vellum").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(!shows(&h, "Starts at speed"));
+    assert!(shows(&h, materials::NEVER_CUT_TEXT));
+    close_picker(&mut h);
+    // A pen, and every other plotter: nothing.
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    h.run_plan();
+    assert!(h.query_by_label(NO_PANEL_VALUE).is_none());
+    run(&s, "steps.set", json!({ "id": 1, "tool": "blade" }));
+    for plotter in ["skycut-makercraft", "silhouette-cameo-2"] {
+        set(plotter, "adhesive-vinyl-permanent");
+        h.run_plan();
+        assert!(h.query_by_label(known).is_none(), "{plotter}");
+        assert!(h.query_by_label(NO_PANEL_VALUE).is_none(), "{plotter}");
+    }
+}

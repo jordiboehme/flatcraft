@@ -170,6 +170,7 @@ fn machine_profiles_must_agree_with_the_plotter_profiles() {
     for e in std::fs::read_dir(root.join("types")).unwrap() {
         let path = e.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.split("\n[[panel]]\n").next().unwrap();
         let keep = |part: &&str| {
             let first = part.lines().next().unwrap_or_default();
             !first.starts_with("machine =") || first.contains(CAMEO)
@@ -195,4 +196,51 @@ fn machine_profiles_must_agree_with_the_plotter_profiles() {
     let missing = [("x".to_string(), Some(CAMEO.to_string()))];
     let problems = check_tree(&root, &missing);
     assert!(hard(&problems).iter().any(|p| p.message.contains("\"x\"")));
+}
+
+/// What to set on a panel: real numbers, for plotter profiles that are there
+/// and that take no force from FlatCraft.
+#[test]
+fn a_wrong_panel_value_is_an_error() {
+    let table = |profiles: &str, force: &str| {
+        format!(
+            "\n[[panel]]\nprofiles = {profiles}\nforce_g = {force}\nspeed_mm_s = 200\nblade_out_mm = 0.15\n"
+        )
+    };
+    let profiles = [
+        ("a-panel".to_string(), None),
+        ("silhouette-cameo-2".to_string(), Some(CAMEO.to_string())),
+    ];
+    let problems = |more: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(
+            &repo_root().join("crates/flatcraft-materials/tests/fixtures/tree"),
+            dir.path(),
+        );
+        let file = dir.path().join("types/adhesive-vinyl-permanent.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text + more).unwrap();
+        let all: Vec<String> = hard(&check_tree(dir.path(), &profiles))
+            .iter()
+            .map(|p| p.message.clone())
+            .filter(|m| m.starts_with("panel"))
+            .collect();
+        all.join("\n")
+    };
+    assert_eq!(problems(&table("[\"a-panel\"]", "70")), "");
+    let twice = table("[\"a-panel\"]", "70").repeat(2);
+    for (more, says) in [
+        (table("[\"a-panel\"]", "0"), "force_g must be above 0"),
+        (table("[\"a-panel\"]", "nan"), "force_g must be above 0"),
+        (table("[]", "70"), "profiles is empty"),
+        (twice, "is there twice"),
+        (table("[\"gone\"]", "70"), "does not exist"),
+        (
+            table("[\"silhouette-cameo-2\"]", "70"),
+            "takes its force from FlatCraft",
+        ),
+    ] {
+        let got = problems(&more);
+        assert!(got.contains(says), "{says}: {got}");
+    }
 }

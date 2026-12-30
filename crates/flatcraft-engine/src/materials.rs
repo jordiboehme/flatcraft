@@ -33,9 +33,11 @@ use crate::step_tools::has_several_blades;
 use crate::step_tools::same_angle;
 
 mod own_materials;
+mod panel;
 mod records;
 mod view;
 pub use own_materials::*;
+pub use panel::*;
 pub use records::*;
 pub use view::*;
 

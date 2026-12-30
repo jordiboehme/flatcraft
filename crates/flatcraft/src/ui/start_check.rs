@@ -1314,7 +1314,17 @@ pub(crate) fn body(
                 "Material",
                 (&named, sheet.as_ref()),
                 (numbers.as_deref(), None),
-                |_| {},
+                |ui| {
+                    // What only the person can set, on the cutter's panel.
+                    let Some(line) = &c.panel else { return };
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(line).color(t.text_dim))
+                            .wrap()
+                            .selectable(false),
+                    );
+                    let (title, text) = flatcraft_engine::materials::panel_card(line);
+                    card(&r, title, text, None, false);
+                },
             );
             match &c.tool {
                 ToolLine::Pen { name } => {

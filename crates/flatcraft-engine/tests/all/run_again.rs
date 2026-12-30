@@ -5380,6 +5380,7 @@ fn a_job_in_another_language_than_the_plotter_is_refused() {
         previous: Setup::default(),
         blade_cut_m: None,
         steps_cut_m: Vec::new(),
+        panels: Vec::new(),
     };
     let got = repeat::rebuild(&kept, today, None);
     assert_eq!(got.map(|_| ()), refused(OTHER_PLOTTER));

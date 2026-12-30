@@ -34,6 +34,9 @@ pub struct MaterialCard {
     /// What it cuts with on the active plotter
     /// ([`Session::resolve_material`]); `None` without a plotter.
     pub profile: Option<MaterialProfile>,
+    /// What to set on the panel of the active plotter, when that sets the
+    /// force: the card says it in place of the values.
+    pub panel: Option<String>,
     /// The cut log has a cut with this material.
     pub cut_before: bool,
     /// What the picker's search looks in (`Materials::search_text`).
@@ -99,6 +102,7 @@ pub fn cards(
                 product: m.kind == Kind::Product,
                 group: m.group,
                 profile: plotter.and_then(|p| s.resolve_material(&step, p, machine).ok()),
+                panel: plotter.and_then(|p| s.panel_line(&m.id, p)),
                 cut_before: log.has_cut(&s.materials.data, &m.id),
                 search: data.search_text(&m.id),
             }
@@ -337,7 +341,7 @@ pub fn card_text(c: &MaterialCard) -> String {
     if !m.tips.trim().is_empty() {
         parts.push(m.tips.trim().to_string());
     }
-    parts.push(values_text(m));
+    parts.push(c.panel.clone().unwrap_or_else(|| values_text(m)));
     if let Some(note) = &m.note
         && m.source != ValueSource::NoData
     {

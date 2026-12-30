@@ -246,6 +246,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         force: 18,
         passes: 1,
         tool,
+        panel: None,
         hand_actions: Vec::new(),
         machine_changes: Vec::new(),
         note: String::new(),
@@ -3609,4 +3610,21 @@ fn a_line_about_the_tool_is_easy_to_notice() {
     assert_eq!(ink(&hidden), Some(t.text_dim));
     let todo = h.get_by_label(start_check::DO_THIS_NOW).rect();
     assert!(todo.bottom() <= h.get_by_label(note).rect().top());
+}
+
+/// A cutter whose panel sets the force: the check says what to set there,
+/// under the material, with a card.
+#[test]
+fn the_check_of_a_cutter_with_a_panel_says_what_to_set() {
+    let (_dir, _s, mut h, _clock) = hpgl_check(1, true);
+    to_jobs(&mut h);
+    let line = flatcraft_engine::materials::NO_PANEL_VALUE;
+    assert_eq!(first_check(&h).panel.as_deref(), Some(line));
+    beside(&h, "Material", line);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.get_by_label(line).hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(flatcraft_engine::materials::NO_PANEL_VALUE_CARD);
 }

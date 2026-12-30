@@ -1730,6 +1730,8 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
 /// The material's lines on the Job card and in the Prepare bar's Material
 /// list, for a cutter FlatCraft drives (an export shows none):
 ///
+/// - what to set on the panel of a cutter that takes no force from
+///   FlatCraft, quiet, and nothing else there;
 /// - "Your setting: ..." while the step cuts with it, or "This job: ...
 ///   (set by hand)" when its values differ from it (from the suggestion
 ///   without a setting), with "Back to my setting" ("Back to the
@@ -1749,10 +1751,14 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
     // The tool first: it says why the values are what they are. Without a
     // line about it, the card stands as it did.
     let tool_lines = snap.tool.has_lines() || snap.tool.pen_line.is_some();
-    if tool_lines || m.source != ValueSource::NoMachine {
+    if tool_lines || m.source != ValueSource::NoMachine || snap.panel.is_some() {
         ui.add_space(metrics::SPACE_4);
     }
     super::super::step_tool::lines(ui, snap, t, actions);
+    if let Some(line) = &snap.panel {
+        let (title, card) = flatcraft_engine::materials::panel_card(line);
+        card_line(ui, line, t.text_dim, title, card);
+    }
     if m.source == ValueSource::NoMachine {
         return;
     }

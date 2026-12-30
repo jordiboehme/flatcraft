@@ -118,6 +118,20 @@ impl MachineFile {
     }
 }
 
+/// What to set on the panel of a cutter that takes no force from FlatCraft:
+/// a reminder for the person, never a value of a job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Panel {
+    /// The plotter profiles it is for.
+    pub profiles: Vec<String>,
+    /// The force in grams.
+    pub force_g: f64,
+    pub speed_mm_s: f64,
+    /// How far the tip of the blade looks out of its holder.
+    pub blade_out_mm: f64,
+}
+
 /// A shipped starting value of a type or product: raw, per machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,6 +187,10 @@ pub struct TypeFile {
     pub tips: String,
     #[serde(default, rename = "start")]
     pub start: Vec<Start>,
+    /// For cutters with a panel. Not written while empty: an older FlatCraft
+    /// does not know it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel: Vec<Panel>,
 }
 
 /// Every physical fact of a type, each one optional: what a product sets

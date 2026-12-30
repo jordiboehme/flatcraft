@@ -1438,6 +1438,8 @@ fn frozen_step(
         offset_mm: s.offset_mm,
         values_note: s.values_note,
         tool_note: s.tool_note,
+        // Not kept: whoever runs the job again looks it up ([`super::again`]).
+        panel: None,
         pen_values: s.pen_values,
         blade_cut_m: None,
         payload,

@@ -1789,6 +1789,9 @@ pub struct Snapshot {
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
     pub suggestion: Option<flatcraft_materials::suggest::Suggestion>,
+    /// What to set on the panel of a cutter that takes no force from
+    /// FlatCraft, for the active step: a quiet line on the Job card.
+    pub panel: Option<String>,
     /// The type's setting for a product without one, for the
     /// suggestion's card.
     pub type_hint: Option<String>,
@@ -2896,6 +2899,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .and_then(|p| s.resolve_material(step, p, values.as_ref()).ok())
         };
         let material = resolve(active_step);
+        // What the job is written with (see `cut_bar::written_with`).
+        let written = choice.cut_plotter.as_ref().or(plotter.as_ref());
+        let panel = written.and_then(|p| s.panel_line_of(active_step, p));
         // Without the step's passes and blade setting: the material's own
         // values, the base of their change dots.
         let material_default =
@@ -3496,6 +3502,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             unsettled,
             tool,
             suggestion: job_lines.suggestion,
+            panel,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,
             // Filled in below, from the boxes of the objects' shapes.

@@ -134,6 +134,20 @@ The starting values of the Silhouette plotters, as blade / speed / force / passe
 
 A material of your own often has a starting value for one plotter only. FlatCraft works it out for the other Silhouettes in the same way. It never does that for a cutter whose panel sets the force.
 
+### Cutters with a panel
+
+The Jinka XL Pro 721 and 1351, the Vevor SK-720T and EH-720TS and the USCutter MH MK2 take their force from their own panel. FlatCraft cannot send it, so for these it only reminds you what to set, in one quiet line on the Job card and in the start check: "Set on the panel: about 70 g and 200 mm/s. Let the blade stick out 0.15 mm." When your preset sends a speed, the line leaves the speed out.
+
+| Id | Force | Speed | Blade out |
+|---|---|---|---|
+| `adhesive-vinyl-permanent` | 70 g | 200 mm/s | 0.15 mm |
+| `adhesive-vinyl-removable` | 70 g | 200 mm/s | 0.15 mm |
+| `heat-transfer-vinyl` | 70 g | 200 mm/s | 0.15 mm |
+| `heat-transfer-vinyl-flock` | 100 g | 200 mm/s | 0.3 mm |
+| `sticker-paper` | 80 g | 200 mm/s | 0.15 mm |
+
+Grams differ from plotter to plotter, so start with a test cut. For every other type the line says "No value known yet. Start with the test cut.": I found nothing solid, so there is no number. The test cut works without one, because the force comes from the panel. A preset of your own has the line of the cutter it comes from. The Skycut has no line, because its force is not in grams, and File Output has none, because nobody knows which cutter reads the file.
+
 The plotters press differently. Force 33 is about 210 g on the Cameo 4 models and the Portrait 3 and 4 and about 300 g on the Cameo 5 and the Pro MK-II, and on the Alpha models the scale goes to 40 for the same 300 g. So a number of one group is not simply right on another one. Speed is the same on all of them: the number is centimetres per second.
 
 These values are new in 0.6.0. Up to 0.5.0 only the Cameo 2 had any, and some of them were too weak or slower than they had to be. What you know does not move: "Your setting", your rated cuts, values you typed on a step and your own kinds of material keep their numbers. FlatCraft's suggestion stands on the rated cuts and the starting value together, so for a material you rated without a setting it may move a little with the better start.
