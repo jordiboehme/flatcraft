@@ -139,6 +139,24 @@ impl Known {
             log,
         }
     }
+
+    /// One that nothing was cut on.
+    #[cfg(test)]
+    pub(crate) fn nothing() -> Self {
+        let key = SheetKey {
+            machine: crate::machines::MachineId("m".into()),
+            mat_id: String::new(),
+            material_id: String::new(),
+            colour: None,
+        };
+        Self {
+            key,
+            ghosts: Ghosts::default(),
+            jobs: Vec::new(),
+            colour: None,
+            log: Default::default(),
+        }
+    }
 }
 
 /// Puts what was read into the session. Quick.

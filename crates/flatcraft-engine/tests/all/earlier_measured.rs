@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::by_shape::Looked;
-use flatcraft_engine::cutgeom::boxes_measured_here;
+use flatcraft_engine::commands::knife_of;
+use flatcraft_engine::cutgeom::{boxes_measured_here, cut_bounds, cut_bounds_of};
 use flatcraft_engine::earlier;
 use flatcraft_engine::session::Origin;
 use kurbo::{Point, Rect};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use crate::by_shape::{all, cut_cee, design, drawing};
 use crate::by_shape_groups::{frame, group};
 use crate::cut_list_sheet::Shop;
-use crate::earlier::{key, tick};
+use crate::earlier::{MAT, key, tick};
 use crate::earlier_place::read;
 use crate::shape_pack::Rng;
 
@@ -26,7 +27,10 @@ fn measured(shop: &mut Shop, change: impl FnOnce(&mut Shop)) -> [usize; 3] {
     let look = |shop: &Shop| (boxes_measured_here(), shop.s.earlier_work());
     let (boxes, was) = look(shop);
     change(shop);
-    let (now, Looked { outlines, compared }) = look(shop);
+    let (now, is) = look(shop);
+    let Looked {
+        outlines, compared, ..
+    } = is;
     [
         now - boxes,
         outlines - was.outlines,
@@ -125,14 +129,72 @@ fn a_group_by_shape_asks_once() {
     assert_eq!(took, [0; 3], "the same again");
 }
 
+/// A closed project leaves nothing behind, and the open one keeps its own.
+#[test]
+fn a_closed_project_is_forgotten() {
+    let (mut shop, _) = many(60);
+    let first = shop.s.doc().id();
+    let own: Vec<u64> = all(&shop)[..8].to_vec();
+    let b = frame(Rect::new(60.0, 60.0, 90.0, 90.0));
+    group(&mut shop, &own, json!({ "frame": b, "spacing_mm": 1.0 }));
+    measured(&mut shop, |shop| {
+        let last = all(shop)[59];
+        let by = json!({ "ids": [last], "dx_mm": 0.5, "dy_mm": 0.0 });
+        shop.run("object.move", by);
+    });
+    shop.run("document.new", json!({}));
+    let r = shop.rect("r", [20.0, 20.0, 30.0, 30.0]);
+    let by = json!({ "ids": [r], "dx_mm": 1.0, "dy_mm": 0.0 });
+    let beside = json!({ "ids": [r], "fit": "shapes", "spacing_mm": 2.0 });
+    shop.run("arrange.auto", beside);
+    let [outlines, answers, packings] = shop.s.earlier_work().kept;
+    assert!(
+        outlines >= 60 && answers >= 60 && packings > 0,
+        "{outlines} {answers} {packings}"
+    );
+    let p = json!({ "doc_id": first, "discard_changes": true });
+    shop.run("document.close", p);
+    assert_eq!(shop.s.earlier_work().kept, [1, 0, 0]);
+    let made = shop.s.earlier_work().outlines;
+    shop.run("object.move", by);
+    let again = json!({ "ids": [r], "fit": "shapes", "spacing_mm": 3.0 });
+    shop.run("arrange.auto", again);
+    assert_eq!(shop.s.earlier_work().outlines, made, "it is still there");
+}
+
+/// Every box that is kept is the one that is measured anew. The boxes are kept
+/// once for all sessions, so two of them cannot be held against each other.
+fn boxes_are_right(shop: &Shop, at: &str) {
+    let knife = knife_of(&shop.s);
+    for o in &shop.s.doc().document.objects {
+        let mut centred = o.transform;
+        centred.center_mm = Point::ORIGIN;
+        let affine = centred.affine(o.local_bounds);
+        let styled = flatcraft_engine::line_styles::has_any(o);
+        let b = cut_bounds_of(&o.geometry, &o.cut, affine, knife, styled);
+        let b = b.map(|b| b + o.transform.center_mm.to_vec2());
+        assert_eq!(cut_bounds(o, knife), b, "{at}");
+    }
+}
+
 /// One session keeps what it measured, the other forgets it before every step:
-/// both answer the same and arrange the same, to the bit.
+/// both answer the same and arrange the same, to the bit. What an object holds,
+/// the mat and the machine change too.
 #[test]
 fn what_is_kept_changes_no_result() {
-    let (mut near, mut kept) = (0, 0);
-    for seed in 0..12 {
+    const OTHER: &str = "silhouette-cameo-4";
+    let svg = |d: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="30mm" viewBox="0 0 30 30"><path d="{d}"/></svg>"#
+        )
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let (mut near, mut known, mut swapped) = (0, 0, [0; 4]);
+    for seed in 0..16 {
         let mut shops = [cut_cee(4.0), cut_cee(4.0)];
         let mut r = Rng(0xE4E7 + seed);
+        let file = folder.path().join(format!("{seed}.svg"));
+        std::fs::write(&file, svg("M0 0H30V30H0Z")).unwrap();
         let shapes: Vec<(String, f64, f64)> = (0..9)
             .map(|_| {
                 let k = r.range(10.0, 30.0);
@@ -147,6 +209,7 @@ fn what_is_kept_changes_no_result() {
             for (d, x, y) in &shapes {
                 shop.shape("s", [*x, *y, 30.0, 30.0], d);
             }
+            shop.run("object.import", json!({ "path": file }));
         }
         let ids = all(&shops[0]);
         assert_eq!(ids, all(&shops[1]));
@@ -156,10 +219,11 @@ fn what_is_kept_changes_no_result() {
             .map(|shop| group(shop, &ids[..4], json!({ "frame": b })));
         assert_eq!(made[0], made[1]);
         let g = &made[0]["group_id"];
-        for step in 0..24 {
-            let one = json!([ids[4 + r.below(5)]]);
+        for step in 0..32 {
+            let id = ids[4 + r.below(6)];
+            let one = json!([id]);
             let (a, b) = (r.range(-20.0, 20.0), r.range(-20.0, 20.0));
-            let (what, params) = match r.below(11) {
+            let (what, params) = match r.below(17) {
                 0 | 1 => ("object.move", json!({ "ids": one, "dx_mm": a, "dy_mm": b })),
                 2 => ("object.rotate", json!({ "ids": one, "degrees": 5.0 * a })),
                 3 => (
@@ -184,25 +248,51 @@ fn what_is_kept_changes_no_result() {
                     ("job.set_mirror", json!({ "mirror": how }))
                 }
                 9 => ("distance", json!(1.0 + a.abs() / 4.0)),
+                10 | 11 => (
+                    "shape.move",
+                    json!({ "id": id, "shapes": [{ "shape": 1 }], "dx_mm": a / 3.0 }),
+                ),
+                12 | 13 => {
+                    std::fs::write(&file, svg(&drawing(&mut r, 28.0))).unwrap();
+                    ("object.reload", json!({ "ids": [ids[9]] }))
+                }
+                14 => {
+                    let mat = [MAT, MAT, "mat-12x24"][r.below(3)];
+                    ("job.set_media", json!({ "id": mat }))
+                }
+                15 => {
+                    let machine = ["silhouette-cameo-2", OTHER][r.below(2)];
+                    ("job.set_plotter", json!({ "id": machine }))
+                }
                 _ => ("tick", json!(r.below(2) == 1)),
             };
             let done = shops.each_mut().map(|shop| {
-                let sheet = key(&shop.s);
-                match what {
-                    "distance" => {
+                // There is no sheet for the other machine, and nothing is cut on
+                // the other mat.
+                let look = earlier::Look::of(&shop.s).ok();
+                let job = look
+                    .as_ref()
+                    .and_then(|l| Some(l.offers().first()?.id.clone()));
+                match (what, look, &job) {
+                    ("distance", Some(look), _) => {
                         let mm = params.as_f64().unwrap();
-                        earlier::set_distance(&mut shop.s, &sheet, mm).unwrap();
+                        earlier::set_distance(&mut shop.s, &look.key, mm).unwrap();
                     }
-                    "tick" => {
-                        let job = earlier::Look::of(&shop.s).unwrap().offers()[0].id.clone();
-                        let ids = [&job];
+                    ("tick", _, Some(job)) => {
                         let some = params.as_bool().unwrap();
-                        tick(&mut shop.s, if some { &ids } else { &[] });
+                        tick(
+                            &mut shop.s,
+                            if some {
+                                std::slice::from_ref(&job)
+                            } else {
+                                &[]
+                            },
+                        );
                     }
                     _ => {}
                 }
                 read(&mut shop.s);
-                match what {
+                let mut done = match what {
                     "distance" | "tick" => {
                         let nothing = json!({ "ids": one, "dx_mm": 0.25, "dy_mm": 0.0 });
                         shop.run("object.move", nothing)
@@ -211,20 +301,40 @@ fn what_is_kept_changes_no_result() {
                         Ok(done) => done,
                         Err(e) => json!(e.to_string()),
                     },
+                };
+                // Counted for the whole process, and made anew for each session.
+                if let Some(done) = done.as_object_mut() {
+                    done.remove("doc_id");
+                    done.remove("machine_id");
                 }
+                done
             });
             let at = format!("seed {seed}, step {step}: {what} {params}");
+            let kinds = [
+                "shape.move",
+                "object.reload",
+                "job.set_media",
+                "job.set_plotter",
+            ];
+            if let Some(k) = kinds.iter().position(|k| *k == what)
+                && done[0].is_object()
+            {
+                swapped[k] += 1;
+            }
             assert_eq!(done[0], done[1], "{at}");
             assert_eq!(design(&shops[0]), design(&shops[1]), "{at}");
             let now = shops
                 .each_ref()
                 .map(|shop| earlier::around::found(&shop.s, shop.s.doc()));
             assert_eq!(now[0], now[1], "{at}");
+            boxes_are_right(&shops[0], &at);
             near += now[0].as_ref().map_or(0, |f| f.too_near.len());
             shops[1].s.forget_outlines();
         }
-        kept += shops[0].s.earlier_work().outlines;
+        known += shops[0].s.earlier_work().known;
     }
     assert!(near > 100, "{near}");
-    assert!(kept > 0);
+    // What was looked up and not measured, and that all of it really happened.
+    assert!(known > 1000, "{known}");
+    assert!(swapped.iter().all(|n| *n > 10), "{swapped:?}");
 }

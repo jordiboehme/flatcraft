@@ -118,6 +118,11 @@ impl CutSheets {
     }
 }
 
+/// Whether `doc` has a group by shape.
+pub(crate) fn has_any(doc: &Document) -> bool {
+    by_shape(doc).next().is_some()
+}
+
 /// The groups of `doc` that arrange by shape.
 fn by_shape(doc: &Document) -> impl Iterator<Item = ObjectId> {
     let own = |g: &&flatcraft_core::nodes::GroupNode| {

@@ -2509,12 +2509,15 @@ impl Session {
     }
 
     /// What was measured to check a design against the earlier cuts, for tests.
+    /// Only with the `build-counters` feature, like [`Self::forget_outlines`].
+    #[cfg(feature = "build-counters")]
     #[doc(hidden)]
     pub fn earlier_work(&self) -> crate::by_shape::Looked {
         self.outlines.looked()
     }
 
     /// Forgets every outline and what was found with it, for tests.
+    #[cfg(feature = "build-counters")]
     #[doc(hidden)]
     pub fn forget_outlines(&mut self) {
         self.outlines = Default::default();
@@ -2563,9 +2566,10 @@ impl Session {
             self.note_in_use();
         }
         if !command.mutates_document() {
+            let open: Vec<u64> = self.docs.iter().map(DocState::id).collect();
             let snapshot = command.changes_session().then(|| self.snapshot());
             let result = run_caught(command, self, params, origin);
-            return match (result, snapshot) {
+            let done = match (result, snapshot) {
                 // Linked copies in every open document still agree.
                 (Ok(Ok(_)), Some(snapshot)) if !self.links_agree() => {
                     self.roll_back(snapshot);
@@ -2580,6 +2584,13 @@ impl Session {
                     Err(internal_error(command.id()))
                 }
             };
+            // Only now, for the snapshot held on to the shapes of a project
+            // that was closed.
+            if open.iter().any(|id| self.doc_index(*id).is_err()) {
+                let left = self.docs.iter().map(|d| &d.document);
+                self.outlines.forget_closed(left);
+            }
+            return done;
         }
         // A command that fails or is rolled back leaves the clipboard as
         // it was (and the settings of the next text): `object.cut` fills it before the checks after it.

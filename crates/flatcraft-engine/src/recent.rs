@@ -43,11 +43,16 @@ impl<K: Copy + Eq + Hash, V> Recent<K, V> {
         Some(&entry.value)
     }
 
-    /// Keeps `value`. When there is no room, first what is not `alive` goes, for
+    /// Keeps `value`, unless it alone is too heavy: then only what was there for
+    /// `key` goes. When there is no room, first what is not `alive` goes, for
     /// nobody can ask for it again, then the older half.
     pub(crate) fn put(&mut self, key: K, value: V, weight: usize, alive: impl Fn(&V) -> bool) {
+        if weight > self.most_weight {
+            self.weight -= self.all.remove(&key).map_or(0, |e| e.weight);
+            return;
+        }
         if self.is_full(weight) {
-            self.retain(|e| alive(&e.value));
+            self.keep(&alive);
         }
         while self.is_full(weight) && self.len() > 0 {
             let mut used: Vec<u64> = self.all.values().map(|e| e.used).collect();
@@ -65,6 +70,11 @@ impl<K: Copy + Eq + Hash, V> Recent<K, V> {
         };
         let was = self.all.insert(key, entry);
         self.weight = self.weight + weight - was.map_or(0, |e| e.weight);
+    }
+
+    /// Lets go of what is not `alive`.
+    pub(crate) fn keep(&mut self, alive: impl Fn(&V) -> bool) {
+        self.retain(|e| alive(&e.value));
     }
 
     fn is_full(&self, more: usize) -> bool {
@@ -98,6 +108,12 @@ mod tests {
         put(&mut kept, 8, 40);
         put(&mut kept, 8, 40);
         assert_eq!((kept.len(), kept.weight), (4, 43));
+        // Too heavy for all of the room: it is not kept, and the others stay.
+        put(&mut kept, 9, 101);
+        assert_eq!((kept.len(), kept.weight), (4, 43));
+        // Nor is what was there by its name.
+        put(&mut kept, 8, 101);
+        assert_eq!((kept.len(), kept.weight), (3, 3));
         // Too heavy for anything beside it.
         put(&mut kept, 9, 100);
         assert_eq!((kept.len(), kept.weight), (1, 100));

@@ -404,6 +404,10 @@ pub struct Looked {
     pub outlines: usize,
     /// How many were held against the pieces that are cut already.
     pub compared: usize,
+    /// How often that was known from before.
+    pub known: usize,
+    /// What is kept now: outlines, answers against earlier cuts, and packings.
+    pub kept: [usize; 3],
 }
 
 #[derive(Debug)]
@@ -482,8 +486,13 @@ impl Outlines {
     }
 
     /// See [`Looked`].
+    #[cfg(feature = "build-counters")]
     pub(crate) fn looked(&self) -> Looked {
-        self.kept().looked
+        let kept = self.kept();
+        Looked {
+            kept: [kept.traced.len(), kept.near.len(), kept.packed.len()],
+            ..kept.looked
+        }
     }
 
     /// Notes that a group is planned by shape.
@@ -503,6 +512,18 @@ impl Outlines {
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of what a project that was closed leaves behind. A packing does
+    /// not say whose it is: they go when no group of the projects `open` is by
+    /// shape. Else the next ones push them out.
+    pub(crate) fn forget_closed<'a>(&self, mut open: impl Iterator<Item = &'a Document>) {
+        let kept = &mut *self.kept();
+        kept.traced.keep(is_there);
+        kept.near.keep(is_asked);
+        if !open.any(crate::auto_group::shapes::has_any) {
+            kept.packed.clear();
+        }
     }
 
     /// The lines that `o` is cut along where it lies; `None` when nothing is, and
@@ -530,8 +551,12 @@ impl Outlines {
             sheet: Arc::as_ptr(sheet) as usize,
             distance: distance_mm.to_bits(),
         };
-        if let Some((.., near)) = self.kept().near.get(&spot) {
-            return *near;
+        {
+            let kept = &mut *self.kept();
+            if let Some((.., near)) = kept.near.get(&spot) {
+                kept.looked.known += 1;
+                return *near;
+            }
         }
         let near = self.lines(o, knife).is_none_or(|own| {
             let own = match flip {
@@ -542,9 +567,7 @@ impl Outlines {
             look(&own)
         });
         let entry = (Arc::downgrade(&o.geometry), Arc::downgrade(sheet), near);
-        let alive =
-            |(shape, sheet, _): &Verdict| shape.strong_count() > 0 && sheet.strong_count() > 0;
-        self.kept().near.put(spot, entry, 0, alive);
+        self.kept().near.put(spot, entry, 0, is_asked);
         near
     }
 
@@ -566,8 +589,7 @@ impl Outlines {
         let mut kept = self.kept();
         kept.looked.outlines += 1;
         let entry = (Arc::downgrade(&o.geometry), drawn.clone());
-        let alive = |(shape, _): &(Weak<_>, _)| shape.strong_count() > 0;
-        kept.traced.put(key, entry, points, alive);
+        kept.traced.put(key, entry, points, is_there);
         drawn
     }
 }
@@ -593,6 +615,16 @@ struct Spot {
 /// Whether they are too near there. It keeps neither the shape nor the sheet,
 /// only their places in the memory, as the outlines do.
 type Verdict = (Weak<Vec<CutPath>>, Weak<Known>, bool);
+
+/// Whether anybody can ask for the outline again.
+fn is_there((shape, _): &(Weak<Vec<CutPath>>, Drawn)) -> bool {
+    shape.strong_count() > 0
+}
+
+/// Whether anybody can ask for the verdict again.
+fn is_asked((shape, sheet, _): &Verdict) -> bool {
+    shape.strong_count() > 0 && sheet.strong_count() > 0
+}
 
 /// The shapes of the items `units` of Arrange once, which hold the `leaves` as
 /// [`crate::placement::auto_units`] has them. With `turning` each that may
@@ -953,7 +985,63 @@ mod tests {
             let other = path(&format!("M0 0H20V4H{}V30H0Z", 5 + n % 9));
             made(&object(&other, place(0.0), cut));
         }
-        assert!(kept.kept().traced.len() <= MOST_KEPT);
+    }
+
+    /// A shape of `points` points in a box of 40 x 40.
+    fn jagged(points: usize) -> CutPath {
+        let mut d = String::from("M0 40");
+        for n in 0..points {
+            let x = 40.0 * n as f64 / (points - 1) as f64;
+            d += &format!("L{x} {}", if n % 2 == 0 { 0 } else { 10 });
+        }
+        drawn(&(d + "L40 40Z"))
+    }
+
+    fn lying(shape: Vec<CutPath>) -> Object {
+        let b = Rect::new(0.0, 0.0, 40.0, 40.0);
+        Object::shape_only(Arc::new(shape), b, Default::default(), Default::default())
+    }
+
+    /// The answer about a shape is never taken for one that got its place in the
+    /// memory, also when its outline is forgotten already.
+    #[test]
+    fn an_answer_is_never_for_another_shape() {
+        let (kept, sheet) = (Outlines::default(), Arc::new(Known::nothing()));
+        let mut o = lying(vec![drawn("M0 0H40V40H0Z")]);
+        let ask = |o: &Object, says: bool| {
+            let mut asked = false;
+            let near = kept.is_near((o, Knife::default()), None, (&sheet, 5.0), |_| {
+                asked = true;
+                says
+            });
+            (near, asked)
+        };
+        assert_eq!(ask(&o, true), (true, true));
+        assert_eq!(ask(&o, false), (true, false), "known");
+        // The outline holds on to the place in the memory too.
+        kept.kept().traced = Recent::new(MOST_KEPT, MOST_POINTS);
+        // Written over where it lies, when nothing else holds on to it.
+        Arc::make_mut(&mut o.geometry)[0] = drawn("M0 0H40V40H30V9H0Z");
+        assert_eq!(ask(&o, false), (false, true));
+    }
+
+    /// One outline that is too large to be kept leaves the others there.
+    #[test]
+    fn a_very_large_outline_throws_no_other_out() {
+        let kept = Outlines::default();
+        kept.kept().traced = Recent::new(MOST_KEPT, 100);
+        let mut all: Vec<Object> = (4..9).map(|n| lying(vec![jagged(n)])).collect();
+        all.push(lying(vec![jagged(300)]));
+        let made = || {
+            let before = TRACED.with(std::cell::Cell::get);
+            for o in &all {
+                kept.of(o, Knife::default()).unwrap();
+            }
+            TRACED.with(std::cell::Cell::get) - before
+        };
+        assert_eq!(made(), 6);
+        assert_eq!(made(), 1, "only the large one");
+        assert_eq!(made(), 1);
     }
 
     /// The lines held against an earlier cut are the ones made where it lies.
