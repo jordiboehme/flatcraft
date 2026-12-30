@@ -3623,6 +3623,9 @@ fn the_check_of_a_cutter_with_a_panel_says_what_to_set() {
     beside(&h, "Material", line);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    // The line about the blade stands over it: it may have to scroll.
+    h.get_by_label(line).scroll_to_me();
+    h.run_plan();
     h.get_by_label(line).hover();
     h.run_plan();
     h.run_plan();

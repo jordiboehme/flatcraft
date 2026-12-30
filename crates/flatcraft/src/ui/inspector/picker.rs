@@ -1,9 +1,9 @@
-//! What the pickers of the inspector share (fonts, hands): a button that
+//! What the pickers share (fonts, hands, blades): a button that
 //! looks like the panel's combo boxes, the popup under it with a list that
 //! scrolls, and the rows of the list.
 
 use egui::accesskit::Role;
-use egui::{Id, Response, Sense, Ui, vec2};
+use egui::{Id, Key, Response, Sense, Ui, vec2};
 
 use super::super::metrics;
 use super::super::settings::set_name;
@@ -13,7 +13,7 @@ use super::blocks;
 const ARROW: (f32, f32) = (0.7, 0.45);
 
 /// What a picker did in this frame.
-pub(super) struct Shown<R> {
+pub(crate) struct Shown<R> {
     /// The button.
     pub button: Response,
     /// The list shows, or does from the next frame on.
@@ -24,7 +24,7 @@ pub(super) struct Shown<R> {
 /// The button that says `label` and, while it is open, the popup `id`
 /// under it, `width` wide. `body` draws what is in it and hears whether it
 /// opened in this frame; what it gives back is picked and closes the popup.
-pub(super) fn show<R>(
+pub(crate) fn show<R>(
     ui: &mut Ui,
     id: Id,
     label: &str,
@@ -99,7 +99,7 @@ fn button(ui: &mut Ui, label: &str, open: bool) -> Response {
 }
 
 /// The scroll area of the list in the popup `id`, `height` high.
-pub(super) fn list(id: Id, height: f32) -> egui::ScrollArea {
+pub(crate) fn list(id: Id, height: f32) -> egui::ScrollArea {
     egui::ScrollArea::vertical()
         .id_salt(id.with("list"))
         .max_height(height)
@@ -113,7 +113,7 @@ pub(super) fn list(id: Id, height: f32) -> egui::ScrollArea {
 /// the screen reader, what shows is drawn by the caller. The id belongs to
 /// what the row is for, so a click and the keys stay with it whatever else
 /// comes or goes.
-pub(super) fn row(ui: &mut Ui, id: Id, height: f32, name: &str, selected: bool) -> Response {
+pub(crate) fn row(ui: &mut Ui, id: Id, height: f32, name: &str, selected: bool) -> Response {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let r = ui.interact(rect, id, Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(Role::ListBoxOption, true, selected, name));
@@ -124,7 +124,7 @@ pub(super) fn row(ui: &mut Ui, id: Id, height: f32, name: &str, selected: bool) 
 
 /// What is under a row: the picked one, the one under the pointer and the
 /// one that has the keys look different.
-pub(super) fn ground(ui: &Ui, r: &Response, selected: bool) {
+pub(crate) fn ground(ui: &Ui, r: &Response, selected: bool) {
     if !ui.is_rect_visible(r.rect) {
         return;
     }
@@ -143,4 +143,21 @@ pub(super) fn ground(ui: &Ui, r: &Response, selected: bool) {
         let inside = egui::StrokeKind::Inside;
         (ui.painter()).rect_stroke(r.rect, round, line, inside);
     }
+}
+
+/// Where a key goes from the row `at` of `n`.
+pub(crate) fn next(ui: &Ui, at: usize, n: usize) -> Option<usize> {
+    let pressed = |key| ui.input(|i| i.key_pressed(key));
+    let to = if pressed(Key::ArrowDown) {
+        (at + 1).min(n - 1)
+    } else if pressed(Key::ArrowUp) {
+        at.saturating_sub(1)
+    } else if pressed(Key::Home) {
+        0
+    } else if pressed(Key::End) {
+        n - 1
+    } else {
+        at
+    };
+    (to != at).then_some(to)
 }

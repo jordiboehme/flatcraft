@@ -482,7 +482,7 @@ fn two_windows_lose_nothing() {
 }
 
 #[test]
-fn offsets_are_named_only_with_a_source() {
+fn offsets_are_named_only_by_the_blade_files() {
     let d = dirs();
     let mut s = ready(&d);
     // A copy of the preset is the same plotter.
@@ -496,15 +496,8 @@ fn offsets_are_named_only_with_a_source() {
         "simulator:jinka-xl-pro-721",
         "own-jinka",
     ] {
-        let sixty = s.named_offset(preset, 60.0).unwrap();
-        assert_eq!(sixty.offset_mm, 0.23);
-        assert_eq!(sixty.source, "From the manual of the Jinka XL Pro.");
-        let older = s.named_offset(preset, 45.0).unwrap();
-        assert_eq!(older.offset_mm, 0.38);
-        assert_eq!(
-            older.source,
-            "From the manual of the older Jinka XL and JK. Check it with a small test cut."
-        );
+        assert_eq!(s.named_offset(preset, 60.0), Some(0.23));
+        assert_eq!(s.named_offset(preset, 45.0), Some(0.38));
         assert_eq!(s.named_offset(preset, 52.5), None);
     }
     for deg in [45.0, 60.0] {
@@ -826,13 +819,16 @@ fn the_first_blade_is_named_also_after_a_pen() {
         let d = dirs();
         let mut s = ready(&d);
         s.add_tool(&m, pen("Fineliner"), None).unwrap();
-        assert!(stored(&d, &m).asks_first_blade());
+        assert!(stored(&d, &m).asks_first_blade(&s.materials.data));
         assert_eq!(stored(&d, &m).tools[0].name, unknown);
         s.add_tool(&m, blade_60(), Some(45.0)).unwrap();
         let there = &stored(&d, &m).tools[0];
         assert_eq!(there.name, "45° blade");
         assert_eq!((there.angle_deg, there.offset_mm), (Some(45.0), None));
-        assert!(!stored(&d, &m).asks_first_blade(), "asked once");
+        assert!(
+            !stored(&d, &m).asks_first_blade(&s.materials.data),
+            "asked once"
+        );
         // A later angle of that blade changes nothing.
         s.add_tool(&m, blade(30.0, 0.2, "30° blade"), Some(60.0))
             .unwrap();

@@ -313,6 +313,26 @@ pub fn dot_colour(d: Dot, t: &Tokens) -> Color32 {
     d.colour(t)
 }
 
+/// Paints the caret of something that folds, around `c`: right while folded,
+/// down while open.
+pub(crate) fn caret(p: &egui::Painter, c: egui::Pos2, open: bool, color: Color32) {
+    let s = 3.5;
+    let pts = if open {
+        vec![
+            c + vec2(-s, -s * 0.6),
+            c + vec2(s, -s * 0.6),
+            c + vec2(0.0, s * 0.8),
+        ]
+    } else {
+        vec![
+            c + vec2(-s * 0.6, -s),
+            c + vec2(-s * 0.6, s),
+            c + vec2(s * 0.8, 0.0),
+        ]
+    };
+    p.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+}
+
 /// Paints `text` on one line, at most `width` wide (cut short with "..."),
 /// vertically centred on `at` and aligned at its x as `align` says.
 /// Returns the painted rect.
@@ -625,24 +645,8 @@ fn header_row(
         if !sub {
             p.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, rule));
         }
-        // The caret: right while folded, down while open.
         let c = egui::pos2(rect.left() + 5.0, rect.center().y);
-        let s = 3.5;
-        let pts = if open {
-            vec![
-                c + vec2(-s, -s * 0.6),
-                c + vec2(s, -s * 0.6),
-                c + vec2(0.0, s * 0.8),
-            ]
-        } else {
-            vec![
-                c + vec2(-s * 0.6, -s),
-                c + vec2(-s * 0.6, s),
-                c + vec2(s * 0.8, 0.0),
-            ]
-        };
-        let caret = if resp.hovered() { ink } else { dim };
-        p.add(egui::Shape::convex_polygon(pts, caret, egui::Stroke::NONE));
+        caret(p, c, open, if resp.hovered() { ink } else { dim });
         let font = if sub {
             metrics::subsection_title()
         } else {
@@ -1384,7 +1388,7 @@ pub fn hide_tip_button(ui: &mut Ui, t: &Tokens) -> bool {
 
 /// The X of a hint card: its `name`, its hover card and why it is dimmed.
 /// Its frame shows under the pointer and on the keyboard's focus.
-fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
+pub(crate) fn x_button(ui: &mut Ui, t: &Tokens, name: &str, card: &str, why: Option<&str>) -> bool {
     let size = metrics::ICON_SMALL;
     let tex = icons::texture(ui.ctx(), Icon::Close, size);
     let image =

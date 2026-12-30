@@ -226,6 +226,30 @@ pub enum ToastAction {
         was: Box<flatcraft_engine::machine_tools::RemovedTool>,
         card: String,
     },
+    /// Undoes an answer to "Which blade is in your ...?"
+    /// ([`super::FlatCraftApp::take_blade_back`]). [`Self::ChangeBlade`] stands
+    /// beside it.
+    BladeBack {
+        machine: flatcraft_engine::machines::MachineId,
+        set: Box<flatcraft_engine::machine_tools::BladeSet>,
+    },
+    /// Opens the blade `tool` of `machine` to type another offset. Never the
+    /// action of a toast itself, only the second button ([`Self::beside`]).
+    ChangeBlade {
+        machine: flatcraft_engine::machines::MachineId,
+        tool: String,
+    },
+    /// Opens the blade that is in `machine` in Machines, from the notice of
+    /// the file that closed that question
+    /// ([`super::FlatCraftApp::pick_blade_of`]).
+    PickBlade {
+        machine: flatcraft_engine::machines::MachineId,
+    },
+    /// The Undo of the note after that question was put away: asks about
+    /// `machine` again. Keeps a lifetime.
+    AskBlade {
+        machine: flatcraft_engine::machines::MachineId,
+    },
     /// Puts the values `before` of an own preset back while it is still
     /// `after` ([`super::FlatCraftApp::change_preset_of`]).
     ValuesBack {
@@ -299,13 +323,28 @@ impl ToastAction {
             | Self::PresetBack { .. }
             | Self::ValuesBack { .. }
             | Self::ToolBack { .. }
+            | Self::BladeBack { .. }
+            | Self::AskBlade { .. }
             | Self::RestoreEntries { .. }
             | Self::ShowTip { .. }
             | Self::ShowHint { .. }
             | Self::UndoRemove { .. } => UNDO,
+            Self::ChangeBlade { .. } => super::blade_question::CHANGE,
+            Self::PickBlade { .. } => super::blade_question::SET_BLADE,
             Self::OpenJobs => super::put_on_list::OPEN_JOBS,
             Self::Rate { .. } => super::outcome::RATE_TAP,
             Self::ChangeRating { .. } => super::outcome::CHANGE_TAP,
+        }
+    }
+
+    /// What a second button beside this one does, if there is one.
+    pub fn beside(&self) -> Option<Self> {
+        match self {
+            Self::BladeBack { machine, set } => Some(Self::ChangeBlade {
+                machine: machine.clone(),
+                tool: set.blade_id().to_string(),
+            }),
+            _ => None,
         }
     }
 
@@ -320,6 +359,10 @@ impl ToastAction {
             Self::PresetBack { card, .. }
             | Self::ValuesBack { card, .. }
             | Self::ToolBack { card, .. } => card,
+            Self::BladeBack { .. } => super::blade_question::BACK_CARD,
+            Self::ChangeBlade { .. } => super::blade_question::CHANGE_CARD,
+            Self::PickBlade { .. } => super::blade_question::SET_BLADE_CARD,
+            Self::AskBlade { .. } => super::blade_question::ASK_AGAIN_CARD,
             Self::RestoreEntries { .. } => RESTORE_CARD,
             Self::ShowTip { .. } | Self::ShowHint { .. } => super::inspector::hide::UNDO_HIDE_CARD,
             Self::UndoRemove { .. } => super::jobs::cut_list::UNDO_CARD,
@@ -447,6 +490,7 @@ impl Toast {
             self.action,
             Some(
                 ToastAction::ShowTip { .. }
+                    | ToastAction::AskBlade { .. }
                     | ToastAction::ShowHint { .. }
                     | ToastAction::UndoRemove { .. }
                     | ToastAction::OpenJobs
@@ -860,6 +904,8 @@ fn card(
     // laid out first, so the × on top of it wins its own clicks.
     let bg = ui.painter().add(egui::Shape::Noop);
     let mut clicked = None;
+    // Where its button starts.
+    let mut below = f32::INFINITY;
     let inner = frame.show(ui, |ui| {
         ui.set_width(width - 2.0 * pad);
         ui.horizontal_top(|ui| {
@@ -911,10 +957,22 @@ fn card(
                         }
                     }
                     Some(action) => {
-                        let b = ui.button(action.label());
-                        super::groups::card(&b, action.label(), action.card(), None, false);
-                        if b.clicked() {
-                            clicked = Some(Event::Action(toast.id, action.clone()));
+                        let mut button = |ui: &mut egui::Ui, action: &ToastAction| {
+                            let b = ui.button(action.label());
+                            super::groups::card(&b, action.label(), action.card(), None, false);
+                            below = below.min(b.rect.top() - metrics::SPACE_4);
+                            if b.clicked() {
+                                clicked = Some(Event::Action(toast.id, action.clone()));
+                            }
+                        };
+                        match action.beside() {
+                            Some(second) => {
+                                ui.horizontal(|ui| {
+                                    button(ui, action);
+                                    button(ui, &second);
+                                });
+                            }
+                            None => button(ui, action),
                         }
                     }
                     None => {}
@@ -937,14 +995,14 @@ fn card(
     });
     let rect = inner.response.rect;
     let id = egui::Id::unique(("flatcraft-toast", toast.id));
-    // Only a toast with a file is clicked as a whole; any other body
-    // leaves the clicks to its button.
+    // Only a toast with a file is clicked as a whole, down to its button;
+    // any other body leaves the clicks to its button.
     let sense = if toast.reveal.is_some() {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let body = ui.interact(rect, id, sense);
+    let body = ui.interact(rect.with_max_y(rect.bottom().min(below)), id, sense);
     let mut event = clicked;
     if let Some(file) = &toast.reveal {
         let label = super::files::reveal_label();

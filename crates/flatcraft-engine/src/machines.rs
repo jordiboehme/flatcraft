@@ -133,6 +133,11 @@ pub struct Remembered {
     /// is already cut on each sheet ([`crate::earlier`]). New in 0.6.0.
     #[serde(skip_serializing_if = "crate::earlier::Earlier::is_blank")]
     pub earlier: crate::earlier::Earlier,
+    /// The question which blade is in was answered, put away, or passed by
+    /// with a job: it is not asked again
+    /// ([`crate::session::Session::blade_question`]). New in 0.6.0.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blade_answered: bool,
 }
 
 /// A tool that is not in the list of its machine any more.

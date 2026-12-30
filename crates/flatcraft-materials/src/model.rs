@@ -27,20 +27,38 @@ pub struct Blade {
     /// The angle of the blade; omitted when it is not known.
     #[serde(default)]
     pub angle_deg: Option<f64>,
-    /// The offsets a manual names for this blade. Never a guess.
+    /// Its offsets. Where each is from stands in a comment of the file.
     #[serde(default)]
     pub offsets: Vec<BladeOffset>,
+    /// Who makes it. A blade with a maker is one to pick by name, on every
+    /// plotter: it has the one offset [`Self::offset_mm`] and says what it
+    /// [`Self::suits`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_mm: Option<f64>,
+    /// What it is for, in a few words: "thick material".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suits: Option<String>,
+    /// How thick its shank is, for the holder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shank_mm: Option<f64>,
+    /// One more sentence for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
-/// The offset of a blade on some plotters, from a manual.
+/// The offset of a blade on some plotters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BladeOffset {
     /// The plotter profiles it is for.
     pub profiles: Vec<String>,
     pub offset_mm: f64,
-    /// Where it is from, as the person reads it under the field.
-    pub source: String,
+    /// 0.5.0 wanted a line that says where it is from. Files with one still
+    /// load; it is not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// One anchor of a force or speed mapping: a device value and what it means
