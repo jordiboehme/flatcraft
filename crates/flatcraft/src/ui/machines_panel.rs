@@ -318,15 +318,18 @@ fn waits_card(w: &WaitsFirst) -> String {
         WaitsFirst::Job {
             name, more: false, ..
         } => format!(
-            "Opens Jobs with \"{name}\" picked. It waits for you: a start check, a folder to pick, or a pause here or on the plotter."
+            "Opens Jobs with \"{}\" picked. It waits for you: a start check, a folder to pick, or a pause here or on the plotter.",
+            super::groups::kept(name)
         ),
         WaitsFirst::Job {
             name, more: true, ..
         } => format!(
-            "Opens Jobs with \"{name}\" picked, the job that waits for you the longest. The others are in the same list."
+            "Opens Jobs with \"{}\" picked, the job that waits for you the longest. The others are in the same list.",
+            super::groups::kept(name)
         ),
         WaitsFirst::Machine { name } => format!(
-            "Opens Jobs. No job waits, but {name} needs you: its line at the top of the list says what to do."
+            "Opens Jobs. No job waits, but {} needs you: its line at the top of the list says what to do.",
+            super::groups::kept(name)
         ),
     }
 }

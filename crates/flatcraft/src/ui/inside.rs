@@ -946,6 +946,7 @@ pub(crate) fn draw(
 
 /// The card of the banner's path.
 pub fn banner_card(name: &str) -> String {
+    let name = crate::ui::groups::kept(name);
     format!(
         "You are inside '{name}'. Click a shape to pick it, or click in a hole to pick just the hole. Everything else waits outside."
     )

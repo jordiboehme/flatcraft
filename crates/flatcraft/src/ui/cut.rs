@@ -1635,7 +1635,7 @@ fn no_warm_up_card(job: &JobResult) -> String {
         true => NO_WARM_UP_EARLIER_CARD,
         false => NO_WARM_UP_CARD,
     };
-    format!("{WARM_UP_CARD} {why}")
+    crate::ui::groups::with_note(WARM_UP_CARD, &format!(" {why}"))
 }
 
 /// The simulation's line when there was no room for the alignment cut.
@@ -1842,9 +1842,9 @@ fn step_picker(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions:
         }
         let row = row.on_hover_cursor(egui::CursorIcon::PointingHand);
         let card = if failed {
-            format!("{STEP_PICK_CARD} {FAILED_TIME_CARD}")
+            crate::ui::groups::with_note(STEP_PICK_CARD, &format!(" {FAILED_TIME_CARD}"))
         } else if time == "-" {
-            format!("{STEP_PICK_CARD} {NOTHING_TIME_CARD}")
+            crate::ui::groups::with_note(STEP_PICK_CARD, &format!(" {NOTHING_TIME_CARD}"))
         } else {
             STEP_PICK_CARD.to_string()
         };
@@ -3198,6 +3198,7 @@ pub fn cut_selected_card(names: &[String]) -> String {
         [first @ .., last] if n <= 3 => format!("{} and {last}", first.join(", ")),
         _ => format!("{} and {} more", names[..3].join(", "), n - 3),
     };
+    let listed = crate::ui::groups::kept(&listed);
     format!(
         "Sends only what you selected in Layout, once: {count} ({listed}). Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
     )
@@ -3324,7 +3325,7 @@ fn cut_selected_item(
         .collect();
     let mut card = cut_selected_card(&names);
     if snap.too_large().is_some() {
-        card = format!("{card} {CUT_SELECTED_ALONE}");
+        card = crate::ui::groups::with_note(&card, &format!(" {CUT_SELECTED_ALONE}"));
     }
     super::groups::card(&r, CUT_SELECTED, &card, selected.err(), true);
     settings::set_name(ui, &r, CUT_SELECTED);
@@ -3472,10 +3473,13 @@ fn send_main(
     }
     let r = ui.add_enabled(ready, button);
     let card = match &snap.plotter {
-        Some(p) => format!(
-            "{SEND_CARD} Sends to: {}. {SEND_KEY_NOTE}",
-            transport_text(&p.transport, snap)
-        ),
+        Some(p) => {
+            let to = format!(" Sends to: {}.", transport_text(&p.transport, snap));
+            format!(
+                "{} {SEND_KEY_NOTE}",
+                crate::ui::groups::with_note(SEND_CARD, &to)
+            )
+        }
         None => format!("{SEND_CARD} {SEND_KEY_NOTE}"),
     };
     super::groups::card(&r, &label, &card, gate.err(), false);

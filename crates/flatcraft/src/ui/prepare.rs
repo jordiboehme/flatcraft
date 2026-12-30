@@ -2567,16 +2567,16 @@ pub fn mat_card(snap: &Snapshot) -> String {
         super::inspector::job::MAT_CARD
     };
     let mut card = if snap.uncalibrated_mat() {
-        format!("{card} {UNCALIBRATED_NOTE}")
+        crate::ui::groups::with_note(card, &format!(" {UNCALIBRATED_NOTE}"))
     } else {
         card.to_string()
     };
     if let Some(r) = snap.roll {
-        card.push(' ');
-        card.push_str(&roll_used_line(match &snap.on_roll {
+        let used = roll_used_line(match &snap.on_roll {
             Some(OnRoll::Fits(start)) => start.used_mm(),
             _ => r.used_length_mm(),
-        }));
+        });
+        card = crate::ui::groups::with_note(&card, &format!(" {used}"));
     }
     card
 }

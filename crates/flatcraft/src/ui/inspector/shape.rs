@@ -59,6 +59,7 @@ pub fn shapes_card(n: usize) -> String {
 
 /// The card of the Shape section, inside the object `name`.
 pub fn section_card(name: &str) -> String {
+    let name = crate::ui::groups::kept(name);
     format!(
         "The shape you picked inside '{name}'. Move, resize or turn it with the handles or the Position and size fields."
     )

@@ -862,7 +862,10 @@ fn settings(ui: &mut Ui, about: &About<'_>, t: &Tokens, asks: &mut Vec<Ask>) {
     let fresh = line(ui, |ui| {
         let r = ui.add_enabled(nothing.is_none(), egui::Button::new(NEW_SHEET));
         let what = match sheet.several {
-            true => format!("{NEW_SHEET_CARD} Only this one: {}.", place.sheet()),
+            true => crate::ui::groups::with_note(
+                NEW_SHEET_CARD,
+                &format!(" Only this one: {}.", place.sheet()),
+            ),
             false => NEW_SHEET_CARD.to_string(),
         };
         card(&r, NEW_SHEET, &what, nothing, false);

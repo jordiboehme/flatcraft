@@ -439,7 +439,7 @@ pub(in crate::ui) fn panel(
         HEADING_CARD
     };
     let card = match linked_note(snap) {
-        Some(n) => format!("{base} {n}"),
+        Some(n) => crate::ui::groups::with_note(base, &format!(" {n}")),
         None => base.to_string(),
     };
     blocks::heading(ui, &title, &sub, &card);
@@ -541,7 +541,7 @@ fn nothing_cut(snap: &Snapshot) -> Vec<String> {
 
 fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let mut card = match linked_note(snap) {
-        Some(n) => format!("{CUT_CARD} {n}"),
+        Some(n) => crate::ui::groups::with_note(CUT_CARD, &format!(" {n}")),
         None => CUT_CARD.to_string(),
     };
     let why = nothing_cut(snap);
@@ -1021,9 +1021,9 @@ fn overcut_row(ui: &mut Ui, snap: &Snapshot, why: Option<&str>, actions: &mut Ve
         ),
     };
     let card = if mixed {
-        format!(
-            "{OVERCUT_CARD} {OVERCUT_MIXED} {}",
-            calc::hint(Kind::Length)
+        calc::with_hint(
+            &crate::ui::groups::with_note(OVERCUT_CARD, &format!(" {OVERCUT_MIXED}")),
+            Kind::Length,
         )
     } else {
         format!("{OVERCUT_CARD} {}", calc::hint(Kind::Length))
@@ -1096,7 +1096,7 @@ fn position(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         POSITION,
         title,
         &match linked_note(snap) {
-            Some(n) => format!("{card} {n}"),
+            Some(n) => crate::ui::groups::with_note(card, &format!(" {n}")),
             None => card.to_string(),
         },
         &summary,
@@ -1428,7 +1428,7 @@ pub fn source_file(snap: &Snapshot) -> (String, String) {
                 .unwrap_or_default(),
             format!(
                 "The file these objects were imported from: {}. FlatCraft keeps its own copy in the project; Reload reads the file again after you changed it.",
-                one.display()
+                crate::ui::groups::kept(&one.display().to_string())
             ),
         ),
         many => (

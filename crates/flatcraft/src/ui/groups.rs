@@ -115,6 +115,8 @@ enum Side {
     Inside,
     /// Below the pointer, or above it.
     Pointer { above: bool },
+    /// Below the pointer, with more room to it.
+    Plot,
 }
 
 /// egui's own gap between a widget and its tooltip.
@@ -141,7 +143,7 @@ impl Side {
     /// The places to try in turn; empty for egui's own ones.
     fn aligns(self) -> &'static [RectAlign] {
         match self {
-            Side::Under | Side::Pointer { above: false } => &[],
+            Side::Under | Side::Pointer { above: false } | Side::Plot => &[],
             Side::Beside => &BESIDE,
             Side::Inside => &INSIDE,
             Side::Pointer { above: true } => &ABOVE,
@@ -151,6 +153,7 @@ impl Side {
     fn gap(self) -> f32 {
         match self {
             Side::Inside => metrics::SPACE_8,
+            Side::Plot => metrics::SPACE_12,
             _ => CARD_GAP,
         }
     }
@@ -163,9 +166,8 @@ impl Side {
         let under = first.into_iter().chain(first[0].symmetries());
         let own = self.aligns().iter().copied();
         let tries: Vec<egui::Rect> = match self {
-            Side::Inside => own.collect::<Vec<_>>(),
-            Side::Under | Side::Pointer { above: false } => {
-                under.chain(RectAlign::MENU_ALIGNS).collect()
+            Side::Under | Side::Pointer { above: false } | Side::Plot => {
+                under.chain(RectAlign::MENU_ALIGNS).collect::<Vec<_>>()
             }
             _ => own.chain(RectAlign::MENU_ALIGNS).collect(),
         }
@@ -232,9 +234,10 @@ impl Opened {
             return;
         }
         let ctx = &resp.ctx;
-        let (now, at) = ctx.input(|i| (i.time, i.pointer.hover_pos()));
-        // On the way to a button in the card nothing moves.
-        if !at.is_some_and(|p| resp.rect.contains(p)) {
+        let now = ctx.input(|i| i.time);
+        // On the way to a button in the card nothing moves. egui also takes
+        // a pointer a little outside the widget for one on it.
+        if !(resp.hovered() || resp.contains_pointer()) {
             self.since = now;
             return;
         }
@@ -263,8 +266,9 @@ pub fn set_always_full(ctx: &egui::Context, on: bool) {
 /// The one way a hover card is drawn. A text with a rest starts with its
 /// short part and grows after [`metrics::CARD_GROWS_AFTER_S`]: the full text
 /// chooses the place, and the short one starts at the same corner, so nothing
-/// moves when it grows. Above its thing the card is full from the start: a
-/// short one would leave a gap there.
+/// moves when it grows. A card that begins above its thing is full from the
+/// start: a short one would leave a gap there. So is one that lies on its
+/// thing ([`Side::Inside`]).
 fn show_card(
     resp: &Response,
     side: Side,
@@ -274,9 +278,6 @@ fn show_card(
     mut extra: impl FnMut(&mut Ui),
 ) {
     let ctx = &resp.ctx;
-    let whole = full(text);
-    let always = ctx.data(|d| d.get_temp(always_full_id())).unwrap_or(false);
-    let rest = parts(text).1.is_some() && !always;
     let room = |style: &egui::Style| match side {
         // No wider than the tile, with the gap on both sides.
         Side::Inside => {
@@ -292,7 +293,11 @@ fn show_card(
         if !tip.popup.is_open() {
             continue;
         }
-        if matches!(side, Side::Pointer { .. }) {
+        let whole = full(text);
+        let always = ctx.data(|d| d.get_temp(always_full_id())).unwrap_or(false);
+        let rest = parts(text).1.is_some() && !always && side != Side::Inside;
+        let at_pointer = matches!(side, Side::Pointer { .. } | Side::Plot);
+        if at_pointer {
             tip.popup = tip.popup.at_pointer();
         }
         if !rest {
@@ -311,10 +316,11 @@ fn show_card(
         let Some(anchor) = tip.popup.get_anchor_rect() else {
             continue;
         };
-        let thing = match side {
-            // One large widget, and a card for each of its parts.
-            Side::Pointer { .. } => egui::util::hash((title, text)),
-            _ => 0,
+        // One large widget, and a card for each of its parts.
+        let thing = if at_pointer {
+            egui::util::hash((title, text))
+        } else {
+            0
         };
         let mut open = Opened::follow(resp, thing);
         let style = ctx.global_style();
@@ -322,7 +328,7 @@ fn show_card(
         let content = egui::vec2(content.x.max(open.extra.x), content.y + open.extra.y);
         let size = content + egui::Frame::popup(&style).total_margin().sum();
         let place = side.place(anchor, size, ctx.content_rect());
-        if place.bottom() <= anchor.top() {
+        if place.top() < anchor.top() {
             open.grown = true;
         }
         open.wait(resp);
@@ -419,6 +425,12 @@ pub fn keep_clicks(ui: &egui::Ui, rect: egui::Rect, id: egui::Id) {
 /// neighbours.
 pub fn card_inside(resp: &Response, title: &str, description: &str) {
     show_card(resp, Side::Inside, title, description, None, |_| {});
+}
+
+/// The card of a plot: below the pointer, with more room to it, so the
+/// points around it stay in sight.
+pub fn card_on_plot(resp: &Response, title: &str, description: &str) {
+    show_card(resp, Side::Plot, title, description, None, |_| {});
 }
 
 /// A card next to the pointer, for a part of a large widget (a handle on

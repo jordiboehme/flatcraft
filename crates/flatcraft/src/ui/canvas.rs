@@ -3974,7 +3974,10 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             };
             let card = super::tools::Setting::ScaleHandle.card();
             if auto_group::scales_about_centre(snap, &ids) {
-                let card = format!("{card} {}", auto_group::COPY_CENTRE_NOTE);
+                let card = crate::ui::groups::with_note(
+                    card,
+                    &format!(" {}", auto_group::COPY_CENTRE_NOTE),
+                );
                 let above = matches!(i, 0 | 1 | 4);
                 super::groups::card_at_pointer(resp, title, &card, aspect_lock(snap, &ids), above);
                 return;

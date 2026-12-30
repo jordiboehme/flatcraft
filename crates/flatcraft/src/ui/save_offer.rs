@@ -128,7 +128,7 @@ pub fn folder_name(folder: &Path) -> String {
 pub fn saves_into(folder: &Path) -> String {
     format!(
         "Saves into {}. {PICK_FOLDER} to change it.",
-        folder.display()
+        crate::ui::groups::kept(&folder.display().to_string())
     )
 }
 

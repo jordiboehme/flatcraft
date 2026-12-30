@@ -990,7 +990,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
     /// The hover card of `setting` on `r`.
     fn card(&self, r: &Response, label: &str, setting: Setting, extra: CardExtra<'_>) {
         let base = match extra.note {
-            Some(note) => format!("{} {note}", setting.card()),
+            Some(note) => crate::ui::groups::with_note(setting.card(), &format!(" {note}")),
             None => setting.card().to_string(),
         };
         let text = match setting.number_kind() {

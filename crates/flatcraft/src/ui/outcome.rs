@@ -553,7 +553,7 @@ pub fn rating_card(e: &CutEntry) -> String {
     if !r.note.is_empty() {
         parts.push(format!("Note: {}", r.note));
     }
-    parts.join(" ")
+    crate::ui::groups::kept(&parts.join(" "))
 }
 
 /// The Job card's line: "Last time with this material: 26 Nov 2026, force

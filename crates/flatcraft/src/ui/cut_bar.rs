@@ -555,11 +555,14 @@ pub fn line_description(preset: &str) -> String {
 
 /// The card of a preset that a pick gives to `machine`.
 pub fn pick_card(machine: &str, preset: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
+    let preset = crate::ui::groups::kept(preset);
     format!("{machine} works with {preset} from now on. Jobs you sent already stay as they are.")
 }
 
 /// The card of the preset `machine` uses already.
 pub fn in_use_card(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!("{machine} uses this preset now. Pick it and this job goes there.")
 }
 
@@ -651,11 +654,11 @@ fn start_rows(ui: &mut Ui, cx: &mut BarCx) {
         let missed = short(start.along_mm, along).or_else(|| short(start.across_mm, across));
         if let Some(missed) = missed {
             let real = start_gap_smaller(&mm(missed), &mm(start.along_mm), &mm(start.across_mm));
-            card = format!("{card} {real}");
+            card = crate::ui::groups::with_note(&card, &format!(" {real}"));
         }
         if start.ahead_mm > 0.0 {
             let ahead = START_GAP_AHEAD.replace("{ahead}", &mm(start.ahead_mm));
-            card = format!("{card} {ahead}");
+            card = crate::ui::groups::with_note(&card, &format!(" {ahead}"));
         }
     }
     let card = calc::with_hint(&card, Kind::Length);
@@ -767,7 +770,10 @@ pub fn machine_and_preset(snap: &Snapshot) -> String {
 
 /// The card of the Machine combo, here and on Layout's Job card.
 pub fn machine_card_now(snap: &Snapshot) -> String {
-    format!("{MACHINE_CARD} Now: {}.", machine_and_preset(snap))
+    crate::ui::groups::with_note(
+        MACHINE_CARD,
+        &format!(" Now: {}.", machine_and_preset(snap)),
+    )
 }
 
 /// What the closed list says in a combo box `width` wide, for a machine
@@ -822,20 +828,24 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
         .iter()
         .find(|p| p.id == m.profile_id)
         .map_or(m.profile_id.as_str(), |p| p.name.as_str());
+    let preset = groups::kept(preset);
+    let name = groups::kept(&m.name);
     let saves = match &m.saving() {
         SaveTo::Ask => " It asks where to save at every send.".to_string(),
-        SaveTo::Remember(Some(p)) => format!(" It saves into {}.", p.display()),
+        SaveTo::Remember(Some(p)) => format!(
+            " It saves into {}.",
+            crate::ui::groups::kept(&p.display().to_string())
+        ),
         SaveTo::Remember(None) => String::new(),
     };
     if let Some(own) = design_preset(m, snap) {
+        let own = groups::kept(own);
         return format!(
-            "Your machine {}. This design writes its file with the plotter preset {own}.{saves} Pick the machine to go back to {preset}.",
-            m.name
+            "Your machine {name}. This design writes its file with the plotter preset {own}.{saves} Pick the machine to go back to {preset}."
         );
     }
     format!(
-        "Your machine {}. It uses the plotter preset {preset}.{saves} Pick it and this job goes there.",
-        m.name
+        "Your machine {name}. It uses the plotter preset {preset}.{saves} Pick it and this job goes there."
     )
 }
 
@@ -1069,7 +1079,7 @@ pub fn machine_list(
                     groups::card(
                         &r,
                         &add,
-                        &format!("Adds a machine called {} and picks it for this job. You can rename it later.", p.name),
+                        &format!("Adds a machine called {} and picks it for this job. You can rename it later.", groups::kept(&p.name)),
                         usb.then_some(super::manage_machines::USB_WHY),
                         true,
                     );
@@ -1237,7 +1247,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             ui.end_row();
         } else if let Some(blade) = blade_text(snap) {
             let card = match &snap.tool.only {
-                Some(only) => format!("{} {only}", blade_card(snap)),
+                Some(only) => crate::ui::groups::with_note(blade_card(snap), &format!(" {only}")),
                 None => blade_card(snap).to_string(),
             };
             let card = card.as_str();
@@ -1481,10 +1491,9 @@ pub fn bar_number(
 ) -> BarNumber {
     let shown = value.or(unset).unwrap_or(preset);
     let changed = value.is_some_and(|v| v != preset);
-    let card = format!(
-        "{} From {lo} to {hi}. {}",
-        setting.card(),
-        calc::hint(Kind::Plain)
+    let card = calc::with_hint(
+        &crate::ui::groups::with_note(setting.card(), &format!(" From {lo} to {hi}.")),
+        Kind::Plain,
     );
     label(ui, label_text, &card, None);
     let mut out = None;
@@ -2133,6 +2142,7 @@ pub const EDIT_MATERIAL: &str = "Open in Materials...";
 
 /// The card of [`EDIT_MATERIAL`] for the material `name`.
 pub fn edit_material_card(name: &str) -> String {
+    let name = crate::ui::groups::kept(name);
     format!(
         "Opens {name} in Materials: your setting, what FlatCraft suggests and how sure it is, its tips and your notes. Make your own copy there to change its facts."
     )

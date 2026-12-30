@@ -306,7 +306,7 @@ pub(in crate::ui) fn section(
     let differs = !writes && draft.has_changes() && draft.ask(o, &snap.hands).is_some();
     let linked = o.and_then(|o| o.link_group);
     let card = if linked.is_some_and(|g| snap.group_size(g) > 1) {
-        format!("{SECTION_CARD} {}", text::LINKED_CARD)
+        crate::ui::groups::with_note(SECTION_CARD, &format!(" {}", text::LINKED_CARD))
     } else if o.is_none() {
         MARKER_CARD.to_string()
     } else {
@@ -917,7 +917,7 @@ pub fn own_writing(
     let text = line_note(&run);
     let note = ui.label(egui::RichText::new(text.as_str()).color(t.text_dim));
     let card = match other {
-        Some(name) => format!("{card} It is in the project {name}."),
+        Some(name) => crate::ui::groups::with_note(card, &format!(" It is in the project {name}.")),
         None => card.to_owned(),
     };
     groups::card(&note, &text, &card, None, false);

@@ -68,7 +68,7 @@ const DIALOG_STEPS: &str = "Save as files, one for each step";
 /// starting with `card`.
 pub fn card_of(card: &str, profile: Option<&PlotterProfile>) -> String {
     match profile.and_then(stick_note) {
-        Some(note) => format!("{card} {note}"),
+        Some(note) => crate::ui::groups::with_note(card, &format!(" {note}")),
         None => card.to_string(),
     }
 }

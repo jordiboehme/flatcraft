@@ -27,7 +27,7 @@ use flatcraft_materials::setting::SettingState;
 use super::list::{Conv, Units};
 use super::{Do, MaterialsWindowState, text};
 use crate::ui::canvas::{Wheel, wheel_events};
-use crate::ui::groups::{card, card_at_pointer};
+use crate::ui::groups::{card, card_on_plot};
 use crate::ui::icons::Icon;
 use crate::ui::theme::Tokens;
 use crate::ui::{IconLook, icon_button, metrics, outcome};
@@ -813,9 +813,9 @@ fn marks_of(d: &Detail, conv: Option<&Conv>, units: Units) -> (Vec<Placed>, usiz
         let label = hover_text(c, short);
         let mut hint = label.clone();
         if c.hidden {
-            hint.push_str(&format!(" {}", text::POINT_HIDDEN));
+            hint = crate::ui::groups::with_note(&hint, &format!(" {}", text::POINT_HIDDEN));
         } else if !c.in_pool {
-            hint.push_str(&format!(" {}", text::POINT_OTHER_POOL));
+            hint = crate::ui::groups::with_note(&hint, &format!(" {}", text::POINT_OTHER_POOL));
         }
         push(
             mark,
@@ -1311,8 +1311,8 @@ pub(super) fn show(
         });
         let hint = text::envelope_hint(inp.machine_name);
         match &name {
-            Some(n) => card_at_pointer(&bg, n, &hint, None, false),
-            None => card_at_pointer(&bg, text::PLOT_TITLE, text::PLOT_HINT, None, false),
+            Some(n) => card_on_plot(&bg, n, &hint),
+            None => card_on_plot(&bg, text::PLOT_TITLE, text::PLOT_HINT),
         }
     }
     select

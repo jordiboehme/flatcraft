@@ -178,7 +178,7 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         ),
     };
     for (w, n) in &elsewhere {
-        hint.push_str(&format!(" {}", marker_card(*w, *n)));
+        hint = groups::with_note(&hint, &format!(" {}", marker_card(*w, *n)));
     }
     groups::card(&resp, "Workspace", &hint, None, false);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Workspace"));

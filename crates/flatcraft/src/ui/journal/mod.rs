@@ -362,6 +362,7 @@ pub fn many_picked_rail(n: usize) -> String {
 
 /// The card of [`USE_HERE`] while the design `design` is open.
 pub fn use_here_card(design: &str) -> String {
+    let design = crate::ui::groups::kept(design);
     format!(
         "Puts this job's material and passes on {design}, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
     )

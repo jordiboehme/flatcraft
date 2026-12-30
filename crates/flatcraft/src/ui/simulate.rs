@@ -1988,7 +1988,7 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
             ui,
             id,
             title,
-            &format!("{card} {SIMULATING_CARD}"),
+            &crate::ui::groups::with_note(card, &format!(" {SIMULATING_CARD}")),
             "...",
             true,
             |ui| match id {

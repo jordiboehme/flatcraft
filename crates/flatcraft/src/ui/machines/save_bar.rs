@@ -39,12 +39,15 @@ pub fn save_for(machine: &str) -> String {
 }
 
 pub fn save_for_card(copy: &str, machine: &str) -> String {
+    let copy = crate::ui::groups::kept(copy);
+    let machine = crate::ui::groups::kept(machine);
     format!(
         "Makes your own preset {copy} with these values and uses it for {machine}. The built-in one stays as it is, so you can always go back."
     )
 }
 
 fn save_new_card(copy: &str) -> String {
+    let copy = crate::ui::groups::kept(copy);
     format!(
         "Makes your own preset {copy} with these values. The built-in one and your machines stay as they are."
     )
@@ -56,6 +59,9 @@ pub fn save_only_for(machine: &str) -> String {
 }
 
 pub fn save_only_card(copy: &str, machine: &str, preset: &str) -> String {
+    let copy = crate::ui::groups::kept(copy);
+    let machine = crate::ui::groups::kept(machine);
+    let preset = crate::ui::groups::kept(preset);
     format!(
         "Makes your own preset {copy} with these values and uses it for {machine} only. {preset} stays as it is."
     )

@@ -191,9 +191,10 @@ pub fn switch_card(t: PatternTest, plotter: Option<&PlotterProfile>) -> Cow<'sta
         });
     }
     match line {
-        Some(line) if t == PatternTest::ForceLadder => {
-            Cow::Owned(format!("{} {line}", test_card(t)))
-        }
+        Some(line) if t == PatternTest::ForceLadder => Cow::Owned(crate::ui::groups::with_note(
+            test_card(t),
+            &format!(" {line}"),
+        )),
         _ => Cow::Borrowed(test_card(t)),
     }
 }
@@ -263,16 +264,22 @@ fn body(
     }
 
     let f = patterns::frontier(&tp.tests, &tp.ladder);
-    let width_card = format!(
-        "{WIDTH_CARD} The narrowest it can be is {} mm: the widest test that is on, plus the border. {}",
-        smallest(f.min_width()),
-        calc::hint(Kind::Length)
+    let width_card = crate::ui::groups::with_note(
+        WIDTH_CARD,
+        &format!(
+            " The narrowest it can be is {} mm: the widest test that is on, plus the border.",
+            smallest(f.min_width())
+        ),
     );
-    let height_card = format!(
-        "{HEIGHT_CARD} The lowest it can be is {} mm: all its tests in one row, plus the border. {}",
-        smallest(f.min_height()),
-        calc::hint(Kind::Length)
+    let width_card = calc::with_hint(&width_card, Kind::Length);
+    let height_card = crate::ui::groups::with_note(
+        HEIGHT_CARD,
+        &format!(
+            " The lowest it can be is {} mm: all its tests in one row, plus the border.",
+            smallest(f.min_height())
+        ),
     );
+    let height_card = calc::with_hint(&height_card, Kind::Length);
     if let Some(v) = mm_row(ui, "Width", &width_card, (key, "width"), w) {
         actions.push(set(json!({ "width_mm": v })));
     }

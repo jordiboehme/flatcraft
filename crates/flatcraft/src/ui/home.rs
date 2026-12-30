@@ -851,16 +851,7 @@ fn recent_row(
             Vec2::new(locate_w, h),
         );
         let l = ui.place(locate, egui::Button::new("Locate..."));
-        groups::card(
-            &l,
-            "Locate...",
-            &format!(
-                "{name} is no longer at {}. Show FlatCraft where it went, and the list points there from now on.",
-                row.path.display()
-            ),
-            None,
-            false,
-        );
+        groups::card(&l, "Locate...", &locate_card(&name, &row.path), None, false);
         if l.clicked() {
             actions.push(Action::LocateRecent(row.path.clone()));
         }
@@ -1029,13 +1020,22 @@ pub const DISCARD_BODY: &str = "There is no undo for it. Your saved project file
 /// The line of the Discard question for a copy without one.
 pub const DISCARD_UNSAVED_BODY: &str = "There is no undo for it.";
 
+/// The card of Locate on a project that is gone from `path`.
+pub fn locate_card(name: &str, path: &std::path::Path) -> String {
+    let name = groups::kept(name);
+    format!(
+        "{name} is no longer at {}. Show FlatCraft where it went, and the list points there from now on.",
+        groups::kept(&path.display().to_string())
+    )
+}
+
 /// The card of a recovered row.
 pub fn recovered_row_card(entry: &flatcraft_engine::recovery::Entry) -> String {
-    let name = &entry.name;
+    let name = groups::kept(&entry.name);
     match &entry.original {
         Some(path) => format!(
             "A copy of {name} with changes that were never saved. Its project file: {}",
-            path.display()
+            groups::kept(&path.display().to_string())
         ),
         None => format!("A copy of {name} that has no project file yet."),
     }

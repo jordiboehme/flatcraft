@@ -654,12 +654,12 @@ fn values(
                     Override::Force => Setting::Force,
                     Override::Passes => Setting::Passes,
                 };
-                let card = format!(
-                    "{} From {} to {}. {}",
-                    setting.card(),
-                    range[0],
-                    range[1],
-                    calc::hint(Kind::Plain)
+                let card = calc::with_hint(
+                    &crate::ui::groups::with_note(
+                        setting.card(),
+                        &format!(" From {} to {}.", range[0], range[1]),
+                    ),
+                    Kind::Plain,
                 );
                 let eleven = which == Override::Speed && eleven_shown(st, snap);
                 let mut v = f64::from(value);
@@ -906,10 +906,9 @@ fn weed_mm(
 ) -> (Option<f64>, Option<Action>) {
     let mut v = value;
     let mut typed = false;
-    let card = format!(
-        "{} From {lo} to {hi} mm. {}",
-        setting.card(),
-        calc::hint(Kind::Length)
+    let card = calc::with_hint(
+        &crate::ui::groups::with_note(setting.card(), &format!(" From {lo} to {hi} mm.")),
+        Kind::Length,
     );
     let row = blocks::row_dimmed(ui, label, &card, why, source, |ui| {
         // The field fills the value column, less the unit after it.
@@ -1231,6 +1230,7 @@ pub fn tips_summary(snap: &Snapshot) -> String {
 
 /// The card of the Material tips section for the material `name`.
 pub fn tips_card(name: &str) -> String {
+    let name = crate::ui::groups::kept(name);
     format!(
         "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Machines, under Presets; notes on a material go in Materials, under Your notes."
     )
@@ -1314,7 +1314,10 @@ fn preset_notes(
     super::super::groups::card(
         &r,
         heading,
-        &format!("Your notes on {preset}. {change}"),
+        &format!(
+            "Your notes on {}. {change}",
+            crate::ui::groups::kept(preset)
+        ),
         None,
         false,
     );
@@ -1341,19 +1344,20 @@ pub fn steady_feed_row(
 ) -> (String, String) {
     let why = plotter.and_then(flatcraft_engine::materials::steady_feed_why);
     let on = m.track_enhancing && why.is_none();
-    let mut card = format!(
-        "{} It comes from the material {}. {}",
+    let mut card = crate::ui::groups::with_note(
         Setting::TrackEnhancing.card(),
-        m.name,
-        if built_in {
-            STEADY_COPY_TO_CHANGE
-        } else {
-            STEADY_EDIT_TO_CHANGE
-        }
+        &format!(
+            " It comes from the material {}. {}",
+            m.name,
+            if built_in {
+                STEADY_COPY_TO_CHANGE
+            } else {
+                STEADY_EDIT_TO_CHANGE
+            }
+        ),
     );
     if let Some(why) = why.filter(|_| m.track_enhancing) {
-        card.push(' ');
-        card.push_str(why);
+        card = crate::ui::groups::with_note(&card, &format!(" {why}"));
     }
     (if on { "On" } else { "Off" }.to_string(), card)
 }
@@ -1409,8 +1413,8 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         blocks::note(ui, "Pick a material first.", t.text_dim);
         return;
     };
-    let from = format!("It comes from the material {}.", m.name);
-    let depth_card = format!("{} {from}", Setting::BladeDepthHint.card());
+    let from = format!(" It comes from the material {}.", m.name);
+    let depth_card = crate::ui::groups::with_note(Setting::BladeDepthHint.card(), &from);
     let (depth, depth_card) = match m.blade_depth {
         _ if m.no_cap => ("No numbered cap".to_string(), NO_NUMBERED_CAP.to_string()),
         Some(d) => (d.to_string(), depth_card),
@@ -1429,7 +1433,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     blocks::value_row(
         ui,
         "Overcut",
-        &format!("{} {from}", Setting::Overcut.card()),
+        &crate::ui::groups::with_note(Setting::Overcut.card(), &from),
         &format!("{} mm", m.overcut_mm),
     );
     let (steady, steady_card) = steady_feed_row(m, built_in(snap, m), snap.cut_plotter.as_ref());
@@ -1442,7 +1446,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     blocks::value_row(
         ui,
         "Corner mode",
-        &format!("{} {from}", Setting::CornerMode.card()),
+        &crate::ui::groups::with_note(Setting::CornerMode.card(), &from),
         &corner_mode_text(m.corner_mode),
     );
     job_buttons(ui, snap, actions);
@@ -1513,7 +1517,9 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let on = lsh_why.is_none() && force == Some(now);
             let r = ui.add_enabled(lsh_why.is_none(), egui::Button::selectable(on, label));
             let card = match force {
-                Some(f) => format!("{} {label}: force {f}.", text::LSH_HINT),
+                Some(f) => {
+                    crate::ui::groups::with_note(text::LSH_HINT, &format!(" {label}: force {f}."))
+                }
                 None => text::LSH_HINT.to_string(),
             };
             groups::card(&r, label, &card, lsh_why, false);
@@ -1670,12 +1676,10 @@ pub fn suggestion_card(s: &Suggestion, type_hint: Option<&str>) -> String {
         super::super::materials_window::text::SUGGESTION_HINT
     );
     if !s.based_on.trim().is_empty() {
-        card.push(' ');
-        card.push_str(s.based_on.trim());
+        card = crate::ui::groups::with_note(&card, &format!(" {}", s.based_on.trim()));
     }
     if let Some(h) = type_hint {
-        card.push(' ');
-        card.push_str(h);
+        card = crate::ui::groups::with_note(&card, &format!(" {h}"));
     }
     card
 }
@@ -1901,8 +1905,8 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
             "Last time",
             &format!(
                 "From the cut log on this computer: the newest cut with {} that you rated, else the newest cut with it. The cut: {}.",
-                e.material,
-                outcome::cut_text(e)
+                crate::ui::groups::kept(&e.material),
+                crate::ui::groups::kept(&outcome::cut_text(e))
             ),
             None,
             false,
@@ -1914,7 +1918,10 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
         super::super::groups::card(
             &b,
             &label,
-            &format!("{} The cut: {}.", outcome::ASK_HINT, outcome::cut_text(e)),
+            &crate::ui::groups::with_note(
+                outcome::ASK_HINT,
+                &format!(" The cut: {}.", outcome::cut_text(e)),
+            ),
             None,
             false,
         );

@@ -1315,6 +1315,8 @@ pub fn preset_line(name: &str) -> String {
 /// The card of the preset `preset` (its name) in the submenu of the
 /// plotter on USB `label` in Add machine.
 pub fn add_preset_card(preset: &str, label: &str) -> String {
+    let preset = crate::ui::groups::kept(preset);
+    let label = crate::ui::groups::kept(label);
     format!(
         "Adds {label} as a machine that cuts with the preset {preset}. You can change the preset later in Machines."
     )
@@ -1356,7 +1358,7 @@ fn preset_ui(ui: &mut Ui, t: &Tokens, row: &Row, p: &PresetRow, out: &mut Vec<Do
             let hint = if p.choices.is_empty() {
                 PRESET_HINT.to_string()
             } else {
-                format!("{PRESET_HINT} {PRESET_ONLY_SYSTEM}")
+                crate::ui::groups::with_note(PRESET_HINT, &format!(" {PRESET_ONLY_SYSTEM}"))
             };
             let text = egui::Label::new(RichText::new(shown).color(t.text)).sense(Sense::hover());
             let r = text_value(ui, |ui| ui.add(text));
@@ -1489,7 +1491,7 @@ fn offer_button(ui: &mut Ui, o: &Offer, out: &mut Vec<Do>) {
         &o.preset.name,
         &format!(
             "Adds a machine called {}. You can rename it.",
-            o.preset.name
+            super::groups::kept(&o.preset.name)
         ),
         None,
         true,

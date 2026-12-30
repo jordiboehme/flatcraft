@@ -74,7 +74,8 @@ fn saved_files_ui(
                 .selectable(false)
                 .sense(egui::Sense::hover()),
         );
-        card(&r, SAVED_TO, &folder.display().to_string(), None, false);
+        let whole = crate::ui::groups::kept(&folder.display().to_string());
+        card(&r, SAVED_TO, &whole, None, false);
     }
     // The names are whole: their numbers say which file is which.
     for file in files {
@@ -84,7 +85,13 @@ fn saved_files_ui(
                 .selectable(true)
                 .wrap(),
         );
-        card(&r, &name, &file.display().to_string(), None, false);
+        card(
+            &r,
+            &name,
+            &crate::ui::groups::kept(&file.display().to_string()),
+            None,
+            false,
+        );
     }
     let why = match st.files.there(first) {
         Some(true) => None,

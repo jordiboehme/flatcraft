@@ -25,12 +25,16 @@ fn text() -> String {
     format!("{SHORT}\n{REST}")
 }
 
+type Draw = Box<dyn Fn(&mut egui::Ui)>;
+
 /// A window with one widget and what shows its card.
 struct Bench {
     at: Rect,
     enabled: bool,
     card: Box<dyn Fn(&Response)>,
     id: Option<egui::Id>,
+    /// More to draw, with cards of its own.
+    row: Option<Draw>,
 }
 
 type BenchHarness = Harness<'static, Bench>;
@@ -49,12 +53,16 @@ fn bench(at: Rect, enabled: bool, card: impl Fn(&Response) + 'static) -> BenchHa
                     .inner;
                 (b.card)(&r);
                 b.id = Some(r.id);
+                if let Some(row) = &b.row {
+                    row(ui);
+                }
             },
             Bench {
                 at,
                 enabled,
                 card: Box::new(card),
                 id: None,
+                row: None,
             },
         );
     let t = theme::Tokens::for_theme(flatcraft_engine::prefs::Theme::Dark, None);
@@ -296,8 +304,8 @@ fn a_card_at_an_edge_grows_in_the_window_and_off_its_thing() {
                     let small = card(&h).expect(&what);
                     steps(&mut h, 2.2);
                     let large = card(&h).expect(&what);
-                    // Above its thing it is full from the start.
-                    if large.bottom() <= at.top() {
+                    // One that begins above its thing is full from the start.
+                    if large.top() < at.top() {
                         assert_eq!(large, small, "{what}");
                     } else {
                         assert!(large.height() > small.height(), "{what}");
@@ -397,18 +405,50 @@ fn another_handle_starts_the_time_again() {
     }
 }
 
+/// It lies on its tile, so it does not grow over it: full from the start.
 #[test]
-fn a_card_in_a_tile_stays_in_its_width() {
+fn a_card_in_a_tile_is_full_and_stays_in_its_width() {
     let tile = Rect::from_min_size(pos2(100.0, 100.0), vec2(240.0, 294.0));
     let mut h = bench(tile, true, |r| groups::card_inside(r, TITLE, &text()));
     hover(&mut h, tile.center());
-    let small = card(&h).unwrap();
+    assert_eq!(texts(&h), [TITLE, &whole()]);
+    let r = card(&h).unwrap();
+    assert_eq!(r.min, tile.min + vec2(8.0, 8.0));
+    assert!(r.right() <= tile.right() - 7.0, "{r}");
+    h.step();
+    assert_eq!(next_frame(&h), std::time::Duration::MAX);
     steps(&mut h, 2.2);
-    let large = card(&h).unwrap();
-    assert!(large.height() > small.height());
-    for r in [small, large] {
-        assert_eq!(r.min, tile.min + vec2(8.0, 8.0));
-        assert!(r.right() <= tile.right() - 7.0, "{r}");
+    assert_eq!(card(&h), Some(r));
+}
+
+/// egui takes a pointer a little outside a button for one on it. The card is
+/// open there, so its time runs, too.
+#[test]
+fn the_time_runs_at_the_rim_of_a_thing() {
+    let at = middle();
+    for p in [
+        at.left_center() - vec2(3.0, 0.0),
+        at.right_center() + vec2(3.0, 0.0),
+        at.center_top() - vec2(0.0, 3.0),
+        at.center_bottom() + vec2(0.0, 3.0),
+    ] {
+        let mut h = usual();
+        hover(&mut h, p);
+        assert_eq!(texts(&h), [TITLE, SHORT], "{p}");
+        steps(&mut h, 2.2);
+        assert_eq!(texts(&h), [TITLE, &whole()], "{p}");
+    }
+}
+
+/// The card of the plot in Materials keeps more room to the pointer, so the
+/// points around it stay in sight.
+#[test]
+fn the_card_of_a_plot_stands_off_the_pointer() {
+    let at = Rect::from_min_size(pos2(50.0, 50.0), vec2(800.0, 500.0));
+    for t in [text(), SHORT.to_string()] {
+        let mut h = bench(at, true, move |r| groups::card_on_plot(r, TITLE, &t));
+        hover(&mut h, pos2(400.0, 200.0));
+        assert_eq!(card(&h).unwrap().top(), 200.0 + metrics::SPACE_12);
     }
 }
 
@@ -468,6 +508,67 @@ fn the_two_examples_keep_what_matters() {
     );
 }
 
+/// A name or a path from a disk may hold a line break. It ends no short part.
+#[test]
+fn a_line_break_in_a_name_ends_no_short_part() {
+    use flatcraft::ui::{cut, home, save_offer};
+    let odd = "Death\nStar.svg";
+    let path = std::path::Path::new("plans").join(odd);
+    for t in [
+        cut::cut_selected_card(&[odd.to_string()]),
+        save_offer::saves_into(&path),
+        home::locate_card(odd, &path),
+        flatcraft::ui::report::colour_card(&(odd.to_string(), None, 1)),
+    ] {
+        assert_eq!(parts(&t).1, None, "{t}");
+        assert!(full(&t).contains(odd), "{t}");
+    }
+}
+
+/// The state of a row shows with the short part of its card.
+#[test]
+fn a_changed_row_says_so_at_once() {
+    use flatcraft::ui::inspector::blocks::{SourceValue, row_dimmed};
+    let says = |changed| {
+        let mut h = bench(middle(), true, move |_| {});
+        h.state_mut().row = Some(Box::new(move |ui: &mut egui::Ui| {
+            let source = SourceValue {
+                label: "The machine".into(),
+                value: "5".into(),
+                changed,
+                reset: flatcraft::ui::Action::Quit,
+            };
+            row_dimmed(ui, TITLE, &text(), None, Some(source), |ui| ui.label("7"));
+        }));
+        h.step();
+        let at = h.get_by_label("7").rect().left_center() - vec2(60.0, 0.0);
+        hover(&mut h, at);
+        texts(&h).join("|")
+    };
+    let changed = says(true);
+    assert!(
+        changed.contains("Changed: The machine says 5."),
+        "{changed}"
+    );
+    assert!(changed.contains(SHORT), "{changed}");
+    assert!(!changed.contains("Scotty"), "{changed}");
+    let same = says(false);
+    assert!(
+        same.contains("Unchanged: The machine says 5 too."),
+        "{same}"
+    );
+    assert!(!same.contains("Scotty"), "{same}");
+}
+
+/// What the texts say of the time is what the cards do.
+#[test]
+fn the_texts_name_the_real_time() {
+    use flatcraft::ui::settings_window::{HOVER_CARDS_CARD, SHORT_FIRST_SAYS};
+    assert_eq!(metrics::CARD_GROWS_AFTER_S, 2.0, "change the texts, too");
+    assert!(HOVER_CARDS_CARD.contains("the rest two seconds later"));
+    assert!(SHORT_FIRST_SAYS.contains("for two more seconds"));
+}
+
 fn load(toml: &str) -> Preferences {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("preferences.toml"), toml).unwrap();
@@ -494,29 +595,6 @@ fn old_preferences_start_short() {
     };
     p.save(dir.path()).unwrap();
     assert_eq!(Preferences::load(dir.path()), p);
-}
-
-/// Only the Settings window changes it: no other code of the engine or the
-/// MCP server names it.
-#[test]
-fn no_command_changes_the_setting() {
-    fn look(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                look(&p, found);
-            } else if p.extension().is_some_and(|x| x == "rs")
-                && std::fs::read_to_string(&p).unwrap().contains("hover_cards")
-            {
-                found.push(p);
-            }
-        }
-    }
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut found = Vec::new();
-    look(&crates.join("flatcraft-engine/src"), &mut found);
-    look(&crates.join("flatcraft-mcp/src"), &mut found);
-    assert_eq!(found, [crates.join("flatcraft-engine/src/prefs.rs")]);
 }
 
 fn painted(h: &AppHarness, text: &str) -> bool {

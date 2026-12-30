@@ -162,6 +162,7 @@ pub fn colours_lead(o: &ColourOffer) -> String {
 
 /// The hover card of a colour of the offer.
 pub fn colour_card((name, colour, shapes): &(String, Option<[u8; 3]>, usize)) -> String {
+    let name = crate::ui::groups::kept(name);
     let shapes = if *shapes == 1 {
         "1 shape".to_string()
     } else {
@@ -866,7 +867,13 @@ fn colour_offer(
             let names = names.join(", ");
             let sign = format!("+{}", others.len());
             let r = colour_name(ui, &sign, &format!("{more}: {names}"), None, t);
-            card(&r, &more, &format!("{names}."), None, false);
+            card(
+                &r,
+                &more,
+                &crate::ui::groups::kept(&format!("{names}.")),
+                None,
+                false,
+            );
         }
     });
     ui.add_space(metrics::SPACE_4);

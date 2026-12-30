@@ -193,6 +193,7 @@ pub const SEARCH_EXAMPLES: [&str; 3] = ["ORACAL", "oracal", "651"];
 
 /// The heading's card: what the panel shows and for which machine.
 pub fn heading_hint(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!(
         "The material you picked in the list. The numbers below are for {machine}, the machine picked in the toolbar."
     )
@@ -299,7 +300,10 @@ pub const NARROW_NEW_HINT: &str = "This mat has no free spot for one more ladder
 /// At the end of a ladder's card, when it uses another blade than the numbers
 /// beside it are for.
 pub fn ladder_uses(card: &str, blade: &str) -> String {
-    format!("{card} It uses the {blade}, the one picked for your step.")
+    crate::ui::groups::with_note(
+        card,
+        &format!(" It uses the {blade}, the one picked for your step."),
+    )
 }
 
 /// The force ladder's button for where it can go; `why` dims it.
@@ -539,6 +543,7 @@ pub const PLOT_TITLE: &str = "Graph";
 pub const PLOT_HINT: &str = "Speed runs across, force goes up in grams. Each shaded area is one type of material: where it and its products cut on this machine. Scroll or pinch to zoom, drag empty space to move around. Click an area or a mark to see its material on the right; right-click the mark of a cut for what you can do with it.";
 /// The card of a type's area.
 pub fn envelope_hint(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!(
         "Where this type and its products cut on {machine}: from the forces that work and the speeds of the cuts. Click to see it on the right."
     )

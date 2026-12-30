@@ -972,11 +972,17 @@ pub fn row_dimmed(
     let mut reset = None;
     let mut out = None;
     let card = match &source {
-        Some(s) if s.changed => format!(
-            "{card} Changed: {} says {}. The orange dot marks a changed value, and the arrow puts {} back.",
-            s.label, s.value, s.value
+        Some(s) if s.changed => groups::with_note(
+            card,
+            &format!(
+                " Changed: {} says {}. The orange dot marks a changed value, and the arrow puts {} back.",
+                s.label, s.value, s.value
+            ),
         ),
-        Some(s) => format!("{card} Unchanged: {} says {} too.", s.label, s.value),
+        Some(s) => groups::with_note(
+            card,
+            &format!(" Unchanged: {} says {} too.", s.label, s.value),
+        ),
         None => card.to_string(),
     };
     let (row_rect, _) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::hover());
@@ -1005,7 +1011,10 @@ pub fn row_dimmed(
                 groups::card(
                     &dresp,
                     "Changed",
-                    &format!("{label} differs from {}, which says {}.", s.label, s.value),
+                    &groups::kept(&format!(
+                        "{label} differs from {}, which says {}.",
+                        s.label, s.value
+                    )),
                     None,
                     false,
                 );
@@ -1033,7 +1042,10 @@ pub fn row_dimmed(
                 groups::card(
                     &b,
                     &name,
-                    &format!("Puts back {} from {}. One step to undo.", s.value, s.label),
+                    &groups::kept(&format!(
+                        "Puts back {} from {}. One step to undo.",
+                        s.value, s.label
+                    )),
                     None,
                     false,
                 );

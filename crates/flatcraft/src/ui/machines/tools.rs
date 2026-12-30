@@ -108,6 +108,7 @@ pub fn removed_notice(tool: &str, machine: &str) -> String {
 }
 
 pub fn back_card(tool: &str) -> String {
+    let tool = crate::ui::groups::kept(tool);
     format!("Puts {tool} back on the list with its values.")
 }
 
@@ -772,7 +773,7 @@ fn details(
         let preset = (!line.own_offset).then_some(PRESET_HINT);
         let firmware = row.firmware.then_some(FIRMWARE_OFFSET);
         for more in preset.into_iter().chain(firmware) {
-            hint = format!("{hint} {more}");
+            hint = crate::ui::groups::with_note(&hint, &format!(" {more}"));
         }
         let offset = (OFFSET, OFFSET, hint.as_str());
         let stored = millimetres(line.offset);
@@ -799,11 +800,13 @@ fn details(
         });
     } else {
         let [lo, hi] = row.speed_range;
-        let hint = format!("{SPEED_HINT} It goes from {lo} to {hi} here.");
+        let hint =
+            crate::ui::groups::with_note(SPEED_HINT, &format!(" It goes from {lo} to {hi} here."));
         let stored = line.speed.map(|v| v.to_string()).unwrap_or_default();
         field(ui, ToolField::Speed, (SPEED, SPEED, &hint), stored, out);
         let [lo, hi] = row.force_range;
-        let hint = format!("{FORCE_HINT} It goes from {lo} to {hi} here.");
+        let hint =
+            crate::ui::groups::with_note(FORCE_HINT, &format!(" It goes from {lo} to {hi} here."));
         let stored = line.force.map(|v| v.to_string()).unwrap_or_default();
         field(ui, ToolField::Force, (FORCE, FORCE, &hint), stored, out);
     }

@@ -73,6 +73,8 @@ pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs.
 
 /// How a hover card starts: the row and its section.
 pub const HOVER_CARDS: &str = "Hover cards";
+/// What its first choice says under the row.
+pub const SHORT_FIRST_SAYS: &str = "A card says what the thing does. Rest the pointer for two more seconds and it grows to the full text.";
 /// Its card.
 pub const HOVER_CARDS_CARD: &str = "How much a card like this says at first. Short first: what the thing does, the rest two seconds later. Always full: everything at once.";
 
@@ -1936,11 +1938,7 @@ fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
                 row("hover_cards"),
                 &mut d.hover_cards,
                 &[
-                    (
-                        HoverCards::ShortFirst,
-                        "Short first",
-                        "A card says what the thing does. Rest the pointer for two more seconds and it grows to the full text.",
-                    ),
+                    (HoverCards::ShortFirst, "Short first", SHORT_FIRST_SAYS),
                     (
                         HoverCards::AlwaysFull,
                         "Always full",

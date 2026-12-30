@@ -458,7 +458,7 @@ fn suggestion(ui: &mut Ui, p: &Panel, t: &Tokens, out: &mut Vec<Do>) {
     let main = d.pools.first();
     let sug = main.and_then(|(_, s)| s.as_ref());
     let hint = match &d.type_hint {
-        Some(h) => format!("{} {h}", text::SUGGESTION_HINT),
+        Some(h) => crate::ui::groups::with_note(text::SUGGESTION_HINT, &format!(" {h}")),
         None => text::SUGGESTION_HINT.to_string(),
     };
     let summary = sug.map_or_else(String::new, |s| {
@@ -614,7 +614,8 @@ fn suggested(ui: &mut Ui, p: &Panel, s: &Suggestion, hint: &str, t: &Tokens, out
         ] {
             let on = why.is_none() && now == Some(force);
             let r = ui.add_enabled(why.is_none(), egui::Button::selectable(on, label));
-            let hint = format!("{} {label}: force {force}.", text::LSH_HINT);
+            let hint =
+                crate::ui::groups::with_note(text::LSH_HINT, &format!(" {label}: force {force}."));
             card(&r, label, &hint, why.as_deref(), false);
             let ask = Do::SetValues {
                 speed: s.speed,
@@ -931,7 +932,7 @@ fn cut_line(p: &Panel, c: &CutPoint) -> String {
 
 /// The card of a cut's line: where and how, and its grams.
 fn cut_hint(c: &CutPoint) -> String {
-    let mut s = text::CUT_HINT.to_string();
+    let mut s = String::new();
     if let (Some(at), Some(m)) = (&c.at, &c.machine_name) {
         s.push_str(&format!(" Cut on {} on {m}.", outcome::day(at)));
     }
@@ -944,7 +945,7 @@ fn cut_hint(c: &CutPoint) -> String {
     if !c.in_pool {
         s.push_str(" With another blade setting or another number of passes than the suggestion.");
     }
-    s
+    crate::ui::groups::with_note(text::CUT_HINT, &s)
 }
 
 /// The button `r` of a row that names its thing by an id. A click of the

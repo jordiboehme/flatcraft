@@ -246,7 +246,7 @@ pub fn section(
             .and_then(|o| o.link_group)
             .is_some_and(|g| snap.group_size(g) > 1)
     }) {
-        format!("{SECTION_CARD} {LINKED_CARD}")
+        crate::ui::groups::with_note(SECTION_CARD, &format!(" {LINKED_CARD}"))
     } else {
         SECTION_CARD.to_string()
     };
@@ -387,7 +387,7 @@ fn body(
     // Texts that differ show an empty field: a typed value sets them all.
     let mixed_card = |card: String, mixed: bool| {
         if mixed {
-            format!("{card} {MIXED_CARD}")
+            crate::ui::groups::with_note(&card, &format!(" {MIXED_CARD}"))
         } else {
             card
         }
@@ -395,9 +395,9 @@ fn body(
     let size = texts[0].1.size_mm;
     let size_mixed = common(texts.iter().map(|(_, t)| t.size_mm)).is_none();
     let size_card = if missing {
-        format!(
-            "{SIZE_CARD} {SIZE_MISSING_CARD} {}",
-            calc::hint(Kind::Length)
+        calc::with_hint(
+            &crate::ui::groups::with_note(SIZE_CARD, &format!(" {SIZE_MISSING_CARD}")),
+            Kind::Length,
         )
     } else {
         format!("{SIZE_CARD} {}", calc::hint(Kind::Length))

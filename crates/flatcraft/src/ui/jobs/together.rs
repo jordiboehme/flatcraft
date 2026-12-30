@@ -136,6 +136,7 @@ pub fn no_plan_text(e: &dyn std::fmt::Display) -> String {
 
 /// The card of [`CUT`] for the machine it goes to.
 pub fn cut_card(machine: &str) -> String {
+    let machine = crate::ui::groups::kept(machine);
     format!(
         "Makes one job of the ticked designs for {machine}. The start check comes first, so nothing moves yet. The ticks go away, and what does not fit stays ticked for the next sheet."
     )

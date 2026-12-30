@@ -712,7 +712,7 @@ pub fn show_rail_at(
                 &format!("Open {}", kind.called()),
                 &format!(
                     "{}. This is {}. Click anywhere on the strip to open it.{}",
-                    summary.full(),
+                    groups::kept(&summary.full()),
                     kind.what(),
                     summary
                         .filter
