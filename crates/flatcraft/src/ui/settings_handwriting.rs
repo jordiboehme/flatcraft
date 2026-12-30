@@ -237,6 +237,23 @@ impl HandwritingPage {
         self.check.is_some() || !self.waiting.is_empty()
     }
 
+    /// What is checked, for the question before quitting; `None` when no
+    /// file is.
+    pub fn checks(&self) -> Option<String> {
+        let n = self.files.saturating_sub(self.waiting.len());
+        let file = match &self.check {
+            Some(check) => check.file(),
+            None => file_name(self.waiting.front()?),
+        };
+        Some(checking(&file, n.max(1), self.files))
+    }
+
+    /// Files were picked, and the person has not pressed OK or read what is
+    /// wrong with them.
+    pub fn has_news(&self) -> bool {
+        !self.picked.is_empty() || !self.messages.is_empty()
+    }
+
     /// A name is being typed: Escape is for its field.
     pub(super) fn typing(&self) -> bool {
         self.rename.as_ref().is_some_and(|r| r.typing)

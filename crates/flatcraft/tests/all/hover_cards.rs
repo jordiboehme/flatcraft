@@ -1160,7 +1160,6 @@ const NO_CARDS: &[(&str, &str)] = &[
         "materials_window/text.rs",
         "This square was cut with another blade than the",
     ),
-    ("mod.rs", "FlatCraft quits by itself when it is done. If"),
     (
         "outcome.rs",
         "Through in some places and into the backing in",
