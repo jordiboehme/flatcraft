@@ -389,6 +389,9 @@ impl FlatCraftApp {
                     material: None,
                     only: false,
                 });
+                if let Some((entry, step)) = &of {
+                    self.count_again(id, entry, *step);
+                }
                 let now = (self.clock)();
                 self.ui.jobs.rest_until = Some(now + SEND_REST);
                 ctx.request_repaint_after(SEND_REST);
@@ -404,6 +407,27 @@ impl FlatCraftApp {
                 }
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// The new job `id` repeats the one of `entry`. When that broke off and
+    /// gave its pieces back to the cut list, they count for the new job now,
+    /// as after "Cut together". One step of several does not cut a piece whole.
+    fn count_again(&mut self, id: JobId, entry: &str, step: Option<usize>) {
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        let was = (jobs.iter()).find(|j| j.id != id && j.cut_log_entry.as_deref() == Some(entry));
+        let Some(was) = was else {
+            return;
+        };
+        if step.is_some() && was.steps.len() > 1 {
+            return;
+        }
+        let st = &mut self.ui.jobs;
+        if st.cut.ticks.sent_again(id, was.id) {
+            st.cut.numbers_changed();
+            let name = jobs.iter().find(|j| j.id == id).unwrap_or(was);
+            st.together.jobs.push((id, name.name.clone()));
         }
     }
 

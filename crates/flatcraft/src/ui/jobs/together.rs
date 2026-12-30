@@ -326,7 +326,7 @@ pub struct Together {
     question: Option<Go>,
     after: Option<After>,
     /// The jobs made here that are not over.
-    jobs: Vec<(JobId, String)>,
+    pub(super) jobs: Vec<(JobId, String)>,
     saving: Option<Saving>,
     asks: Vec<Ask>,
     /// "Place next to earlier cuts" for the ticked designs.

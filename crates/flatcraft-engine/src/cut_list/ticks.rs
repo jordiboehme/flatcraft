@@ -81,6 +81,8 @@ struct Job {
     /// The clicks counted when it was made: a later tick has a higher one.
     at: u64,
     took: Vec<Share>,
+    /// The job it repeats ([`Ticks::sent_again`]).
+    again: Option<JobId>,
 }
 
 /// The rows of the list with their ticks and numbers, as last given to
@@ -97,6 +99,8 @@ pub struct Ticks {
     shown: Vec<Row>,
     clicks: u64,
     jobs: HashMap<JobId, Job>,
+    /// What a job that was not done gave back, for when it is run again.
+    given: HashMap<JobId, Vec<(Row, u32)>>,
 }
 
 impl Ticks {
@@ -231,10 +235,34 @@ impl Ticks {
     pub fn sent(&mut self, job: JobId, placed: &[(Row, u32)], left: &[(Row, u32)]) {
         let took = self.take(placed, left);
         if !took.is_empty() {
-            let at = self.clicks;
-            self.jobs.insert(job, Job { at, took });
+            let (at, again) = (self.clicks, None);
+            self.jobs.insert(job, Job { at, took, again });
         }
         self.show();
+    }
+
+    /// `job` repeats `of`, which was not done and gave its pieces back. Those
+    /// the list still asks for are in `job` now, as with [`Self::sent`]: never
+    /// more than a row asks for by now, and none for a row that is gone, or
+    /// that has neither a tick nor "left". True when it took any.
+    pub fn sent_again(&mut self, job: JobId, of: JobId) -> bool {
+        let mut took = Vec::new();
+        for (row, given) in self.given.remove(&of).unwrap_or_default() {
+            let asks = self.shown.contains(&row) || self.left(&row).is_some();
+            if !self.here(&row) || !asks {
+                continue;
+            }
+            let wanted = self.wanted(&row);
+            let pieces = given.min(wanted);
+            took.push(self.take_of(&row, pieces, Some(wanted - pieces)));
+        }
+        let any = !took.is_empty();
+        if any {
+            let (at, again) = (self.clicks, Some(of));
+            self.jobs.insert(job, Job { at, took, again });
+        }
+        self.show();
+        any
     }
 
     /// The sheet of a click was saved as a file: the rows change as with
@@ -252,23 +280,28 @@ impl Ticks {
                 continue;
             }
             let rest = left.iter().find(|(r, _)| r == row).map(|(_, n)| *n);
-            self.set_left(row, rest.filter(|n| *n > 0));
-            if self.left(row).is_none() {
-                self.order.retain(|r| r != row);
-            }
-            // This click used up the person's tick: it says nothing any
-            // more about what older jobs took.
-            self.mark_tick(row, false);
-            if let Some(state) = self.rows.get_mut(row) {
-                state.look = false;
-            }
-            took.push(Share {
-                row: row.clone(),
-                pieces: *pieces,
-                tick_changed: false,
-            });
+            took.push(self.take_of(row, *pieces, rest));
         }
         took
+    }
+
+    /// Takes `pieces` out of `row`, which then asks for `rest`.
+    fn take_of(&mut self, row: &Row, pieces: u32, rest: Option<u32>) -> Share {
+        self.set_left(row, rest.filter(|n| *n > 0));
+        if self.left(row).is_none() {
+            self.order.retain(|r| r != row);
+        }
+        // This click used up the person's tick: it says nothing any
+        // more about what older jobs took.
+        self.mark_tick(row, false);
+        if let Some(state) = self.rows.get_mut(row) {
+            state.look = false;
+        }
+        Share {
+            row: row.clone(),
+            pieces,
+            tick_changed: false,
+        }
     }
 
     /// `job` is over, `done` or else cancelled or failed. A job that was
@@ -290,12 +323,18 @@ impl Ticks {
     /// whichever order they end. When in doubt a piece is offered again
     /// rather than lost.
     pub fn ended(&mut self, job: JobId, done: bool) -> bool {
-        let Some(Job { at, took }) = self.jobs.remove(&job) else {
+        let Some(Job { at, took, again }) = self.jobs.remove(&job) else {
             return false;
         };
         if done {
             return false;
         }
+        let given: Vec<(Row, u32)> = took.iter().map(|s| (s.row.clone(), s.pieces)).collect();
+        // The person may run either of the two again.
+        if let Some(of) = again {
+            self.given.insert(of, given.clone());
+        }
+        self.given.insert(job, given);
         let mut back = false;
         for share in took {
             let Some(state) = self.rows.get(&share.row) else {
