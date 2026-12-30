@@ -95,6 +95,14 @@ fn check(shop: &Shop, path: &Path, spacing: f64) -> Vec<Vec<Point>> {
         all.origin()
     };
     let there: Vec<Rect> = lines.iter().map(|l| bounds(l)).collect();
+    // The same line again, whichever way round, has the same box.
+    for (n, a) in there.iter().enumerate() {
+        let again = |b: &Rect| {
+            let off = [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1];
+            off.iter().all(|d| d.abs() < 1.5 * UNIT_MM)
+        };
+        assert!(!there[..n].iter().any(again), "{a:?} is cut twice");
+    }
     let by: Vec2 = corner(&there) - corner(&boxes);
     // The lines of each object: an outer one fills its box, the others lie in
     // that one.
