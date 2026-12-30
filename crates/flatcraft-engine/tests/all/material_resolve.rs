@@ -371,7 +371,10 @@ fn no_data_resolves_with_the_range_lows() {
         )
     );
     assert_eq!(p.note.as_deref(), Some(NO_DATA));
-    assert_eq!(NO_DATA, "No data yet. Every legend starts with a test cut.");
+    assert_eq!(
+        NO_DATA,
+        "No data yet for this material. Cut a force ladder to find its force, or type a force for the step."
+    );
 }
 
 #[test]

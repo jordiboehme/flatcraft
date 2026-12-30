@@ -351,7 +351,7 @@ pub fn card_text(c: &MaterialCard) -> String {
     if flatcraft_engine::troubleshoot::iron_on(m) {
         parts.push(MIRROR_TEXT.to_string());
     }
-    if !c.cut_before {
+    if !c.cut_before && m.source != ValueSource::NoData {
         parts.push(NEVER_CUT_TEXT.to_string());
     }
     parts.join("\n\n")
@@ -654,12 +654,19 @@ pub const TEST_CUT_CARD: &str = "Puts the peel test on a free spot of the mat, a
 
 /// The card of the test cut hint. What a good test cut looks like
 /// depends on the backing sheet: on one, the blade must not go through it.
-pub fn test_cut_text(material: &str, backing: bool) -> String {
+/// Without `values` nothing is known about the material: then the ladder
+/// comes first.
+pub fn test_cut_text(material: &str, backing: bool, values: bool) -> String {
     let good = if backing {
         "a good cut lets both squares peel off the backing cleanly while the triangle and the circle stay behind, and the backing shows only a light line, not a cut through it. If the backing is cut through, lower the force"
     } else {
         "a good cut goes all the way through: both squares come free and the triangle and the circle drop out. If a corner still hangs on, raise the force a little or cut again"
     };
+    if !values {
+        return format!(
+            "You have not cut {material} on this computer yet, and FlatCraft has no values for it. Cut a force ladder: a row of small squares that finds the force. Or type a force for the step and cut the peel test: {good}. A test cut is cheaper than a ruined sheet."
+        );
+    }
     format!(
         "You have not cut {material} on this computer yet, so these are starting values, not your values. Cut the peel test first and look at it: {good}. A test cut is cheaper than a ruined sheet."
     )
@@ -793,17 +800,28 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         .as_ref()
         .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
     let fold = test_cut_fold_id(&snap.step().material_id);
-    let button = peel_button(tc.peel, TEST_CUT_CARD);
-    let backing = snap.material.as_ref().is_none_or(|m| m.backing);
+    let mut button = peel_button(tc.peel, TEST_CUT_CARD);
+    let material = snap.material.as_ref();
+    let backing = material.is_none_or(|m| m.backing);
+    let values = material.is_none_or(|m| m.source != ValueSource::NoData);
+    if material.is_some_and(|m| flatcraft_engine::materials::invented_values(snap.step(), m)) {
+        // The engine would refuse it: no force to cut it with.
+        button.why = button.why.or(Some(flatcraft_materials::resolved::NO_DATA));
+    }
     if super::inspector::blocks::tip_hidden(&ctx, &fold) {
-        if test_cut_folded(ui, name, backing, button, t) {
+        let text = test_cut_text(name, backing, values);
+        if test_cut_folded(ui, name, &text, button, t) {
             actions.push(peel_action(tc.peel, snap.doc_id));
         }
         return;
     }
-    let text = test_cut_text(name, backing);
+    let text = test_cut_text(name, backing, values);
     ui.add_space(metrics::SPACE_4);
-    let issue = format!("You have not cut {name} yet. Cut the peel test first, then the design.");
+    let first = match values {
+        true => "the peel test",
+        false => "a force ladder",
+    };
+    let issue = format!("You have not cut {name} yet. Cut {first} first, then the design.");
     // The force ladder finds the force itself; an export machine has no
     // force to find.
     let export = snap
@@ -849,7 +867,7 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
 fn test_cut_folded(
     ui: &mut Ui,
     name: &str,
-    backing: bool,
+    card: &str,
     button: HintButton<'_>,
     t: &Tokens,
 ) -> bool {
@@ -865,13 +883,7 @@ fn test_cut_folded(
                 .font(metrics::secondary())
                 .color(t.text_dim),
         );
-        super::groups::card(
-            &r,
-            TEST_CUT_TITLE,
-            &test_cut_text(name, backing),
-            None,
-            false,
-        );
+        super::groups::card(&r, TEST_CUT_TITLE, card, None, false);
         let link = ui.add_enabled(
             button.why.is_none(),
             egui::Button::new(

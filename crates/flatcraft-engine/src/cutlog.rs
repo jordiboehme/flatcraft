@@ -763,8 +763,8 @@ impl Here {
 
 impl CutLog {
     /// Gives the results that name no machine model the one their plotter
-    /// has now: `model_of` says it for a result and the cut it rates, with
-    /// the first blade of that model. The first blade of such a plotter had
+    /// has now: `model_of` says it for the cut a result rates, with the
+    /// first blade of that model. The first blade of such a plotter had
     /// no id of the material data then, so it gets that, too. The file stays
     /// as it is.
     ///
@@ -773,7 +773,7 @@ impl CutLog {
     /// saw one on that plotter.
     pub(crate) fn name_models(
         &mut self,
-        model_of: impl Fn(&OwnRecord, Option<&CutEntry>) -> Option<(String, String)>,
+        model_of: impl Fn(Option<&CutEntry>) -> Option<(String, String)>,
     ) {
         if self.records.iter().all(|r| !r.record.machine.is_empty()) {
             return;
@@ -785,7 +785,7 @@ impl CutLog {
                 continue;
             }
             let entry = r.local.entry.as_deref().and_then(|id| entries.get(id));
-            let Some((model, first)) = model_of(r, entry.copied()) else {
+            let Some((model, first)) = model_of(entry.copied()) else {
                 continue;
             };
             r.record.machine = model;

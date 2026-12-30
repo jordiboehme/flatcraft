@@ -139,7 +139,7 @@ fn join(parts: &[String]) -> String {
     }
 }
 
-fn based_on(counts: &Counts, machine: &str, start: bool) -> String {
+fn based_on(counts: &Counts, machine: &str, start: Option<&Start>) -> String {
     let reports = counts.total - counts.own;
     let mut parts = Vec::new();
     if counts.own > 0 {
@@ -148,10 +148,13 @@ fn based_on(counts: &Counts, machine: &str, start: bool) -> String {
     if reports > 0 {
         parts.push(format!("{reports} from reports on {machine}"));
     }
-    if start {
+    if start.is_some() {
         parts.push("the starting guess".to_string());
     }
     if counts.total == 0 {
+        if let Some(from) = start.and_then(|s| s.worked_out_from.as_ref()) {
+            return format!("Worked out from the {from}.");
+        }
         return format!("From {}.", join(&parts));
     }
     let cuts = if counts.total == 1 { "cut" } else { "cuts" };
@@ -342,7 +345,7 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
         confidence,
         counts,
         clip,
-        based_on: based_on(&counts, input.machine_name, input.start.is_some()),
+        based_on: based_on(&counts, input.machine_name, input.start),
         note: None,
         wide: width > t + 1e-9,
         edges: post.summary(),

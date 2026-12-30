@@ -2833,8 +2833,6 @@ fn every_fresh_job_passes_its_own_checks() {
     let d = dirs();
     let mut s = session(&d);
     mixed(&mut s);
-    // Every plotter has values for this one.
-    s.doc_mut().document.job.steps[0].material_id = "adhesive-vinyl-permanent".into();
     let presets: Vec<String> = s.profiles.plotters().into_iter().map(|p| p.id).collect();
     assert!(presets.len() > 20);
     for preset in presets.iter().filter(|p| !p.starts_with("simulator:")) {

@@ -3,6 +3,7 @@ name = "Silhouette Portrait 3"
 brand = "Silhouette"
 profiles = ["silhouette-portrait-3"]
 blades = ["silhouette-ratchet"]
+starts_like = "silhouette-cameo-2"   # its start values; some are a careful guess here (docs/materials.md)
 mapping = "2026-12-29"
 
 [force]
@@ -14,7 +15,7 @@ anchors = [
   { value = 22, grams = 140.0 },
   { value = 33, grams = 210.0 },
 ]
-source = "Printed by the maker or a dealer: 210 g at the top of the scale. The numbers between are even steps"
+source = "Printed on the spec sheet: 210 g at the top of the scale. The numbers between are even steps"
 
 [speed]
 word = "speed"

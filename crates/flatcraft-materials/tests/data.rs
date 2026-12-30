@@ -155,7 +155,9 @@ fn a_report_outside_its_machine_range_is_refused() {
 
 #[test]
 fn machine_profiles_must_agree_with_the_plotter_profiles() {
-    // Only the machine of the Cameo 2, so the lists below stay short.
+    // Only the machine of the Cameo 2 stays, with the start values made for
+    // it: `agree` then has one profile to list, and a new model needs no line
+    // here.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     copy_tree(&shipped_dir(), &root);

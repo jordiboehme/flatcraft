@@ -5,8 +5,9 @@
 # one automatic-blade row says 11.
 # Picked: blade 3, force 18, speed 4. The gentle end of the middle group.
 # The sources are far apart (force 11 to 33): one of the two least certain
-# starting values. On the Cameo 5 models force 11, what a dealer prints
-# for them. Nothing solid for the Portrait 3 and 4: no value there.
+# starting values. On the Cameo 5 models force 11, what a dealer prints for
+# them. No usable list for the Portrait 3 and 4: a careful guess there, the
+# same as on the Cameo 4.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S2: https://assets.stahls.com/stahls/content/pdf/education/craft-cutter-settings-stahls-htv.pdf

@@ -156,7 +156,7 @@ pub fn check_tree(root: &Path, profiles: &[(String, Option<String>)]) -> Vec<Pro
             continue;
         }
         for material in &all {
-            let starts = machine.starts_in(&material.start);
+            let starts = materials.starts_on(machine, &material.start);
             let runs: Vec<Option<&Start>> = if starts.is_empty() {
                 vec![None]
             } else {

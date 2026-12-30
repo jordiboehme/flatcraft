@@ -2,10 +2,10 @@
 # check them with a test cut first.
 # Found: blade 1, force 8 to 10, speed 5; one source says it wants a little
 # less pressure than permanent vinyl.
-# Picked: blade 1, force 10, speed 5, the plotter maker's own value. On
-# the Cameo 5 models force 8, the gentle end: they press up to 300 g
-# instead of 210 g. The tip says to go one or two lower if the backing
-# shows deep lines.
+# Picked: blade 1, force 10, speed 5, the plotter maker's own value. On the
+# Cameo 5 models force 8, the gentle end: they press up to 300 g instead of
+# 210 g. The tip says to go one or two lower if the backing shows deep
+# lines.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
@@ -34,15 +34,6 @@ passes = 1
 source = "docs/materials.md: the plotter maker's own value"
 
 [[start]]
-machine = "silhouette-portrait-3"
-blade = "silhouette-ratchet"
-blade_depth = 1
-speed = 5
-force = 10
-passes = 1
-source = "docs/materials.md: the plotter maker's own value"
-
-[[start]]
 machine = "silhouette-cameo-5"
 blade = "silhouette-ratchet"
 blade_depth = 1
@@ -50,14 +41,3 @@ speed = 5
 force = 8
 passes = 1
 source = "docs/materials.md: the gentle end, this model presses harder"
-
-# The start value up to 0.5.0. It stays for a person who rated a cut of this
-# type back then, so the suggestion they know does not move.
-[[start_before]]
-machine = "silhouette-cameo-2"
-blade = "silhouette-ratchet"
-blade_depth = 1
-speed = 5
-force = 8
-passes = 1
-source = "docs/materials.md: gentle end of where most public sources agree"

@@ -15,7 +15,7 @@ anchors = [
   { value = 22, grams = 140.0 },
   { value = 33, grams = 210.0 },
 ]
-source = "Printed by the maker or a dealer: 210 g at the top of the scale. The numbers between are even steps"
+source = "Printed in a dealer's comparison chart of 2023: 210 g at the top of the scale. The numbers between are even steps"
 
 [speed]
 word = "speed"

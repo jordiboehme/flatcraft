@@ -1288,6 +1288,7 @@ fn narrow_it_down_is_dimmed_until_a_rated_wide_ladder() {
     ));
     // Each reason has its own card.
     let whys = [
+        NarrowWhy::NoMachine,
         NarrowWhy::NoData,
         NarrowWhy::NoRatedLadder,
         NarrowWhy::RangeNarrow,
@@ -1548,6 +1549,7 @@ fn every_detail_action_has_its_card() {
         text::SAVE_CUT_HINT,
         text::CUT_OTHER_BLADE,
         text::CUT_OLD_BLADE,
+        text::NARROW_NO_MACHINE,
         text::NARROW_NO_DATA,
         text::NARROW_NO_LADDER,
         text::NARROW_RANGE_NARROW,
@@ -2889,6 +2891,15 @@ fn save_as_my_setting_is_dimmed_for_a_material_with_no_data() {
         text::SAVE_SETTING,
         flatcraft_engine::materials::NOTHING_TO_SAVE
     ));
+    // The machine is fine: "Narrow it down" says what is missing.
+    assert!(disabled_button(&h, text::NARROW));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::NARROW,
+        text::NARROW_NO_DATA
+    ));
+    assert!(!text::NARROW_NO_DATA.contains("Pick a machine"));
 }
 
 // ------------------------------------------------- the card walk (Task 10)

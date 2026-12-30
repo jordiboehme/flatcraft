@@ -3,6 +3,7 @@ name = "Silhouette Cameo 5"
 brand = "Silhouette"
 profiles = ["silhouette-cameo-5"]
 blades = ["silhouette-ratchet"]
+starts_from = "silhouette-cameo-4"   # worked out from its start values, through grams and mm/s: a careful guess
 mapping = "2026-12-29"
 
 [force]
@@ -14,7 +15,7 @@ anchors = [
   { value = 22, grams = 200.0 },
   { value = 33, grams = 300.0 },
 ]
-source = "Printed by the maker or a dealer: 300 g at the top of the scale. The numbers between are even steps"
+source = "Printed in a dealer's comparison chart of 2023: 300 g at the top of the scale. The numbers between are even steps"
 
 [speed]
 word = "speed"

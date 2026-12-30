@@ -5,7 +5,8 @@
 # 33, two passes) is for cutting through the whole sheet, so it does not
 # count here.
 # Picked: blade 2, force 14, speed 8, the plotter maker's own value for a
-# kiss cut. Nothing solid for the Cameo 5 models: no value there.
+# kiss cut. No list names the Cameo 5 models: FlatCraft works out a careful
+# guess there.
 # Sources (docs/materials.md):
 #   S7: https://www.silhouetteschoolblog.com/2016/09/cutting-cardstock-with-silhouette-cameo.html
 #   S8: https://www.silhouetteschoolblog.com/2020/06/kiss-cut-stickers-on-silhouette-cameo-3.html
@@ -31,23 +32,3 @@ speed = 8
 force = 14
 passes = 1
 source = "docs/materials.md: the plotter maker's own value"
-
-[[start]]
-machine = "silhouette-portrait-3"
-blade = "silhouette-ratchet"
-blade_depth = 2
-speed = 8
-force = 14
-passes = 1
-source = "docs/materials.md: the plotter maker's own value"
-
-# The start value up to 0.5.0. It stays for a person who rated a cut of this
-# type back then, so the suggestion they know does not move.
-[[start_before]]
-machine = "silhouette-cameo-2"
-blade = "silhouette-ratchet"
-blade_depth = 2
-speed = 4
-force = 14
-passes = 1
-source = "docs/materials.md: kiss cut values of the public sources, gentle end"

@@ -123,6 +123,7 @@ fn start(force: u8) -> Start {
         force,
         passes: 1,
         source: "Test".into(),
+        worked_out_from: None,
     }
 }
 

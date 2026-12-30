@@ -3,8 +3,8 @@
 # Found: blade 2 to 3, force 15 for slightly heavier office paper, speed 5
 # to 10; the plotter's maker says thin paper needs a low force.
 # Picked: blade 2, force 15, speed 10, the plotter maker's own value. The
-# force 10 of before was too weak. Nothing solid for the Cameo 5 models:
-# no value there.
+# force 10 of before was too weak. No list names the Cameo 5 models:
+# FlatCraft works out a careful guess there.
 # Sources (docs/materials.md):
 #   S6: https://www.silhouetteschoolblog.com/2018/08/best-silhouette-cut-settings-for-paper.html
 #   S11: https://www.sandiego.gov/sites/default/files/silhouette_guide.pdf
@@ -30,23 +30,3 @@ speed = 10
 force = 15
 passes = 1
 source = "docs/materials.md: the plotter maker's own value"
-
-[[start]]
-machine = "silhouette-portrait-3"
-blade = "silhouette-ratchet"
-blade_depth = 2
-speed = 10
-force = 15
-passes = 1
-source = "docs/materials.md: the plotter maker's own value"
-
-# The start value up to 0.5.0. It stays for a person who rated a cut of this
-# type back then, so the suggestion they know does not move.
-[[start_before]]
-machine = "silhouette-cameo-2"
-blade = "silhouette-ratchet"
-blade_depth = 2
-speed = 5
-force = 10
-passes = 1
-source = "docs/materials.md: below the value for slightly heavier paper"

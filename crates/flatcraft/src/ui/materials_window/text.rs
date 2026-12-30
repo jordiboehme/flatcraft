@@ -379,7 +379,8 @@ pub fn other_machine(machine: &str, job_machine: &str) -> String {
     )
 }
 /// Why "Narrow it down" is dimmed, for each reason of the engine.
-pub const NARROW_NO_DATA: &str = "FlatCraft has no force numbers for this material on this machine, so there is no edge to narrow. Pick a machine FlatCraft cuts with.";
+pub const NARROW_NO_MACHINE: &str = "FlatCraft has no force numbers for this machine, so there is no edge to narrow. Pick a machine FlatCraft cuts with.";
+pub const NARROW_NO_DATA: &str = "FlatCraft has no values for this material yet, so there is no edge to narrow. Cut and rate a force ladder first.";
 pub const NARROW_NO_LADDER: &str =
     "Cut and rate a force ladder first. Then FlatCraft knows which edge is still fuzzy.";
 pub const NARROW_RANGE_NARROW: &str =
@@ -474,6 +475,7 @@ pub fn ladder_added(name: &str) -> String {
 pub fn narrow_why(why: flatcraft_engine::materials::NarrowWhy) -> &'static str {
     use flatcraft_engine::materials::NarrowWhy;
     match why {
+        NarrowWhy::NoMachine => NARROW_NO_MACHINE,
         NarrowWhy::NoData => NARROW_NO_DATA,
         NarrowWhy::NoRatedLadder => NARROW_NO_LADDER,
         NarrowWhy::RangeNarrow => NARROW_RANGE_NARROW,

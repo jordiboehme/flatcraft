@@ -8,7 +8,8 @@
 # Picked: blade 4, force 30, speed 1, one pass, the plotter maker's own
 # value. On the Cameo 4 models force 15 and on the Portrait 3 and 4 force
 # 25, what one shop prints for each. The tip says to add a pass instead of
-# more force. Nothing solid for the Cameo 5 models: no value there.
+# more force. No list names the Cameo 5 models: a careful guess there, force
+# 15.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
@@ -74,13 +75,11 @@ force = 25
 passes = 1
 source = "docs/materials.md: the force a shop prints for this model"
 
-# The start value up to 0.5.0. It stays for a person who rated a cut of this
-# type back then, so the suggestion they know does not move.
-[[start_before]]
-machine = "silhouette-cameo-2"
+[[start]]
+machine = "silhouette-cameo-5"
 blade = "silhouette-ratchet"
 blade_depth = 4
 speed = 1
-force = 24
+force = 15
 passes = 1
-source = "docs/materials.md: between the maker's 30 and the single 15 of a newer machine"
+source = "docs/materials.md: a careful guess, no list names this model"

@@ -79,11 +79,16 @@ pub struct MachineFile {
     pub blades: Vec<String>,
     /// Mapping id, changed by hand whenever the anchors change.
     pub mapping: String,
-    /// The machine whose start values this one takes, raw, for every
-    /// material without one of its own for it ([`MachineFile::starts_in`]).
-    /// One level only: that machine has no `starts_like` itself.
+    /// The machine whose start values this one takes with the same numbers,
+    /// for every material without one of its own for it
+    /// ([`crate::starts::starts_on`]). That machine may take them from
+    /// another one itself.
     #[serde(default)]
     pub starts_like: Option<String>,
+    /// The same, but worked out: the force through grams, the speed through
+    /// mm/s. Never together with `starts_like`.
+    #[serde(default)]
+    pub starts_from: Option<String>,
     #[serde(default)]
     pub force: Option<AxisFile>,
     #[serde(default)]
@@ -91,25 +96,9 @@ pub struct MachineFile {
 }
 
 impl MachineFile {
-    /// The start values among `starts` that count on this machine: those
-    /// made for it, else those of the machine it starts like, as if they
-    /// were its own. Never the one of any other machine: its force means
-    /// another pressure here.
-    pub fn starts_in(&self, starts: &[Start]) -> Vec<Start> {
-        let of = |id: &str| -> Vec<Start> {
-            let there = starts.iter().filter(|s| s.machine == id);
-            there
-                .map(|s| Start {
-                    machine: self.id.clone(),
-                    ..s.clone()
-                })
-                .collect()
-        };
-        let own = of(&self.id);
-        match &self.starts_like {
-            Some(like) if own.is_empty() => of(like),
-            _ => own,
-        }
+    /// The machine whose start values this one takes, if any.
+    pub fn starts_of(&self) -> Option<&str> {
+        self.starts_like.as_deref().or(self.starts_from.as_deref())
     }
 
     /// The name without the brand in front: "Silhouette Cameo 2" -> "Cameo 2".
@@ -141,6 +130,10 @@ pub struct Start {
     pub force: u8,
     pub passes: u32,
     pub source: String,
+    /// The short name of the machine this one was worked out from
+    /// ([`crate::starts::starts_on`]). Never in a file.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub worked_out_from: Option<String>,
 }
 
 /// A material type: `types/<id>.toml`.
@@ -180,27 +173,6 @@ pub struct TypeFile {
     pub tips: String,
     #[serde(default, rename = "start")]
     pub start: Vec<Start>,
-    /// What `start` was up to FlatCraft 0.5.0, for the machines where it
-    /// changed since. It still counts for a person who rated a cut of the
-    /// type with that version ([`crate::layers::Materials::keep_starts_of`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub start_before: Vec<Start>,
-}
-
-impl TypeFile {
-    /// The start values: with `before` those up to FlatCraft 0.5.0.
-    pub(crate) fn starts(&self, before: bool) -> Vec<Start> {
-        let mut starts = self.start.clone();
-        if before {
-            for was in &self.start_before {
-                match starts.iter_mut().find(|s| s.machine == was.machine) {
-                    Some(s) => *s = was.clone(),
-                    None => starts.push(was.clone()),
-                }
-            }
-        }
-        starts
-    }
 }
 
 /// Every physical fact of a type, each one optional: what a product sets

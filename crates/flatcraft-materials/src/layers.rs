@@ -1,7 +1,7 @@
 //! The layers put together: read-only trees (the shipped one first), then
 //! the own layer on top. Later layers win over earlier ones, own wins over all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -10,7 +10,6 @@ use crate::database::Database;
 use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack, MaterialGroup};
 use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFile};
 use crate::own::{OwnLayer, slug};
-use crate::record::{CutResult, OwnRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,20 +121,6 @@ pub struct IdResolution {
 pub struct Materials {
     pub read_only: Vec<Arc<Database>>,
     pub own: OwnLayer,
-    /// The types that keep the start values of FlatCraft 0.5.0
-    /// ([`Materials::keep_starts_of`]).
-    kept: BTreeSet<String>,
-}
-
-/// The first version with the start values of now.
-const NEW_STARTS: [u32; 3] = [0, 6, 0];
-
-/// Whether the version `app` of a result is older than [`NEW_STARTS`].
-/// A text that is no version is not.
-fn before_new_starts(app: &str) -> bool {
-    let numbers = app.split(['-', '+']).next().unwrap_or(app).split('.');
-    let numbers: Option<Vec<u32>> = numbers.map(|n| n.parse().ok()).collect();
-    numbers.is_some_and(|n| n.len() == 3 && n[..] < NEW_STARTS[..])
 }
 
 /// The longest `based_on` chain that is followed.
@@ -161,34 +146,7 @@ pub fn fold(text: &str) -> String {
 
 impl Materials {
     pub fn new(read_only: Vec<Arc<Database>>, own: OwnLayer) -> Materials {
-        Materials {
-            read_only,
-            own,
-            kept: BTreeSet::new(),
-        }
-    }
-
-    /// Only the suggestion of a type nobody rated follows new start values:
-    /// a type with a rated cut in `records` that a FlatCraft before 0.6.0
-    /// wrote keeps the ones it had then, so what the person knows does not
-    /// move. `this_app` is the version of this build: what it wrote itself
-    /// was rated with the values of now.
-    pub fn keep_starts_of(&mut self, records: &[OwnRecord], this_app: &str) {
-        let rated = records.iter().filter(|r| {
-            r.record.app != this_app
-                && before_new_starts(&r.record.app)
-                && r.record.cut.iter().any(|c| c.result != CutResult::Other)
-        });
-        let types = rated.flat_map(|r| {
-            let picked = self.material_ref(self.canonical(&r.local.material));
-            [Some(r.record.type_id.clone()), picked.map(|m| m.type_id)]
-        });
-        self.kept = types.flatten().collect();
-    }
-
-    /// The start values of `t` for this person.
-    fn starts_of(&self, t: &TypeFile) -> Vec<Start> {
-        t.starts(self.kept.contains(&t.id))
+        Materials { read_only, own }
     }
 
     fn find_type(&self, id: &str) -> Option<(&TypeFile, bool)> {
@@ -227,7 +185,7 @@ impl Materials {
             group: t.group,
             region: None,
             facts: MaterialFacts::of_type(t),
-            start: self.starts_of(t),
+            start: t.start.clone(),
             start_own: true,
             parent: None,
         })
@@ -253,7 +211,7 @@ impl Materials {
             facts.overlay(&c.facts);
         }
         let own_start = chain.iter().find(|c| !c.start.is_empty());
-        let start = own_start.map_or_else(|| self.starts_of(t), |c| c.start.clone());
+        let start = own_start.map_or_else(|| t.start.clone(), |c| c.start.clone());
         Some(MaterialRef {
             id: p.id.clone(),
             kind: Kind::Product,
@@ -291,6 +249,12 @@ impl Materials {
             .filter_map(|id| self.find_product(id))
             .filter_map(|(p, own)| self.product_ref(p, own))
             .collect()
+    }
+
+    /// The start values among `starts` that count on `machine`
+    /// ([`crate::starts::starts_on`]).
+    pub fn starts_on(&self, machine: &MachineFile, starts: &[Start]) -> Vec<Start> {
+        crate::starts::starts_on(machine, |id| self.machine(id), starts)
     }
 
     pub fn machine(&self, id: &str) -> Option<&MachineFile> {

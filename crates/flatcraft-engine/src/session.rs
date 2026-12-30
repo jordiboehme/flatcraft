@@ -1248,7 +1248,6 @@ impl Session {
             earlier_call: None,
             unlocked_hook: None,
         };
-        s.keep_known_starts();
         s.docs.push(s.new_doc_state());
         s
     }
@@ -1974,7 +1973,7 @@ impl Session {
             return (key, log.clone());
         }
         let mut log = crate::cutlog::read(&self.config_dir);
-        log.name_models(|r, e| self.model_of_result(r, e));
+        log.name_models(|e| self.model_of_result(e));
         let log = Arc::new(log);
         *cache = Some((read_at, log.clone()));
         (key, log)
@@ -1985,7 +1984,6 @@ impl Session {
     /// setting", the fit and the job's plan follow.
     pub(crate) fn note_result_lines(&mut self) {
         self.cut_log_rev += 1;
-        self.keep_known_starts();
         self.materials.revision += 1;
     }
 

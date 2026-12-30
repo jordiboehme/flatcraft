@@ -662,7 +662,7 @@ fn refresh_detail(s: &Session, st: &mut MaterialsWindowState, f: &Frame) {
     let detail = materials::detail(s, &key.id, f.machine.as_ref()).ok();
     let narrow = match &f.machine {
         Some(m) => materials::narrow_ladder(s, &key.id, m).err(),
-        None => Some(NarrowWhy::NoData),
+        None => Some(NarrowWhy::NoMachine),
     };
     let ladder_blade =
         (f.machine.as_ref()).and_then(|m| materials::ladder_other_blade(s, &key.id, m));

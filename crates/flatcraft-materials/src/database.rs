@@ -456,15 +456,48 @@ impl Database {
     }
 
     /// Checks start values: each for its machine, and for every machine that
-    /// takes it over (`starts_like`).
+    /// takes it over or works its own out from it.
     fn check_starts(&self, path: &str, starts: &[Start]) -> Result<(), DataError> {
         for s in starts {
             self.check_start(path, s)?;
         }
-        for m in self.machines.values().filter(|m| m.starts_like.is_some()) {
-            for s in m.starts_in(starts) {
+        for m in self.machines.values().filter(|m| m.starts_of().is_some()) {
+            for s in crate::starts::starts_on(m, |id| self.machines.get(id), starts) {
                 self.check_start(path, &s)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Checks where the machine `m` takes its start values from: one machine
+    /// that is there, in a row that ends.
+    fn check_starts_of(&self, m: &MachineFile) -> Result<(), DataError> {
+        let wrong = |text: String| Err(DataError::new(format!("machines/{}.toml", m.id), text));
+        if m.starts_like.is_some() && m.starts_from.is_some() {
+            return wrong("starts_like and starts_from: only one of them".into());
+        }
+        let word = match m.starts_from {
+            Some(_) => "starts_from",
+            None => "starts_like",
+        };
+        let Some(from) = m.starts_of() else {
+            return Ok(());
+        };
+        let Some(first) = self.machines.get(from) else {
+            return wrong(format!("{word}: the machine \"{from}\" does not exist"));
+        };
+        if m.force.is_none() || first.force.is_none() {
+            return wrong(format!("{word}: both machines need a [force]"));
+        }
+        let mut seen = vec![m.id.as_str()];
+        let mut at = Some(from);
+        while let Some(id) = at {
+            if seen.contains(&id) {
+                seen.push(id);
+                return wrong(format!("{word}: a circle: {}", seen.join(", ")));
+            }
+            seen.push(id);
+            at = self.machines.get(id).and_then(MachineFile::starts_of);
         }
         Ok(())
     }
@@ -481,22 +514,12 @@ impl Database {
                 }
             }
         }
-        for (id, m) in &self.machines {
-            let Some(like) = &m.starts_like else { continue };
-            let wrong = match self.machines.get(like) {
-                None => format!("starts_like: the machine \"{like}\" does not exist"),
-                Some(_) if like == id => "starts_like: a machine cannot be like itself".into(),
-                Some(o) if o.starts_like.is_some() => format!(
-                    "starts_like: \"{like}\" takes its start values from another machine itself, name that one"
-                ),
-                Some(_) => continue,
-            };
-            return Err(DataError::new(format!("machines/{id}.toml"), wrong));
+        for m in self.machines.values() {
+            self.check_starts_of(m)?;
         }
         for (id, t) in &self.types {
             let path = format!("types/{id}.toml");
             self.check_starts(&path, &t.start)?;
-            self.check_starts(&path, &t.start_before)?;
         }
         for (id, p) in &self.products {
             let path = format!("products/{id}.toml");

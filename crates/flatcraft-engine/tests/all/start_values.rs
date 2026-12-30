@@ -11,9 +11,9 @@ use flatcraft_device::profile::PlotterProfile;
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::cutlog;
 use flatcraft_engine::machines::{MachineId, Machines};
-use flatcraft_engine::materials::{self, RowQuery};
+use flatcraft_engine::materials::{self, NarrowWhy, RowQuery, narrow_ladder};
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::session::Session;
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::record::CutResult;
 use flatcraft_materials::resolved::NO_DATA;
 use flatcraft_materials::setting::SettingState;
@@ -28,18 +28,20 @@ const CAMEO_5: &str = "silhouette-cameo-5";
 const ALPHA: &str = "silhouette-cameo-5-alpha";
 const RATCHET: &str = "silhouette-ratchet";
 const PAPER: &str = "copy-paper";
+const OWN: &str = "own-paper";
 const VINYL: &str = "adhesive-vinyl-permanent";
 const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect width="50" height="50"/></svg>"#;
 
-/// Blade, speed, force and passes; `None` where nothing solid was found.
-type Cell = Option<(u8, u8, u8, u32)>;
+/// Blade, speed, force and passes.
+type Cell = (u8, u8, u8, u32);
 
 const fn v(blade: u8, speed: u8, force: u8) -> Cell {
-    Some((blade, speed, force, 1))
+    (blade, speed, force, 1)
 }
 
-/// The presets of each column of the table.
-const COLUMNS: [&[&str]; 4] = [
+/// The presets of each column of the table. The Alphas have the values of the
+/// Cameo 5 on their own scale: 40 is 300 g there, not 33.
+const COLUMNS: [&[&str]; 5] = [
     &[
         "silhouette-cameo-1",
         CAMEO_2,
@@ -48,49 +50,49 @@ const COLUMNS: [&[&str]; 4] = [
     ],
     &[CAMEO_4, "silhouette-cameo-4-plus", "silhouette-cameo-4-pro"],
     &[PORTRAIT_3, "silhouette-portrait-4"],
-    &[
-        CAMEO_5,
-        ALPHA,
-        "silhouette-cameo-5-alpha-plus",
-        "silhouette-cameo-pro-mk2",
-    ],
+    &[CAMEO_5, "silhouette-cameo-pro-mk2"],
+    &[ALPHA, "silhouette-cameo-5-alpha-plus"],
 ];
 
-const TABLE: [(&str, [Cell; 4]); 14] = [
-    (VINYL, [v(1, 5, 10), v(1, 5, 10), v(1, 5, 10), v(1, 5, 8)]),
+/// A type with the same value in the first three columns.
+const fn row(
+    ty: &str,
+    (blade, speed): (u8, u8),
+    force: u8,
+    on_the_5: u8,
+    on_an_alpha: u8,
+) -> (&str, [Cell; 5]) {
+    let first = v(blade, speed, force);
+    let five = v(blade, speed, on_the_5);
     (
-        "adhesive-vinyl-removable",
-        [v(1, 5, 10), v(1, 5, 10), v(1, 5, 10), v(1, 5, 8)],
-    ),
-    (
-        "heat-transfer-vinyl",
-        [v(2, 8, 4), v(2, 8, 4), v(2, 8, 4), v(2, 8, 4)],
-    ),
-    (
-        "heat-transfer-vinyl-glitter",
-        [v(3, 4, 18), v(3, 4, 18), None, v(3, 4, 11)],
-    ),
-    (
-        "heat-transfer-vinyl-flock",
-        [v(2, 4, 14), v(2, 4, 14), None, None],
-    ),
-    (
-        "sticker-paper",
-        [v(2, 8, 14), v(2, 8, 14), v(2, 8, 14), None],
-    ),
-    (PAPER, [v(2, 10, 15), v(2, 10, 15), v(2, 10, 15), None]),
-    (
-        "cardstock-light",
-        [v(3, 4, 20), v(3, 4, 20), v(3, 4, 20), None],
-    ),
-    ("cardstock-heavy", [v(7, 2, 33), v(7, 2, 33), None, None]),
-    ("kraft-paper", [v(3, 3, 20), v(3, 3, 20), None, None]),
-    ("vellum", [v(1, 6, 19), v(1, 6, 19), None, None]),
-    ("stencil-film", [v(1, 5, 4), v(1, 5, 4), None, None]),
-    ("window-cling", [v(2, 8, 14), v(2, 8, 14), None, None]),
+        ty,
+        [first, first, first, five, v(blade, speed, on_an_alpha)],
+    )
+}
+
+const TABLE: [(&str, [Cell; 5]); 14] = [
+    row(VINYL, (1, 5), 10, 8, 9),
+    row("adhesive-vinyl-removable", (1, 5), 10, 8, 9),
+    row("heat-transfer-vinyl", (2, 8), 4, 4, 4),
+    row("heat-transfer-vinyl-glitter", (3, 4), 18, 11, 13),
+    row("heat-transfer-vinyl-flock", (2, 4), 14, 9, 10),
+    row("sticker-paper", (2, 8), 14, 9, 10),
+    row(PAPER, (2, 10), 15, 10, 12),
+    row("cardstock-light", (3, 4), 20, 14, 16),
+    row("cardstock-heavy", (7, 2), 33, 23, 27),
+    row("kraft-paper", (3, 3), 20, 14, 16),
+    row("vellum", (1, 6), 19, 13, 15),
+    row("stencil-film", (1, 5), 4, 4, 4),
+    row("window-cling", (2, 8), 14, 9, 10),
     (
         "magnet-sheet-thin",
-        [v(4, 1, 30), v(4, 1, 15), v(4, 1, 25), None],
+        [
+            v(4, 1, 30),
+            v(4, 1, 15),
+            v(4, 1, 25),
+            v(4, 1, 15),
+            v(4, 1, 18),
+        ],
     ),
 ];
 
@@ -148,13 +150,23 @@ fn write_log(d: &Dirs, lines: &[Value]) {
 }
 
 fn cell(m: &MaterialProfile) -> Cell {
-    match m.source {
-        ValueSource::Suggestion => {
-            Some((m.blade_depth.expect("a cap"), m.speed, m.force, m.passes))
+    assert_eq!(m.source, ValueSource::Suggestion, "{}", m.id);
+    let blade = m.blade_depth.expect("a cap");
+    (blade, m.speed, m.force, m.passes)
+}
+
+/// A kind of material the person made: copy paper with the start values
+/// `starts` (machine, speed, force).
+fn own_paper(d: &Dirs, starts: &[(&str, u8, u8)]) {
+    own_type(d.config.path(), PAPER, OWN, "My paper", |text| {
+        let mut own = text.split("\n[[start]]").next().unwrap().to_string();
+        for (machine, speed, force) in starts {
+            own += &format!(
+                "\n[[start]]\nmachine = \"{machine}\"\nblade = \"silhouette-ratchet\"\nblade_depth = 2\nspeed = {speed}\nforce = {force}\npasses = 1\nsource = \"mine\"\n"
+            );
         }
-        ValueSource::NoData => None,
-        other => panic!("{}: {other:?}", m.id),
-    }
+        own
+    });
 }
 
 /// The whole table of the design, over every built-in Silhouette preset.
@@ -177,27 +189,21 @@ fn every_silhouette_has_the_values_of_the_table() {
                 let got = s.resolve_material(&step(ty), &p, None).unwrap();
                 assert_eq!(cell(&got), *want, "{ty} on {id}");
                 assert_eq!(got.clip, None, "{ty} on {id}");
-                let shown = s.suggestion(ty, None, &p, None);
-                assert_eq!(shown.is_some(), want.is_some(), "{ty} on {id}");
-                if let Some(x) = shown {
-                    assert_eq!(x.confidence, Confidence::StartingGuess);
-                }
+                let shown = s.suggestion(ty, None, &p, None).unwrap();
+                assert_eq!(shown.confidence, Confidence::StartingGuess);
             }
         }
     }
 }
 
-/// Where the table is blank every place says so, and none makes up a number
-/// from the value of another model.
+/// A kind of material without any start value: every place says so, and none
+/// makes up a number.
 #[test]
 fn a_type_without_a_value_says_so_everywhere() {
-    for (preset, blank) in [
-        (PORTRAIT_3, "vellum"),
-        ("silhouette-portrait-4", "heat-transfer-vinyl-glitter"),
-        (CAMEO_5, PAPER),
-        (ALPHA, "magnet-sheet-thin"),
-    ] {
+    let blank = OWN;
+    for preset in [CAMEO_2, PORTRAIT_3, CAMEO_5, ALPHA] {
         let d = dirs();
+        own_paper(&d, &[]);
         let (mut s, m) = with_machine(&d, preset);
         let p = plotter(&s, preset);
         // The Job card and the picker, with values of the step, too.
@@ -245,13 +251,76 @@ fn a_type_without_a_value_says_so_everywhere() {
         );
         assert_eq!(got["material"]["start"], json!([]));
         assert_eq!(got["pools"][0]["suggestion"], Value::Null);
-        // It cannot be saved as "Your setting" either.
+        assert_eq!(narrow_ladder(&s, blank, &m), Err(NarrowWhy::NoData));
+        // The force ladder is a way out.
         run(&mut s, "job.set_plotter", json!({ "id": preset }));
         run(&mut s, "job.set_material", json!({ "id": blank }));
         let ladder = run(&mut s, "materials.force_ladder", json!({ "id": blank }));
         let forces: Vec<u8> = serde_json::from_value(ladder["forces"].clone()).unwrap();
         let top = p.force_range[1];
         assert!(forces.iter().all(|f| (1..=top).contains(f)), "{forces:?}");
+    }
+}
+
+/// What works for a material without values is what the refusal names: a
+/// force ladder, or a typed force. The test cut is refused like the design.
+#[test]
+fn the_refusal_names_the_ways_that_work() {
+    let d = dirs();
+    own_paper(&d, &[]);
+    own_preset(d.config.path(), "user-five", CAMEO_5);
+    let mut s = session(&d);
+    let square = import_svg(&mut s, "square", SQUARE);
+    run(&mut s, "job.set_plotter", json!({ "id": "user-five" }));
+    run(&mut s, "job.set_material", json!({ "id": OWN }));
+    let peel = json!({ "preset": "peel_test", "place": "free_spot" });
+    let peel = run(&mut s, "tools.test_patterns", peel)["id"].clone();
+    for ids in [json!([square]), json!([peel])] {
+        let e = s.execute("job.send", json!({ "ids": ids }), Origin::User);
+        assert_eq!(e.unwrap_err(), CommandError::Refused(NO_DATA.into()));
+    }
+    assert!(NO_DATA.contains("force ladder") && NO_DATA.contains("type a force"));
+    assert!(!NO_DATA.contains("test cut"), "that one is refused");
+    // Both ways work.
+    run(&mut s, "object.delete", json!({ "ids": [peel] }));
+    let ladder = run(&mut s, "materials.force_ladder", json!({ "id": OWN }));
+    run(&mut s, "job.send", json!({ "ids": [ladder["id"]] }));
+    run(&mut s, "job.set_overrides", json!({ "force": 12 }));
+    run(&mut s, "job.send", json!({ "ids": [square] }));
+    assert_eq!(s.cut_log().entries.len(), 2);
+}
+
+/// A worked out value is a starting guess that says from which model it is,
+/// for people and agents. A value of the model itself says nothing.
+#[test]
+fn a_worked_out_value_says_from_which_model() {
+    for (preset, ty, from) in [
+        (CAMEO_5, PAPER, Some("Cameo 4")),
+        ("silhouette-cameo-pro-mk2", PAPER, Some("Cameo 4")),
+        (ALPHA, PAPER, Some("Cameo 5")),
+        (ALPHA, VINYL, Some("Cameo 5")),
+        (CAMEO_5, VINYL, None),
+        (CAMEO_4, PAPER, None),
+        (PORTRAIT_3, "vellum", None),
+    ] {
+        let d = dirs();
+        let (mut s, m) = with_machine(&d, preset);
+        let of = json!({ "id": ty, "machine": m.0 });
+        let got = run(&mut s, "materials.get", of);
+        let start = got["material"]["start"].as_array().unwrap();
+        assert_eq!(start.len(), 1, "{ty} on {preset}");
+        assert_eq!(start[0]["machine"], preset);
+        assert_eq!(
+            start[0].get("worked_out_from"),
+            from.map(Value::from).as_ref()
+        );
+        let want = match from {
+            Some(from) => format!("Worked out from the {from}."),
+            None => "From the starting guess.".into(),
+        };
+        let suggestion = &got["pools"][0]["suggestion"];
+        assert_eq!(suggestion["based_on"], json!(want), "{ty} on {preset}");
+        assert_eq!(suggestion["confidence"], "starting_guess");
     }
 }
 
@@ -298,14 +367,22 @@ fn force_goes_to_forty_on_the_alpha() {
     let d = dirs();
     let (mut s, m) = with_machine(&d, ALPHA);
     let p = plotter(&s, ALPHA);
-    let line = rated(
-        &json!({ "app": "0.6.0", "machine": ALPHA, "blade": RATCHET, "blade_depth": 3 }),
-        ("r1", &m.0, "cardstock-light"),
-        "send",
-        (20, 38),
-        "worked",
-    );
-    write_log(&d, &[line]);
+    let is = json!({ "app": "0.6.0", "machine": ALPHA, "blade": RATCHET, "blade_depth": 3 });
+    let mut lines = Vec::new();
+    for (i, (force, result)) in [
+        (34, "too_shallow"),
+        (35, "too_shallow"),
+        (34, "too_shallow"),
+        (39, "worked"),
+        (38, "worked"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let of = (&*format!("r{i}"), &*m.0, "cardstock-light");
+        lines.push(rated(&is, of, "send", (20, force), result));
+    }
+    write_log(&d, &lines);
     let got = s.resolve_material(&step("cardstock-light"), &p, Some(&m));
     let got = got.unwrap();
     assert_eq!(
@@ -359,10 +436,39 @@ fn rated(
     })
 }
 
-/// A cut on a Cameo 4 as FlatCraft 0.5.0 logged it: no model, no mapping and
-/// a blade without an id of the material data.
-fn without_model(depth: u8, app: &str) -> Value {
-    json!({ "app": app, "machine": "", "mapping": "", "blade": "first-blade", "blade_depth": depth })
+/// The two lines of a cut of copy paper that FlatCraft 0.5.0 made on a
+/// plotter without a material machine, and that the person rated.
+fn old_cut(
+    id: &str,
+    m: &MachineId,
+    plotter: &str,
+    (speed, force): (u8, u8),
+    result: &str,
+) -> [Value; 2] {
+    let cut = json!({
+        "kind": "cut", "id": format!("c-{id}"), "date": "2026-12-20T10:00:00Z",
+        "document": "flatcraft-job",
+        "plotter_id": plotter, "plotter": "Four", "material_id": PAPER,
+        "material": "Copy paper", "mat_id": "mat-12x12", "mat": "Mat 12x12", "speed": speed,
+        "force": force, "passes": 1, "strategy": "quality", "keep_mode": "pieces",
+        "size": { "bytes": 161, "toolpaths": 1, "cut_mm": 200.5, "travel_mm": 7.1 },
+        "target": { "kind": "file", "files": ["flatcraft-job.gpgl"] },
+        "machine_id": m.0, "machine": "Mine", "end": { "state": "done" },
+        "steps": [{
+            "name": "Step 1", "tool": "blade", "material_id": PAPER, "material": "Copy paper",
+            "speed": speed, "force": force, "passes": 1, "state": "done", "blade_depth": 2,
+            "cut_intent": "through", "step_id": 1, "material_type": PAPER, "cut_mm": 200.5,
+        }],
+        "blade_depth": 2, "cut_intent": "through",
+    });
+    let is = json!({
+        "app": "0.5.0", "product": "", "reported_as": "Copy paper", "machine": "",
+        "mapping": "", "blade": "", "blade_depth": 2, "blade_age": "",
+    });
+    let mut rating = rated(&is, (id, &m.0, PAPER), "send", (speed, force), result);
+    rating["local"]["entry"] = format!("c-{id}").into();
+    rating["local"]["step"] = 0.into();
+    [cut, rating]
 }
 
 /// "Your setting" on a Cameo 2 keeps its numbers, whichever version it was
@@ -389,8 +495,7 @@ fn your_setting_keeps_its_numbers() {
 }
 
 /// Speed and force typed on a step of a project stay, on the Cameo 2 and on
-/// the plotters that had no material machine, also where the material has no
-/// value now (the Cameo 5).
+/// the plotters that had no material machine.
 #[test]
 fn values_typed_on_a_step_keep_their_numbers() {
     for preset in [CAMEO_2, CAMEO_4, CAMEO_5] {
@@ -414,97 +519,62 @@ fn values_typed_on_a_step_keep_their_numbers() {
     }
 }
 
-/// A kind of material the person made has its own start value: the numbers
-/// of 0.5.0 stay, on the Cameo 2 and on the plotters that start like it.
+/// A kind of material the person made with 0.5.0 has a start value for the
+/// Cameo 2 only. The numbers stay there and on the plotters that start like
+/// it, and the others have them worked out: a value on every Silhouette.
 #[test]
-fn own_materials_keep_their_numbers() {
+fn own_materials_have_a_value_on_every_silhouette() {
     let d = dirs();
-    own_type(d.config.path(), PAPER, "own-paper", "My paper", |text| {
-        let head = text.split("\n[[start]]").next().unwrap().to_string();
-        head + "\n[[start]]\nmachine = \"silhouette-cameo-2\"\nblade = \"silhouette-ratchet\"\nblade_depth = 2\nspeed = 5\nforce = 10\npasses = 1\nsource = \"mine\"\n"
-    });
+    own_paper(&d, &[(CAMEO_2, 5, 10)]);
     let s = session(&d);
-    for id in [CAMEO_2, "silhouette-cameo-1", CAMEO_4] {
-        let got = s.resolve_material(&step("own-paper"), &plotter(&s, id), None);
-        assert_eq!(cell(&got.unwrap()), v(2, 5, 10), "{id}");
+    for (presets, force) in COLUMNS.iter().zip([10, 10, 10, 7, 8]) {
+        for id in *presets {
+            let got = s.resolve_material(&step(OWN), &plotter(&s, id), None);
+            assert_eq!(cell(&got.unwrap()), v(2, 5, force), "{id}");
+        }
     }
-    // Nobody rated the shipped one: it has the new value.
-    let got = s.resolve_material(&step(PAPER), &plotter(&s, CAMEO_2), None);
-    assert_eq!(cell(&got.unwrap()), v(2, 10, 15));
+    // The file is as it was.
+    let file = d.config.path().join(flatcraft_materials::own::OWN_DIR);
+    let text = std::fs::read_to_string(file.join("types/own-paper.toml")).unwrap();
+    assert_eq!(text.matches("[[start]]").count(), 1);
 }
 
-/// A type, a rated cut of it (blade, speed and force, then the result), and
-/// the speed and force that FlatCraft 0.5.0 suggested after it.
-type Rated = (&'static str, (u8, u8, u8), &'static str, (u8, u8));
-
-const RATED_IN_0_5_0: &[Rated] = &[
-    ("adhesive-vinyl-permanent", (1, 5, 9), "worked", (5, 8)),
-    (
-        "adhesive-vinyl-permanent",
-        (1, 5, 9),
-        "too_shallow",
-        (5, 10),
-    ),
-    ("adhesive-vinyl-permanent", (1, 5, 9), "too_deep", (5, 6)),
-    ("heat-transfer-vinyl", (2, 5, 5), "worked", (5, 4)),
-    ("heat-transfer-vinyl", (2, 5, 5), "too_shallow", (5, 5)),
-    ("heat-transfer-vinyl", (2, 5, 5), "too_deep", (5, 3)),
-    ("sticker-paper", (2, 4, 15), "worked", (4, 14)),
-    ("sticker-paper", (2, 4, 15), "too_shallow", (4, 18)),
-    ("sticker-paper", (2, 4, 15), "too_deep", (4, 10)),
-    ("copy-paper", (2, 5, 11), "worked", (5, 10)),
-    ("copy-paper", (2, 5, 11), "too_shallow", (5, 13)),
-    ("copy-paper", (2, 5, 11), "too_deep", (5, 8)),
-    ("cardstock-light", (3, 3, 12), "worked", (3, 11)),
-    ("cardstock-light", (3, 3, 12), "too_shallow", (3, 13)),
-    ("cardstock-light", (3, 3, 12), "too_deep", (3, 8)),
-    ("vellum", (1, 3, 18), "worked", (3, 19)),
-    ("vellum", (1, 3, 18), "too_shallow", (3, 23)),
-    ("vellum", (1, 3, 18), "too_deep", (3, 13)),
-    ("window-cling", (1, 5, 9), "worked", (5, 8)),
-    ("window-cling", (1, 5, 9), "too_shallow", (5, 10)),
-    ("window-cling", (1, 5, 9), "too_deep", (5, 6)),
-    ("magnet-sheet-thin", (4, 1, 22), "worked", (1, 23)),
-    ("magnet-sheet-thin", (4, 1, 22), "too_shallow", (1, 29)),
-    ("magnet-sheet-thin", (4, 1, 22), "too_deep", (1, 17)),
-];
-
-/// Only a type nobody rated gets the new value: the suggestion of a rated
-/// one is what it was, to the number. The next cuts move it as before.
+/// One made for a Cameo 5 only is not in the row of the older ones, and still
+/// has a value there: 8 is about 73 g.
 #[test]
-fn the_suggestion_of_a_rated_type_does_not_move() {
-    for (ty, (depth, speed, force), result, was) in RATED_IN_0_5_0 {
-        let d = dirs();
-        let s = session(&d);
-        let m = s.machines.list[0].id.clone();
-        let is = json!({ "mapping": "2026-11-30", "blade_depth": depth });
-        let line = rated(&is, ("r1", &m.0, ty), "ladder", (*speed, *force), result);
-        write_log(&d, &[line]);
-        let s = again(&d);
-        let p = plotter(&s, CAMEO_2);
-        let got = s.resolve_material(&step(ty), &p, None).unwrap();
-        assert_eq!(got.source, ValueSource::Suggestion);
-        assert_eq!((got.speed, got.force), *was, "{ty} {result} at {force}");
-        // Another type is not known by it.
-        let other = if *ty == PAPER { VINYL } else { PAPER };
-        let want = TABLE.iter().find(|(t, _)| *t == other).unwrap().1[0];
-        let got = s.resolve_material(&step(other), &p, None).unwrap();
-        assert_eq!(cell(&got), want);
+fn a_start_for_one_newer_plotter_counts_on_the_others_too() {
+    let d = dirs();
+    own_paper(&d, &[(CAMEO_5, 20, 8)]);
+    let s = session(&d);
+    // The Cameo 2 has no speed above 10.
+    for (presets, (speed, force)) in
+        (COLUMNS.iter()).zip([(10, 10), (20, 11), (20, 11), (20, 8), (20, 9)])
+    {
+        for id in *presets {
+            let got = s.resolve_material(&step(OWN), &plotter(&s, id), None);
+            let got = got.unwrap();
+            assert_eq!(cell(&got), v(2, speed, force), "{id}");
+            assert_eq!(got.clip, None, "{id}");
+        }
     }
 }
 
-/// Cuts that say nothing (other, a newer version) do not keep an old value.
+/// FlatCraft does not know the force of a cutter with a panel: nothing is
+/// worked out for it.
 #[test]
-fn only_old_ratings_keep_an_old_value() {
+fn a_panel_cutter_gets_no_worked_out_value() {
     let d = dirs();
     let s = session(&d);
-    let m = s.machines.list[0].id.clone();
-    let is = json!({ "blade_depth": 2 });
-    let line = rated(&is, ("r1", &m.0, PAPER), "send", (5, 11), "other");
-    write_log(&d, &[line]);
-    let s = again(&d);
-    let got = s.resolve_material(&step(PAPER), &plotter(&s, CAMEO_2), None);
-    assert_eq!(cell(&got.unwrap()), v(2, 10, 15));
+    for id in ["jinka-xl-pro-721", "file-output-hpgl"] {
+        let p = plotter(&s, id);
+        assert!(s.suggestion(PAPER, None, &p, None).is_none(), "{id}");
+        let got = s.resolve_material(&step(PAPER), &p, None).unwrap();
+        assert_eq!(got.source, ValueSource::NoMachine, "{id}");
+    }
+    // "Narrow it down" is about the machine there, not about the material.
+    let d = dirs();
+    let (s, m) = with_machine(&d, "jinka-xl-pro-721");
+    assert_eq!(narrow_ladder(&s, PAPER, &m), Err(NarrowWhy::NoMachine));
 }
 
 /// Cuts logged on a Cameo 4 before it had a material machine load and keep
@@ -521,16 +591,9 @@ fn old_cuts_without_a_model_count_and_make_no_setting() {
             ("r2", 20, "worked"),
             ("r3", 12, "too_shallow"),
         ]
-        .map(|(id, force, result)| {
-            rated(
-                &without_model(2, "0.5.0"),
-                (id, &m.0, PAPER),
-                "send",
-                (10, force),
-                result,
-            )
-        })
-        .into();
+        .into_iter()
+        .flat_map(|(id, force, result)| old_cut(id, &m, preset, (10, force), result))
+        .collect();
         write_log(&d, &lines);
         let s = again(&d);
         let p = plotter(&s, preset);
@@ -551,7 +614,7 @@ fn old_cuts_without_a_model_count_and_make_no_setting() {
         assert_eq!(detail.cuts.len(), 3, "{preset}");
         // The file is as it was.
         let text = std::fs::read_to_string(d.config.path().join(cutlog::FILE)).unwrap();
-        assert_eq!(text.lines().count(), 3);
+        assert_eq!(text.lines().count(), 6);
         assert!(text.contains(r#""machine":"""#));
     }
 }
@@ -566,15 +629,12 @@ fn old_cuts_without_a_model_end_no_setting() {
         "app": "0.6.0", "machine": CAMEO_4, "mapping": "2026-12-29", "blade_depth": 2,
     });
     let setting = rated(&is, ("r1", &m.0, PAPER), "send", (10, 18), "worked");
-    let mut old = rated(
-        &without_model(2, "0.5.0"),
-        ("r2", &m.0, PAPER),
-        "send",
-        (10, 18),
-        "too_shallow",
-    );
+    let [cut, old] = old_cut("r2", &m, CAMEO_4, (10, 18), "too_shallow");
+    // Newer than the setting.
+    assert!(setting["local"]["at"].as_str() < Some("2026-12-02"));
+    let mut old = old;
     old["local"]["at"] = "2026-12-20T10:00:00Z".into();
-    write_log(&d, &[setting, old]);
+    write_log(&d, &[setting, cut, old]);
     let s = again(&d);
     let detail = materials::detail(&s, PAPER, Some(&m)).unwrap();
     assert!(
@@ -627,29 +687,7 @@ fn a_rated_cut_of_0_5_0_on_a_cameo_4_still_counts() {
     let d = dirs();
     own_preset(d.config.path(), "user-four", CAMEO_4);
     let (_, m) = with_machine(&d, "user-four");
-    let cut = json!({
-        "kind": "cut", "id": "c1", "date": "2026-12-20T10:00:00Z", "document": "flatcraft-job",
-        "plotter_id": "user-four", "plotter": "Four", "material_id": PAPER,
-        "material": "Copy paper", "mat_id": "mat-12x12", "mat": "Mat 12x12", "speed": 5,
-        "force": 10, "passes": 1, "strategy": "quality", "keep_mode": "pieces",
-        "size": { "bytes": 161, "toolpaths": 1, "cut_mm": 200.5, "travel_mm": 7.1 },
-        "target": { "kind": "file", "files": ["flatcraft-job.gpgl"] },
-        "machine_id": m.0, "machine": "Mine", "end": { "state": "done" },
-        "steps": [{
-            "name": "Step 1", "tool": "blade", "material_id": PAPER, "material": "Copy paper",
-            "speed": 5, "force": 10, "passes": 1, "state": "done", "blade_depth": 2,
-            "cut_intent": "through", "step_id": 1, "material_type": PAPER, "cut_mm": 200.5,
-        }],
-        "blade_depth": 2, "cut_intent": "through",
-    });
-    let is = json!({
-        "app": "0.5.0", "product": "", "reported_as": "Copy paper", "machine": "",
-        "mapping": "", "blade": "", "blade_depth": 2, "blade_age": "",
-    });
-    let mut result = rated(&is, ("r1", &m.0, PAPER), "send", (5, 10), "worked");
-    result["local"]["entry"] = "c1".into();
-    result["local"]["step"] = 0.into();
-    write_log(&d, &[cut, result]);
+    write_log(&d, &old_cut("r1", &m, "user-four", (5, 10), "worked"));
     let s = again(&d);
     let p = plotter(&s, "user-four");
     let got = s.resolve_material(&step(PAPER), &p, Some(&m)).unwrap();
@@ -665,4 +703,24 @@ fn a_rated_cut_of_0_5_0_on_a_cameo_4_still_counts() {
     let log = s.cut_log();
     assert_eq!(log.entries.len(), 1);
     assert_eq!(log.records[0].record.cut[0].result, CutResult::Worked);
+}
+
+/// The machine was a Cameo 4 and has another preset now: its old cuts are of
+/// the Cameo 4. Without the cut (it is archived) nobody knows, so the result
+/// stays without a model.
+#[test]
+fn old_cuts_of_a_switched_machine_are_of_the_old_model() {
+    let d = dirs();
+    let (_, m) = with_machine(&d, CAMEO_2);
+    let [cut, with] = old_cut("r1", &m, CAMEO_4, (10, 19), "worked");
+    let [_, without] = old_cut("r2", &m, CAMEO_4, (10, 20), "worked");
+    write_log(&d, &[cut, with, without]);
+    let s = again(&d);
+    let log = s.cut_log();
+    let models: Vec<&str> = (log.records.iter())
+        .map(|r| r.record.machine.as_str())
+        .collect();
+    assert_eq!(models, [CAMEO_4, ""]);
+    let detail = materials::detail(&s, PAPER, Some(&m)).unwrap();
+    assert!(matches!(detail.setting, SettingState::None));
 }

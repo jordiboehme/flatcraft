@@ -7,9 +7,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use flatcraft_core::document::{Document, Step, StepId, Tool};
-use flatcraft_device::profile::{
-    GpglDialect, PlotterProfile, Protocol, TransportSpec, imitated_or_self,
-};
+use flatcraft_device::profile::{GpglDialect, PlotterProfile, Protocol, imitated_or_self};
 use flatcraft_device::store::ProfileStore;
 use flatcraft_materials::layers::{IdResolution, Kind, MaterialRef};
 use flatcraft_materials::mapping::Mapping;
@@ -478,38 +476,17 @@ impl Session {
     /// Uses `m` from now on (tests, and later a downloaded layer).
     pub fn replace_materials(&mut self, m: Materials) {
         self.materials.data = m;
-        self.keep_known_starts();
         self.materials.revision += 1;
     }
 
-    /// The types the person rated cuts of before their start values changed
-    /// keep the old ones ([`Materials::keep_starts_of`]).
-    pub(crate) fn keep_known_starts(&mut self) {
-        let log = self.cut_log();
-        let this_app = env!("CARGO_PKG_VERSION");
-        (self.materials.data).keep_starts_of(log.records(), this_app);
-    }
-
-    /// The machine model of the result `r`, whose line names none, and the
-    /// first blade of that model: that of the plotter the cut `e` went to,
-    /// else, for a cut that is archived, of the machine it was cut on. `None`
-    /// while that plotter has no material machine.
-    pub(crate) fn model_of_result(
-        &self,
-        r: &OwnRecord,
-        e: Option<&CutEntry>,
-    ) -> Option<(String, String)> {
-        let model = match e {
-            Some(e) if e.language == crate::cutlog::CutLanguage::Hpgl => None,
-            Some(e) => material_machine_of(&self.profiles, &e.plotter_id),
-            None => {
-                let m = self.machines.get(&MachineId(r.local.machine_id.clone()))?;
-                let preset = self.profiles.plotter(&m.profile_id).ok()?;
-                // One that writes files may have had any format then.
-                let files = matches!(preset.transport, TransportSpec::File { .. });
-                preset.material_machine.filter(|_| !files)
-            }
-        }?;
+    /// The machine model of a result whose line names none, and the first
+    /// blade of that model: that of the plotter the cut `e` went to. `None`
+    /// while that plotter has no material machine, and for a result without
+    /// its cut (archived): the machine it names may have another preset by
+    /// now, so nobody knows the model.
+    pub(crate) fn model_of_result(&self, e: Option<&CutEntry>) -> Option<(String, String)> {
+        let e = e.filter(|e| e.language != crate::cutlog::CutLanguage::Hpgl)?;
+        let model = material_machine_of(&self.profiles, &e.plotter_id)?;
         let file = self.materials.data.machine(&model)?;
         Some((model, file.blades.first()?.clone()))
     }
@@ -944,7 +921,10 @@ impl Session {
         known: &Known,
         taken: bool,
     ) {
-        if !taken && s.counts.total == 0 && start_is_of_another_blade(m, t.file, &t.blade) {
+        if !taken
+            && s.counts.total == 0
+            && start_is_of_another_blade(&self.materials.data, m, t.file, &t.blade)
+        {
             s.note = Some(OTHER_BLADE_GUESS.into());
             return;
         }
@@ -967,7 +947,9 @@ impl Session {
             let theirs = format!("of yours with another {blade}");
             s.based_on = s.based_on.replacen("of yours", &theirs, 1);
             s.note = Some(same_angle_guess(deg));
-        } else if s.counts.total == 0 && start_of(m, t.file, &t.blade, &t.same_caps).is_none() {
+        } else if s.counts.total == 0
+            && start_of(&self.materials.data, m, t.file, &t.blade, &t.same_caps).is_none()
+        {
             // Nothing but cuts of other materials, and those are lent.
             s.note = Some(same_angle_guess(deg));
         }
@@ -1087,7 +1069,14 @@ impl Session {
         let intent = m.facts.cut_intent;
         let input = self.fit_input(&known, t);
         let pools = pool_weights(&input, m, &t.blade, intent);
-        let start = start_key(m, t.file, &t.blade, &t.same_caps, intent);
+        let start = start_key(
+            &self.materials.data,
+            m,
+            t.file,
+            &t.blade,
+            &t.same_caps,
+            intent,
+        );
         choose_pool(&q, &setting, &pools, start.as_ref(), &t.blade, intent)
     }
 
@@ -1305,7 +1294,7 @@ impl Session {
         });
         if shown.is_none()
             && (depth.is_some() || step.passes.is_some())
-            && let Some(start) = start_of(&m, t.file, &t.blade, &t.same_caps)
+            && let Some(start) = start_of(data, &m, t.file, &t.blade, &t.same_caps)
         {
             // The step's pool knows nothing: that pool starts from the start
             // value, never from another pool's cuts or setting.
@@ -1317,7 +1306,7 @@ impl Session {
             };
             if start_pool != key {
                 let log = self.cut_log();
-                let note = if start_is_of_another_blade(&m, t.file, &t.blade) {
+                let note = if start_is_of_another_blade(data, &m, t.file, &t.blade) {
                     OTHER_BLADE_GUESS.to_string()
                 } else {
                     other_pool_note(&key, &start_pool)

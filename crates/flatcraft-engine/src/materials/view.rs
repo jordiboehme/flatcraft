@@ -450,8 +450,9 @@ pub fn detail(s: &Session, id: &str, machine: Option<&MachineId>) -> Result<Deta
         return Ok(d);
     };
     d.blade = s.name_among_several(&t);
-    // Those of other models say nothing here.
-    d.material.start = t.file.starts_in(&d.material.start);
+    // What counts here: its own, or taken over from another model.
+    let data = &s.materials.data;
+    d.material.start = data.starts_on(t.file, &d.material.start);
     let Some(fm) = s.fit_material(id) else {
         return Ok(d);
     };

@@ -354,7 +354,7 @@ pub fn fit_type(
 ) -> Posterior {
     let pool = observations_except(ctx, type_ref, key, exclude_product);
     let machine = ctx.materials.machine(ctx.this_model);
-    let starts = machine.map_or_else(Vec::new, |m| m.starts_in(&type_ref.start));
+    let starts = machine.map_or_else(Vec::new, |m| ctx.materials.starts_on(m, &type_ref.start));
     let prior = Prior {
         normals: starts_prior(
             ctx.materials,

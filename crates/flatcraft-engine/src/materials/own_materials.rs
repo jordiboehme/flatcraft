@@ -150,7 +150,6 @@ fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) ->
         reverse_alternate_passes: f.reverse_alternate_passes,
         tips: f.tips,
         start: t.start.clone(),
-        start_before: Vec::new(),
     }
 }
 
