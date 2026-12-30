@@ -19,7 +19,8 @@
 //!
 //! Anybody can edit the files, so [`read`] bounds what it reads and says
 //! [`Unusable`] to anything odd. The files stay on this computer: no report
-//! and no reply to an agent holds anything of them.
+//! holds anything of them, and a reply to an agent only the size of what was
+//! cut (`earlier.get`), never a line.
 
 use std::collections::HashSet;
 use std::io;
@@ -238,9 +239,14 @@ fn steps_of(job: &FrozenJob) -> Vec<OutlineStep> {
     steps.collect()
 }
 
-/// The points of the line `points` that are needed for it to stay within
-/// [`TOLERANCE_MM`], the first and the last always (Douglas-Peucker).
+/// [`thinned_to`] the [`TOLERANCE_MM`] of the files.
 fn thinned(points: &[Point]) -> Vec<Point> {
+    thinned_to(points, TOLERANCE_MM)
+}
+
+/// The points of the line `points` that are needed for it to stay within
+/// `most_mm`, the first and the last always (Douglas-Peucker).
+pub(crate) fn thinned_to(points: &[Point], most_mm: f64) -> Vec<Point> {
     let mut keep = vec![false; points.len()];
     let mut todo: Vec<(usize, usize)> = (0..points.len().saturating_sub(1))
         .step_by(PIECE)
@@ -254,7 +260,7 @@ fn thinned(points: &[Point]) -> Vec<Point> {
         let far = (a + 1..b)
             .map(|i| (i, segment_distance(points[i], points[a], points[b])))
             // Also a distance that is no number: the write then refuses it.
-            .filter(|(_, d)| d.is_nan() || *d > TOLERANCE_MM)
+            .filter(|(_, d)| d.is_nan() || *d > most_mm)
             .max_by(|(_, d), (_, e)| d.total_cmp(e));
         if let Some((i, _)) = far {
             todo.extend([(a, i), (i, b)]);

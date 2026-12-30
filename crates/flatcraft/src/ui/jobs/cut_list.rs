@@ -568,9 +568,10 @@ impl CutListUi {
     }
 
     /// Lets the pieces come back that a FlatCraft had out which is gone. Not
-    /// right after that failed.
+    /// right after that failed, and not while they are on their way: what is
+    /// still out then is found by the next look ([`Following`]).
     fn give_back(&mut self) {
-        if !self.back_again.waits() && !self.writes.any(|w| matches!(w, Work::GiveBack)) {
+        if !self.back_again.waits() && !self.writes.gives_back() {
             self.writes.push(Work::GiveBack);
         }
     }

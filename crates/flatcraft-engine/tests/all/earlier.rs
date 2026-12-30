@@ -31,7 +31,7 @@ const CAMEO: &str = "silhouette-cameo-2";
 pub(crate) const MAT: &str = "mat-12x12";
 const LONG_MAT: &str = "mat-12x24";
 pub(crate) const ROLL: &str = "no-mat";
-const VINYL: &str = "adhesive-vinyl-permanent";
+pub(crate) const VINYL: &str = "adhesive-vinyl-permanent";
 const PAPER: &str = "copy-paper";
 
 /// A shop with one rectangle, whose Cameo 2 takes every job.
@@ -358,7 +358,7 @@ fn a_distance_out_of_range_is_refused() {
             let text = text.replace(&odd, &format!("distance_mm = {value}"));
             let all: Machines = toml::from_str(&text).unwrap();
             let m = all.get(&key.machine).unwrap();
-            assert_eq!(m.remembered.earlier.distance_mm, 5.0, "{value}");
+            assert_eq!(m.remembered.earlier.distance_mm, None, "{value}");
         }
     }
 }
@@ -1617,7 +1617,6 @@ fn what_the_file_says() {
         said,
         json!({
             "on": true,
-            "distance_mm": 5.0,
             "sheets": [
                 {
                     "mat_id": MAT, "material_id": VINYL, "colour": RED,

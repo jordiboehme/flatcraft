@@ -463,3 +463,30 @@ fn no_outline_is_read_under_the_lock() {
         assert!(free.load(Ordering::SeqCst), "{id}");
     }
 }
+
+/// The design changes to a roll after the files were read: nothing is known
+/// of its sheet, so nothing is taken for free.
+#[test]
+fn a_roll_chosen_while_the_files_are_read_is_noticed() {
+    for id in PLACING {
+        let (mut shop, [a]) = after([[6.0, 6.0, 60.0, 60.0]]);
+        let r = shop.rect("r", [20.0, 20.0, 20.0, 20.0]);
+        let was = at(&shop.s, r);
+        let rest = crate::earlier::window(&shop);
+        let s = Arc::new(Mutex::new(std::mem::replace(&mut shop.s, rest)));
+        let weak = Arc::downgrade(&s);
+        let hook = move |_: &str| {
+            let s = weak.upgrade().unwrap();
+            let mut s = s.lock().unwrap();
+            s.execute("job.set_media", json!({ "id": ROLL }), Origin::User)
+                .unwrap();
+        };
+        s.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(hook)));
+        let params = json!({ "ids": [r], "around": [a] });
+        match unlocked::execute(&s, id, params, Origin::Agent) {
+            Err(CommandError::Refused(why)) => assert_eq!(why, UNREAD, "{id}"),
+            other => panic!("{id}: {other:?}"),
+        }
+        assert_eq!(at(&s.lock().unwrap(), r), was, "{id}");
+    }
+}

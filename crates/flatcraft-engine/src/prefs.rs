@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use flatcraft_core::auto_arrange::{DEFAULT_SPACING_MM, SPACING_MM};
 use flatcraft_core::document::CutStrategy;
 use serde::{Deserialize, Serialize};
 
@@ -52,18 +53,29 @@ fn held_gap(mm: f64) -> f64 {
     }
 }
 
+/// The distance between objects, [`DEFAULT_SPACING_MM`] for one that is not
+/// offered: a broken value never resets every other preference.
+fn lenient_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(held_distance(number(d)?))
+}
+
+fn held_distance(mm: f64) -> f64 {
+    match SPACING_MM.contains(&mm) {
+        true => mm,
+        false => DEFAULT_SPACING_MM,
+    }
+}
+
 /// The distance between the pieces of the cut list as this version offers
-/// it, else 5 mm, as with [`lenient_gap`].
-fn lenient_cut_list_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    Ok(held_cut_list_gap(number(d)?))
+/// it, none for a value that is no number, as with [`lenient_gap`].
+fn lenient_cut_list_gap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let mm = number(d)?;
+    Ok(mm.is_finite().then(|| held_cut_list_gap(mm)))
 }
 
 fn held_cut_list_gap(mm: f64) -> f64 {
     let range = crate::cut_list::sheet::GAP_MM;
-    match mm.is_finite() {
-        true => mm.clamp(*range.start(), *range.end()),
-        false => DEFAULT_CUT_LIST_GAP_MM,
-    }
+    mm.clamp(*range.start(), *range.end())
 }
 
 /// How a hover card starts as this version knows it, else the default: one
@@ -95,8 +107,13 @@ pub const ROLL_START_GAP_MM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 /// That distance on a new install: room for the warm-up cut and a lead-in.
 const DEFAULT_ROLL_START_GAP_MM: f64 = 5.0;
 
-/// The distance between two pieces of the cut list on a new install.
-const DEFAULT_CUT_LIST_GAP_MM: f64 = 5.0;
+/// The keys in [`Preferences::tool_cards`] of the fields that start with
+/// [`Preferences::object_distance`]: the command and its parameter.
+pub const DISTANCE_CARDS: [&str; 3] = [
+    "arrange.auto spacing_mm",
+    "object.copies gap_x_mm",
+    "object.copies gap_y_mm",
+];
 
 /// The counts the limit of Recent in Jobs takes: jobs or days.
 pub const JOBS_LIST_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
@@ -354,13 +371,26 @@ pub struct Preferences {
     /// [`Preferences::roll_start_gap`].
     #[serde(deserialize_with = "lenient_gap")]
     pub roll_start_gap_mm: f64,
+    /// "Distance between objects", mm: the room between objects wherever
+    /// FlatCraft arranges them and nobody gave another one. Only the Settings
+    /// window writes it; commands read it and never change it. A file without
+    /// the key (up to 0.5.0), with a value that is no number or with one out
+    /// of [`SPACING_MM`] gets 5. Read it with
+    /// [`Preferences::object_distance`], change it with
+    /// [`Preferences::set_object_distance`].
+    #[serde(deserialize_with = "lenient_distance")]
+    pub object_distance_mm: f64,
     /// The least distance in mm between two pieces of the cut list on one
     /// sheet. The foot of the cut list in Jobs writes it; no registry
-    /// command changes it. A file without the key (up to 0.5.0) or with a
-    /// value that is no number gets 5. Read it with
-    /// [`Preferences::cut_list_gap`].
-    #[serde(deserialize_with = "lenient_cut_list_gap")]
-    pub cut_list_gap_mm: f64,
+    /// command changes it. `None` (a file without the key, up to 0.5.0, or
+    /// with a value that is no number): the person typed none since
+    /// [`Preferences::object_distance`] changed, so it is that one. Read it
+    /// with [`Preferences::cut_list_gap`].
+    #[serde(
+        deserialize_with = "lenient_cut_list_gap",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cut_list_gap_mm: Option<f64>,
     /// Whether FlatCraft may turn a piece of the cut list by 90 degrees to
     /// save room. As [`Preferences::cut_list_gap_mm`]; on in a file without
     /// the key.
@@ -668,7 +698,8 @@ impl Default for Preferences {
             offer_save: true,
             last_save_folder: None,
             roll_start_gap_mm: DEFAULT_ROLL_START_GAP_MM,
-            cut_list_gap_mm: DEFAULT_CUT_LIST_GAP_MM,
+            object_distance_mm: DEFAULT_SPACING_MM,
+            cut_list_gap_mm: None,
             cut_list_turn: true,
             handwriting: HandwritingPrefs::default(),
         }
@@ -690,10 +721,29 @@ impl Preferences {
         held_gap(self.roll_start_gap_mm)
     }
 
+    /// [`Preferences::object_distance_mm`], always in [`SPACING_MM`].
+    pub fn object_distance(&self) -> f64 {
+        held_distance(self.object_distance_mm)
+    }
+
+    /// The person changed the distance between objects: it counts at the cut
+    /// list and in the tool cards from now on, in place of what was typed
+    /// there before. The machines have theirs in a file of their own
+    /// ([`crate::earlier::follow_setting`]).
+    pub fn set_object_distance(&mut self, mm: f64) {
+        self.object_distance_mm = held_distance(mm);
+        self.cut_list_gap_mm = None;
+        for key in DISTANCE_CARDS {
+            self.tool_cards.remove(key);
+        }
+    }
+
     /// [`Preferences::cut_list_gap_mm`], held inside
-    /// [`crate::cut_list::sheet::GAP_MM`].
+    /// [`crate::cut_list::sheet::GAP_MM`], else
+    /// [`Preferences::object_distance`].
     pub fn cut_list_gap(&self) -> f64 {
-        held_cut_list_gap(self.cut_list_gap_mm)
+        let typed = self.cut_list_gap_mm.filter(|mm| mm.is_finite());
+        typed.map_or_else(|| self.object_distance(), held_cut_list_gap)
     }
 
     /// Loads the preferences. A missing file gives the defaults; a broken file

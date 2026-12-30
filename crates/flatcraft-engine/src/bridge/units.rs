@@ -30,7 +30,7 @@ fn put_after(doc: &mut Document, after: &[ObjectId], ids: &[ObjectId]) {
 /// Wraps the object `host` and the `bridges` in a new plain group at the
 /// host's place: in its parent, at its place in the member order, with
 /// the bridges right in front of it. The group takes the host's part in
-/// its parent's Auto group: the Auto-copy source, a quarter turn, the
+/// its parent's Auto group: the Auto-copy source, its turn, the
 /// overflow. Returns the group's id.
 pub fn wrap(doc: &mut Document, host: ObjectId, bridges: &[ObjectId]) -> ObjectId {
     let parent = doc.get(host).and_then(|o| o.parent);
@@ -53,9 +53,10 @@ pub fn wrap(doc: &mut Document, host: ObjectId, bridges: &[ObjectId]) -> ObjectI
         {
             c.source = w;
         }
-        if was.turned.contains(&host) {
-            a.turned.retain(|t| *t != host);
-            a.turned.push(w);
+        let deg = was.turn_of(host);
+        if deg != 0.0 {
+            a.set_turn(host, 0.0);
+            a.set_turn(w, deg);
         }
         if was.overflow.contains(&host) {
             a.overflow.retain(|t| *t != host);

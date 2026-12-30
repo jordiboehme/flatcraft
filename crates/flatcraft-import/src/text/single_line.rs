@@ -245,7 +245,7 @@ fn contours(path: &BezPath) -> Vec<BezPath> {
 /// closing line.
 fn points(contour: &BezPath, tol: f64) -> Vec<Point> {
     let mut pts = Vec::new();
-    kurbo::flatten(contour.elements().iter().copied(), tol, |el| match el {
+    flatcraft_path::flatten::lines(contour.elements().iter().copied(), tol, |el| match el {
         PathEl::MoveTo(p) | PathEl::LineTo(p) => pts.push(p),
         _ => {}
     });

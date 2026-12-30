@@ -169,7 +169,10 @@ fn machine_profiles_must_agree_with_the_plotter_profiles() {
     }
     for e in std::fs::read_dir(root.join("types")).unwrap() {
         let path = e.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap();
+        // A Windows checkout may end the lines with \r\n.
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
         let text = text.split("\n[[panel]]\n").next().unwrap();
         let keep = |part: &&str| {
             let first = part.lines().next().unwrap_or_default();

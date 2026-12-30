@@ -63,7 +63,7 @@ use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
 use kurbo::{PathEl, Rect};
 
-use crate::cutgeom::Contour;
+use crate::cutgeom::{Contour, for_overlay};
 
 pub mod follow;
 pub mod links;
@@ -253,7 +253,7 @@ fn flattened(path: &kurbo::BezPath) -> Vec<Line> {
             l.closed = (a[0] - b[0]).hypot(a[1] - b[1]) < crate::cutgeom::CLOSE_TOLERANCE_MM;
         }
     };
-    kurbo::flatten(path, TOLERANCE_MM / 4.0, |el| match el {
+    flatcraft_path::flatten::lines(path, TOLERANCE_MM / 4.0, |el| match el {
         PathEl::MoveTo(p) => {
             finish(&mut out);
             out.push(Line {
@@ -546,6 +546,7 @@ fn line_areas(lines: &[Line], p: &Params) -> Vec<Contour> {
             .end_cap(cap)
             .line_join(join);
         let paths: Vec<Contour> = paths.into_iter().cloned().collect();
+        let paths = for_overlay(&paths).into_owned();
         out.extend(paths.stroke_as::<i64>(style, closed).into_iter().flatten());
     }
     out
@@ -605,6 +606,7 @@ fn dot(c: [f64; 2], d: f64, ends: Ends, u: [f64; 2]) -> Contour {
 /// The shapes of `subj` and `clip` under `rule` (non-zero), with slivers
 /// below `TOL²` dropped.
 pub(crate) fn overlay(subj: &[Contour], clip: &[Contour], rule: OverlayRule) -> Vec<Shape> {
+    let (subj, clip) = (&*for_overlay(subj), &*for_overlay(clip));
     if subj.is_empty() {
         return Vec::new();
     }

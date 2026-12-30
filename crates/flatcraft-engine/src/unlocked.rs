@@ -43,6 +43,10 @@ use crate::session::{
     CommandError, NOT_IN_JOURNAL, Origin, REMOVED_FROM_JOURNAL, Session, internal_error,
 };
 
+mod arrange;
+
+pub use arrange::{ArrangePreview, preview_arrange};
+
 /// What a command that runs off the lock was doing, for the error when
 /// the document changed on both tries ([`changed_error`]); `None` for a
 /// command that runs under the lock.
@@ -175,6 +179,8 @@ pub(crate) fn begin(s: &mut Session, origin: Origin) {
     }
     s.refresh_prefs(std::time::Instant::now());
     s.follow_machines();
+    // What it takes from the design is after the moves, not in the middle.
+    s.settle_moves();
 }
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is
@@ -377,6 +383,9 @@ fn execute_on(
     if id == crate::commands::earlier::GET {
         return crate::commands::earlier::execute(session, params, origin);
     }
+    if crate::commands::arrange::is_by_shape(id, &params) {
+        return by_shape(session, doc, id, params, origin, pace);
+    }
     if let Some(ids) = crate::commands::earlier::named_in(id, &params) {
         return around_named(session, doc, id, params, origin, ids);
     }
@@ -418,6 +427,60 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// `arrange.auto` by shape: packed off the lock on a snapshot, and stored when
+/// the design and the ticks of the earlier cuts are as they were. `pace` stops
+/// it, then nothing moves.
+fn by_shape(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    pace: Option<std::sync::Arc<crate::handwriting::Pace>>,
+) -> Result<Value, CommandError> {
+    let named = match crate::commands::earlier::named_in(id, &params) {
+        None => None,
+        Some(ids) => {
+            let (asked, hook) = {
+                let mut s = lock(session);
+                begin(&mut s, origin);
+                let st = &s.docs[target(&s, doc, id)?];
+                let asked = crate::earlier::around::Asked::of_design(&s, st, ids);
+                (asked, s.unlocked_hook.clone())
+            };
+            Some(Arc::new(compute(id, hook, || asked.read())?))
+        }
+    };
+    split(
+        session,
+        doc,
+        id,
+        origin,
+        "the objects were arranged",
+        |scratch| {
+            scratch.pace.clone_from(&pace);
+            run_known(scratch, id, params.clone(), origin, named.clone())
+        },
+        Ok,
+    )
+}
+
+/// `id` in the active document of `s` with the earlier cuts the call names, and
+/// how the design lies to them in the answer.
+fn run_known(
+    s: &mut Session,
+    id: &str,
+    params: Value,
+    origin: Origin,
+    named: Option<Arc<crate::earlier::around::Named>>,
+) -> Result<Value, CommandError> {
+    let mut reply = knowing(s, named.clone(), |s| s.execute(id, params, origin))?;
+    if let Some(named) = named {
+        reply["around"] = named.answer_in(s, s.doc());
+    }
+    Ok(reply)
 }
 
 /// `id` under the lock, around the earlier cuts `ids` that this call names
@@ -520,17 +583,27 @@ fn locked_with(
             );
             Err(internal_error(id))
         }
-        Some(_) | None => {
-            s.earlier_call.clone_from(&named);
-            let done = s.execute(id, params, origin);
-            s.earlier_call = None;
-            let mut reply = done?;
-            if let Some(named) = named {
-                reply["around"] = named.answer_in(&s, s.doc());
-            }
-            Ok(reply)
+        Some(_) | None => run_known(&mut s, id, params, origin, named),
+    }
+}
+
+/// Runs `run` with the earlier cuts that one call names. They are gone after
+/// it, also when it panics: the session goes on, and the next call names its
+/// own.
+fn knowing<T>(
+    s: &mut Session,
+    named: Option<Arc<crate::earlier::around::Named>>,
+    run: impl FnOnce(&mut Session) -> T,
+) -> T {
+    struct Call<'a>(&'a mut Session);
+    impl Drop for Call<'_> {
+        fn drop(&mut self) {
+            self.0.earlier_call = None;
         }
     }
+    s.earlier_call = named;
+    let call = Call(s);
+    run(&mut *call.0)
 }
 
 /// The refusal of a send whose plotter is no longer the one the person
@@ -1507,14 +1580,20 @@ fn split<T>(
     run: impl Fn(&mut Session) -> Result<T, CommandError>,
     finish: impl FnOnce(T) -> Result<Value, CommandError>,
 ) -> Result<Value, CommandError> {
+    // What by shape goes around: a tick changes no design.
+    let ticks = |s: &Session, index: usize| {
+        let asks = id == crate::commands::arrange::AUTO;
+        asks.then(|| crate::earlier::around::Around::of(s, &s.docs[index]))
+    };
     for _ in 0..TRIES {
-        let (mut scratch, key, base, hook) = {
+        let (mut scratch, key, ticked, base, hook) = {
             let mut s = lock(session);
             begin(&mut s, origin);
             let index = target(&s, doc, id)?;
             (
                 s.scratch_of(index),
                 Key::of(&s, index),
+                ticks(&s, index),
                 s.docs[index].twin_base(),
                 s.unlocked_hook.clone(),
             )
@@ -1530,7 +1609,8 @@ fn split<T>(
             };
             // An agent's command reads the active document: another one
             // active now is a change too.
-            let fresh = Key::of(&s, index) == key && (doc.is_some() || index == s.active);
+            let same = Key::of(&s, index) == key && ticks(&s, index) == ticked;
+            let fresh = same && (doc.is_some() || index == s.active);
             if fresh {
                 let twin = scratch
                     .docs
@@ -1862,6 +1942,23 @@ mod tests {
             .unwrap();
         let prefs = crate::prefs::Preferences::default();
         Arc::new(Mutex::new(Session::new(profiles, prefs, false, config)))
+    }
+
+    /// A command that panics leaves nothing of its call to the next one.
+    #[test]
+    fn what_one_call_names_is_gone_after_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = empty_session(dir.path());
+        let call = || {
+            let mut s = lock(&s);
+            knowing(&mut s, Some(Arc::default()), |s| {
+                assert!(s.earlier_call.is_some());
+                panic!("a command")
+            })
+        };
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+        assert!(ended.is_err());
+        assert_eq!(lock(&s).earlier_call, None);
     }
 
     /// An import of pages is checked once, at the final places, and never

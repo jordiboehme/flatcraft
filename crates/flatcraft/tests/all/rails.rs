@@ -864,7 +864,8 @@ fn the_rail_dot_does_not_rebuild_the_job_during_a_drag_or_nudge() {
         doc_id: s.lock().unwrap().doc().id(),
         ids: vec![ids[0]],
         burst: 1,
-        last: std::time::Instant::now(),
+        // However long the frames take, the burst goes on.
+        last: std::time::Instant::now() + std::time::Duration::from_secs(3600),
     });
     change(&mut h, 1.0);
     assert!(

@@ -18,9 +18,9 @@
 //! long as version 1 can say all of it, and as version 2
 //! ([`FORMAT_VERSION`], new in 0.6.0) when it holds what an older
 //! FlatCraft would show wrongly: a PDF page after the first, a PDF page in
-//! the size of its unit, or a DXF drawing ([`format_version_of`]). A newer
-//! version is refused, and plain-JSON projects of development builds are
-//! refused with a message of their own.
+//! the size of its unit, a DXF drawing, or a group that arranges by shape
+//! ([`format_version_of`]). A newer version is refused, and plain-JSON
+//! projects of development builds are refused with a message of their own.
 //!
 //! New fields that an older FlatCraft can do without keep version 1: it
 //! reads the file and drops what it does not know on save. A step's
@@ -545,7 +545,12 @@ pub fn format_version_of(doc: &Document) -> u32 {
         Source::Dxf { .. } => true,
         Source::Svg { .. } | Source::Raster { .. } => false,
     });
-    if newer {
+    let by_shape = doc.groups.iter().any(|g| {
+        g.auto_arrange
+            .as_ref()
+            .is_some_and(|a| a.by_shape() || !a.turned_180.is_empty() || !a.turned_270.is_empty())
+    });
+    if newer || by_shape {
         FORMAT_VERSION
     } else {
         BASE_FORMAT_VERSION

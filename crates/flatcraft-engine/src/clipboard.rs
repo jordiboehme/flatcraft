@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
+use flatcraft_core::auto_arrange::AutoArrange;
 use flatcraft_core::document::{Document, GroupId, Object, ObjectId};
 use flatcraft_core::nodes::GroupNode;
 use kurbo::{Rect, Vec2};
@@ -40,7 +40,7 @@ pub struct Clipboard {
     /// The units an Auto-arrange group of the source document had turned
     /// by 90 degrees, with that group: pasted back into it, they stay
     /// turned by it, as `object.duplicate` keeps them.
-    pub(crate) turned: Vec<(ObjectId, ObjectId)>,
+    pub(crate) turned: Vec<(ObjectId, ObjectId, f64)>,
 }
 
 /// What the window and `document.state` show of the clipboard.
@@ -100,7 +100,8 @@ impl Clipboard {
             .filter_map(|u| {
                 let g = tree.parent(*u)?;
                 let a = doc.group_node(g)?.auto_arrange.as_ref()?;
-                a.turned.contains(u).then_some((*u, g))
+                let deg = a.turn_of(*u);
+                (deg != 0.0).then_some((*u, g, deg))
             })
             .collect();
         Clipboard {
@@ -241,9 +242,6 @@ pub(crate) fn insert(
         None => parent,
         Some(p) => map.get(&p).copied(),
     };
-    let remap = |ids: &[ObjectId]| -> Vec<ObjectId> {
-        ids.iter().filter_map(|c| map.get(c).copied()).collect()
-    };
     for g in &content.groups {
         dst.groups.push(GroupNode {
             id: map[&g.id],
@@ -252,13 +250,7 @@ pub(crate) fn insert(
             rotation_deg: g.rotation_deg,
             auto_arrange: g.auto_arrange.as_ref().map(|a| AutoArrange {
                 frame: a.frame + shift,
-                turned: remap(&a.turned),
-                overflow: remap(&a.overflow),
-                copies: a.copies.map(|c| AutoCopies {
-                    source: map.get(&c.source).copied().unwrap_or(c.source),
-                    ..c
-                }),
-                ..a.clone()
+                ..a.for_copies(|c| map.get(&c).copied())
             }),
             projection: None,
         });
@@ -301,11 +293,11 @@ pub(crate) fn insert(
         && let Some(g) = parent
         && let Some(a) = dst.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut())
     {
-        for (u, from) in &clip.turned {
+        for (u, from, deg) in &clip.turned {
             if *from == g
                 && let Some(new) = map.get(u)
             {
-                a.turned.push(*new);
+                a.set_turn(*new, *deg);
             }
         }
     }

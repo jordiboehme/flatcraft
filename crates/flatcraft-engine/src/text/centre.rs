@@ -404,7 +404,7 @@ fn flatten(path: &BezPath, at: Affine, out: &mut Vec<Contour>) {
     let mut placed = path.clone();
     placed.apply_affine(at);
     let mut c: Contour = Vec::new();
-    kurbo::flatten(
+    flatcraft_path::flatten::lines(
         placed.elements().iter().copied(),
         FLATTEN_NOMINAL_MM,
         |el| match el {

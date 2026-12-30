@@ -61,6 +61,9 @@ impl std::fmt::Debug for Autosave {
     }
 }
 
+/// When a pass is tried again that came in the middle of a run of moves.
+const AFTER_MOVES: Duration = Duration::from_secs(1);
+
 impl Autosave {
     /// The document `doc_id` has a copy already (a recovered copy that was
     /// opened): it is replaced at the next pass, and removed once the
@@ -126,7 +129,15 @@ pub fn pump(app: &mut FlatCraftApp, ctx: &egui::Context) {
     let a = &mut app.autosave;
     let due = *a.next.get_or_insert(now + AUTOSAVE_INTERVAL);
     if now >= due {
-        a.next = Some(now + AUTOSAVE_INTERVAL);
+        // The design of a run of keys comes right after them, with its groups
+        // at their new places. The others do not wait for it.
+        let moving = lock(&app.session).is_moving();
+        let wait = if moving {
+            AFTER_MOVES
+        } else {
+            AUTOSAVE_INTERVAL
+        };
+        a.next = Some(now + wait);
         // One pass at a time: a pass still running skips this one.
         if a.worker.is_none() {
             write_pass(app, ctx, &dir);

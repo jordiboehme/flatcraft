@@ -21,6 +21,7 @@ use super::icons::Icon;
 use super::prepare::{ObjView, PrepareState, RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::{Action, ribbon};
+use flatcraft_core::auto_arrange::Fit;
 use flatcraft_core::basic_shape::BasicKind;
 use flatcraft_engine::commands::group::ReorderTo;
 
@@ -924,7 +925,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Arrange,
         G::Arrange,
         Big,
-        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap you last chose in its card: the small arrow on its right opens it. Want them to stay arranged? Make an Auto-arrange group.",
+        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap and the Fit you last chose in its card: the small arrow on its right opens it. Want them to stay arranged? Make an Auto-arrange group.",
     ),
     labelled(
         tool(
@@ -2103,7 +2104,7 @@ pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so ther
 /// Why an action that needs the cutting area cannot run.
 pub const NO_AREA: &str = "There is no cutting area yet. Pick a machine and a mat first.";
 
-/// The one-click Arrange once, with the spacing and Allow turning of the
+/// The one-click Arrange once, with the spacing, Fit and Allow turning of the
 /// preferences.
 pub fn arrange_once_action(snap: &Snapshot) -> Action {
     Action::run(
@@ -2111,6 +2112,10 @@ pub fn arrange_once_action(snap: &Snapshot) -> Action {
         "arrange.auto",
         json!({
             "spacing_mm": snap.auto_spacing_mm,
+            "fit": match arrange::fit_why(snap) {
+                Some(_) => Fit::Boxes.key(),
+                None => snap.auto_fit.key(),
+            },
             "allow_turning": snap.auto_turning,
         }),
     )
@@ -2723,12 +2728,12 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.copies",
         "gap_x_mm",
-        "The gap between two neighbours side by side, from edge to edge. 0 makes them touch.",
+        "The gap between two neighbours side by side, from edge to edge. 0 makes them touch. It starts with \"Distance between objects\" in Settings.",
     ),
     (
         "object.copies",
         "gap_y_mm",
-        "The gap between two rows, from edge to edge. 0 makes them touch.",
+        "The gap between two rows, from edge to edge. 0 makes them touch. It starts with \"Distance between objects\" in Settings.",
     ),
     (
         "object.copies",
@@ -2813,7 +2818,12 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "arrange.auto",
         "spacing_mm",
-        "The gap left between packed objects, and between them and the objects that stay. A pinned Arrange once uses it too.",
+        "The gap left between packed objects, and between them and the objects that stay. 0 lets them touch. A pinned Arrange once uses it too. It starts with \"Distance between objects\" in Settings.",
+    ),
+    (
+        "arrange.auto",
+        "fit",
+        "What counts when the objects are packed: the boxes around them, or their real outlines. A pinned Arrange once uses it too.",
     ),
     (
         "arrange.auto",
@@ -2863,7 +2873,12 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "group.auto_arrange",
         "spacing_mm",
-        "The gap between the objects, and from other objects on the mat when Arrange around others is on.",
+        "The gap between the objects, and from other objects on the mat when Arrange around others is on. 0 lets them touch. A new group starts with \"Distance between objects\" in Settings, a group you already have keeps its own.",
+    ),
+    (
+        "group.auto_arrange",
+        "fit",
+        "What counts when the objects are packed: the boxes around them, or their real outlines.",
     ),
     (
         "group.auto_arrange",
