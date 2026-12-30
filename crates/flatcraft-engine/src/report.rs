@@ -1580,7 +1580,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         .map(|p| cutgeom::without_place(&(affine * &p.path)))
         .sum();
     if broken > 0 {
-        let what = count(broken, "point has", "points have");
+        let what = count(broken, "point has a", "points have a");
         issues.push(Issue {
             code: Code::PointsLeftOut,
             severity: Severity::Warning,
@@ -1588,9 +1588,13 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
             object_ids: vec![id],
             paths: broken,
             message: format!(
-                "{name}: {what} no usable place, so the shape cannot be cut as it was drawn."
+                "{name}: {what} broken position, so the shape cannot be cut as it was drawn."
             ),
-            hint: "The file has broken numbers there. Open it in your drawing app, draw that shape again or save the file again, then reload it here.".into(),
+            hint: match o.linked {
+                true => "The file has broken numbers there. Open it in your drawing app, draw that shape again or save the file again, then reload it here.",
+                false => "Delete the shape and draw it again.",
+            }
+            .into(),
             fixes: Vec::new(),
         });
     }
@@ -4586,10 +4590,18 @@ pub(crate) mod tests {
         assert_eq!(told.len(), 1, "{told:?}");
         assert_eq!((&told[0].object_ids, told[0].paths), (&vec![id.0], 2));
         assert_eq!(told[0].severity, Severity::Warning);
-        assert!(
-            told[0].message.starts_with("'shape 1': 2 points"),
-            "{told:?}"
-        );
+        let says = "'shape 1': 2 points have a broken position,";
+        assert!(told[0].message.starts_with(says), "{told:?}");
+        // Without a file there is nothing to repair and reload.
+        assert_eq!(told[0].hint, "Delete the shape and draw it again.");
+        doc.get_mut(id).unwrap().link = Some(flatcraft_core::document::SourceLink {
+            path: "/drawings/star.svg".into(),
+            relative: None,
+            sha256: String::new(),
+            modified: None,
+            anchor_dir: None,
+        });
+        assert!(bad(&doc)[0].hint.ends_with("reload it here."));
     }
 
     /// Only an inside outline blames its distance; outside or both ways

@@ -1259,6 +1259,7 @@ fn objects(doc: &Document) -> Vec<job::JobObject> {
             text: false,
             handwriting: false,
             basic_shape: false,
+            linked: false,
             bridge: None,
             line_styles: None,
             original: o.id,

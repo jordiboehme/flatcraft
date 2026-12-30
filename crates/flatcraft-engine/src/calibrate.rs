@@ -373,6 +373,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 text: false,
                 handwriting: false,
                 basic_shape: false,
+                linked: false,
                 bridge: None,
                 line_styles: None,
                 original: id,

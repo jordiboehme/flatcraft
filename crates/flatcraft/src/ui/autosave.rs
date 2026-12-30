@@ -128,11 +128,16 @@ pub fn pump(app: &mut FlatCraftApp, ctx: &egui::Context) {
     let now = (app.clock)();
     let a = &mut app.autosave;
     let due = *a.next.get_or_insert(now + AUTOSAVE_INTERVAL);
-    if now >= due && lock(&app.session).is_moving() {
-        // Right after the keys, with the groups at their new places.
-        app.autosave.next = Some(now + AFTER_MOVES);
-    } else if now >= due {
-        a.next = Some(now + AUTOSAVE_INTERVAL);
+    if now >= due {
+        // The design of a run of keys comes right after them, with its groups
+        // at their new places. The others do not wait for it.
+        let moving = lock(&app.session).is_moving();
+        let wait = if moving {
+            AFTER_MOVES
+        } else {
+            AUTOSAVE_INTERVAL
+        };
+        a.next = Some(now + wait);
         // One pass at a time: a pass still running skips this one.
         if a.worker.is_none() {
             write_pass(app, ctx, &dir);
