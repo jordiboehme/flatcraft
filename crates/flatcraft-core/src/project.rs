@@ -38,7 +38,6 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::auto_arrange::Fit;
 use crate::document::{Document, ObjectId, Source, Step};
 use crate::limits;
 
@@ -547,9 +546,9 @@ pub fn format_version_of(doc: &Document) -> u32 {
         Source::Svg { .. } | Source::Raster { .. } => false,
     });
     let by_shape = doc.groups.iter().any(|g| {
-        g.auto_arrange.as_ref().is_some_and(|a| {
-            a.fit == Fit::Shapes || !a.turned_180.is_empty() || !a.turned_270.is_empty()
-        })
+        g.auto_arrange
+            .as_ref()
+            .is_some_and(|a| a.by_shape() || !a.turned_180.is_empty() || !a.turned_270.is_empty())
     });
     if newer || by_shape {
         FORMAT_VERSION

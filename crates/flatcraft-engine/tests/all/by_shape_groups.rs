@@ -440,6 +440,29 @@ fn a_copied_group_keeps_the_turns() {
     }
 }
 
+/// On a grid nothing is by shape, so an older FlatCraft reads the project, and
+/// the choice is still there when it is packed again.
+#[test]
+fn shapes_on_a_grid_need_no_newer_file() {
+    let mut shop = Shop::new(MAT);
+    let ids = blocks(&mut shop);
+    let on_grid = json!({ "frame": frame(FRAME), "layout": "grid" });
+    let g = group(&mut shop, &ids, on_grid);
+    let path = shop.d.out.path().join("grid.flatcraft");
+    let save = json!({ "path": path });
+    let version = |shop: &mut Shop| {
+        shop.run("project.save", save.clone());
+        shop.run("project.open", save.clone());
+        assert_eq!(settings(shop, &g).fit, Fit::Shapes);
+        let (doc, _) = flatcraft_core::project::load_report(&path).unwrap();
+        doc.format_version
+    };
+    assert_eq!(version(&mut shop), 1);
+    let pack = json!({ "group_id": g["group_id"], "layout": "pack" });
+    shop.run("group.set_auto_arrange", pack);
+    assert_eq!(version(&mut shop), 2);
+}
+
 /// Every unit keeps the distance as it is cut, whatever changes.
 #[test]
 fn it_keeps_the_distance_after_every_change() {
