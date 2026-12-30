@@ -157,6 +157,7 @@ impl Desk {
     }
 
     pub(crate) fn has(&self, text: &str) -> bool {
+        let text = &flatcraft::ui::groups::full(text);
         self.h.query_by_label(text).is_some()
     }
 
@@ -176,6 +177,7 @@ impl Desk {
 
     /// The hover card of `name` says `text`.
     pub(crate) fn card_says(&mut self, name: &str, text: &str) -> bool {
+        let text = &flatcraft::ui::groups::full(text);
         self.h.get_by_label(name).hover();
         for _ in 0..6 {
             self.h.step();

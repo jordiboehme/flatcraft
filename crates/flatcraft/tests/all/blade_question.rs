@@ -99,6 +99,7 @@ fn count(h: &AppHarness, text: &str) -> usize {
 }
 
 fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.hover_at(egui::pos2(1.0, 1.0));
     run(h);
     let before = count(h, text);
@@ -950,6 +951,7 @@ fn follow_the_guide(h: &mut AppHarness) {
 
 /// The card of that button, seen with the pointer on it.
 fn guide_card_says(h: &mut AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     for _ in 0..2 {
         let link = h.query_all_by_role_and_label(Role::Button, LINK).next();
         link.unwrap().scroll_to_me();
@@ -967,7 +969,7 @@ fn guide_card_says(h: &mut AppHarness, text: &str) -> bool {
 #[test]
 fn the_guide_opens_the_offset_that_counts() {
     use flatcraft::ui::machines::Tab;
-    let own = "This blade has its own offset, so the one in the preset does not count.";
+    let own = "The one in the preset does not count for this blade.";
     let dir = tempfile::tempdir().unwrap();
     let (s, id) = garage(&dir, JINKA);
     with_a_sheet(&s);

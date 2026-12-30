@@ -436,7 +436,7 @@ fn machines_is_a_workspace_of_its_own() {
             "flatcraft-machine-list-rail"
         )
     );
-    assert_eq!(p.what, "your machines, with what each one is doing");
+    assert_eq!(p.what, "your machines and what each one is doing");
     assert_eq!(
         (p.default_width, p.min_width, p.auto_below),
         (

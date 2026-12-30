@@ -34,32 +34,31 @@ use crate::ui::{FlatCraftApp, Toast, blade_question, lock, metrics, settings_win
 pub const TOOLS: &str = "Tools";
 /// The button that opens the dialog, and its card.
 pub const ADD: &str = "Add tool...";
-pub const ADD_HINT: &str = "Adds another blade or a pen to this machine, each with its own values. Do it when you switch between blades of different angles, or when you draw with a pen.";
+pub const ADD_HINT: &str = "Adds another blade or a pen to this machine, each with its own values.\nDo it when you switch between blades of different angles, or when you draw with a pen.";
 /// After the name of the tool that is in, in the list.
 pub const IN_MACHINE: &str = "in the machine";
 /// Under the list when what is in the machine is not on it.
 pub const NOT_LISTED: &str = "What is in the machine now is not on this list.";
-const ROW_HINT: &str =
-    "Click to see and change its values below. This does not say that it is in the machine.";
+const ROW_HINT: &str = "A click shows its values below, where you can change them. This does not say that it is in the machine.";
 /// The card of a tool of a newer FlatCraft, and why it is dimmed.
 const NEWER_HINT: &str =
     "A newer FlatCraft added this tool. It stays on the list. Update FlatCraft to use it.";
 pub const NEEDS_NEWER: &str = "This tool needs a newer FlatCraft.";
 const DAMAGED_NAME: &str = "Damaged tool";
-const DAMAGED_HINT: &str = "Its entry in the machines file lost its id, its kind or its name. Repair the file by hand, or leave it: FlatCraft never uses it.";
+const DAMAGED_HINT: &str = "Its entry in the machines file lost its id, its kind or its name. FlatCraft never uses it.\nRepair the file by hand, or leave it.";
 const DAMAGED_WHY: &str = "This tool is damaged in the machines file.";
 /// The name field of a tool: what it shows, and what it is called.
 const NAME: &str = "Name";
 pub const TOOL_NAME: &str = "Tool name";
-const NAME_HINT: &str = "What FlatCraft calls this tool, for example on the start check. Press Enter to keep a new name. Two tools of a machine cannot share a name.";
+const NAME_HINT: &str = "What FlatCraft calls this tool, for example on the start check. Press Enter to keep a new name.\nTwo tools of a machine cannot share a name.";
 pub const OFFSET: &str = "Offset (mm)";
-const OFFSET_HINT: &str = "The offset is how far the tip of the blade trails behind its middle. With the wrong value small circles do not close.";
+const OFFSET_HINT: &str = "How far the tip of the blade trails behind its middle. With the wrong value small circles do not close.";
 /// More of it for a blade without an offset of its own.
 const PRESET_HINT: &str = "Until you type one, this blade takes the offset of the plotter preset.";
 pub const FIRMWARE_OFFSET: &str =
     "Your plotter corrects the corners itself, so this only changes the simulation.";
 pub const CAP: &str = "Has a numbered cap";
-const CAP_HINT: &str = "Some blades have a cap with numbers that sets how deep the blade cuts. Turn this on if yours has one, and FlatCraft tells you the number for each material. Leave it off for a blade you set in another way.";
+const CAP_HINT: &str = "Tells you the number for the blade's cap for each material. Turn it on if your blade has a cap with numbers.\nThe cap sets how deep the blade cuts. Leave it off for a blade you set in another way.";
 pub const NO_CAPS: &str =
     "This plotter sets the depth of its blade itself, so there is no cap to turn.";
 pub const SPEED: &str = "Speed";
@@ -67,7 +66,7 @@ const SPEED_HINT: &str = "How fast this pen draws. Slower gives cleaner lines.";
 pub const FORCE: &str = "Force";
 const FORCE_HINT: &str = "How hard this pen presses on the paper. Use just enough for a solid line: too much wears the tip.";
 pub const PUT_IN: &str = "It is in the machine";
-const PUT_IN_HINT: &str = "Tell FlatCraft that this tool is in the holder now. The start check then asks for a change only when a job needs another one.";
+const PUT_IN_HINT: &str = "Tells FlatCraft that this tool is in the holder now. The start check then asks for a change only when a job needs another one.";
 pub const ALREADY_IN: &str = "FlatCraft already has this one in the machine. Nothing to do.";
 pub const NEW_HERE: &str = "This blade is new";
 pub const REMOVE: &str = "Remove tool";
@@ -77,7 +76,7 @@ pub const LAST_STAYS: &str = "A machine needs a blade, so its last one stays. Ad
 /// The title of the dialog and its button.
 pub const DIALOG_TITLE: &str = "Add a tool";
 pub const DIALOG_ADD: &str = "Add tool";
-const DIALOG_ADD_HINT: &str = "Puts this tool on the list of this machine. It does not count as in the machine: press It is in the machine once it is in the holder.";
+const DIALOG_ADD_HINT: &str = "Puts this tool on the list of this machine. It does not count as in the machine yet.\nPress It is in the machine once it is in the holder.";
 const DIALOG_CANCEL_HINT: &str = "Closes this dialog and adds nothing.";
 pub const KIND: &str = "Kind";
 pub const ANGLE: &str = "Angle";
@@ -88,9 +87,9 @@ const OTHER: &str = "Other";
 const UNKNOWN: &str = "I don't know";
 /// The Blade row of a blade nobody named.
 const NOT_SAID: &str = "Not picked yet";
-const FIRST_HINT: &str = "Names the blade that is in the machine now, so you can tell the two apart. Its offset, its cuts and its settings stay as they are. Pick I don't know if you are not sure.";
+const FIRST_HINT: &str = "Names the blade that is in the machine now, so you can tell the two apart.\nIts offset, its cuts and its settings stay as they are. Pick I don't know if you are not sure.";
 const KIND_HINT: &str = "A blade cuts. A pen draws. Each tool keeps its own values.";
-const ANGLE_HINT: &str = "The angle of the blade's tip. It is printed on the blade or its packet. 45 degrees suits vinyl and paper, 60 degrees suits thick or fine work. Pick Other for any other.";
+const ANGLE_HINT: &str = "The angle of the blade's tip. It is printed on the blade or its packet.\n45 degrees suits vinyl and paper, 60 degrees suits thick or fine work. Pick Other for any other.";
 const ANGLE_FIELD_HINT: &str = "The angle of the tip in degrees, above 0 and up to 90.";
 /// Under a field for an angle: which of the two ways of counting is meant.
 /// Sellers mostly count from the material (Sollex: "in relation to the cutting
@@ -108,6 +107,7 @@ pub fn removed_notice(tool: &str, machine: &str) -> String {
 }
 
 pub fn back_card(tool: &str) -> String {
+    let tool = crate::ui::groups::kept(tool);
     format!("Puts {tool} back on the list with its values.")
 }
 
@@ -772,7 +772,7 @@ fn details(
         let preset = (!line.own_offset).then_some(PRESET_HINT);
         let firmware = row.firmware.then_some(FIRMWARE_OFFSET);
         for more in preset.into_iter().chain(firmware) {
-            hint = format!("{hint} {more}");
+            hint = crate::ui::groups::with_note(&hint, &format!(" {more}"));
         }
         let offset = (OFFSET, OFFSET, hint.as_str());
         let stored = millimetres(line.offset);
@@ -799,11 +799,13 @@ fn details(
         });
     } else {
         let [lo, hi] = row.speed_range;
-        let hint = format!("{SPEED_HINT} It goes from {lo} to {hi} here.");
+        let hint =
+            crate::ui::groups::with_note(SPEED_HINT, &format!(" It goes from {lo} to {hi} here."));
         let stored = line.speed.map(|v| v.to_string()).unwrap_or_default();
         field(ui, ToolField::Speed, (SPEED, SPEED, &hint), stored, out);
         let [lo, hi] = row.force_range;
-        let hint = format!("{FORCE_HINT} It goes from {lo} to {hi} here.");
+        let hint =
+            crate::ui::groups::with_note(FORCE_HINT, &format!(" It goes from {lo} to {hi} here."));
         let stored = line.force.map(|v| v.to_string()).unwrap_or_default();
         field(ui, ToolField::Force, (FORCE, FORCE, &hint), stored, out);
     }

@@ -774,8 +774,10 @@ fn a_hidden_selection_has_no_handles_and_does_not_drag() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_by_label_contains(flatcraft::ui::canvas::HIDDEN_CARD)
-            .is_some(),
+        h.query_by_label_contains(&flatcraft::ui::groups::full(
+            flatcraft::ui::canvas::HIDDEN_CARD
+        ))
+        .is_some(),
         "the hidden box's card"
     );
     let (before, undo) = (bounds(&s, a), common::undo_len(&s));
@@ -856,8 +858,10 @@ fn a_shown_object_over_a_hidden_box_has_no_hidden_card() {
         h.hover_at(middle);
         h.run_plan();
         h.run_plan();
-        h.query_by_label_contains(flatcraft::ui::canvas::HIDDEN_CARD)
-            .is_some()
+        h.query_by_label_contains(&flatcraft::ui::groups::full(
+            flatcraft::ui::canvas::HIDDEN_CARD,
+        ))
+        .is_some()
     };
     assert!(!hidden_card(&mut h), "the shown object is on top");
     exec(

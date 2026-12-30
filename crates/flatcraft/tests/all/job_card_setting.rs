@@ -95,6 +95,7 @@ fn active_step(s: &SharedSession) -> flatcraft_core::document::Step {
 
 /// True when some node's label or value contains `text`.
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.root().children_recursive().any(|n| {
         let a = n.accesskit_node();
         a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
@@ -125,7 +126,7 @@ fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
     h.get_by_role_and_label(role, name).hover();
     h.run_plan();
     h.run_plan();
-    let found = shows(h, text);
+    let found = common::cards_saying(h, text) > 0;
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     found
@@ -831,16 +832,11 @@ fn the_test_cut_card_waits_in_cut() {
     job_panel(&mut h, &s);
     // Prepare stays calm: no card, the Material row's card says it waits.
     assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
-    let ctx = h.ctx.clone();
-    let name = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
-        .material
-        .expect("a material")
-        .name;
     assert!(card_says(
         &mut h,
         Role::ComboBox,
         "Material",
-        &materials::test_cut_note(&name)
+        materials::TEST_CUT_NOTE
     ));
     to_cut(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);
@@ -884,14 +880,21 @@ fn the_suggestion_card_names_the_type_setting() {
     assert_eq!(lines(&s).type_hint.as_deref(), Some(hint));
     let card = job::suggestion_card(&sug, lines(&s).type_hint.as_deref());
     assert!(card.starts_with(&job::suggestion_detail(&sug)), "{card}");
-    assert!(card.contains(text::SUGGESTION_HINT), "{card}");
+    assert!(
+        card.contains(&flatcraft::ui::groups::full(text::SUGGESTION_HINT)),
+        "{card}"
+    );
     assert!(card.contains(&sug.based_on), "{card}");
-    assert!(card.ends_with(hint), "{card}");
+    let notes = format!(" {} {hint}\n", sug.based_on.trim());
+    assert!(
+        flatcraft::ui::groups::full(&card).contains(&notes),
+        "{card}"
+    );
     assert!(card_says(
         &mut h,
         Role::Label,
         &job::suggestion_line(&sug),
-        &card
+        &flatcraft::ui::groups::full(&card)
     ));
 }
 

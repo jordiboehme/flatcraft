@@ -135,7 +135,9 @@ fn the_window_says_when_the_agent_disconnected() {
     for status in [flatcraft::ui::AGENT_CONNECTED, flatcraft::ui::AGENT_IDLE] {
         let card = flatcraft::ui::agent_card(status);
         assert!(
-            card.ends_with("It cannot start a plotter on its own unless you allow it in Settings."),
+            flatcraft::ui::groups::parts(card)
+                .0
+                .ends_with("It cannot start a plotter on its own unless you allow it in Settings."),
             "{card}"
         );
     }

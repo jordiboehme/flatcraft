@@ -194,7 +194,7 @@ pub static PANELS: [Panel; rails::PANEL_COUNT] = [
         side: Side::Left,
         title: super::machines::list::TITLE,
         called: Some("the machine list"),
-        what: "your machines, with what each one is doing",
+        what: "your machines and what each one is doing",
         room: "the picked machine",
         pref_key: "panel_machine_list",
         egui_id: "flatcraft-machine-list",

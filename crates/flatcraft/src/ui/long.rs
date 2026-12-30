@@ -32,7 +32,7 @@ pub const LONG_WAIT: Duration = Duration::from_millis(50);
 pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, split, arranging, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
 
 /// The hover card of the busy note.
-pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. The window keeps working meanwhile: you can look around, zoom and change things. Imports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
+pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. You can look around, zoom and change things meanwhile.\nImports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
 
 /// What a long command works on and runs.
 #[derive(Debug, Clone)]

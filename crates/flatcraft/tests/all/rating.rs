@@ -107,6 +107,7 @@ fn save(h: &mut AppHarness) {
 }
 
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.query_all_by_label_contains(text).next().is_some()
         || h.root()
             .children_recursive()
@@ -188,7 +189,7 @@ fn this_counts_as_follows_the_table() {
     assert!(shows(&h, outcome::COUNTS_AS_HINT));
     assert_eq!(
         outcome::COUNTS_AS_HINT,
-        "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat. Other: not about force, so it stays in your log but does not move anything."
+        "Too shallow: the blade needs more. Worked: right in the window. Too deep: the blade went into the backing or the mat.\nOther: not about force, so it stays in your log but does not move anything."
     );
     pick(&mut h, outcome::BACKING_YES, 0);
     h.get_by_label(&outcome::counts_as_text(Some(TooDeep)));
@@ -848,7 +849,7 @@ fn one_tap_answers_classify_as_their_result() {
 fn worked_on_an_hpgl_entry_names_no_force() {
     assert_eq!(
         outcome::WORKED_HPGL,
-        "Cut through, backing fine. FlatCraft keeps this cut in the journal. It does not become your setting: an HPGL cutter takes its force from its own panel, so FlatCraft cannot know it."
+        "Cut through, backing fine. FlatCraft keeps this cut in the journal. It does not become your setting.\nAn HPGL cutter takes its force from its own panel, so FlatCraft cannot know it."
     );
     assert!(outcome::WORKED_HPGL.contains("does not become your setting"));
     assert!(!outcome::WORKED_HPGL.contains('\u{2014}'));
@@ -883,7 +884,7 @@ fn the_rating_cards_say_an_hpgl_job_changes_no_setting() {
     for card in [outcome::ASK_HINT, outcome::SAVE_HINT] {
         assert!(
             card.contains(
-                "A job for an HPGL cutter changes no setting either: that cutter takes its force from its own panel."
+                "An export or an HPGL job changes no setting: the other app or the cutter's own panel sets the force."
             ),
             "{card}"
         );
@@ -892,11 +893,11 @@ fn the_rating_cards_say_an_hpgl_job_changes_no_setting() {
     // The export rule, then the HPGL rule; what stays on this computer is
     // the answer, never the cutter's panel.
     let ask = outcome::ASK_HINT;
-    let export = ask.find("An export for another app").unwrap();
-    let hpgl = ask.find("A job for an HPGL cutter").unwrap();
+    let export = ask.find("An export").unwrap();
+    let hpgl = ask.find("an HPGL job").unwrap();
     assert!(export < hpgl, "{ask}");
     assert!(
-        ask.contains("its own panel. Your answer stays on this computer."),
+        ask.contains("own panel sets the force. Answers stay on this computer."),
         "{ask}"
     );
     assert!(!ask.contains(". It stays"), "{ask}");

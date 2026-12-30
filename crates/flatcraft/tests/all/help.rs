@@ -619,17 +619,19 @@ fn each_system_has_its_own_drag_modifiers() {
         help::drag_modifiers(Os::Windows, SuspendSnap),
         Modifiers::CTRL
     );
-    assert!(help::handle_card(Os::MacOs).contains(
-        "To place freely, without snapping, hold Control while you drag, before or after you press."
-    ));
+    assert!(
+        help::handle_card(Os::MacOs)
+            .contains("To place freely, without snapping, hold Control while you drag.")
+    );
     assert!(
         help::select_card(Os::Windows)
             .contains("To place freely, without snapping, start the drag and then press Ctrl.")
     );
-    // The key counts at once, and a turn never snaps.
-    assert!(help::handle_card(Os::Linux).contains(
-        "Let go of it mid-drag and snapping is back. Held before you press, Ctrl picks inside a group or turns on a corner instead. A turn never lines up with other things."
-    ));
+    // Held before the press, Ctrl means something else; a turn never snaps.
+    assert!(help::handle_card(Os::Linux).contains("start the drag and then press Ctrl."));
+    for os in Os::ALL {
+        assert!(help::snap_card(os).contains("A turn never lines up with other things."));
+    }
     // The Snap card, the handle card and the Select card say the same.
     for os in Os::ALL {
         let suspend = help::suspend_sentence(os);
@@ -735,7 +737,7 @@ fn every_help_item_has_a_hover_card() {
         h.run_plan();
         h.get_by_label(item.label()).hover();
         h.run_plan();
-        h.get_by_label(item.hint());
+        h.get_by_label(&flatcraft::ui::groups::full(item.hint()));
         h.key_press(Key::Escape);
         h.run_plan();
     }
@@ -897,10 +899,7 @@ fn control_skips_snapping_on_macos() {
     assert_eq!(modifier_names(Modifiers::CTRL, Os::MacOs), "Control");
     assert_eq!(modifier_names(Modifiers::CTRL, Os::Windows), "Ctrl");
     let mac = suspend_sentence(Os::MacOs);
-    assert!(
-        mac.contains("hold Control while you drag, before or after you press"),
-        "{mac}"
-    );
+    assert!(mac.contains("hold Control while you drag"), "{mac}");
     assert!(!mac.contains("Cmd") && !mac.contains('\u{2014}'));
     assert!(suspend_sentence(Os::Linux).contains("start the drag and then press Ctrl"));
 }

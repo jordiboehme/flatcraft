@@ -34,17 +34,17 @@ use super::prepare::{PrepareState, Snapshot};
 use super::theme::Tokens;
 
 /// The hover card of the Text button.
-pub const TEXT_CARD: &str = "Click on the mat and type, in any font on this computer. The words stay editable until you convert them to paths. Cut them out or draw them with a pen.";
+pub const TEXT_CARD: &str = "Puts text on the mat, in any font on this computer: click there and type.\nThe words stay editable until you convert them to paths. Cut them out or draw them with a pen.";
 
 /// The one line the canvas shows while the Text tool is on.
 pub const TEXT_HINT: &str =
     "Click where the text starts, or click a text to change it. Esc goes back to selecting.";
 
 /// The hover card of the Test pattern button.
-pub const TEST_PATTERN_CARD: &str = "Adds the quick-check test pattern to this project, at the first free spot on the mat. Cut it before a real job to check the blade, the force and the size.";
+pub const TEST_PATTERN_CARD: &str = "Adds the quick-check test pattern to this project, at the first free spot on the mat.\nCut it before a real job to check the blade, the force and the size.";
 
 /// The hover card of the Create group.
-pub const CREATE_CARD: &str = "Make new things on the mat: text in your own fonts, handwriting for a pen, shapes from a line to a heart, the test sheet, and bridges that hold the middle of an O in a stencil.";
+pub const CREATE_CARD: &str = "Makes new things on the mat: text, handwriting, shapes, the test sheet and bridges.\nText comes in your own fonts, handwriting is for a pen, shapes go from a line to a heart. Bridges hold the middle of an O in a stencil.";
 
 /// Shown while the fonts of this computer are still loading.
 pub const LOOKING: &str = "Looking for your fonts...";

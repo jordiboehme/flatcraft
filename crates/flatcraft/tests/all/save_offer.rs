@@ -81,16 +81,21 @@ type AreaHarness = Harness<'static, OfferState>;
 /// The area alone, as the start check (`Where::Knife`) or Send
 /// (`Where::File`) shows it.
 fn area_of(st: OfferState, at: Where) -> AreaHarness {
+    let watch = common::cards::Watch::default();
+    let cards = watch.started();
     let mut h = Harness::builder()
         .with_size([480.0, 640.0])
         .with_context_setup(flatcraft::ui::fonts::install)
         .build_ui_state(
             move |ui, st: &mut OfferState| {
+                // Checks the hover cards when the window is dropped.
+                let _ = &watch;
                 let t = Tokens::dark();
                 save_offer::area(ui, &t, st, at);
             },
             st,
         );
+    cards.on(&h.ctx);
     h.run(); // run: the area alone, no workers to wait for
     h
 }

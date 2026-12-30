@@ -54,7 +54,7 @@ impl Tab {
                 "This machine: its name, its plotter and blade, or where it saves its files."
             }
             Tab::Presets => {
-                "A plotter preset holds the values FlatCraft uses for a plotter: how it talks to it, how it steers the blade, how fast it may go. Each machine uses one."
+                "A plotter preset holds the values FlatCraft uses for a plotter. Each machine uses one.\nThey say how FlatCraft talks to it, how it steers the blade and how fast it may go."
             }
             Tab::Mats => "The mats of the plotter preset, and where their printed grid starts.",
         }

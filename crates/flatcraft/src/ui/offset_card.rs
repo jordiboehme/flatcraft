@@ -40,10 +40,10 @@ pub const NO_ENDS_FOR_SHAPES: &str = "Closed shapes have no ends. Select a line 
 /// long: "Working it out..." takes its place, and OK must not jump.
 pub const LINES_DESCRIPTION: &str = "Makes the line a shape with a thickness, so you can cut it.";
 /// The card of Cut the original too for lines.
-pub const CUT_THE_LINE_CARD: &str = "Off: only the thick shape is cut. On: the line is cut too, right through the middle of it. Only useful when a pen draws the line.";
+pub const CUT_THE_LINE_CARD: &str = "Off: only the thick shape is cut. On: the line is cut too, right through the middle of it.\nOnly useful when a pen draws the line.";
 
 /// The card of Cut the original too for lines beside shapes.
-pub const CUT_THE_LINES_CARD: &str = "Off: only the outline is cut, and the originals show greyed out as a guide. On: the originals are cut too, and that cuts the lines right through the middle of their thick shape. Only useful when a pen draws them.";
+pub const CUT_THE_LINES_CARD: &str = "Off: only the outline is cut. On: the originals are cut too, the lines right through the middle of their thick shape.\nOff shows the originals greyed out as a guide. On is only useful when a pen draws them.";
 /// The card of Fill holes for lines.
 pub const FILL_LOOPS_CARD: &str = "Off: loops stay open, like the middle of an o. On: loops are filled, so only the outer edge is cut.";
 

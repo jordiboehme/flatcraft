@@ -23,7 +23,7 @@ pub const ROW: &str = "Line style";
 pub const ROW_CARD: &str = "How the lines are cut. Inside an object it sets the picked lines only; the others keep the object's style.";
 
 /// The card of the context menu's submenu.
-pub const MENU_CARD: &str = "Pick how the lines are cut.";
+pub const MENU_CARD: &str = "Decides how the lines are cut.";
 
 /// What the row shows when the lines differ.
 pub const MIXED: &str = "Mixed";
@@ -38,14 +38,14 @@ pub const CUT_CARD: &str = "The whole line, without gaps. The usual.";
 pub const FOLD_CARD: &str = "Short cuts with long gaps, so the paper bends right there. The ends keep material, so nothing tears off. For cards and boxes.";
 pub const TEAR_OFF_CARD: &str = "Long cuts with short gaps: a line that tears off clean. Every corner gets a cut through it. For tickets and coupons.";
 pub const DASHED_CARD: &str = "Dashes as drawn: the pattern runs along the line, round the corners. For looks, or what the file said.";
-pub const NONE_CARD: &str = "Not cut in this step. It stays on the canvas, faint and dotted, so you know it is there. Move lines to step cuts it in another one.";
+pub const NONE_CARD: &str = "Not cut in this step. It stays on the canvas, faint and dotted, so you know it is there.\nMove lines to step cuts it in another one.";
 
 /// Why the row waits inside an object whose line mode makes new outlines.
 pub const PER_LINE_UNUSED: &str = "Per-line styles work with Object outlines and All lines.";
 
 /// The rows of the lengths, in the Lines section's Advanced part.
 pub const CUT_LENGTH: &str = "Cut length";
-pub const CUT_LENGTH_CARD: &str = "How long each cut is, in mm. FlatCraft fits the cuts to each line so the ends come out even. A cut that is too short for the blade is made a little longer.";
+pub const CUT_LENGTH_CARD: &str = "How long each cut is, in mm.\nFlatCraft fits the cuts to each line so the ends come out even. A cut that is too short for the blade is made a little longer.";
 pub const GAP_LENGTH: &str = "Gap length";
 pub const GAP_LENGTH_CARD: &str = "How much material stays between two cuts, in mm. Longer gaps hold better, shorter ones fold or tear easier.";
 pub const DASH_PATTERN: &str = "Dash pattern";
@@ -60,12 +60,12 @@ pub const MIXED_LENGTHS: &str =
 
 /// The submenu of the context menu inside an object with lines picked.
 pub const MOVE_LINES: &str = "Move lines to step";
-pub const MOVE_LINES_CARD: &str = "Sends the picked lines to another step, say for a light force or a pen, and sets them to None here. Moving them back turns them on again. One step to undo.";
+pub const MOVE_LINES_CARD: &str = "Sends the picked lines to another step, say for a light force or a pen, and sets them to None here.\nMoving them back turns them on again. One step to undo.";
 /// Its row that makes a new step.
 pub const NEW_STEP: &str = "New step...";
 pub const NEW_STEP_CARD: &str = "A new step after this one with the same tool and material, and the lines in it. Then set its force.";
 /// The card of a step row of Move lines to step.
-pub const MOVE_TO_CARD: &str = "Sends the picked lines to this step: they are cut there, in its turn, with its tool and settings, and set to None here. One step to undo.";
+pub const MOVE_TO_CARD: &str = "Sends the picked lines to this step and sets them to None here.\nThey are cut in this step's turn, with its tool and settings. One step to undo.";
 
 /// The title of the hover card over a None line on the canvas.
 pub const NONE_LINE_TITLE: &str = "Line style: None";

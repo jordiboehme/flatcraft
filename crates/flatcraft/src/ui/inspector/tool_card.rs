@@ -341,19 +341,18 @@ pub fn range_text(kind: &FieldKind, unit: Unit) -> String {
 /// The whole hover card of a field: the card table's text, the range
 /// and, for a number, the calculation hint.
 pub fn card_text(s: &FieldSpec) -> String {
-    let mut out = s.card.unwrap_or_default().to_string();
+    let card = s.card.unwrap_or_default();
     let range = range_text(&s.kind, s.unit);
-    let hint = match s.kind {
-        FieldKind::Number { .. } | FieldKind::Integer { .. } => calc::hint(calc_kind(s.unit)),
-        _ => "",
+    let card = match range.is_empty() {
+        true => card.to_string(),
+        false => groups::with_note(card, &format!(" {range}")),
     };
-    for part in [range.as_str(), hint] {
-        if !part.is_empty() {
-            out.push(' ');
-            out.push_str(part);
+    match s.kind {
+        FieldKind::Number { .. } | FieldKind::Integer { .. } => {
+            calc::with_hint(&card, calc_kind(s.unit))
         }
+        _ => card,
     }
-    out
 }
 
 /// The width of `unit` after a field, in whole points.
@@ -635,11 +634,11 @@ pub struct ToolCard<'a> {
 pub const CLOSE: &str = "Close card";
 /// The cards of the close button, OK and Cancel.
 pub const CLOSE_CARD: &str =
-    "Close this card and change nothing. The preview on the mat goes away. Esc does the same.";
+    "Closes this card and changes nothing. The preview on the mat goes away. Esc does the same.";
 pub const OK_CARD: &str =
-    "Do it now, with these values, on the objects the preview shows. One step to undo.";
+    "Does it now, with these values, on the objects the preview shows. One step to undo.";
 pub const CANCEL_CARD: &str =
-    "Close this card and change nothing. The preview on the mat goes away.";
+    "Closes this card and changes nothing. The preview on the mat goes away.";
 
 /// Draws the card; returns what was clicked and the card's rect.
 pub fn show(

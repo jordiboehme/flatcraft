@@ -60,31 +60,481 @@ pub fn pin_name(tool: &Tool, pinned: bool) -> String {
 
 // ---------------------------------------------------------------- cards
 
+/// A line break inside one part of a card's text, see [`kept`].
+const KEPT: char = '\u{2028}';
+/// Around each note of [`with_note`]. Nobody sees them: [`full`] and the
+/// drawing take them out.
+const NOTE_STARTS: char = '\u{fdd0}';
+const NOTE_ENDS: char = '\u{fdd1}';
+
+/// The short part of a card's text and its rest: the first line break
+/// separates them. A text without one has no rest.
+pub fn parts(text: &str) -> (&str, Option<&str>) {
+    match text.split_once('\n') {
+        Some((short, rest)) => (short, Some(rest)),
+        None => (text, None),
+    }
+}
+
+/// The whole text of a card as a person reads it: both parts with a space
+/// between. Not for [`card`], which takes the text with its parts.
+pub fn full(text: &str) -> String {
+    let (short, rest) = parts(text);
+    let whole = match rest {
+        Some(rest) if rest.starts_with(KEPT) => format!("{short}{rest}"),
+        Some(rest) => format!("{short} {rest}"),
+        None => short.to_string(),
+    };
+    kept_shown(&whole)
+}
+
+/// `text` as one part, with its line breaks: for lines of facts, a path or
+/// words a person wrote, which are no short part and rest.
+pub fn kept(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', &KEPT.to_string())
+}
+
+/// `text` with `note` behind its short part, so the note shows at once. It
+/// starts with its own space or line breaks, which stay ([`kept`]). An empty
+/// note changes nothing.
+pub fn with_note(text: &str, note: &str) -> String {
+    if note.is_empty() {
+        return text.to_string();
+    }
+    let (short, rest) = parts(text);
+    let note = format!("{NOTE_STARTS}{}{NOTE_ENDS}", kept(note));
+    match rest {
+        Some(rest) => {
+            let rest = rest.trim_start_matches(KEPT);
+            format!("{short}{note}\n{KEPT}{KEPT}{rest}")
+        }
+        None => format!("{short}{note}"),
+    }
+}
+
+/// `text` as it was before [`with_note`] put its notes in: what a person
+/// wrote for the card. Only a test asks for it, to count the words.
+#[doc(hidden)]
+pub fn without_notes(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(NOTE_STARTS) {
+        out.push_str(before);
+        rest = after.split_once(NOTE_ENDS).map_or("", |(_, r)| r);
+    }
+    out + rest
+}
+
+/// The most words a short part has. A text of so many words has no rest.
+pub const SHORT_WORDS: usize = 25;
+
+/// `text` with the sentence `more` at its end: in the rest, or behind a
+/// text without one while both together are short.
+pub fn with_more(text: &str, more: &str) -> String {
+    let words = |t: &str| t.split_whitespace().count();
+    let all_short = parts(text).1.is_none() && words(text) + words(more) <= SHORT_WORDS;
+    let between = match parts(text).1.is_some() || all_short {
+        true => ' ',
+        false => '\n',
+    };
+    format!("{text}{between}{more}")
+}
+
+/// A text of the engine as a card shows it. Agents read these texts too, so
+/// they have no parts: here the last whole sentence that ends within
+/// [`SHORT_WORDS`] ends the short part. A text whose first sentence is longer
+/// has no rest. A sentence ends at a full stop, a question mark or an
+/// exclamation mark before a capital letter, a digit or a line break; the
+/// line break still shows. It is no grammar: "approx. 5" ends one too, and a
+/// sentence that starts with a small letter does not start one.
+pub fn by_sentence(text: &str) -> String {
+    let text = kept(text);
+    if text.split_whitespace().count() <= SHORT_WORDS {
+        return text;
+    }
+    match last_sentence(&text, SHORT_WORDS) {
+        Some((before, " ", after)) => format!("{before}\n{after}"),
+        Some((before, _, after)) => format!("{before}\n{KEPT}{after}"),
+        None => text,
+    }
+}
+
+/// The most words of one note: what [`with_state`] puts into one.
+pub const NOTE_WORDS: usize = 20;
+
+/// `text` with the sentences `state` of the engine as notes, each with as
+/// many whole sentences as [`NOTE_WORDS`] allow, the first one behind two
+/// line breaks.
+pub fn with_state(text: &str, state: &str) -> String {
+    let state = kept(state.trim());
+    let (mut text, mut rest, mut gap) = (text.to_string(), state.as_str(), "\n\n");
+    while !rest.is_empty() {
+        let fits = rest.split_whitespace().count() <= NOTE_WORDS;
+        let (now, later) = match last_sentence(rest, NOTE_WORDS).filter(|_| !fits) {
+            Some((before, _, after)) => (before, after),
+            None => (rest, ""),
+        };
+        text = with_note(&text, &format!("{gap}{now}"));
+        (rest, gap) = (later, " ");
+    }
+    text
+}
+
+/// `text` split after its last whole sentence that ends within `most` words:
+/// what is before the gap, the gap and what is after it.
+fn last_sentence(text: &str, most: usize) -> Option<(&str, &str, &str)> {
+    // "e.g." and "Rate..." end no sentence, "0.5." and "v0.5.0." do.
+    let ends = |word: &str| {
+        let word = word.trim_end_matches(['"', '\'', ')']);
+        word.strip_suffix(['.', '!', '?'])
+            .is_some_and(|w| !w.is_empty() && (!w.contains('.') || w.ends_with(is_digit)))
+    };
+    let starts = |rest: &str| {
+        let rest = rest.trim_start_matches(['"', '\'', '(']);
+        rest.starts_with(|c: char| c.is_uppercase() || is_digit(c))
+    };
+    text.match_indices([' ', KEPT])
+        .map(|(at, gap)| (&text[..at], gap, &text[at + gap.len()..]))
+        .take_while(|(before, ..)| before.split_whitespace().count() <= most)
+        .filter(|(before, gap, after)| {
+            // Of several breaks the first one counts, the others stay.
+            !before.ends_with(char::is_whitespace)
+                && before.split_whitespace().next_back().is_some_and(ends)
+                && (!gap.starts_with(' ') || starts(after))
+        })
+        .last()
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit()
+}
+
+/// Where a card opens.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    /// Under the widget, or where there is room.
+    Under,
+    /// Next to a list row, so the row below stays free.
+    Beside,
+    /// Over the widget's own top left corner.
+    Inside,
+    /// Below the pointer, or above it.
+    Pointer { above: bool },
+    /// Below the pointer, with more room to it.
+    Plot,
+}
+
+/// egui's own gap between a widget and its tooltip.
+const CARD_GAP: f32 = metrics::SPACE_4;
+/// Low in the window a card beside a row grows up.
+const BESIDE: [RectAlign; 5] = [
+    RectAlign::RIGHT_START,
+    RectAlign::LEFT_START,
+    RectAlign::RIGHT_END,
+    RectAlign::LEFT_END,
+    RectAlign::BOTTOM_START,
+];
+const ABOVE: [RectAlign; 3] = [
+    RectAlign::TOP_START,
+    RectAlign::TOP_END,
+    RectAlign::BOTTOM_START,
+];
+const INSIDE: [RectAlign; 1] = [RectAlign {
+    parent: egui::Align2::LEFT_TOP,
+    child: egui::Align2::LEFT_TOP,
+}];
+
+impl Side {
+    /// The places to try in turn; empty for egui's own ones.
+    fn aligns(self) -> &'static [RectAlign] {
+        match self {
+            Side::Under | Side::Pointer { above: false } | Side::Plot => &[],
+            Side::Beside => &BESIDE,
+            Side::Inside => &INSIDE,
+            Side::Pointer { above: true } => &ABOVE,
+        }
+    }
+
+    fn gap(self) -> f32 {
+        match self {
+            Side::Inside => metrics::SPACE_8,
+            Side::Plot => metrics::SPACE_12,
+            _ => CARD_GAP,
+        }
+    }
+
+    /// Where a card of `size` for `anchor` stands in `window`: at the first
+    /// place with room for all of it. Without one it is moved into the
+    /// window, off the anchor if that can be.
+    fn place(self, anchor: egui::Rect, size: egui::Vec2, window: egui::Rect) -> egui::Rect {
+        let first = [RectAlign::BOTTOM_START];
+        let under = first.into_iter().chain(first[0].symmetries());
+        let own = self.aligns().iter().copied();
+        let tries: Vec<egui::Rect> = match self {
+            Side::Under | Side::Pointer { above: false } | Side::Plot => {
+                under.chain(RectAlign::MENU_ALIGNS).collect::<Vec<_>>()
+            }
+            _ => own.chain(RectAlign::MENU_ALIGNS).collect(),
+        }
+        .into_iter()
+        .map(|a| a.align_rect(&anchor, size, self.gap()))
+        .collect();
+        if let Some(fits) = tries.iter().find(|r| window.contains_rect(**r)) {
+            return *fits;
+        }
+        let moved = |r: &egui::Rect| {
+            let at = r.min.min(window.max - size).max(window.min);
+            egui::Rect::from_min_size(at, size)
+        };
+        tries
+            .iter()
+            .map(moved)
+            .find(|r| !r.intersects(anchor))
+            .unwrap_or_else(|| moved(&tries[0]))
+    }
+}
+
+/// How far the open card of a widget is.
+#[derive(Clone, Copy)]
+struct Opened {
+    /// What it explains, for a widget with several cards.
+    thing: u64,
+    /// When it came, or the pointer came back to the widget.
+    since: f64,
+    grown: bool,
+    /// The pass that drew it last.
+    pass: u64,
+    /// The size of what follows the text (a button).
+    extra: egui::Vec2,
+}
+
+impl Opened {
+    fn id(resp: &Response) -> Id {
+        resp.id.with("flatcraft-card-opened")
+    }
+
+    /// The card of `resp` is open in this pass.
+    fn follow(resp: &Response, thing: u64) -> Self {
+        let ctx = &resp.ctx;
+        let pass = ctx.cumulative_pass_nr();
+        let now = ctx.input(|i| i.time);
+        let mut o = ctx
+            .data(|d| d.get_temp::<Self>(Self::id(resp)))
+            .filter(|o| o.thing == thing && pass <= o.pass + 1)
+            .unwrap_or(Self {
+                thing,
+                since: now,
+                grown: false,
+                pass,
+                extra: egui::Vec2::ZERO,
+            });
+        o.pass = pass;
+        o
+    }
+
+    /// Grows the card when its time is over. While the pointer rests on the
+    /// widget this asks for the one frame in which that happens.
+    fn wait(&mut self, resp: &Response) {
+        if self.grown {
+            return;
+        }
+        let ctx = &resp.ctx;
+        let now = ctx.input(|i| i.time);
+        // On the way to a button in the card nothing moves. egui also takes
+        // a pointer a little outside the widget for one on it.
+        if !(resp.hovered() || resp.contains_pointer()) {
+            self.since = now;
+            return;
+        }
+        let left = metrics::CARD_GROWS_AFTER_S - (now - self.since);
+        self.grown = left <= 0.0;
+        if !self.grown {
+            ctx.request_repaint_after_secs(left as f32);
+        }
+    }
+
+    fn store(self, resp: &Response) {
+        resp.ctx.data_mut(|d| d.insert_temp(Self::id(resp), self));
+    }
+}
+
+fn always_full_id() -> Id {
+    Id::unique("flatcraft-cards-always-full")
+}
+
+/// Whether every card shows its full text at once
+/// (`Preferences::hover_cards`). The window says it in every frame.
+pub fn set_always_full(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(always_full_id(), on));
+}
+
+/// Every card of the window with its title and its text, the open ones and
+/// the others, for the test that counts their words.
+#[doc(hidden)]
+pub type CardLog = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<(String, String)>>>;
+
+fn card_log_id() -> Id {
+    Id::unique("flatcraft-cards-log")
+}
+
+/// Collects the cards in `log` from now on. Only a test asks for it.
+#[doc(hidden)]
+pub fn log_cards(ctx: &egui::Context, log: CardLog) {
+    ctx.data_mut(|d| d.insert_temp(card_log_id(), log));
+}
+
+/// The one way a hover card is drawn. A text with a rest starts with its
+/// short part and grows after [`metrics::CARD_GROWS_AFTER_S`]: the full text
+/// chooses the place, and the short one starts at the same corner, so nothing
+/// moves when it grows. A card that begins above its thing is full from the
+/// start: a short one would leave a gap there. So is one that lies on its
+/// thing ([`Side::Inside`]).
+fn show_card(
+    resp: &Response,
+    side: Side,
+    title: &str,
+    text: &str,
+    reason: Option<&str>,
+    mut extra: impl FnMut(&mut Ui),
+) {
+    let ctx = &resp.ctx;
+    if let Some(log) = ctx.data(|d| d.get_temp::<CardLog>(card_log_id())) {
+        let card = (title.to_string(), text.to_string());
+        log.lock().unwrap_or_else(|e| e.into_inner()).insert(card);
+    }
+    let room = |style: &egui::Style| match side {
+        // No wider than the tile, with the gap on both sides.
+        Side::Inside => {
+            let frame = egui::Frame::popup(style).total_margin().sum().x;
+            CARD_W.min(resp.rect.width() - 2.0 * side.gap() - frame)
+        }
+        _ => CARD_W,
+    };
+    for mut tip in [
+        egui::Tooltip::for_enabled(resp),
+        egui::Tooltip::for_disabled(resp),
+    ] {
+        if !tip.popup.is_open() {
+            continue;
+        }
+        let whole = full(text);
+        let always = ctx.data(|d| d.get_temp(always_full_id())).unwrap_or(false);
+        let rest = parts(text).1.is_some() && !always && side != Side::Inside;
+        let at_pointer = matches!(side, Side::Pointer { .. } | Side::Plot);
+        if at_pointer {
+            tip.popup = tip.popup.at_pointer();
+        }
+        if !rest {
+            if let [first, others @ ..] = side.aligns() {
+                tip.popup = tip.popup.align(*first).align_alternatives(others);
+            }
+            tip.popup = tip.popup.gap(side.gap());
+            tip.show(|ui| {
+                let room = room(ui.style());
+                ui.set_max_width(room);
+                card_in(ui, title, &whole, None, reason);
+                extra(ui);
+            });
+            continue;
+        }
+        let Some(anchor) = tip.popup.get_anchor_rect() else {
+            continue;
+        };
+        // One large widget, and a card for each of its parts.
+        let thing = if at_pointer {
+            egui::util::hash((title, text))
+        } else {
+            0
+        };
+        let mut open = Opened::follow(resp, thing);
+        let style = ctx.global_style();
+        let content = text_size(ctx, &style, room(&style), title, &whole, reason);
+        let content = egui::vec2(content.x.max(open.extra.x), content.y + open.extra.y);
+        let size = content + egui::Frame::popup(&style).total_margin().sum();
+        let place = side.place(anchor, size, ctx.content_rect());
+        if place.top() < anchor.top() {
+            open.grown = true;
+        }
+        open.wait(resp);
+        tip.popup = tip
+            .popup
+            .at_position(place.min)
+            .align(RectAlign::BOTTOM_START)
+            .align_alternatives(&[])
+            .gap(0.0);
+        tip.show(|ui| {
+            ui.set_max_width(room(ui.style()));
+            // As wide as the full card, so only the lower edge moves.
+            ui.set_min_width(content.x);
+            let short = kept_shown(parts(text).0);
+            let shown = if open.grown { &whole } else { &short };
+            card_in(ui, title, shown, Some(&whole), reason);
+            let above = ui.min_rect();
+            extra(ui);
+            let all = ui.min_rect();
+            open.extra = match all.bottom() > above.bottom() {
+                true => egui::vec2(all.width(), all.bottom() - above.bottom()),
+                false => egui::Vec2::ZERO,
+            };
+        });
+        open.store(resp);
+    }
+}
+
+/// One part of a text with its line breaks as they show.
+fn kept_shown(part: &str) -> String {
+    part.replace(KEPT, "\n")
+        .replace([NOTE_STARTS, NOTE_ENDS], "")
+}
+
+/// The size of what [`card_in`] draws in `room`.
+fn text_size(
+    ctx: &egui::Context,
+    style: &egui::Style,
+    room: f32,
+    title: &str,
+    text: &str,
+    reason: Option<&str>,
+) -> egui::Vec2 {
+    let font = egui::TextStyle::Body.resolve(style);
+    let mut size = egui::Vec2::ZERO;
+    for (i, line) in [Some(title), reason, Some(text)]
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let galley = ctx.fonts_mut(|f| {
+            f.layout(
+                line.to_string(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+                room,
+            )
+        });
+        size.x = size.x.max(galley.size().x);
+        size.y += galley.size().y;
+        if i > 0 {
+            size.y += style.spacing.item_spacing.y;
+        }
+    }
+    size.ceil()
+}
+
 /// A hover card: the title, then the description. With a `reason` (the
 /// thing cannot run now), the reason comes first and the description is
 /// dimmed under it. `beside` puts the card next to a list row instead of
 /// under the widget. Shows after the normal tooltip delay, on enabled and
-/// on dimmed widgets.
+/// on dimmed widgets. A description with two [`parts`] shows the short one
+/// first and grows.
 pub fn card(resp: &Response, title: &str, description: &str, reason: Option<&str>, beside: bool) {
-    for tip in [
-        egui::Tooltip::for_enabled(resp),
-        egui::Tooltip::for_disabled(resp),
-    ] {
-        let mut tip = tip;
-        if beside {
-            tip.popup = tip
-                .popup
-                .align(RectAlign::RIGHT_START)
-                .align_alternatives(&[
-                    RectAlign::LEFT_START,
-                    // Low in the window it grows up.
-                    RectAlign::RIGHT_END,
-                    RectAlign::LEFT_END,
-                    RectAlign::BOTTOM_START,
-                ]);
-        }
-        tip.show(|ui| card_ui(ui, title, description, reason));
-    }
+    let side = if beside { Side::Beside } else { Side::Under };
+    show_card(resp, side, title, description, reason, |_| {});
+}
+
+/// [`card`] under the widget, with more under its text: a button, for
+/// example. A card with a button stays open while the pointer moves onto it.
+pub fn card_with(resp: &Response, title: &str, description: &str, extra: impl FnMut(&mut Ui)) {
+    show_card(resp, Side::Under, title, description, None, extra);
 }
 
 /// Keeps clicks in `rect` from what lies under it, a row for example. egui
@@ -99,27 +549,13 @@ pub fn keep_clicks(ui: &egui::Ui, rect: egui::Rect, id: egui::Id) {
 /// a grid (Home's samples): a card above or below it would cover its
 /// neighbours.
 pub fn card_inside(resp: &Response, title: &str, description: &str) {
-    let inside = RectAlign {
-        parent: egui::Align2::LEFT_TOP,
-        child: egui::Align2::LEFT_TOP,
-    };
-    for tip in [
-        egui::Tooltip::for_enabled(resp),
-        egui::Tooltip::for_disabled(resp),
-    ] {
-        let mut tip = tip;
-        tip.popup = tip
-            .popup
-            .align(inside)
-            .align_alternatives(&[])
-            .gap(metrics::SPACE_8);
-        tip.show(|ui| {
-            // No wider than the tile, with the gap on both sides.
-            let frame = ui.spacing().menu_margin.sum().x + 2.0 * metrics::HAIRLINE;
-            let room = resp.rect.width() - 2.0 * metrics::SPACE_8 - frame;
-            card_in(ui, room, title, description, None);
-        });
-    }
+    show_card(resp, Side::Inside, title, description, None, |_| {});
+}
+
+/// The card of a plot: below the pointer, with more room to it, so the
+/// points around it stay in sight.
+pub fn card_on_plot(resp: &Response, title: &str, description: &str) {
+    show_card(resp, Side::Plot, title, description, None, |_| {});
 }
 
 /// A card next to the pointer, for a part of a large widget (a handle on
@@ -133,42 +569,25 @@ pub fn card_at_pointer(
     reason: Option<&str>,
     above: bool,
 ) {
-    for tip in [
-        egui::Tooltip::for_enabled(resp),
-        egui::Tooltip::for_disabled(resp),
-    ] {
-        let mut tip = tip;
-        tip.popup = tip.popup.at_pointer();
-        if above {
-            tip.popup = tip
-                .popup
-                .align(RectAlign::TOP_START)
-                .align_alternatives(&[RectAlign::TOP_END, RectAlign::BOTTOM_START]);
-        }
-        tip.show(|ui| card_ui(ui, title, description, reason));
-    }
+    let side = Side::Pointer { above };
+    show_card(resp, side, title, description, reason, |_| {});
 }
 
 /// The widest a hover card gets.
 const CARD_W: f32 = 280.0;
 
-/// The contents of a card.
-pub fn card_ui(ui: &mut Ui, title: &str, description: &str, reason: Option<&str>) {
-    card_in(ui, CARD_W, title, description, reason);
-}
-
-/// [`card_ui`] in at most `room`.
-fn card_in(ui: &mut Ui, room: f32, title: &str, description: &str, reason: Option<&str>) {
-    ui.set_max_width(room.min(CARD_W));
+/// The contents of a card. A screen reader gets `whole` for `text`, if it
+/// is given.
+fn card_in(ui: &mut Ui, title: &str, text: &str, whole: Option<&str>, reason: Option<&str>) {
     ui.label(RichText::new(title).strong());
-    match reason {
-        Some(why) => {
-            ui.label(why);
-            ui.label(RichText::new(description).weak());
-        }
-        None => {
-            ui.label(description);
-        }
+    let mut shown = RichText::new(text);
+    if let Some(why) = reason {
+        ui.label(why);
+        shown = shown.weak();
+    }
+    let r = ui.label(shown);
+    if let Some(whole) = whole {
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, whole));
     }
 }
 

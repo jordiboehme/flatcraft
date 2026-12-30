@@ -283,6 +283,7 @@ fn swatches(h: &AppHarness) -> usize {
 /// True when hovering the first row named `label` shows a card with
 /// `text`.
 fn row_card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     let before = h.query_all_by_label_contains(text).count();
@@ -1614,7 +1615,7 @@ fn bar_buttons_without_a_pick_are_dimmed_and_say_why() {
     );
     assert_eq!(
         JobsGroup::List.card(),
-        "Tidy the list: clear what ended in this session, or open the journal with every job."
+        "Tidies the list: clears what ended in this session, or opens the journal with every job."
     );
     assert_eq!(bar::NOTHING_PICKED, "Pick a job on the right first.");
     assert_eq!(
@@ -3305,7 +3306,7 @@ fn a_folder_wait_has_its_button_under_the_step() {
     h.run_plan();
     h.run_plan();
     assert!(
-        h.query_all_by_label_contains(toasts::PICK_FOLDER_CARD)
+        h.query_all_by_label_contains(&flatcraft::ui::groups::full(toasts::PICK_FOLDER_CARD))
             .next()
             .is_some()
     );
@@ -5224,9 +5225,12 @@ fn the_card_says_what_runs_and_what_comes_first() {
     for (knife, lasts) in [
         (
             true,
-            "On a roll it may miss the old lines, as the plotter can start somewhere else by now. To go over the lines twice, set more passes in the step. The start check comes first, so nothing moves yet.",
+            "Nothing moves yet. On a roll it may miss the old lines.\nMakes one more of the same; your open design stays as it is. The start check comes first. On a roll the plotter can start elsewhere: to go over the lines twice, set more passes.",
         ),
-        (false, "It writes a new file and replaces none."),
+        (
+            false,
+            "It writes a new file and replaces none.\nMakes one more of the same; your open design stays as it is.",
+        ),
     ] {
         let (_d, s, mut h, _clock) = two_steps(|a| a);
         let machine = if knife {
@@ -5237,9 +5241,7 @@ fn the_card_says_what_runs_and_what_comes_first() {
         let entry = run_through(&s, &mut h, &machine);
         for (step, what) in [(None, "this job"), (Some(0), "only this step")] {
             pick_entry(&mut h, &entry, step);
-            let card = format!(
-                "Puts {what} in the line again, exactly as it was sent then, with the same lines and settings. Use it to make one more of the same. It does not use or change your open design. {lasts}"
-            );
+            let card = format!("Puts {what} in the line again, as it was sent then. {lasts}");
             let row = run_in_panel(if step.is_none() { "Rect" } else { "Step 1" });
             for button in [ra::RUN_AGAIN, &row] {
                 if !card_says(&mut h, button, &card) {

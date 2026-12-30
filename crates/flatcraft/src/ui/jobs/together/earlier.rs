@@ -21,7 +21,7 @@ use crate::ui::{FlatCraftApp, Workspace, lock};
 
 /// The name of the list of sheets.
 pub const SHEET: &str = "Sheet";
-pub const SHEET_CARD: &str = "The ticked designs are cut from more than one sheet, and each sheet has its own ticked jobs. Pick the one you want to look at here. The pieces keep clear of the earlier cuts of all of them.";
+pub const SHEET_CARD: &str = "The ticked designs are cut from more than one sheet. Pick the one you want to look at here.\nEach sheet has its own ticked jobs. The pieces keep clear of the earlier cuts of all of them.";
 
 /// What the box shows.
 pub(super) enum EarlierBox {

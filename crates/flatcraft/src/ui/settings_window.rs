@@ -27,8 +27,8 @@ use egui::{
 use flatcraft_core::auto_arrange::SPACING_MM;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
-    JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM, SNAP_DISTANCE_PX,
-    Theme, default_ribbon_pins,
+    HoverCards, JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM,
+    SNAP_DISTANCE_PX, Theme, default_ribbon_pins,
 };
 
 use super::calc;
@@ -44,7 +44,7 @@ use super::{Action, FlatCraftApp, fonts, help, lock};
 /// The card of Restore page defaults.
 pub const RESTORE: &str = "Puts the settings of this page back to how a new install has them. Other pages keep their values. Apply or OK stores it.";
 /// Its card on the General page, which holds the hints.
-pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and turns every hint on again. Other pages keep their values. Apply or OK stores it.";
+pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a new install has them, and turns every hint on again.\nOther pages keep their values. Apply or OK stores it.";
 
 /// The button that turns every hint on again.
 pub const SHOW_ALL: &str = "Show all hints";
@@ -71,7 +71,14 @@ pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
 pub const OFFER_SAVE: &str = "Offer to save before sending";
 
 /// The card of how many jobs Recent shows in Jobs.
-pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent in Jobs. For each that can run again, FlatCraft keeps a file: lines, picture, settings, names, notes and where your project file is. Next to it lies the design with the files you imported, so you can put the job together with others. No agent and no debug report gets that file or the design. A job that leaves the list, also by a smaller number, loses both for good. The journal keeps every job with its name and where its project file is, and a debug report has the newest 20.";
+pub const JOBS_LIST_CARD: &str = "How many ended jobs show under Recent. A job that leaves the list, also by a smaller number, can never run again.\nUntil then FlatCraft keeps its lines, picture, settings, names, notes and design, and where your project is. No agent or debug report gets them. The journal keeps every job; a debug report has the newest 20.";
+
+/// How a hover card starts: the row and its section.
+pub const HOVER_CARDS: &str = "Hover cards";
+/// What its first choice says under the row.
+pub const SHORT_FIRST_SAYS: &str = "A card says what the thing does. Rest the pointer for two more seconds and it grows to the full text.";
+/// Its card.
+pub const HOVER_CARDS_CARD: &str = "How much a card like this says at first. Short first: what the thing does, the rest two seconds later. Always full: everything at once.";
 
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
@@ -152,7 +159,7 @@ impl Page {
     pub fn purpose(self) -> &'static str {
         match self {
             Page::General => {
-                "The hints you see, what FlatCraft does when a file changes on disk, and the developer switch."
+                "The hints and hover cards you see, what FlatCraft does when a file changes on disk, and the developer switch."
             }
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
@@ -276,34 +283,34 @@ const fn hint_row(
 
 /// The default distance between objects, in Arranging.
 pub const OBJECT_DISTANCE: &str = "Distance between objects";
-pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. 5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. A new number counts everywhere again, also where you typed another one. Groups you already have keep theirs. 5 mm by default.";
+pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. A new number counts everywhere again, also where you typed another one.\n5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. Groups you already have keep theirs. 5 mm by default.";
 
 /// The setting is stored, the file of the machines could not be.
 pub const CUTS_DID_NOT_FOLLOW: &str = "The new distance between objects is saved, but the distance to earlier cuts stayed as it was. You can change it under \"Place next to earlier cuts\".";
 
 /// The default distance on a roll, in Rolls.
 pub const ROLL_GAP: &str = "Distance from the edge on a roll";
-pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
+pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 5 mm by default.\n0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare.";
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 43] = [
+pub const ROWS: [Row; 44] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
-        "A card in the Plan panel for a material you have not cut yet. For example: You have not cut Kraft paper yet. Cut the peel test first, then the design.",
+        "A card in the Plan panel for a material you have not cut yet.\nFor example: You have not cut Kraft paper yet. Cut the peel test first, then the design.",
         "tip test cut peel material first hint hide hidden show again",
     ),
     hint_row(
         super::recall::LAST_GOOD_TIP,
         "Different from your last good cut",
-        "A card in the Plan panel when your values differ from your last cut of this material that you rated Worked. For example: Force 18 (last good: 14).",
+        "A card in the Plan panel when your values differ from your last cut of this material that you rated Worked.\nFor example: Force 18 (last good: 14).",
         "tip recall worked last time values force speed hint hide hidden show again",
     ),
     hint_row(
         super::machines::tools::ANGLE_TIP,
         "How a blade angle is counted",
-        "A line in Add a tool under a blade angle you type. It says that the angle is counted from the material, so 60° is the steep blade.",
+        "A line in Add a tool under a blade angle you type.\nIt says that the angle is counted from the material, so 60° is the steep blade.",
         "tip angle blade tool hint hide hidden show again",
     ),
     hint_row(
@@ -315,7 +322,7 @@ pub const ROWS: [Row; 43] = [
     hint_row(
         "hint.strokes_cut_once",
         "Strokes cut once",
-        "A hint about strokes that are cut once along their middle. For example: 'Logo': 3 strokes are thinner than 1.5 mm, so they are cut once along their middle.",
+        "A hint about strokes that are cut once along their middle.\nFor example: 'Logo': 3 strokes are thinner than 1.5 mm, so they are cut once along their middle.",
         "good to know stroke width middle line hint hide hidden show again",
     ),
     hint_row(
@@ -327,13 +334,13 @@ pub const ROWS: [Row; 43] = [
     hint_row(
         "hint.group_objects_close",
         "Close objects in a group",
-        "A hint about parts of one group that sit very close, like letters. For example: 3 pairs of objects in 'Title' are very close or overlap.",
+        "A hint about parts of one group that sit very close, like letters.\nFor example: 3 pairs of objects in 'Title' are very close or overlap.",
         "good to know group letters kerning near hint hide hidden show again",
     ),
     hint_row(
         "hint.weld_split",
         "Merged outline in pieces",
-        "A hint about a merged outline that comes out as separate pieces. For example: The merged outline of 'Logo' has parts that meet only along a strip too thin to cut around.",
+        "A hint about a merged outline that comes out as separate pieces.\nFor example: The merged outline of 'Logo' has parts that meet only along a strip too thin to cut around.",
         "good to know weld merge pieces hint hide hidden show again",
     ),
     hint_row(
@@ -351,12 +358,20 @@ pub const ROWS: [Row; 43] = [
         "tip hint hide hidden show again reset dismiss",
     ),
     pref(
+        "hover_cards",
+        Page::General,
+        HOVER_CARDS,
+        HOVER_CARDS,
+        Card::Text(HOVER_CARDS_CARD),
+        "hover tooltip hint card help popup short full text",
+    ),
+    pref(
         "auto_reload",
         Page::General,
         "Files",
         "Auto reload",
         Card::Text(
-            "When an imported file changes on disk, FlatCraft reloads it and keeps your placement and cut settings. Off: FlatCraft lists the file as changed and you reload it yourself.",
+            "When an imported file changes on disk, FlatCraft reloads it and keeps your placement and cut settings.\nOff: FlatCraft lists the file as changed and you reload it yourself.",
         ),
         "reload watch linked changed disk",
     ),
@@ -384,7 +399,7 @@ pub const ROWS: [Row; 43] = [
         "Mat",
         "Mat colour, light theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Light theme is on. It is the colour of every mat that has none of its own: a mat can still have its own colour, in Machines under Mats. White by default. Pick a tint that looks like your real mat. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Light theme is on. It never changes the cut.\nWhite by default. Pick a tint that looks like your real mat. A mat can still have its own colour, in Machines under Mats.",
         ),
         "mat colour color canvas white cream paper background swatch",
     ),
@@ -394,7 +409,7 @@ pub const ROWS: [Row; 43] = [
         "Mat",
         "Mat colour, dark theme",
         Card::Text(
-            "The colour of the cutting mat on the canvas while the Dark theme is on. It is a light grey by default, a little dimmed so it does not glare in a dim workshop. Make it brighter for contrast or darker if your eyes tire. It only changes how the canvas looks, never the cut.",
+            "The colour of the cutting mat on the canvas while the Dark theme is on. It never changes the cut.\nA light grey by default, a little dimmed so it does not glare in a dim workshop. Make it brighter for contrast or darker if your eyes tire.",
         ),
         "mat colour color canvas grey gray dim glare swatch night",
     ),
@@ -412,7 +427,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Objects panel",
         Card::Text(
-            "The list of objects on the left of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The list of objects on the left of Layout.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "left sidebar rail fold layout",
     ),
@@ -422,7 +437,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Object and Job panel",
         Card::Text(
-            "The settings of the selected object and the job, on the right of Layout. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The settings of the selected object and the job, on the right of Layout.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "cut and job settings right sidebar rail fold layout",
     ),
@@ -432,7 +447,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Plan panel",
         Card::Text(
-            "The panel on the right of Prepare, with the hints, the details of the job and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The panel on the right of Prepare, with the hints, the details of the job and the Send button.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "cut prepare workspace sidebar rail fold layout",
     ),
@@ -442,7 +457,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Machines panel",
         Card::Text(
-            "The panel with your machines and their jobs, left of the right panel. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
+            "The panel with your machines and their jobs, left of the right panel.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. The machines button in the title bar opens and folds it too.",
         ),
         "printer machines queue jobs sidebar rail fold layout",
     ),
@@ -452,7 +467,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Jobs panel",
         Card::Text(
-            "The list of jobs on the right of Jobs. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you at its start check or for a folder, the panel shows anyway, so you never miss it.",
+            "The list of jobs on the right of Jobs.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width. While a job waits for you, the panel shows anyway, so you never miss it.",
         ),
         "jobs queue recent right sidebar rail fold layout",
     ),
@@ -472,7 +487,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Your machines panel",
         Card::Text(
-            "The list of your machines on the left of Machines. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The list of your machines on the left of Machines.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "machines list left sidebar rail fold layout",
     ),
@@ -482,7 +497,7 @@ pub const ROWS: [Row; 43] = [
         "Side panels",
         "Material details panel",
         Card::Text(
-            "The details of the picked material, on the right of Materials. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The details of the picked material, on the right of Materials.\nAuto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "materials details right sidebar rail fold layout",
     ),
@@ -520,7 +535,7 @@ pub const ROWS: [Row; 43] = [
         "New documents",
         "Cut strategy",
         Card::Text(
-            "The order new documents cut in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. An open document keeps its own.",
+            "The order new documents cut in. An open document keeps its own.\nQuality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces.",
         ),
         "order quality fast outlines last travel strategy",
     ),
@@ -571,7 +586,7 @@ pub const ROWS: [Row; 43] = [
         "Machines",
         "Start button",
         Card::Text(
-            "On: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it, for people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the machine, so a stray key never moves the knife or the pen.",
+            "On, the keyboard can start a job: Tab reaches the start button of the picked card in Jobs, and Enter or Space presses it.\nFor people who work with the keyboard. Enter on its own does nothing. Off: only a click starts the machine, so a stray key never moves the knife or the pen.",
         ),
         "keyboard tab enter space start check knife focus click accessibility",
     ),
@@ -589,7 +604,7 @@ pub const ROWS: [Row; 43] = [
         "Jobs",
         "Save offer",
         Card::Text(
-            "On: before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes, so the journal always points to the file you cut from. Off: jobs go without the offer, as before.",
+            "Before a job starts, FlatCraft offers to save a design that has no file yet or has unsaved changes.\nThe journal then always points to the file you cut from. Off: jobs go without the offer.",
         ),
         "save file project journal unsaved changes copy new file before send start offer",
     ),
@@ -615,7 +630,7 @@ pub const ROWS: [Row; 43] = [
         "Agent jobs",
         "Agent jobs",
         Card::Text(
-            "Lets agents start a job, continue it to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
+            "Lets agents start a job, continue it to its next step and resume a paused job, without you at the window.\nAgents can always pause, stop and cancel.",
         ),
         "ai mcp usb cut cuts cutting allow permission ask confirm start resume step trust",
     ),
@@ -625,7 +640,7 @@ pub const ROWS: [Row; 43] = [
         "Connect an agent",
         "Connect an agent",
         Card::Text(
-            "FlatCraft speaks MCP, the protocol AI agents use for tools. Your agent's client starts FlatCraft itself, so there is no server, no port and no token.",
+            "FlatCraft speaks MCP, the protocol AI agents use for tools.\nYour agent's client starts FlatCraft itself, so there is no server, no port and no token.",
         ),
         "mcp claude ai agent setup stdio server config",
     ),
@@ -719,6 +734,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "panel_machine_list" => to.panel_machine_list = from.panel_machine_list,
         "panel_material_details" => to.panel_material_details = from.panel_material_details,
         "default_strategy" => to.default_strategy = from.default_strategy,
+        "hover_cards" => to.hover_cards = from.hover_cards,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
@@ -1193,7 +1209,7 @@ pub fn not_saved(why: &str) -> String {
     format!("Nothing was saved. Press Apply to try again. {why}")
 }
 const NOT_SAVED_TITLE: &str = "Nothing was saved";
-const NOT_SAVED_CARD: &str = "FlatCraft could not write the file with your settings. Your changes still wait here: solve what the message says, then press Apply or OK once more. Cancel drops them.";
+const NOT_SAVED_CARD: &str = "FlatCraft could not write the file with your settings. Your changes still wait here; Cancel drops them.\nSolve what the message says, then press Apply or OK once more.";
 
 // ---------------------------------------------------------------- frame
 
@@ -1270,7 +1286,7 @@ fn header_ui(
         |ui| {
             let x = ui.add(egui::Button::image(icon_image(ui, Icon::Close, metrics::ICON_COMPACT, t.text_dim).alt_text(CLOSE_NAME)).frame_when_inactive(false));
             set_name(ui, &x, CLOSE_NAME);
-            super::groups::card(&x, "Close", "Close Settings and drop the changes you did not apply.", None, false);
+            super::groups::card(&x, "Close", "Closes Settings and drops the changes you did not apply.", None, false);
             clicked = x.clicked();
             ui.add_space(metrics::SPACE_8);
             let key = if cfg!(target_os = "macos") { "Cmd+F" } else { "Ctrl+F" };
@@ -1285,7 +1301,7 @@ fn header_ui(
             super::groups::card(
                 &r,
                 "Search settings",
-                "Type a word, like theme or blade, then pick a result or press Enter. Search looks at the names and at the hover cards.",
+                "Finds settings by a word, like theme or blade, in their names and hover cards. Pick a result or press Enter.",
                 None,
                 false,
             );
@@ -1460,7 +1476,7 @@ fn footer_ui(
                 super::groups::card(
                     &cancel,
                     "Cancel",
-                    "Close Settings and drop the changes you did not apply.",
+                    "Closes Settings and drops the changes you did not apply.",
                     None,
                     false,
                 );
@@ -1477,7 +1493,7 @@ fn footer_ui(
                     );
                     job.wrap.max_rows = 2;
                     let r = ui.add(egui::Label::new(job).wrap().sense(Sense::hover()));
-                    let card = format!("{NOT_SAVED_CARD}\n\n{why}");
+                    let card = super::groups::with_note(NOT_SAVED_CARD, &format!("\n\n{why}"));
                     super::groups::card(&r, NOT_SAVED_TITLE, &card, None, true);
                 }
             });
@@ -1608,9 +1624,9 @@ fn section(ui: &mut Ui, cx: &mut Cx<'_>, title: &str, add: impl FnOnce(&mut Ui, 
         egui::Stroke::new(1.0, t.border),
     );
     let what = if open {
-        "Click to fold this section away."
+        "Folds this section away."
     } else {
-        "Click to show this section again."
+        "Shows this section again."
     };
     super::groups::card(&resp, title, what, None, false);
     if resp.clicked() {
@@ -1975,6 +1991,27 @@ pub(super) fn light(
 
 fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Hints", |ui, cx| hints(ui, cx, d));
+    section(ui, cx, HOVER_CARDS, |ui, cx| {
+        let t = *cx.t;
+        row_ui(ui, cx, "hover_cards", |ui| {
+            segmented(
+                ui,
+                &t,
+                row("hover_cards"),
+                &mut d.hover_cards,
+                &[
+                    (HoverCards::ShortFirst, "Short first", SHORT_FIRST_SAYS),
+                    (
+                        HoverCards::AlwaysFull,
+                        "Always full",
+                        "A card shows its full text at once.",
+                    ),
+                ],
+                true,
+            );
+            None
+        });
+    });
     section(ui, cx, "Files", |ui, cx| {
         let t = cx.t;
         row_ui(ui, cx, "auto_reload", |ui| {
@@ -2700,6 +2737,7 @@ mod tests {
             recent_details: Vec::new(),
             panel_sections: Default::default(),
             hidden_tips: ["x".to_string()].into(),
+            hover_cards: HoverCards::AlwaysFull,
             mat_color_light: [1, 2, 3],
             mat_color_dark: [4, 5, 6],
             snap: flatcraft_engine::prefs::SnapPrefs {

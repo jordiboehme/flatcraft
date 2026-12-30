@@ -24,14 +24,14 @@ use super::theme::Tokens;
 const NONZERO: flatcraft_core::geometry::FillRule = flatcraft_core::geometry::FillRule::NonZero;
 
 /// The hover card of the Bridge button.
-pub const BRIDGE_CARD: &str = "Draw a bridge: a strip that holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only shows up where it crosses waste, so it does no harm to draw it a little long.";
+pub const BRIDGE_CARD: &str = "Draws a bridge: a strip that holds a part to the sheet, like the middle of an O in a stencil.\nIt can also join cut-out letters into one piece. It only shows up where it crosses waste, so it does no harm to draw it a little long.";
 
 /// The hover card of Auto bridges.
-pub const AUTO_BRIDGES_CARD: &str = "Finds every part of the selected stencils or pieces that would fall out, and adds bridges to hold them, with a live preview. Choose the width, the direction and one or two bridges per part. Nothing selected: it looks at the whole project.";
+pub const AUTO_BRIDGES_CARD: &str = "Finds every part of the selected stencils or pieces that would fall out, and adds bridges to hold them, with a live preview.\nChoose the width, the direction and one or two bridges per part. Nothing selected: it looks at the whole project.";
 
 /// The card of "Auto bridges..." beside a "Parts that fall out" note,
 /// which opens Auto bridges on the objects of that note only.
-pub const HINT_AUTO_BRIDGES_CARD: &str = "Opens Auto bridges on the object this note is about, with a live preview of its bridges on the canvas. Choose the width, the direction and one or two bridges per part before you press OK. Use it when you want to see and tune the bridges before they go in.";
+pub const HINT_AUTO_BRIDGES_CARD: &str = "Opens Auto bridges on the object this note is about, with a live preview of its bridges on the canvas.\nChoose the width, the direction and one or two bridges per part before you press OK.";
 
 /// The one line the canvas shows while the Bridge tool is on.
 pub const HINT: &str = "Drag across a cut to draw a bridge. Click points for a bent one, Enter to finish. Shift: 15 degree steps. Esc: back to selecting.";
@@ -44,7 +44,7 @@ pub const WIDTH_KEY: &str = "object.add_bridge width_mm";
 
 /// The hover card of a point handle of a selected bridge.
 pub const POINT_TITLE: &str = "Point handle";
-pub const POINT_CARD: &str = "Drag to move this point of the bridge. It snaps like a move does (Ctrl places it freely), and Shift turns its segment in 15 degree steps. One step to undo.";
+pub const POINT_CARD: &str = "Moves this point of the bridge as you drag. It snaps like a move does.\nCtrl places it freely, and Shift turns its segment in 15 degree steps. One step to undo.";
 
 /// A press that moves farther than this, in points, is a drag: it draws a
 /// straight bridge.

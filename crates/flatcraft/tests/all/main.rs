@@ -50,6 +50,7 @@ mod handwriting_worker;
 mod help;
 mod hide_hints;
 mod home;
+mod hover_cards;
 mod import_ask;
 mod import_dialog;
 mod import_placing;

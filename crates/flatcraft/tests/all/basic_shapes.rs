@@ -665,11 +665,11 @@ fn panel_disabled(h: &mut AppHarness, label: &str) -> bool {
 
 /// Whether hovering the row `label` of the inspector shows `text`.
 fn hover_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
-    let before = h.query_all_by_label_contains(text).count();
+    let before = common::cards_saying(h, text);
     panel_node(h, label).hover();
     h.run_plan();
     h.run_plan();
-    let shown = h.query_all_by_label_contains(text).count() > before;
+    let shown = common::cards_saying(h, text) > before;
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     shown

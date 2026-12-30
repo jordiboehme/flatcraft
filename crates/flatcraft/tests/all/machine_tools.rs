@@ -1059,7 +1059,7 @@ fn the_preset_sentence_is_only_for_a_blade_without_an_offset() {
         h,
         Role::TextInput,
         "Offset (mm)",
-        "how far the tip"
+        "How far the tip"
     ));
     // A machine without a list: only the field of the dialog is there.
     app_mut(h).ui.manage.selected = Some(bare);
@@ -1069,7 +1069,7 @@ fn the_preset_sentence_is_only_for_a_blade_without_an_offset() {
         h,
         Role::TextInput,
         "Offset (mm)",
-        "how far the tip"
+        "How far the tip"
     ));
     assert!(!card_says(h, Role::TextInput, "Offset (mm)", UNTIL));
 }
@@ -1762,7 +1762,8 @@ fn the_card_of_a_named_blade_says_which_holder() {
         "Shows the blades of Summa."
     ));
     click_button(h, "Graphtec");
-    let card = "Sets the offset to 0.45 mm. It is 0.9 mm thick at its shank, the round part that goes into the holder.";
+    let card =
+        "Sets the offset to 0.45 mm. Its shank is 0.9 mm thick, and your holder has to take that.";
     assert!(card_says(h, row, "Graphtec CB09", card));
 }
 

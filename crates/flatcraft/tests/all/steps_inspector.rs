@@ -864,7 +864,8 @@ fn the_material_colour_row_has_cards_for_every_choice() {
         h.hover_at(at);
         h.run_plan();
         assert!(
-            h.query_by_label_contains(card).is_some(),
+            h.query_by_label_contains(&flatcraft::ui::groups::full(card))
+                .is_some(),
             "{label} has its card"
         );
         h.hover_at(egui::pos2(700.0, 900.0));
@@ -875,7 +876,7 @@ fn the_material_colour_row_has_cards_for_every_choice() {
     h.hover_at(egui::pos2(none.left() - 10.0, none.center().y));
     h.run_plan();
     assert!(
-        h.query_by_label_contains(objects::MATERIAL_COLOUR_CARD)
+        h.query_by_label_contains(&flatcraft::ui::groups::full(objects::MATERIAL_COLOUR_CARD))
             .is_some()
     );
     for card in [

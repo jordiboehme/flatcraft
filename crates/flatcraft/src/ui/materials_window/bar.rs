@@ -88,7 +88,7 @@ impl MaterialsGroup {
                 "The machine the numbers are for, and the units they show in."
             }
             MaterialsGroup::Find => {
-                "Search, and show only some materials: of a type, a brand, or by what you know about them."
+                "Finds materials, and shows only some of them: of a type, a brand, or by what you know about them."
             }
             MaterialsGroup::Yours => {
                 "Your own materials: make a new one, or a copy of the picked one to change its facts."

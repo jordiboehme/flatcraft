@@ -598,6 +598,7 @@ fn scaling_a_mixed_selection_is_dimmed_with_the_reason() {
 
 /// Hovers `p` and tells whether a card that says `text` shows.
 fn card_at(h: &mut AppHarness, p: Pos2, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     common::wait_for_workers(h);
@@ -883,6 +884,7 @@ fn card_spot(label: &str, rect: egui::Rect) -> egui::Pos2 {
 /// Whether hovering the widget labelled `label` shows a card that holds
 /// `text`.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();
@@ -3150,6 +3152,7 @@ fn field_value(h: &AppHarness, label: &str) -> String {
 /// Hovers the field labelled `label` and tells whether a card with `text`
 /// shows.
 fn field_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();
@@ -3494,6 +3497,7 @@ fn both_sections_offer_turn_into_a_normal_group() {
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let card_shows = |h: &mut AppHarness, card: &str| {
+        let card = &flatcraft::ui::groups::full(card);
         let before = h.query_all_by_label_contains(card).count();
         let at = make_plain_button(h).center();
         h.hover_at(at);

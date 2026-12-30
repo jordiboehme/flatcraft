@@ -75,7 +75,7 @@ pub const ZOOM_TO_FIT_CARD: &str = "Shows the whole mat again. A double-click on
 pub const ZOOM_TO_FIT_PICTURE_CARD: &str = "Shows the whole picture again. A double-click on the picture goes back and forth between the job and the whole picture.";
 /// Fits what the picked job or step cuts into the view.
 pub const ZOOM_TO_JOB: &str = "Zoom to the job";
-pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details. A double-click on the preview does the same, and one more goes back.";
+pub const ZOOM_TO_JOB_CARD: &str = "Shows what the picked job or step cuts as large as it fits, so you see its details.\nA double-click on the preview does the same, and one more goes back.";
 /// Why Zoom to the job is dimmed.
 pub const NO_PART: &str = "FlatCraft finds no smaller part of this picture with the job on it. Scroll with the mouse wheel to zoom in.";
 pub const CUTS_NOTHING: &str = "What you picked cuts nothing, so there is nothing to zoom to.";

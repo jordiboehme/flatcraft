@@ -74,7 +74,8 @@ fn saved_files_ui(
                 .selectable(false)
                 .sense(egui::Sense::hover()),
         );
-        card(&r, SAVED_TO, &folder.display().to_string(), None, false);
+        let whole = crate::ui::groups::kept(&folder.display().to_string());
+        card(&r, SAVED_TO, &whole, None, false);
     }
     // The names are whole: their numbers say which file is which.
     for file in files {
@@ -84,7 +85,13 @@ fn saved_files_ui(
                 .selectable(true)
                 .wrap(),
         );
-        card(&r, &name, &file.display().to_string(), None, false);
+        card(
+            &r,
+            &name,
+            &crate::ui::groups::kept(&file.display().to_string()),
+            None,
+            false,
+        );
     }
     let why = match st.files.there(first) {
         Some(true) => None,
@@ -317,7 +324,8 @@ fn rating_ui(ui: &mut Ui, t: &Tokens, e: &CutEntry, removed: bool, out: &mut Vec
     let old = logged_by_0_1_0(e);
     let r = ui.label(RichText::new(jobs::NOT_RATED).color(t.text_dim));
     if let Some(why) = not_rated_why(e) {
-        card(&r, jobs::NOT_RATED, why, None, false);
+        let why = crate::ui::groups::by_sentence(why);
+        card(&r, jobs::NOT_RATED, &why, None, false);
     }
     if outcome::can_rate(e) || old {
         let why = if removed {

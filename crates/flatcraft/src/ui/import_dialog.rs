@@ -819,7 +819,7 @@ fn controls(ui: &mut Ui, d: &mut TraceDialog) -> bool {
 /// The card of Auto, with the size a trace leaves out on this plotter.
 fn auto_card(limit_offset_mm: f64) -> String {
     if limit_offset_mm == 0.0 {
-        return "Let FlatCraft pick it. The blade offset of your plotter is 0, so it counts as a pen, and no shape is too small for it.".into();
+        return "Lets FlatCraft pick it.\nThe blade offset of your plotter is 0, so it counts as a pen, and no shape is too small for it.".into();
     }
     format!(
         "{}, {} here.",

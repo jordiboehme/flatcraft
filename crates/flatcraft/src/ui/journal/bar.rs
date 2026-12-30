@@ -74,10 +74,10 @@ impl JournalGroup {
     pub fn card(self) -> &'static str {
         match self {
             JournalGroup::Find => {
-                "Find jobs by their name, material, machine or your notes, and choose which list you see."
+                "Finds jobs by their name, material, machine or your notes, and chooses which list you see."
             }
             JournalGroup::Filter => {
-                "Show only some jobs: of a time, a machine, a material, or by how it went."
+                "Shows only some jobs: of a time, a machine, a material, or by how it went."
             }
             JournalGroup::Picked => "What to do with the jobs you picked in the list.",
         }

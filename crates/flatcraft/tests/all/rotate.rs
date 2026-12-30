@@ -211,7 +211,9 @@ fn hovering_the_rotate_zone_shows_the_rotate_cursor_and_its_card() {
     // Its card, with this system's keys.
     h.run_plan();
     h.get_by_label("Rotate");
-    h.get_by_label(&help::rotate_card(Os::CURRENT));
+    h.get_by_label(&flatcraft::ui::groups::full(&help::rotate_card(
+        Os::CURRENT,
+    )));
     // On the handle itself: the resize cursor.
     h.hover_at(mm(&v, 70.0, 70.0));
     h.run_plan();
@@ -476,7 +478,11 @@ fn the_rotate_card_opens_next_to_the_pointer() {
     for _ in 0..4 {
         h.run_plan();
     }
-    let card = h.get_by_label(&help::rotate_card(Os::CURRENT)).rect();
+    let card = h
+        .get_by_label(&flatcraft::ui::groups::full(&help::rotate_card(
+            Os::CURRENT,
+        )))
+        .rect();
     let canvas = app(&h).ui.prepare.canvas_rect;
     // On the canvas, not up over the ribbon, and close to the pointer.
     assert!(card.top() >= canvas.top(), "{card:?} {canvas:?}");
@@ -655,7 +661,11 @@ fn the_rotate_card_opens_away_from_the_selection() {
         for _ in 0..4 {
             h.run_plan();
         }
-        let card = h.get_by_label(&help::rotate_card(Os::CURRENT)).rect();
+        let card = h
+            .get_by_label(&flatcraft::ui::groups::full(&help::rotate_card(
+                Os::CURRENT,
+            )))
+            .rect();
         let selection = egui::Rect::from_two_pos(mm(&v, 20.0, 20.0), mm(&v, 70.0, 70.0));
         assert!(
             !card.intersects(selection),

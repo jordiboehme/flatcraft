@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 43] = [
+const REACHABLE: [(&str, &[&str]); 44] = [
     ("job.test_cut", &["Start with a test cut"]),
     ("plan.last_good", &["Different from your last good cut"]),
     ("tools.blade_angle", &["How a blade angle is counted"]),
@@ -61,6 +61,10 @@ const REACHABLE: [(&str, &[&str]); 43] = [
     ("hint.weld_split", &["Merged outline in pieces"]),
     ("hint.offset_band_thin", &["Thin band"]),
     ("show_all_hints", &["Show all hints"]),
+    (
+        "hover_cards",
+        &["Hover cards: Short first", "Hover cards: Always full"],
+    ),
     (
         "snap_distance_px",
         &["Snap distance", "Snap distance value"],
@@ -1105,13 +1109,11 @@ fn the_recent_jobs_card_says_what_is_kept_and_where() {
     let mut wrong = Vec::new();
     for fact in [
         "Recent",
-        "For each that can run again, FlatCraft keeps a file",
-        "lines, picture, settings, names, notes",
-        "where your project file is",
-        "the design with the files you imported",
-        "No agent and no debug report gets that file or the design",
-        "A job that leaves the list, also by a smaller number, loses both for good",
-        "The journal keeps every job with its name and where its project file is",
+        "lines, picture, settings, names, notes and design",
+        "where your project is",
+        "No agent or debug report gets them",
+        "A job that leaves the list, also by a smaller number, can never run again",
+        "The journal keeps every job",
         "a debug report has the newest 20",
     ] {
         if !card.contains(fact) {

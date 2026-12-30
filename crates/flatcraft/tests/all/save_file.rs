@@ -526,9 +526,10 @@ fn the_card_says_what_is_known_about_the_stick() {
         h.get_by_role_and_label(Role::Button, ITEM).hover();
         h.run_plan();
         let card = match added {
-            Some(x) => format!("{CARD} {x}"),
+            Some(x) => flatcraft::ui::groups::with_note(CARD, &format!(" {x}")),
             None => CARD.to_string(),
         };
+        let card = flatcraft::ui::groups::full(&card);
         assert!(h.query_by_label(&card).is_some(), "{preset}: {card}");
     }
 }

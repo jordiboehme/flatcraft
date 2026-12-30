@@ -19,7 +19,7 @@ use super::{Draft, HandwritingState, Of};
 pub const TITLE: &str = "Handwriting";
 
 /// The hover card of the Handwriting button.
-pub const CARD: &str = "Click on the mat and type a few lines. FlatCraft writes them with a pen like a person would, no two letters quite the same. You pick the hand like a font: the built-in one, or one you added in Settings. Made for cards, envelopes and gift tags.";
+pub const CARD: &str = "Writes what you type with a pen, like a person would, no two letters quite the same.\nClick on the mat and type a few lines. You pick the hand like a font: the built-in one, or one you added in Settings. Made for cards, envelopes and gift tags.";
 
 /// The one line the canvas shows while the tool is on.
 pub const HINT: &str = "Click where the first line starts. Esc: back to selecting.";

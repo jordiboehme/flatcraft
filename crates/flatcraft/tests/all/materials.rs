@@ -39,6 +39,7 @@ fn set_material(s: &flatcraft_mcp::SharedSession, id: &str) {
 
 /// True when some node's label contains `text` (a hover card is one label).
 fn shows(h: &AppHarness, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.root().children_recursive().any(|n| {
         let a = n.accesskit_node();
         a.label().is_some_and(|l| l.contains(text)) || a.value().is_some_and(|v| v.contains(text))
@@ -591,7 +592,10 @@ fn the_test_cut_card_follows_the_backing_sheet() {
         h.run_plan();
         assert_eq!(shows(&h, "drop out"), !backing, "{id}");
         assert_eq!(
-            shows(&h, "only a light line, not a cut through it"),
+            shows(
+                &h,
+                "only a light line. If it is cut through, lower the force"
+            ),
             backing,
             "{id}"
         );
@@ -740,8 +744,8 @@ fn the_test_cut_card_of_a_material_without_values_offers_the_ladder() {
     assert!(!off(&h, flatcraft::ui::materials_window::text::LADDER));
     h.get_by_label(materials::TEST_CUT_TITLE).hover();
     h.run_plan();
-    assert!(!shows(&h, "these are starting values"));
-    assert!(shows(&h, "FlatCraft has no values for it"));
+    assert!(!shows(&h, "These are starting values"));
+    assert!(shows(&h, "FlatCraft has no values for "));
     // The picker does not send there either.
     let card = {
         let g = s.lock().unwrap();
@@ -788,8 +792,10 @@ fn the_folded_test_cut_line_is_short_and_follows_the_backing() {
         .unwrap()
         .name;
     assert!(
-        h.query_by_label(&test_cut_text(&name, false, true))
-            .is_some()
+        h.query_by_label(&flatcraft::ui::groups::full(&test_cut_text(
+            &name, false, true
+        )))
+        .is_some()
     );
 }
 

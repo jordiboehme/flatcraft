@@ -97,18 +97,59 @@ pub fn no_corner_speed(why: NoCornerSpeed) -> &'static str {
 pub const CORNERS_PEN: &str = "The blade offset is 0, so this preset is for a pen, and a pen always draws at one speed. For a blade, set Blade offset first, then set Knife compensation to Host.";
 /// What the card of Slow down at corners adds on a Vevor EH-720TS, whose
 /// preset has it off (hpgl.md question 14).
-pub const CORNERS_STORED: &str = "This cutter stores every speed it gets in its panel, and nobody knows yet if many changes wear it out. That is why this is off at the start.";
+pub const CORNERS_STORED: &str = "This cutter stores every speed in its panel. Nobody knows yet if that wears it out, so this starts off.";
 /// What the card of Slow down at corners adds while two steps are missing.
 pub const CORNERS_THEN_SPEED: &str = "Then turn on Send speed (VS).";
-/// What the card of Slow down at corners adds on an HPGL preset.
-pub const CORNERS_PANEL_NOTE: &str = "Some cutters listen only to the speed on their panel. Then this changes nothing. A job you stop can leave the cutter at its slow corner speed, so look at the panel then.";
+/// What the card of Slow down at corners says at once on an HPGL preset.
+pub const CORNERS_PANEL_NOTE: &str =
+    "Some cutters listen only to the speed on their panel. Then this changes nothing.";
+/// Its rest on an HPGL preset, with the line break before it: shorter than the setting's own one to have
+/// room for what a stopped job leaves behind.
+pub const CORNERS_PANEL_MORE: &str = "\nGood for small text and stars. The cut takes longer, and never goes faster than your speed. At the lowest speed nothing changes. After a stopped job, look at the panel: it can be at the slow corner speed.";
 
 /// What the Blade offset card adds where the size limits count from a value
 /// of their own (`detail_offset_mm`).
 pub const BLADE_ALONE: &str =
     "How small a detail may be is counted separately, so this does not change it (0 means a pen).";
 /// What it adds where they count from the blade offset.
-pub const BLADE_AND_DETAILS: &str = "How small a detail may be is counted from it too: with a bigger value, FlatCraft warns about small shapes sooner, and leaves out more of the very thin ones.";
+pub const BLADE_AND_DETAILS: &str = "How small a detail may be counts from it too: a bigger value warns about small shapes sooner and skips more very thin ones.";
+
+/// The card of Blade offset: whether the size limits count from a value of
+/// their own (`separate`) or from it.
+pub fn offset_card(separate: bool) -> String {
+    let more = if separate {
+        BLADE_ALONE
+    } else {
+        BLADE_AND_DETAILS
+    };
+    super::groups::with_more(Setting::BladeOffset.card(), more)
+}
+
+/// The card of Knife compensation.
+pub fn knife_card(hpgl: bool) -> String {
+    let card = Setting::KnifeCompensation.card();
+    match hpgl {
+        true => super::groups::with_more(card, HPGL_NO_FIRMWARE),
+        false => card.to_string(),
+    }
+}
+
+/// The card of Slow down at corners: `panel` for an HPGL cutter it works on,
+/// `stored` for one that stores every speed it gets. Such a cutter listens
+/// to the speeds, so its card does not say that some do not.
+pub fn corner_card(panel: bool, stored: bool) -> String {
+    let card = Setting::CornerSpeed.card();
+    let card = match panel {
+        true => format!("{}{CORNERS_PANEL_MORE}", super::groups::parts(card).0),
+        false => card.to_string(),
+    };
+    let note = match (stored, panel) {
+        (true, _) => CORNERS_STORED,
+        (false, true) => CORNERS_PANEL_NOTE,
+        (false, false) => return card,
+    };
+    super::groups::with_note(&card, &format!(" {note}"))
+}
 
 /// Why a machine cannot get a preset whose values cannot be read.
 pub const FIX_PROBLEMS_FIRST: &str =
@@ -169,7 +210,7 @@ pub const SAVE_AS_TITLE: &str = "Save as a new preset";
 
 /// The card of [`SAVE_AS`] on a built-in preset, and on one of the person's.
 pub const SAVE_AS_CARD: &str = "Saves this preset under a new name as your own preset. It inherits from this one, so everything you leave alone keeps up with it.";
-pub const SAVE_AS_OWN_CARD: &str = "Saves this preset under a new name as another preset of your own, with the same values. Later changes to this one do not change the copy.";
+pub const SAVE_AS_OWN_CARD: &str = "Saves this preset under a new name as another preset of your own, with the same values.\nLater changes to this one do not change the copy.";
 
 /// What the dialog says about the machines.
 pub const SAVE_AS_LINE: &str = "This makes a new plotter preset. Your machines stay as they are until you pick it for one of them.";
@@ -495,20 +536,18 @@ pub(crate) fn diagnostics(ui: &mut Ui, view: &View, t: &Tokens, actions: &mut Ve
         )
         .on_hover_text(d.path.display().to_string());
     }
-    if !view.diagnostics.is_empty()
-        && ui
-            .button("Reload presets")
-            .on_hover_ui(|ui| {
-                super::groups::card_ui(
-                    ui,
-                    "Reload presets",
-                    "Fixed the file? This reads the preset folder again.",
-                    None,
-                )
-            })
-            .clicked()
-    {
-        actions.push(Action::Profiles(Request::ReloadPresets));
+    if !view.diagnostics.is_empty() {
+        let b = ui.button("Reload presets");
+        super::groups::card(
+            &b,
+            "Reload presets",
+            "Fixed the file? This reads the preset folder again.",
+            None,
+            false,
+        );
+        if b.clicked() {
+            actions.push(Action::Profiles(Request::ReloadPresets));
+        }
     }
 }
 
@@ -821,11 +860,11 @@ fn header(ui: &mut Ui, name: &str, parent: Option<&str>, system: bool, t: &Token
 }
 
 /// What a row's card says beyond its setting: why the row is dimmed, and
-/// a note after the setting's text.
+/// its text where the setting's own one does not do.
 #[derive(Clone, Copy, Default)]
 struct CardExtra<'a> {
     reason: Option<&'a str>,
-    note: Option<&'a str>,
+    text: Option<&'a str>,
 }
 
 /// The rows of a page: the label, a dot while the value differs from the
@@ -888,11 +927,11 @@ impl<T, P: Part<T>> Form<'_, T, P> {
         v: &mut T,
         add: impl FnOnce(&mut Ui, &mut T) -> Response,
     ) {
-        let extra = CardExtra { reason, note: None };
+        let extra = CardExtra { reason, text: None };
         self.row_noted(ui, label, part, setting, extra, v, add);
     }
 
-    /// Like [`Self::row_dimmed`], with the note of `extra` added to the
+    /// Like [`Self::row_dimmed`], with the text of `extra` as the
     /// card's text.
     #[allow(clippy::too_many_arguments)]
     fn row_noted(
@@ -923,7 +962,7 @@ impl<T, P: Part<T>> Form<'_, T, P> {
     }
 
     /// Like [`Self::check`], dimmed while `extra` has a reason, with its
-    /// note added to the card's text.
+    /// text as the card's text.
     #[allow(clippy::too_many_arguments)]
     fn check_noted(
         &self,
@@ -991,13 +1030,10 @@ impl<T, P: Part<T>> Form<'_, T, P> {
 
     /// The hover card of `setting` on `r`.
     fn card(&self, r: &Response, label: &str, setting: Setting, extra: CardExtra<'_>) {
-        let base = match extra.note {
-            Some(note) => format!("{} {note}", setting.card()),
-            None => setting.card().to_string(),
-        };
+        let base = extra.text.unwrap_or(setting.card());
         let text = match setting.number_kind() {
-            Some(kind) => calc::with_hint(&base, kind),
-            None => base,
+            Some(kind) => calc::with_hint(base, kind),
+            None => base.to_string(),
         };
         super::groups::card(r, label, &text, extra.reason, false);
     }
@@ -1564,7 +1600,7 @@ pub(crate) fn plotters_page(
                     action_card(
                         &r,
                         "Delete preset",
-                        "Removes your preset's file, after you say yes. A preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
+                        "Removes your preset's file, after you say yes.\nA preset that an open document or the default uses is not deleted, and neither is one that other presets inherit from.",
                         None,
                     );
                     if r.clicked() {
@@ -1753,11 +1789,7 @@ fn blade_rows(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: 
     let separate = p.detail_offset_mm.is_some() && p.blade_offset_mm != 0.0;
     let extra = CardExtra {
         reason: unused,
-        note: Some(if separate {
-            BLADE_ALONE
-        } else {
-            BLADE_AND_DETAILS
-        }),
+        text: Some(&offset_card(separate)),
     };
     f.row_noted(
         ui,
@@ -2052,7 +2084,7 @@ fn sent_speed(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
     };
     let extra = CardExtra {
         reason: unknown.then_some(SPEED_UNKNOWN),
-        note: None,
+        text: None,
     };
     let label = "Send speed (VS)";
     let (part, setting) = (Value::SendSpeed, Setting::HpglSpeed);
@@ -2129,7 +2161,7 @@ fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Optio
         Setting::KnifeCompensation,
         CardExtra {
             reason: None,
-            note: hpgl.then_some(HPGL_NO_FIRMWARE),
+            text: Some(&knife_card(hpgl)),
         },
         p,
         |ui, _| combo(ui, "knife", &mut k, choices),
@@ -2234,18 +2266,11 @@ fn corners(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile) {
         }
     }
     let hpgl = matches!(p.protocol, Protocol::Hpgl { .. });
-    let mut notes: Vec<String> = Vec::new();
-    if hpgl && reason.is_none() {
-        notes.push(CORNERS_PANEL_NOTE.into());
-    }
     // A copy keeps the vendor and the model of its preset.
-    if (p.vendor.as_str(), p.model.as_str()) == ("Vevor", "EH-720TS") {
-        notes.push(CORNERS_STORED.into());
-    }
-    let note = notes.join(" ");
+    let stored = (p.vendor.as_str(), p.model.as_str()) == ("Vevor", "EH-720TS");
     let extra = CardExtra {
         reason: reason.as_deref(),
-        note: (!note.is_empty()).then_some(note.as_str()),
+        text: Some(&corner_card(hpgl && reason.is_none(), stored)),
     };
     let label = "Slow down at corners";
     let (part, setting) = (Value::Corners, Setting::CornerSpeed);
@@ -2423,7 +2448,7 @@ fn mats(
                 action_card(
                     &r,
                     "Delete mat",
-                    "Removes this mat of your own. Built-in mats cannot be deleted, only hidden. A mat in use is not deleted: pick another mat in the job first.",
+                    "Removes this mat of your own. Built-in mats cannot be deleted, only hidden.\nA mat in use is not deleted: pick another mat in the job first.",
                     None,
                 );
                 (i, r.clicked())
@@ -2816,7 +2841,7 @@ fn save_as_dialog(
             action_card(
                 &c,
                 "Create",
-                "Saves your new preset under this name. The name needs at least one letter or digit. Its file is named after it, starting with user-, so it never clashes with a built-in preset.",
+                "Saves your new preset under this name. The name needs at least one letter or digit.\nIts file is named after it, starting with user-, so it never clashes with a built-in preset.",
                 None,
             );
             if c.clicked() || enter {

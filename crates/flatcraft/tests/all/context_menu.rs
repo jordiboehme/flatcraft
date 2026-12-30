@@ -1496,7 +1496,7 @@ fn the_object_menu_fits_a_900_pt_window_with_a_row_to_spare() {
     h.run_plan();
     h.run_plan();
     h.get_by_label(flatcraft::ui::clipboard::NOTHING_ANYWHERE);
-    h.get_by_label(cm::PASTE_SPECIAL_CARD);
+    h.get_by_label(&flatcraft::ui::groups::full(cm::PASTE_SPECIAL_CARD));
     // The Source file rows keep their own cards.
     click_item(&mut h, SourceFile);
     let at = h.get_by_label(&name(Reload)).rect().center();

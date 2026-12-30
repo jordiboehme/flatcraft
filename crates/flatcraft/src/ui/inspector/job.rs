@@ -77,15 +77,15 @@ pub fn blade_setting_choice(n: u8) -> String {
 /// material's suggestion (`None` when it has none).
 pub fn from_material_card(hint: Option<&str>) -> String {
     match hint {
-        Some(h) => format!("Use the setting the material suggests, {h}. Pick this unless a test cut told you to go deeper or shallower. It follows the material when you change it."),
-        None => "Use the setting the material suggests. This material has none, so FlatCraft names no number: do a test cut and pick a setting that cuts through the vinyl but not the backing.".to_string(),
+        Some(h) => format!("Uses the setting the material suggests, {h}. It follows the material when you change it.\nPick this unless a test cut told you to go deeper or shallower."),
+        None => "Uses the setting the material suggests. This material has none, so FlatCraft names no number.\nDo a test cut and pick a setting that cuts through the vinyl but not the backing.".to_string(),
     }
 }
 
 /// The card of the blade setting choice "Setting n".
 pub fn blade_setting_choice_card(n: u8) -> String {
     format!(
-        "Turn the blade's cap to {n} before this step. A higher number lets the blade stick out further, for thicker material; this step keeps {n} even when you change its material."
+        "Gives this step setting {n}: turn the blade's cap to {n} first. A higher number lets the blade stick out further, for thicker material.\nThis step keeps {n} even when you change its material."
     )
 }
 
@@ -279,7 +279,7 @@ pub fn combo<T: Clone + PartialEq>(
 /// Layout's way on to Prepare, pinned at the foot of the right panel, and
 /// its card.
 pub const GO_TO_PREPARE: &str = "Go to Prepare";
-pub const GO_TO_PREPARE_CARD: &str = "Check the cut and send it: Prepare shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same.";
+pub const GO_TO_PREPARE_CARD: &str = "Goes to Prepare, where you check the cut and send it. It shows the cut order, the machine and the Send button.\nCmd+3 (Ctrl+3 on Windows and Linux) does the same.";
 
 /// The Go to Prepare button, `w` wide, in the cut colour like Send.
 pub fn go_to_prepare(ui: &mut Ui, w: f32, t: &Tokens, actions: &mut Vec<Action>) {
@@ -302,16 +302,16 @@ pub const ROLL_WIDTH: &str = "Roll width";
 /// `max_mm`.
 pub fn roll_width_card(max_mm: f64) -> String {
     format!(
-        "How wide the material on the roll is. FlatCraft cuts across this width and as far down as your design goes. This machine takes rolls up to {max_mm} mm."
+        "How wide the material on the roll is.\nFlatCraft cuts across this width and as far down as your design goes. This machine takes rolls up to {max_mm} mm."
     )
 }
 
 /// The card of the Mat row.
-pub const MAT_CARD: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. A mat's printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut. A roll starts at its top edge, takes the Roll width below and is as long as your design.";
+pub const MAT_CARD: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one.\nFlatCraft's 0,0 is the 0,0 of the mat's printed grid, and only the grid can be cut. A roll starts at its top edge and takes the Roll width below.";
 /// [`MAT_CARD`] on a roll where only the size of the design counts.
-pub const MAT_CARD_ROLL: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one. On a roll the whole job starts at the origin, the corner where the knife waits. So it does not matter where your design lies in Layout, also beside the roll. Only its size counts.";
+pub const MAT_CARD_ROLL: &str = "The carrier sheet the material sits on, or the Roll when the material goes in without one.\nOn a roll the whole job starts at the origin, the corner where the knife waits. So only the size of your design counts, not where it lies in Layout.";
 /// The card of the Strategy row.
-pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Jobs.";
+pub const STRATEGY_CARD: &str = "The order this document cuts in. New documents take it from Settings, Jobs.\nQuality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces.";
 
 /// The Job panel's sections.
 pub fn panel(
@@ -441,12 +441,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
             // the Plan panel; here the Material row's card says so.
             let mut material_card = materials::picker_card(snap);
             if materials::test_cut_due(ui.ctx(), snap) {
-                let name = snap
-                    .material
-                    .as_ref()
-                    .map_or(snap.step().material_id.as_str(), |m| m.name.as_str());
-                material_card.push_str("\n\n");
-                material_card.push_str(&materials::test_cut_note(name));
+                material_card = materials::with_test_cut(&material_card);
             }
             blocks::row(ui, "Material", &material_card, None, |ui| {
                 // The picker, and the button that opens the material in
@@ -541,7 +536,7 @@ fn values(
         ui,
         VALUES,
         "Cut values",
-        "How the blade cuts this material: speed, force (how hard the blade presses) and passes (how often it cuts each line). They start at the material's values; a changed one gets an orange dot and an arrow that puts the material's value back.",
+        "How the blade cuts this material: speed, force (how hard the blade presses) and passes (how often it cuts each line).\nThey start at the material's values; a changed one gets an orange dot and an arrow that puts the material's value back.",
         &summary,
         false,
         |ui| {
@@ -654,12 +649,12 @@ fn values(
                     Override::Force => Setting::Force,
                     Override::Passes => Setting::Passes,
                 };
-                let card = format!(
-                    "{} From {} to {}. {}",
-                    setting.card(),
-                    range[0],
-                    range[1],
-                    calc::hint(Kind::Plain)
+                let card = calc::with_hint(
+                    &crate::ui::groups::with_note(
+                        setting.card(),
+                        &format!(" From {} to {}.", range[0], range[1]),
+                    ),
+                    Kind::Plain,
                 );
                 let eleven = which == Override::Speed && eleven_shown(st, snap);
                 let mut v = f64::from(value);
@@ -798,7 +793,7 @@ pub const STRATEGY_HINTS: [&str; 3] = [
 
 /// The Order section's link to the strategy comparison, and its card.
 pub const COMPARE: &str = "Compare strategies";
-pub const COMPARE_CARD: &str = "Opens the simulation in the Prepare workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
+pub const COMPARE_CARD: &str = "Opens the simulation in Prepare, with each cut order side by side. Nothing changes until you pick one there.\nYou see the grade, the worst miss, the travel and the time of each.";
 
 /// The link to the strategy comparison, with its card.
 pub fn compare_link(ui: &mut Ui, why: Option<&str>, actions: &mut Vec<Action>) {
@@ -868,7 +863,7 @@ fn roll_width_row(
     let value = roll.width_mm;
     let mut v = value;
     let mut typed = false;
-    let card = format!("{} {}", roll_width_card(hi), calc::hint(Kind::Length));
+    let card = calc::with_hint(&roll_width_card(hi), Kind::Length);
     blocks::row(ui, ROLL_WIDTH, &card, None, |ui| {
         let w = ui.available_width() - mm_unit_width(ui) - ui.spacing().item_spacing.x;
         let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
@@ -906,10 +901,9 @@ fn weed_mm(
 ) -> (Option<f64>, Option<Action>) {
     let mut v = value;
     let mut typed = false;
-    let card = format!(
-        "{} From {lo} to {hi} mm. {}",
-        setting.card(),
-        calc::hint(Kind::Length)
+    let card = calc::with_hint(
+        &crate::ui::groups::with_note(setting.card(), &format!(" From {lo} to {hi} mm.")),
+        Kind::Length,
     );
     let row = blocks::row_dimmed(ui, label, &card, why, source, |ui| {
         // The field fills the value column, less the unit after it.
@@ -1237,8 +1231,9 @@ pub fn tips_summary(snap: &Snapshot) -> String {
 
 /// The card of the Material tips section for the material `name`.
 pub fn tips_card(name: &str) -> String {
+    let name = crate::ui::groups::kept(name);
     format!(
-        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Plotter notes go in Machines, under Presets; notes on a material go in Materials, under Your notes."
+        "Tips that come with {name}, and your own notes on the plotter and the material.\nThe tips say which side goes up and how to weed. Plotter notes go in Machines, under Presets; notes on a material go in Materials, under Your notes."
     )
 }
 
@@ -1320,7 +1315,10 @@ fn preset_notes(
     super::super::groups::card(
         &r,
         heading,
-        &format!("Your notes on {preset}. {change}"),
+        &format!(
+            "Your notes on {}. {change}",
+            crate::ui::groups::kept(preset)
+        ),
         None,
         false,
     );
@@ -1347,19 +1345,20 @@ pub fn steady_feed_row(
 ) -> (String, String) {
     let why = plotter.and_then(flatcraft_engine::materials::steady_feed_why);
     let on = m.track_enhancing && why.is_none();
-    let mut card = format!(
-        "{} It comes from the material {}. {}",
+    let mut card = crate::ui::groups::with_note(
         Setting::TrackEnhancing.card(),
-        m.name,
-        if built_in {
-            STEADY_COPY_TO_CHANGE
-        } else {
-            STEADY_EDIT_TO_CHANGE
-        }
+        &format!(
+            " It comes from the material {}. {}",
+            m.name,
+            if built_in {
+                STEADY_COPY_TO_CHANGE
+            } else {
+                STEADY_EDIT_TO_CHANGE
+            }
+        ),
     );
     if let Some(why) = why.filter(|_| m.track_enhancing) {
-        card.push(' ');
-        card.push_str(why);
+        card = crate::ui::groups::with_note(&card, &format!(" {why}"));
     }
     (if on { "On" } else { "Off" }.to_string(), card)
 }
@@ -1380,7 +1379,7 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>)
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material: its type, or the product when it sets its own. Below them, Lower, Standard and Higher try another force for this step, and Save as my setting keeps the step's values for next time.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode.\nThey come from the material's type, or from the product itself. Lower, Standard and Higher try another force for this step, and Save as my setting keeps the step's values for next time.",
         &summary,
         false,
         |ui| advanced_rows(ui, snap, t, actions),
@@ -1415,10 +1414,13 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         blocks::note(ui, "Pick a material first.", t.text_dim);
         return;
     };
-    let from = format!("It comes from the material {}.", m.name);
-    let depth_card = format!("{} {from}", Setting::BladeDepthHint.card());
+    let from = format!(" It comes from the material {}.", m.name);
+    let depth_card = crate::ui::groups::with_note(Setting::BladeDepthHint.card(), &from);
     let (depth, depth_card) = match m.blade_depth {
-        _ if m.no_cap => ("No numbered cap".to_string(), NO_NUMBERED_CAP.to_string()),
+        _ if m.no_cap => (
+            "No numbered cap".to_string(),
+            crate::ui::groups::by_sentence(NO_NUMBERED_CAP),
+        ),
         Some(d) => (d.to_string(), depth_card),
         None => ("Not known yet".to_string(), depth_card),
     };
@@ -1435,7 +1437,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     blocks::value_row(
         ui,
         "Overcut",
-        &format!("{} {from}", Setting::Overcut.card()),
+        &crate::ui::groups::with_note(Setting::Overcut.card(), &from),
         &format!("{} mm", m.overcut_mm),
     );
     let (steady, steady_card) = steady_feed_row(m, built_in(snap, m), snap.cut_plotter.as_ref());
@@ -1448,7 +1450,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     blocks::value_row(
         ui,
         "Corner mode",
-        &format!("{} {from}", Setting::CornerMode.card()),
+        &crate::ui::groups::with_note(Setting::CornerMode.card(), &from),
         &corner_mode_text(m.corner_mode),
     );
     job_buttons(ui, snap, actions);
@@ -1519,7 +1521,9 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             let on = lsh_why.is_none() && force == Some(now);
             let r = ui.add_enabled(lsh_why.is_none(), egui::Button::selectable(on, label));
             let card = match force {
-                Some(f) => format!("{} {label}: force {f}.", text::LSH_HINT),
+                Some(f) => {
+                    crate::ui::groups::with_note(text::LSH_HINT, &format!(" {label}: force {f}."))
+                }
                 None => text::LSH_HINT.to_string(),
             };
             groups::card(&r, label, &card, lsh_why, false);
@@ -1671,17 +1675,17 @@ pub fn this_job_text(now: &CutValues, base: &flatcraft_materials::MaterialProfil
 /// is based on, and last the type's setting when there is one.
 pub fn suggestion_card(s: &Suggestion, type_hint: Option<&str>) -> String {
     let mut card = format!(
-        "{} {}",
+        "{}\n{}",
         suggestion_detail(s),
-        super::super::materials_window::text::SUGGESTION_HINT
+        crate::ui::groups::kept(&crate::ui::groups::full(
+            super::super::materials_window::text::SUGGESTION_HINT
+        ))
     );
     if !s.based_on.trim().is_empty() {
-        card.push(' ');
-        card.push_str(s.based_on.trim());
+        card = crate::ui::groups::with_note(&card, &format!(" {}", s.based_on.trim()));
     }
     if let Some(h) = type_hint {
-        card.push(' ');
-        card.push_str(h);
+        card = crate::ui::groups::with_note(&card, &format!(" {h}"));
     }
     card
 }
@@ -1700,7 +1704,7 @@ pub fn back_to_setting_card(s: &YourSetting) -> String {
         values.push_str(&format!(", blade {d}"));
     }
     format!(
-        "Puts your setting back for this step: {values}. It clears the speed, force, passes and blade setting set by hand here, in one undo step."
+        "Puts your setting back for this step, in one undo step: {values}.\nIt clears the speed, force, passes and blade setting set by hand here."
     )
 }
 /// The same without a setting.
@@ -1708,13 +1712,13 @@ pub const BACK_TO_SUGGESTION: &str = "Back to the suggestion";
 pub const BACK_TO_SUGGESTION_HINT: &str = "Puts FlatCraft's suggestion back for this step. It clears the speed, force, passes and blade setting set by hand here, in one undo step.";
 /// The card of the "This job" line.
 pub const THIS_JOB_TITLE: &str = "This job";
-pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion: typed in the cut values, picked with Use this or Lower, Standard and Higher, or the step's own passes or blade setting. They count for this step only. If the cut works and you rate it, they become your setting.";
+pub const THIS_JOB_HINT: &str = "This step cuts with values set by hand, not with your setting or FlatCraft's suggestion. They count for this step only.\nYou typed them, picked them with Use this or Lower, Standard and Higher, or gave the step its own passes or blade setting. If the cut works and you rate it, they become your setting.";
 /// The card of the line that says why a setting ended.
 pub const ENDED_TITLE: &str = "Setting ended";
-pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts. Rate your next cut: if it works, it becomes your setting.";
+pub const ENDED_HINT: &str = "A cut with your setting went wrong, so FlatCraft stopped using it and suggests new values from all your cuts.\nRate your next cut: if it works, it becomes your setting.";
 /// The card of a quiet note under the lines.
 pub const QUIET_NOTE_TITLE: &str = "Note";
-pub const QUIET_NOTE_HINT: &str = "Why the values are what they are: a material that is not on this computer, a blade setting or number of passes nobody has cut with yet, or a blade without cuts of its own, which starts from the values of another blade.";
+pub const QUIET_NOTE_HINT: &str = "Why the values are what they are.\nIt can be a material that is not on this computer, a blade setting or number of passes nobody has cut with yet, or a blade without cuts of its own, which starts from the values of another blade.";
 /// Why Lower / Standard / Higher are dimmed without a suggestion.
 pub const NO_SUGGESTION_WHY: &str = "FlatCraft has no suggestion for this material on this machine: the machine cuts from its own app, or nothing is known yet. Set the values by hand in the cut values instead.";
 /// Why the job's value buttons are dimmed on a pen step.
@@ -1894,6 +1898,9 @@ pub fn corner_mode_text(c: flatcraft_materials::facts::CornerModeSpec) -> String
     }
 }
 
+/// The card of the "Last time" line, before the cut itself.
+const LAST_TIME_CARD: &str = "Your last cut with this material, from the cut log on this computer.\nA cut you rated comes first, else it is the newest one.";
+
 /// The "Last time with this material" line from the cut log (the newest
 /// rated cut with this material, else the newest), and a button that asks
 /// how the newest cut nobody rated yet went.
@@ -1905,10 +1912,9 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
         super::super::groups::card(
             &r,
             "Last time",
-            &format!(
-                "From the cut log on this computer: the newest cut with {} that you rated, else the newest cut with it. The cut: {}.",
-                e.material,
-                outcome::cut_text(e)
+            &groups::with_note(
+                LAST_TIME_CARD,
+                &format!(" It was: {}.", outcome::cut_text(e)),
             ),
             None,
             false,
@@ -1917,13 +1923,7 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
     if let Some(e) = &snap.to_rate {
         let label = outcome::rate_label(e);
         let b = ui.button(&label);
-        super::super::groups::card(
-            &b,
-            &label,
-            &format!("{} The cut: {}.", outcome::ASK_HINT, outcome::cut_text(e)),
-            None,
-            false,
-        );
+        super::super::groups::card(&b, &label, &outcome::ask_card(e), None, false);
         if b.clicked() {
             actions.push(Action::AskOutcome(e.id.clone()));
         }
@@ -1933,11 +1933,11 @@ pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
 // ---------------------------------------------------------------- step
 
 /// The card of the step section.
-pub const STEP_CARD: &str = "The settings of the step you work on: its name and colour, the tool in the holder, what you do before it, and whether the job waits. Its material and cut values follow below. Click another step's heading in the Objects list to edit that step.";
+pub const STEP_CARD: &str = "The settings of the step you work on: its name and colour, the tool, what you do before it, and whether the job waits.\nIts material and cut values follow below. Click another step's heading in the Objects list to edit that step.";
 /// The card of the Name row.
-pub const NAME_CARD: &str = "The step's name, as the Objects list, the job and the pause card show it. Name it after what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
+pub const NAME_CARD: &str = "The step's name, as the Objects list, the job and the pause card show it.\nName it after what it does, like \"Pen lines\" or \"Kiss cut\". Enter keeps it, Esc keeps the old one.";
 /// The card of the Tool row.
-pub const TOOL_CARD: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is. When the tool changes from the step before, the job pauses so you can swap it.";
+pub const TOOL_CARD: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is.\nWhen the tool changes from the step before, the job pauses so you can swap it.";
 /// The same in a project of one step: no step before it, no pause.
 pub const TOOL_CARD_ONE: &str = "What sits in the tool holder for this step. A blade cuts; a pen draws every line once, as it is.";
 /// The cards of the tools, in the order Blade, Pen.
@@ -1946,13 +1946,13 @@ pub const TOOL_CARDS: [&str; 2] = [
     "Draws every line once, as it is: no overcut, no weeding, no blade tricks. A new pen step starts at force 10 and speed 5.",
 ];
 /// The card of the Blade setting row.
-pub const BLADE_SETTING_CARD: &str = "The number to turn the blade cap to for this step, from 1 (shallow) to 10 (deep). FlatCraft does not turn it: the pause before the step reminds you. It starts at the material's blade hint, so set it only when this step cuts deeper or shallower, like a cut through the backing.";
+pub const BLADE_SETTING_CARD: &str = "The number to turn the blade cap to for this step, from 1 (shallow) to 10 (deep). FlatCraft does not turn it.\nThe pause before the step reminds you. It starts at the material's blade hint, so set it only when this step cuts deeper or shallower, like a cut through the backing.";
 /// The card of the Note field.
-pub const NOTE_CARD: &str = "What you do by hand before this step, in plain words, like \"Put in the black pen\" or \"Weed, then put on transfer tape\". The job pauses before the step and shows it on the pause card. A note always means a pause.";
+pub const NOTE_CARD: &str = "What you do by hand before this step, in plain words, like \"Put in the black pen\".\nThe job pauses before the step and shows it on the pause card. A note always means a pause.";
 /// The card of the pause switch.
-pub const PAUSE_CARD: &str = "The job waits for you before this step, so you can look at the mat or change something. Off, the step starts by itself right after the step before, as long as nothing needs your hands.";
+pub const PAUSE_CARD: &str = "The job waits for you before this step, so you can look at the mat or change something.\nOff, the step starts by itself right after the step before, as long as nothing needs your hands.";
 /// The card of the mat switch.
-pub const MAT_STAYS_CARD: &str = "The mat stays in the machine after this step, so the next step cuts in exactly the same place. Off, the mat comes out after this step and the pause asks you to load it again.";
+pub const MAT_STAYS_CARD: &str = "The mat stays in the machine after this step, so the next step cuts in exactly the same place.\nOff, the mat comes out after this step and the pause asks you to load it again.";
 /// Why the mat switch is dimmed on the last step.
 pub const MAT_LAST: &str = "This is the last step: the job ends after it, so there is no next step to keep the mat for. Add a step after it to use this.";
 /// The card of the Colour row.

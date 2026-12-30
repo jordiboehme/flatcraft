@@ -83,7 +83,7 @@ pub fn marker_line(n: usize) -> String {
 /// counts, and the way there.
 pub fn marker_card(w: Workspace, n: usize) -> String {
     format!(
-        "{} in {}. A job at its start check or waiting for a folder, a paused job, or a machine with a mark counts. Pick {} to see them and go on.",
+        "{} in {}. Pick {} to see them and go on.\nA job at its start check or waiting for a folder, a paused job, or a machine with a mark counts.",
         marker_line(n),
         w.name(),
         w.name(),
@@ -115,7 +115,7 @@ pub const HOME_BAND_TITLE: &str = "Ready when you are";
 /// Its second line: the quickest ways in.
 pub const HOME_BAND_LINE: &str = "Drop an SVG, PDF, Illustrator or DXF file, a picture or a project anywhere on the window to get going. Cmd+2 goes to Layout, Cmd+3 to Prepare (Ctrl on Windows and Linux).";
 /// Its card.
-pub const HOME_BAND_CARD: &str = "Home is where projects start: a new one, a recent one or a sample, below. A design dropped on the window is imported into the open document, a dropped project opens. The keys switch workspaces from anywhere.";
+pub const HOME_BAND_CARD: &str = "Home is where projects start: a new one, a recent one or a sample, below.\nA design dropped on the window is imported into the open document, a dropped project opens. The keys switch workspaces from anywhere.";
 
 /// Home's band, beside the workspace tile where Layout has its ribbon
 /// and Prepare its bar: a panel as tall as the tile with the quickest ways in.
@@ -170,15 +170,18 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     let keys = keys();
     let mut hint = match current {
         Workspace::Home => {
-            format!("You are on Home. Pick Layout or Prepare to start working. {keys}")
+            format!("You are on Home. Pick Layout or Prepare to start working.\n{keys}")
         }
         w => format!(
-            "You are in {}. Click to pick another workspace. {keys}",
+            "You are in {}. A click lists the workspaces.\n{keys}",
             w.name()
         ),
     };
     for (w, n) in &elsewhere {
-        hint.push_str(&format!(" {}", marker_card(*w, *n)));
+        hint = groups::with_note(
+            &hint,
+            &format!(" {}", groups::parts(&marker_card(*w, *n)).0),
+        );
     }
     groups::card(&resp, "Workspace", &hint, None, false);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Workspace"));

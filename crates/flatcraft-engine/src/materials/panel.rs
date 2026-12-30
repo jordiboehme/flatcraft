@@ -10,13 +10,14 @@ use crate::session::Session;
 /// The line for a material nobody has a panel value for.
 pub const NO_PANEL_VALUE: &str = "No value known yet. Start with the test cut.";
 
-/// The title of the card of a line with values, and the card.
+/// The title of the card of a line with values, and the card. Its first
+/// line break ends the part that shows at once, as in every hover card.
 pub const PANEL_TITLE: &str = "Set on the panel";
-pub const PANEL_CARD: &str = "This cutter takes its force from its own panel, so FlatCraft cannot set it. The line reminds you what to set there before the cut: the force in grams (how hard the blade presses), the speed when the job does not send one, and how far the tip of the blade sticks out of its holder. Grams differ from plotter to plotter, so start with a test cut and go up or down from there.";
+pub const PANEL_CARD: &str = "This cutter takes its force from its own panel, so FlatCraft cannot set it. This line says what to set there before the cut.\nForce in grams is how hard the blade presses, the tip how far it sticks out. A speed stands here when the job sends none. Grams differ from plotter to plotter: start with a test cut.";
 
 /// The title of the card of [`NO_PANEL_VALUE`], and the card.
 pub const NO_PANEL_VALUE_TITLE: &str = "No value known yet";
-pub const NO_PANEL_VALUE_CARD: &str = "This cutter takes its force from its own panel, and I found no value for this material that I trust. Set a low force there, cut the test cut, and raise the force until the shape comes out clean. Grams differ from plotter to plotter, so a value from another cutter is only a first try.";
+pub const NO_PANEL_VALUE_CARD: &str = "This cutter takes its force from its own panel, and I found no value for this material that I trust.\nSet a low force there, cut the test cut, and raise the force until the shape comes out clean. Grams differ from plotter to plotter, so a value from another cutter is only a first try.";
 
 /// The title and the text of the card of `line`, a line of
 /// [`Session::panel_line`].

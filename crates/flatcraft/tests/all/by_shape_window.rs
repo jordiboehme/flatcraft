@@ -11,6 +11,7 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::arrange::{self, PanelKind};
 use flatcraft::ui::fit;
+use flatcraft::ui::groups::full;
 use flatcraft::ui::inspector::auto_group as section;
 use flatcraft::ui::offset_preview::WORKING;
 use flatcraft::ui::shape_preview::{BOXES_MEANWHILE, DROPPED, Packed, TAKEN};
@@ -730,7 +731,7 @@ fn the_choice_has_its_place_and_its_cards() {
         h.get_by_label(name).hover();
         h.run_plan();
         h.run_plan();
-        assert!(says(&h, card), "{name}");
+        assert!(says(&h, &full(card)), "{name}");
         assert!(!says(&h, "What counts when"), "one card at a time");
         assert!(!card.contains('\u{2014}'));
     }

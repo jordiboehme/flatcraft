@@ -644,7 +644,7 @@ pub fn did_not_fit_note(n: usize) -> String {
 }
 
 /// The hover card of the Arrange once card's title.
-pub const ARRANGE_ONCE_CARD: &str = "Select the objects you want packed. Everything else stays where you put it, and the packed objects fit around it.";
+pub const ARRANGE_ONCE_CARD: &str = "Packs the objects you select. Everything else stays where you put it, and the packed objects fit around it.";
 
 /// The objects the open card's preview draws as fixed: for Arrange once,
 /// the visible objects it packs around. Empty for the other cards.

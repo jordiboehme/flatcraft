@@ -1135,18 +1135,19 @@ fn the_card_and_the_notes_say_what_is_there() {
         }
     }
     // The other way round: every trick is in the card and in the notes.
-    for word in [
-        "bridge",
-        "offset",
-        "handwriting",
-        "centre line",
-        "fold",
-        "stencil",
-        "auto-copy",
-        "stand",
+    for (in_card, in_notes) in [
+        ("stencil", "bridge"),
+        ("linked frames", "offset"),
+        ("pen writing", "handwriting"),
+        ("pen writing", "centre line"),
+        ("folded", "fold"),
+        ("stencil", "stencil"),
+        ("copied stars", "auto-copy"),
+        ("stand", "stand"),
     ] {
-        assert!(hint.to_lowercase().contains(word), "hint: no {word}");
-        assert!(notes.to_lowercase().contains(word), "notes: no {word}");
+        let (hint, notes) = (hint.to_lowercase(), notes.to_lowercase());
+        assert!(hint.contains(in_card), "hint: no {in_card}");
+        assert!(notes.contains(in_notes), "notes: no {in_notes}");
     }
     for step in &doc.job.steps {
         assert!(

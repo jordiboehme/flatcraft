@@ -3885,7 +3885,7 @@ fn hidden_box(r: Rect) -> Rect {
 /// The title of the card over a hidden selection's box.
 pub const HIDDEN_TITLE: &str = "Hidden";
 /// What the card over a hidden selection's box says.
-pub const HIDDEN_CARD: &str = "This selection is hidden, so its box has no handles and a drag does not move it. Show it again with the eye on its row in Objects to move or resize it on the mat, or type its position and size in the fields.";
+pub const HIDDEN_CARD: &str = "This selection is hidden, so its box has no handles and a drag does not move it.\nShow it again with the eye on its row in Objects to move or resize it on the mat, or type its position and size in the fields.";
 
 /// Over a handle or the rotate zone (and not dragging): its cursor and
 /// its card. Over the box of a hidden selection: why it has no handles.
@@ -3958,7 +3958,7 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
                     });
                 (corner(i), card)
             };
-            let card = format!("{card} {}", SNAPPING_HANDLE_NOTE.as_str());
+            let card = super::groups::with_more(card, &SNAPPING_HANDLE_NOTE);
             let above = matches!(i, 0 | 1 | 4);
             super::groups::card_at_pointer(resp, title, &card, None, above);
             return;
@@ -3980,7 +3980,10 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             };
             let card = super::tools::Setting::ScaleHandle.card();
             if auto_group::scales_about_centre(snap, &ids) {
-                let card = format!("{card} {}", auto_group::COPY_CENTRE_NOTE);
+                let card = crate::ui::groups::with_note(
+                    card,
+                    &format!(" {}", auto_group::COPY_CENTRE_NOTE),
+                );
                 let above = matches!(i, 0 | 1 | 4);
                 super::groups::card_at_pointer(resp, title, &card, aspect_lock(snap, &ids), above);
                 return;

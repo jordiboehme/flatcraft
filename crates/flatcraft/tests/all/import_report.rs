@@ -534,7 +534,11 @@ fn the_import_card_offers_place_beside_for_an_overlapping_import() {
             .is_disabled()
     );
     hover_button(&mut h, BESIDE);
-    assert!(h.query_by_label(BESIDE_CARD).is_some(), "its hover card");
+    assert!(
+        h.query_by_label(&flatcraft::ui::groups::full(BESIDE_CARD))
+            .is_some(),
+        "its hover card"
+    );
     let new = card.ids[0];
     let undo = common::undo_len(&s);
     h.get_by_role_and_label(Role::Button, BESIDE).click();
@@ -610,7 +614,10 @@ fn place_beside_is_dimmed_with_the_reason_when_there_is_no_room() {
     // The card says why first.
     hover_button(&mut h, BESIDE);
     assert!(h.query_by_label(NO_ROOM).is_some(), "the reason");
-    assert!(h.query_by_label(BESIDE_CARD).is_some());
+    assert!(
+        h.query_by_label(&flatcraft::ui::groups::full(BESIDE_CARD))
+            .is_some()
+    );
 }
 
 /// The room there has to be is that of the distance in Settings.
@@ -959,7 +966,10 @@ fn a_design_of_three_colours_offers_a_step_per_colour() {
     h.run_plan();
     assert!(h.query_by_label("Red, #FF0000: 1 shape.").is_some());
     hover_button(&mut h, SPLIT_BUTTON);
-    assert!(h.query_by_label(SPLIT_BUTTON_CARD).is_some());
+    assert!(
+        h.query_by_label(&flatcraft::ui::groups::full(SPLIT_BUTTON_CARD))
+            .is_some()
+    );
     // Asking changes nothing.
     assert_eq!(size(&s), (1, 1));
 }

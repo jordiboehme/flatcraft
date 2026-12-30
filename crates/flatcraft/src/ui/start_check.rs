@@ -90,7 +90,7 @@ pub const MACHINE_CHANGES_HEADING: &str = "FlatCraft changes on its own";
 /// order.
 pub const DO_THIS_NOW: &str = "Do this now";
 /// The hover card of [`DO_THIS_NOW`].
-pub const DO_THIS_NOW_CARD: &str = "Do these at the machine before you start, top to bottom. The first one is the note the step was given, if it has one. Like a pit stop: everything done, then go.";
+pub const DO_THIS_NOW_CARD: &str = "Do these at the machine before you start, top to bottom.\nThe first one is the note the step was given, if it has one. Like a pit stop: everything done, then go.";
 /// Under the Mat line when the step before keeps the mat loaded.
 pub const MAT_STAYS: &str = "do not move the mat, or the steps will not line up";
 /// Under the Blade line.
@@ -127,7 +127,7 @@ pub const OPEN_AGAIN: &str = "Show the check";
 /// The hover card of [`OPEN_AGAIN`].
 pub const OPEN_AGAIN_CARD: &str = "Opens this job's start check again: what to set up on the machine, and the button that starts it.";
 /// The hover card of [`NOT_NOW`].
-pub const NOT_NOW_HINT: &str = "Folds this check to its title and starts nothing. The job keeps waiting, and the jobs behind it on this machine wait too. Show the check opens it again.";
+pub const NOT_NOW_HINT: &str = "Folds this check to its title and starts nothing. The job and the jobs behind it on this machine keep waiting.\nShow the check opens it again.";
 /// Why the start button of a Simulator job's card waits.
 pub const SIM_HOLD: &str = "The simulation of the step before plays first.";
 /// The hover card of [`STOP_JOB`].
@@ -138,15 +138,15 @@ pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking
 /// again ran ([`Check::changed_since`]).
 pub const CHANGED: &str = "Changed since then";
 /// The hover card of [`CHANGED`].
-pub const CHANGED_CARD: &str = "The settings of your plotter, its mat or its blades are not the way they were when this job ran. Run it as then keeps the old ones, which is fine if that is what you want. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
+pub const CHANGED_CARD: &str = "Your plotter, its mat or its blades are not set as they were when this job ran. Run it as then keeps the old settings.\nThat is fine if you want that. To have the job planned for the machine as it is now, press Use these settings instead. That works only while no part of the job has run.";
 /// The start button of a job on a changed machine.
 pub const AS_THEN: &str = "Run it as then";
 /// The hover card of [`AS_THEN`].
-pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings of the plotter, its mat and its blades. On a plotter it moves right away.";
+pub const AS_THEN_CARD: &str = "Runs the job exactly as it was sent then, with the old settings. On a plotter it moves right away.\nThese are the settings of the plotter, its mat and its blades.";
 /// The other way for such a job.
 pub const USE_INSTEAD: &str = "Use these settings instead";
 /// The hover card of [`USE_INSTEAD`].
-pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it. Then send it from Prepare, and FlatCraft plans it for the machine as it is now.";
+pub const USE_INSTEAD_CARD: &str = "Takes this job out of the line, opens its project file and puts the job's settings back on it.\nThen send it from Prepare, and FlatCraft plans it for the machine as it is now.";
 /// Why [`USE_INSTEAD`] is dimmed once a part of the job ran.
 pub const USE_LATE_WHY: &str =
     "A part of this job ran already. Run the rest as then, or stop the job.";

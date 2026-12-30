@@ -75,7 +75,7 @@ impl Desk {
         self.h.hover_at(egui::pos2(1.0, 1.0));
         self.h.step();
         self.h.step();
-        let shown = |d: &Desk| d.h.query_all_by_label_contains(text).count();
+        let shown = |d: &Desk| common::cards_saying(&d.h, text);
         let before = shown(self);
         self.h.get_by_label(name).hover();
         for _ in 0..6 {
@@ -153,13 +153,13 @@ impl Desk {
 }
 
 fn pen_note() -> String {
-    format!("{FOR_A_PEN} {PEN_HOW} {VINYL_NEEDS_OFFSET}")
+    format!("{FOR_A_PEN}{PEN_HOW} {VINYL_NEEDS_OFFSET}")
 }
 
 /// The note and its card while the project has one step: there the Tool row
 /// of the Job card makes it a pen step.
 const ONE_STEP_NOTE: &str = "Made for a pen, but its step cuts with a blade. Click on the empty mat and set Tool to Pen in the Job card, or move it into a new step with a pen. To cut the words out of vinyl, use Offset.";
-const ONE_STEP_HOW: &str = "To write with a pen: click on the empty mat and set Tool to Pen in the Job card. That draws everything in the step. To keep other things cut, right-click the handwriting, then Move to step, New step, and set that step's Tool to Pen.";
+const ONE_STEP_HOW: &str = "For a pen, click the empty mat and set Tool to Pen in the Job card. That draws the whole step: to cut other things, move it to a new step first.";
 
 fn one_step_card() -> String {
     format!("{FOR_A_PEN} {ONE_STEP_HOW} {VINYL_NEEDS_OFFSET}")

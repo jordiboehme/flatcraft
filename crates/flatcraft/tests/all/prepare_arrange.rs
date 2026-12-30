@@ -878,7 +878,7 @@ fn settings_say_how_many_linked_copies_an_edit_changes() {
     assert!(painted_texts(&h).contains(&"1 of 3 linked copies".to_string()));
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    let note = flatcraft::ui::inspector::object::linked_note(&snap).unwrap();
+    let note = flatcraft::ui::inspector::object::linked_note(&snap, "A new size").unwrap();
     assert!(note.contains("applies to all 3 linked copies"), "{note}");
     // Two copies selected: the line counts every copy they reach.
     select(&s, &[all[0], all[1]]);
@@ -896,7 +896,7 @@ fn settings_say_how_many_linked_copies_an_edit_changes() {
             .any(|t| t.contains("linked copies"))
     );
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    assert!(flatcraft::ui::inspector::object::linked_note(&snap).is_none());
+    assert!(flatcraft::ui::inspector::object::linked_note(&snap, "A new size").is_none());
 }
 
 #[test]

@@ -236,7 +236,8 @@ fn row_ui(
                 // says why 0.1.0 jobs are not rated, not that it did not
                 // finish.
                 if let Some(why) = not_rated_why(e) {
-                    card(&r, jobs::NOT_RATED, why, None, false);
+                    let why = crate::ui::groups::by_sentence(why);
+                    card(&r, jobs::NOT_RATED, &why, None, false);
                 }
             }
         });
@@ -336,7 +337,13 @@ pub fn view(ui: &mut Ui, cx: &mut FrameCx<'_>) {
         if let Some(skipped) = skipped.filter(|s| !s.is_empty()) {
             let r = ui.label(RichText::new(PARTLY_READ).color(t.text_dim));
             let what = format!("{PARTLY_READ_LEAD}\n{}", skipped.join("\n"));
-            card(&r, PARTLY_READ, &what, None, false);
+            card(
+                &r,
+                PARTLY_READ,
+                &crate::ui::groups::kept(&what),
+                None,
+                false,
+            );
         }
         show(ui, &t, st, &jiff::tz::TimeZone::system());
     });

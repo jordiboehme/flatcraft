@@ -27,23 +27,82 @@ use flatcraft_engine::machines::MachineId;
 /// The mark of a plotter model nobody has cut with in FlatCraft yet.
 pub const UNTESTED: &str = "Untested";
 /// The card of [`UNTESTED`].
-pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. It speaks the same language as the models that are tested, so it should work. Try a test cut first, and tell me how it went.";
+pub const UNTESTED_CARD: &str = "Nobody has cut with this model in FlatCraft yet. Try a test cut first, and tell me how it went.\nIt speaks the same language as the models that are tested, so it should work.";
 /// The card of [`UNTESTED`] for an HPGL cutter on USB, which never
 /// answers back.
-pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. FlatCraft talks to it from the maker's own sample files and other people's notes, so it should work, but it never answers back. Start small: cut a 100 mm line and measure it. Then tell me on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
+pub const UNTESTED_HPGL_CARD: &str = "Nobody has cut with this model in FlatCraft yet. Start small: cut a 100 mm line and measure it.\nFlatCraft talks to it from sample files and other people's notes, and it never answers back. Tell me on GitHub how long it was and whether the design came out turned or mirrored. Speed and force come from the cutter's panel.";
 
 /// The card of [`UNTESTED`] beside a USB id that tested models share with
 /// untested ones.
 pub const UNTESTED_SOME_CARD: &str = "Nobody has cut with some of these models in FlatCraft yet. Pick yours: its card says if it is one of them.";
 
-/// The card of [`UNTESTED`] for a model: [`UNTESTED_HPGL_CARD`] for a
-/// send-only cutter (HPGL over USB), else [`UNTESTED_CARD`].
-pub fn untested_card(send_only: bool) -> &'static str {
-    if send_only {
-        UNTESTED_HPGL_CARD
-    } else {
-        UNTESTED_CARD
+/// Which plotter has the mark [`UNTESTED`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untested {
+    /// A model that answers over USB.
+    Answers,
+    /// An HPGL cutter on USB, which never answers back.
+    SendOnly,
+    /// A USB id that tested models share with untested ones.
+    Some,
+}
+
+/// That nobody has cut with a model, in the cards that say more than the
+/// mark's own one.
+pub const NOBODY: &str = "Nobody has cut with this model in FlatCraft yet.";
+/// [`NOBODY`] for a USB id that several models share.
+pub const NOBODY_SOME: &str = "Nobody has cut with some of these models in FlatCraft yet.";
+/// The test to do with a model that answers.
+pub const TEST_ANSWERS: &str = "Try a test cut first, and tell me how it went.";
+/// The test to do with an HPGL cutter.
+pub const TEST_SEND_ONLY: &str =
+    "Start small: cut a 100 mm line, measure it and tell me on GitHub.";
+/// What to do on a USB id that several models share.
+pub const TEST_SOME: &str = "Pick yours: its card says if it is one of them.";
+/// What else to look at after [`TEST_SEND_ONLY`].
+pub const TURNED: &str = "Say too whether the design came out turned or mirrored.";
+/// Where the speed and the force of an HPGL cutter come from.
+pub const PANEL_SETS: &str = "Speed and force come from the cutter's panel.";
+
+impl Untested {
+    /// The mark of a model: is it a send-only cutter (HPGL over USB)?
+    pub fn of(send_only: bool) -> Self {
+        match send_only {
+            true => Untested::SendOnly,
+            false => Untested::Answers,
+        }
     }
+
+    /// The card of the mark itself.
+    pub fn card(self) -> &'static str {
+        match self {
+            Untested::Answers => UNTESTED_CARD,
+            Untested::SendOnly => UNTESTED_HPGL_CARD,
+            Untested::Some => UNTESTED_SOME_CARD,
+        }
+    }
+
+    /// That nobody has cut with it.
+    pub fn nobody(self) -> &'static str {
+        match self {
+            Untested::Answers | Untested::SendOnly => NOBODY,
+            Untested::Some => NOBODY_SOME,
+        }
+    }
+
+    /// What to do first.
+    pub fn test(self) -> &'static str {
+        match self {
+            Untested::Answers => TEST_ANSWERS,
+            Untested::SendOnly => TEST_SEND_ONLY,
+            Untested::Some => TEST_SOME,
+        }
+    }
+}
+
+/// The card of [`UNTESTED`] for a model ([`Untested::card`]).
+pub fn untested_card(send_only: bool) -> &'static str {
+    Untested::of(send_only).card()
 }
 
 /// The name of a cutter found on a USB id that several models share: its
@@ -65,13 +124,15 @@ pub fn usb_printer_label(f: &Found) -> String {
 /// The caption over the models of a shared USB id in Add machine.
 pub const PICK_MODEL: &str = "Which cutter is this?";
 /// The card of [`PICK_MODEL`].
-pub const PICK_MODEL_CARD: &str = "Several cutter brands use this USB id, so FlatCraft cannot tell them apart. Pick the model printed on your cutter. A Jinka XL Pro shows up here only when its panel's USB mode is Printer (SETUP menu). Speed and force stay on the cutter's panel.";
+pub const PICK_MODEL_CARD: &str = "Several cutter brands use this USB id, so FlatCraft cannot tell them apart. Pick the model printed on your cutter.\nA Jinka XL Pro shows up here only when its panel's USB mode is Printer (SETUP menu). Speed and force stay on the cutter's panel.";
 /// What [`PICK_MODEL_CARD`] adds for a board that calls itself
 /// "CH554_CDC".
 pub const CH554_LATER: &str = "This board (CH554_CDC) needs a USB setup that FlatCraft learns in a later version. Pick a model only if you want to try.";
+/// The rest of the card then, with the line break before it: what
+/// [`PICK_MODEL_CARD`] says, shorter.
+pub const CH554_PICK: &str = "\nSeveral cutter brands use this USB id: pick the model printed on your cutter. A Jinka XL Pro shows up only when its panel's USB mode is Printer. Speed and force stay on the cutter's panel.";
 /// What the card of the Skycut model adds in Add machine.
-pub const SKYCUT_WIDER: &str =
-    "A Skycut C24 or D24 cuts wider than this preset: make your own copy and widen the roll.";
+pub const SKYCUT_WIDER: &str = "C24 and D24 cut wider: make a copy and widen the roll.";
 /// Why a Silhouette plotter of a model FlatCraft does not know cannot be
 /// added.
 pub const UNKNOWN_WHY: &str =
@@ -92,7 +153,7 @@ pub fn unknown_report(vid: u16, pid: u16) -> String {
 /// issue tracker ([`report_url`]).
 pub const REPORT_MODEL: &str = "Report this model";
 /// The card of [`REPORT_MODEL`].
-pub const REPORT_MODEL_CARD: &str = "Opens the plotter form of FlatCraft's issue tracker on GitHub in your browser, with this plotter's id filled in. Add the model name printed on the plotter and send it. You need a free GitHub account. With the id, a later FlatCraft can learn to talk to this model.";
+pub const REPORT_MODEL_CARD: &str = "Opens the plotter form of FlatCraft's issue tracker on GitHub in your browser, with this plotter's id filled in.\nAdd the model name printed on the plotter and send it. You need a free GitHub account. With the id, a later FlatCraft can learn to talk to this model.";
 
 /// The plotter form of the issue tracker with the USB id `vid:pid` filled
 /// in (the field id of `.github/ISSUE_TEMPLATE/plotter_support.yml`).
@@ -106,9 +167,40 @@ pub fn report_url(vid: u16, pid: u16) -> String {
 
 /// The card of a plotter found on USB, to add it as a machine.
 pub fn add_card(name: &str) -> String {
+    let name = super::groups::kept(name);
     format!(
-        "Adds the plotter that is plugged in now as a machine called {name}. FlatCraft remembers which plotter it is, so its jobs never go to another one. You can rename it."
+        "Adds the plotter plugged in now as a machine called {name}.\nIts jobs go to this plotter only. You can rename it."
     )
+}
+
+/// [`add_card`] with what its mark `untested` says: that nobody has cut with
+/// the model stands in the short part, the test to do in the rest. `more`
+/// stands at the end, in place of where speed and force come from: there is
+/// no room for both.
+pub fn add_card_with(name: &str, untested: Option<Untested>, more: &str) -> String {
+    use super::groups::{parts, with_more};
+    let mut text = add_card(name);
+    if let Some(u) = untested {
+        let (short, rest) = parts(&text);
+        let rest = rest.unwrap_or_default();
+        text = format!("{short}\n{rest} {}", u.test());
+        text = super::groups::with_note(&text, &format!(" {}", u.nobody()));
+    }
+    match (more, untested) {
+        ("", Some(Untested::SendOnly)) => with_more(&text, PANEL_SETS),
+        ("", _) => text,
+        (more, _) => with_more(&text, more),
+    }
+}
+
+/// [`PICK_MODEL_CARD`]; with a board FlatCraft cannot set up yet (`ch554`)
+/// it says so first.
+pub fn pick_model_card(ch554: bool) -> String {
+    if ch554 {
+        format!("{CH554_LATER}{CH554_PICK}")
+    } else {
+        PICK_MODEL_CARD.into()
+    }
 }
 
 /// Why a plotter found on USB is not offered: a machine of the list is
@@ -128,23 +220,23 @@ pub fn same_model_added(name: &str) -> String {
 
 /// The card of [`flatcraft_engine::jobs::usb::SEVERAL`] in the Machines
 /// panel.
-pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in, and FlatCraft does not know which one is this machine. Pick it in Machines under Plotter. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
+pub const SEVERAL_CARD: &str = "More than one plotter of this model is plugged in. Pick the one that is this machine in Machines, under Plotter.\nFlatCraft does not know which one it is. Plotters without a serial number cannot be told apart: connect only one of them at a time.";
 
 /// The dimmed entry of "Plotter over USB" while no plotter is found.
 pub const NO_PLOTTER_FOUND: &str = "No plotter found";
 /// The card of [`NO_PLOTTER_FOUND`], under what to do
 /// ([`not_connected_here`]).
-pub const NO_PLOTTER_DESC: &str = "The plotters that are plugged in and switched on show up here, so you can add one. A Jinka XL Pro shows up only when its panel's USB mode is set to Printer.";
+pub const NO_PLOTTER_DESC: &str = "The plotters that are plugged in and switched on show up here, so you can add one.\nA Jinka XL Pro shows up only when its panel's USB mode is set to Printer.";
 
 /// What to do when FlatCraft sees no plotter on USB. On Linux it adds the
 /// udev rule that lets a signed-in person use the plotter.
 pub fn not_connected_card(linux: bool) -> String {
     let mut text = String::from(
-        "FlatCraft does not see this plotter on USB right now. Plug the plotter in and switch it on: FlatCraft looks every two seconds, and the dot turns green once it is there.",
+        "FlatCraft does not see this plotter on USB right now. Plug the plotter in and switch it on.\nFlatCraft looks every two seconds, and the dot turns green once it is there.",
     );
     if linux {
         text.push_str(&format!(
-            " On Linux, a plotter that is plugged in can still be out of reach until a udev rule lets you use it. Put these lines into {}:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
+            " On Linux, a plotter can be out of reach until a udev rule lets you use it. Put these lines into {}:\n{}\nThen run \"sudo udevadm control --reload-rules\". Then plug the plotter in again.",
             flatcraft_device::link::UDEV_RULES_FILE,
             flatcraft_device::link::udev_rule()
         ));
@@ -161,20 +253,20 @@ pub fn not_connected_here() -> String {
 pub const CONNECTED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. A job sent now goes down the cable.";
 /// The card of a plotter that is connected and carries a mark (a switch
 /// off and on, or Eject): the next job waits for it.
-pub const CONNECTED_MARKED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB. Before the next job goes down the cable, do what the line below asks.";
+pub const CONNECTED_MARKED_CARD: &str = "The plotter is plugged in and switched on, and FlatCraft sees it on USB.\nBefore the next job goes down the cable, do what the line below asks.";
 
 /// The button that clears the reset mark of a plotter. Only the person's
 /// click clears a mark: FlatCraft cannot tell a switch off and on from a
 /// re-plug of the cable.
 pub const RESET_BUTTON: &str = "I turned it off and on again";
 /// The card of [`RESET_BUTTON`], with a nod to the help desk classic.
-pub const RESET_HINT: &str = "Have you tried turning it off and on again? The oldest trick of every IT help desk is the right one here. A write that broke off can leave half a command in the plotter. Switching the plotter off empties it, so the next job starts clean. Click this once you have switched the plotter off and on. Pulling the cable out and in is not enough: the plotter keeps its own power. FlatCraft cannot tell the two apart, so it asks you.";
+pub const RESET_HINT: &str = "Tells FlatCraft that you switched the plotter off and on. Pulling the cable out and in is not enough.\nHave you tried turning it off and on again? A write that broke off can leave half a command in the plotter, and switching it off empties it. A pulled cable does not: the plotter keeps its own power.";
 /// A click on [`RESET_BUTTON`] from a frame drawn before a job of the
 /// machine started: the job holds the plotter, nothing is reset.
 pub const RESET_BUSY: &str =
     "A job is going to this plotter right now, so FlatCraft leaves it alone.";
 /// The card of a plotter that another FlatCraft process sends to.
-pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is running a job on this plotter right now. This window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
+pub const SENDING_ELSEWHERE_CARD: &str = "Another FlatCraft window, or the FlatCraft an agent runs, is running a job on this plotter right now.\nThis window leaves the plotter alone until that job ends. Like two DJs on one deck: one at a time.";
 
 /// A click on [`RESET_BUTTON`] while another FlatCraft window or an agent
 /// sends to the plotter: the mark is that job's own guard, nothing changes.
@@ -198,14 +290,14 @@ pub const EJECT_TEXT: &str =
 /// click clears it.
 pub const EJECT_BUTTON: &str = "I pressed Eject";
 /// The card of [`EJECT_BUTTON`].
-pub const EJECT_HINT: &str = "The last job was cancelled or stopped before its end, so the head stopped where the job ended, not at home. Eject on the plotter sends the head home and lets the mat out. Load the mat again, then click this. Switching the plotter off and on works too. Back to the start, like Marty McFly in 1985.";
+pub const EJECT_HINT: &str = "Tells FlatCraft that the head is home again. Press Eject on the plotter and load the mat again before you click this.\nThe last job was cancelled or stopped, so the head stands where it ended. Eject sends it home and lets the mat out. Switching the plotter off and on works too. Like Marty McFly: back to the start.";
 /// The line of a machine with the Eject mark "end not seen".
 pub const END_NOT_SEEN_TEXT: &str =
     "FlatCraft did not see the end of the last job here. Is it done?";
 /// The button that clears the Eject mark "end not seen".
 pub const END_SEEN_BUTTON: &str = "It is done";
 /// The card of [`END_SEEN_BUTTON`].
-pub const END_SEEN_HINT: &str = "Click this once the plotter has stopped and you did not cancel the job on it. FlatCraft could not ask the plotter whether it finished, so it asks you. If you cancelled the job on the plotter, press Eject on the plotter first and load the mat again.";
+pub const END_SEEN_HINT: &str = "Tells FlatCraft that the plotter has stopped. If you cancelled the job on it, press Eject first and load the mat again.\nFlatCraft could not ask the plotter whether it finished, so it asks you.";
 /// A click on [`EJECT_BUTTON`] or [`END_SEEN_BUTTON`] that could not be
 /// stored.
 pub const EJECT_NOT_STORED: &str =
@@ -232,6 +324,14 @@ pub fn texts() -> Vec<String> {
         PICK_MODEL.into(),
         PICK_MODEL_CARD.into(),
         CH554_LATER.into(),
+        CH554_PICK.into(),
+        NOBODY.into(),
+        NOBODY_SOME.into(),
+        TEST_ANSWERS.into(),
+        TEST_SEND_ONLY.into(),
+        TEST_SOME.into(),
+        PANEL_SETS.into(),
+        TURNED.into(),
         SKYCUT_WIDER.into(),
         NO_PLOTTER_DESC.into(),
         super::cut_bar::HPGL_USB_CARD.into(),

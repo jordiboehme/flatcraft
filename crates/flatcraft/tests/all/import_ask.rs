@@ -2058,11 +2058,10 @@ fn the_cards_say_why_it_asks() {
     let mut h = dropped(&dir, &s, &[dxf(&dir, "bracket.dxf", 120.0, 80.0)]);
     choice(&h, "bracket.dxf: Inches").hover();
     h.run_plan();
-    assert_says(
-        &h,
-        "The file does not say if its numbers are millimetres or inches.",
-    );
     assert_says(&h, "It would not fit on your mat");
+    // The rest waits a moment, a screen reader has it at once.
+    let why = "The file does not say if its numbers are millimetres or inches.";
+    assert!(h.query_by_label_contains(why).is_some());
     for (button, text) in [
         ("Import", "Imports the drawing in the size you picked."),
         ("Cancel", "Closes this window and imports nothing."),
@@ -2090,9 +2089,10 @@ fn size_card(roll: bool, w: f64, h: f64, name: &str) -> String {
     let mut h = dropped(&dir, &s, &[dxf(&dir, "a.dxf", w, h)]);
     choice(&h, &format!("a.dxf: {name}")).hover();
     h.run_plan();
-    let all = painted_texts(&h);
-    let card = all.iter().find(|t| t.contains("Pick this when"));
-    card.unwrap_or_else(|| panic!("no card: {all:#?}")).clone()
+    // All of it, as a screen reader has it.
+    let card = h.get_by_label_contains("Imports the drawing as");
+    let card = card.accesskit_node();
+    card.label().or(card.value()).expect("a text")
 }
 
 /// With something against both sizes, none of the cards calls its size the
@@ -2113,7 +2113,7 @@ fn no_card_advises_against_the_picked_size() {
             5000.0,
             90000.0,
             "It is wider or longer than your roll.",
-            "is wider or longer than your roll. You can make it smaller after the import. The wrong one",
+            "inches. You can make it smaller after the import. The wrong one",
         ),
         (
             false,

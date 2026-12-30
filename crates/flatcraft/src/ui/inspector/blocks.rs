@@ -55,13 +55,12 @@ pub fn job_line_card(s: &JobSummary) -> String {
     } else if s.selection {
         "Click it to see only the job, over your selection. Click again, or press Esc, to go back to the selection."
     } else {
-        "Nothing is selected, so the Job panel is right below. Select objects to choose what is cut of them; then a click here shows the job over them."
+        "Nothing is selected, so the Job panel is right below. Select objects to choose what is cut of them; then a click shows the job."
     };
-    format!(
-        "What this job uses: {}. {}. The job is the plotter, the mat, the material and its cut values, and the order of the cut. {back}",
-        s.text(),
-        s.dot.label()
-    )
+    let card =
+        format!("The job: its plotter, its material, its mat and the order of the cut.\n{back}");
+    let card = groups::with_note(&card, &format!("\n\nNow: {}.", s.text()));
+    groups::with_note(&card, &format!(" {}.", s.dot.label()))
 }
 
 /// The height of the job line: one panel row.
@@ -691,15 +690,16 @@ fn header_row(
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let what = if open {
-        "Click to fold it."
+        "A click folds it."
     } else {
-        "Click to open it."
+        "A click opens it."
     };
-    let text = if summary.is_empty() {
-        format!("{card} {what}")
-    } else {
-        format!("{card}\n\nNow: {summary}. {what}")
-    };
+    let mut text = groups::with_more(card, what);
+    // "..." waits for a run, and the card says so already.
+    if !summary.is_empty() && summary != "..." {
+        let dot = if summary.ends_with("...") { "" } else { "." };
+        text = groups::with_note(&text, &format!("\n\nNow: {summary}{dot}"));
+    }
     groups::card(&resp, title, &text, None, false);
     open
 }
@@ -972,11 +972,17 @@ pub fn row_dimmed(
     let mut reset = None;
     let mut out = None;
     let card = match &source {
-        Some(s) if s.changed => format!(
-            "{card} Changed: {} says {}. The orange dot marks a changed value, and the arrow puts {} back.",
-            s.label, s.value, s.value
+        Some(s) if s.changed => groups::with_note(
+            card,
+            &format!(
+                " Changed: {} says {}. The arrow puts it back.",
+                s.label, s.value
+            ),
         ),
-        Some(s) => format!("{card} Unchanged: {} says {} too.", s.label, s.value),
+        Some(s) => groups::with_note(
+            card,
+            &format!(" Unchanged: {} says {} too.", s.label, s.value),
+        ),
         None => card.to_string(),
     };
     let (row_rect, _) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::hover());
@@ -1005,7 +1011,10 @@ pub fn row_dimmed(
                 groups::card(
                     &dresp,
                     "Changed",
-                    &format!("{label} differs from {}, which says {}.", s.label, s.value),
+                    &groups::kept(&format!(
+                        "{label} differs from {}, which says {}.",
+                        s.label, s.value
+                    )),
                     None,
                     false,
                 );
@@ -1037,7 +1046,10 @@ pub fn row_dimmed(
                 groups::card(
                     &b,
                     &name,
-                    &format!("Puts back {} from {}. One step to undo.", s.value, s.label),
+                    &groups::kept(&format!(
+                        "Puts back {} from {}. One step to undo.",
+                        s.value, s.label
+                    )),
                     None,
                     false,
                 );
@@ -1223,7 +1235,7 @@ pub fn heading(ui: &mut Ui, title: &str, subtitle: &str, card: &str) -> Response
     let text = if subtitle.is_empty() {
         card.to_string()
     } else {
-        format!("{title} · {subtitle}.\n\n{card}")
+        groups::with_note("", &format!("{title} · {subtitle}.\n\n")) + card
     };
     groups::card(&resp, title, &text, None, false);
     resp
@@ -1436,7 +1448,7 @@ pub enum Dismiss<'a> {
 
 /// The name and the card of a hint card's X.
 pub const HIDE_TIP: &str = "Hide this tip";
-pub const HIDE_TIP_CARD: &str = "Hide this tip. You can show it again in Settings.";
+pub const HIDE_TIP_CARD: &str = "Hides this tip. You can show it again in Settings.";
 
 /// A hint: an issue in a soft amber box, with a title (and its card), the
 /// text and buttons that fix it. Returns the index of the clicked button.

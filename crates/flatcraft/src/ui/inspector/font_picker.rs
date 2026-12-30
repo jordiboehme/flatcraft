@@ -40,8 +40,7 @@ pub const SINGLE_LINE_CARD: &str = "Shows only fonts whose letters are single st
 /// The accessible name of the search field.
 pub const SEARCH: &str = "Search fonts";
 /// Its card.
-pub const SEARCH_CARD: &str =
-    "Type part of a font's name to find it. Capital letters do not matter.";
+pub const SEARCH_CARD: &str = "Finds a font: type part of its name. Capital letters do not matter.";
 /// The field's hint while it is empty.
 const SEARCH_HINT: &str = "Search";
 /// The note when no family name holds the searched letters.

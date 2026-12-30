@@ -163,18 +163,18 @@ fn cards_show_the_description_of_actions_and_groups() {
     show_tab(&mut h, "Layout");
     let rotate = tools::by_act(Act::RotateLeft);
     hover(&mut h, "Rotate -90");
-    h.get_by_label(rotate.description);
+    h.get_by_label(&flatcraft::ui::groups::full(rotate.description));
     for g in [tools::GroupId::Arrange, tools::GroupId::Transform] {
         let group = g.def();
         hover_button(&mut h, group.title);
-        h.get_by_label(group.description);
+        h.get_by_label(&flatcraft::ui::groups::full(group.description));
     }
     // A list row's card too.
     h.get_by_role_and_label(Role::Button, "Transform").click();
     h.run_plan();
     let mirror = tools::by_act(Act::MirrorVertical);
     hover(&mut h, &mirror.row_name());
-    h.get_by_label(mirror.description);
+    h.get_by_label(&flatcraft::ui::groups::full(mirror.description));
 }
 
 #[test]
@@ -211,20 +211,30 @@ fn the_create_group_has_big_buttons_with_their_cards() {
         );
     }
     hover_button(&mut h, "Text");
-    h.get_by_label(tools::by_act(Act::Text).description);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        tools::by_act(Act::Text).description,
+    ));
     hover_button(&mut h, "Test pattern");
-    h.get_by_label(tools::by_act(Act::TestPattern).description);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        tools::by_act(Act::TestPattern).description,
+    ));
     hover_button(&mut h, "Bridge");
-    h.get_by_label(tools::by_act(Act::Bridge).description);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        tools::by_act(Act::Bridge).description,
+    ));
     hover_button(&mut h, "Auto bridges");
     h.get_by_label(tools::NOTHING_TO_BRIDGE);
     let group = tools::GroupId::Create.def();
     hover_button(&mut h, group.title);
-    h.get_by_label(group.description);
+    h.get_by_label(&flatcraft::ui::groups::full(group.description));
     hover_button(&mut h, "Shapes: Rectangle");
-    h.get_by_label(tools::by_act(Act::Shapes).description);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        tools::by_act(Act::Shapes).description,
+    ));
     hover_button(&mut h, "Shapes");
-    h.get_by_label(tools::by_act(Act::ShapesMenu).description);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        tools::by_act(Act::ShapesMenu).description,
+    ));
     // Its list has a row for each action, but the chevron of the Shapes
     // split button: the six shapes are its rows.
     h.get_by_role_and_label(Role::Button, "Create").click();
@@ -314,7 +324,9 @@ fn a_dimmed_row_says_why_and_does_nothing() {
     hover(&mut h, row);
     // The reason first, as a sentence, then what it does.
     h.get_by_label("Select 3 or more objects first.");
-    h.get_by_label(tools::by_act(Act::DistributeHorizontal).description);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        tools::by_act(Act::DistributeHorizontal).description,
+    ));
     let before = document_bytes(&s);
     h.get_by_label(row).click();
     h.run_plan();
@@ -665,7 +677,7 @@ fn auto_arrange_panel_says_what_it_packs_and_shows_what_stays() {
     let card = flatcraft::ui::arrange::ARRANGE_ONCE_CARD;
     assert_eq!(
         card,
-        "Select the objects you want packed. Everything else stays where you put it, and the packed objects fit around it."
+        "Packs the objects you select. Everything else stays where you put it, and the packed objects fit around it."
     );
     // The card is in the panel and on its title.
     let shown = h.query_all_by_label(card).count();
@@ -1227,7 +1239,7 @@ fn the_auto_arrange_card_has_allow_turning_with_its_card() {
     let text = tools::field_card("arrange.auto", "allow_turning").unwrap();
     assert_eq!(
         text,
-        "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours."
+        "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction.\nThat is wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours."
     );
     assert!(text.contains("grain"));
     h.get_by_label("Allow turning").hover();

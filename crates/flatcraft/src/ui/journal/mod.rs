@@ -84,7 +84,8 @@ pub const COL_RATING: &str = "Rating";
 pub const SORTED_DOWN: &str = "Sorted descending";
 pub const SORTED_UP: &str = "Sorted ascending";
 /// The card of each column head.
-pub const SORT_CARD: &str = "Sorts the jobs by this column. Click again to turn the order around. Newest first is where it starts.";
+pub const SORT_CARD: &str =
+    "A click sorts by this column, another one reverses it. Newest first is where it starts.";
 /// What the table says when jobs are there but none passes the search
 /// and the filters.
 pub const NONE_MATCH: &str = "No job matches. Press Clear filters to see every job again.";
@@ -136,7 +137,7 @@ pub const END_CHOICES: [&str; 5] = [
 pub const END_CARD: &str = "Shows only the jobs that ended this way.";
 /// The Rating combo: Any, Rated, Not rated, Good, Not good.
 pub const RATING_CHOICES: [&str; 5] = ["Any rating", "Rated", "Not rated", "Good", "Not good"];
-pub const RATING_CARD: &str = "Good: every rated step worked. Not good: a step was too shallow, too deep or went wrong in another way. A force ladder alone counts as rated, but not as good or not good.";
+pub const RATING_CARD: &str = "Good: every rated step worked. Not good: a step was too shallow, too deep or went wrong in another way.\nA force ladder alone counts as rated, but not as good or not good.";
 /// The Kind combo: both, Designs, Calibration.
 pub const KIND_CHOICES: [&str; 3] = ["Designs and calibration", "Designs", "Calibration"];
 pub const KIND_CARD: &str =
@@ -147,15 +148,15 @@ pub const PARTLY_READ: &str = "Some of the journal could not be read.";
 pub const PARTLY_READ_LEAD: &str = "These parts were skipped:";
 /// The button that removes the picked jobs, and its card.
 pub const REMOVE: &str = "Remove";
-pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs. Their ratings stop counting for your settings. FlatCraft also deletes the data to run these jobs again, for good. Undo in the notice (while you are in the Journal) and Put back bring the jobs back, but not that data.";
+pub const REMOVE_CARD: &str = "Takes the picked jobs out of the journal and out of Jobs, and deletes the data to run them again for good.\nTheir ratings stop counting for your settings. Undo in the notice (while you are in the Journal) and Put back bring the jobs back, but not that data.";
 /// Why Remove and Put back are dimmed.
 pub const NOTHING_PICKED: &str = "Pick one or more jobs first: click a row, Shift-click for a range, Cmd-click or Ctrl-click to add one.";
 /// The toggle that lists the removed jobs, and its card.
 pub const REMOVED: &str = "Show removed";
-pub const REMOVED_CARD: &str = "Shows the jobs you removed from the journal, so you can put one back. Their ratings do not count for your settings while they are removed.";
+pub const REMOVED_CARD: &str = "Shows the jobs you removed from the journal, so you can put one back.\nTheir ratings do not count for your settings while they are removed.";
 /// The button that brings the picked removed jobs back, and its card.
 pub const PUT_BACK: &str = "Put back";
-pub const PUT_BACK_CARD: &str = "Brings the picked jobs back into the journal and into Jobs, with their settings and ratings. The data to run these jobs again was deleted when you removed them and stays gone.";
+pub const PUT_BACK_CARD: &str = "Brings the picked jobs back into the journal and Jobs, with settings and ratings. The data to run them again stays gone.\nIt was deleted when you removed them.";
 /// Why the detail area's actions are dimmed for a removed job (Task 11).
 pub const REMOVED_WHY: &str = "This job is removed. Put it back first.";
 /// What the table says when the Show removed toggle is on and no job is
@@ -179,7 +180,7 @@ pub const OPEN_SAVED_FILE_CARD: &str =
     "Opens the project file this job was saved from as a document, so you can cut it again.";
 pub const NO_FILE_SAVED: &str =
     "This job was saved from a document that was never saved, so there is no file to show.";
-pub const USE_SAVED_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes back on it, as one change you can undo. Then change what you like and send it from Prepare.";
+pub const USE_SAVED_CARD: &str = "Opens this job's project file and puts its material, speed, force and passes back on it, as one change you can undo.\nThen change what you like and send it from Prepare.";
 pub const USE_NO_FILE_SAVED: &str = "This design had no project file when the job was saved as a file. Press Use on the open design to put the settings on the design you have open.";
 /// "Open the file" in the detail area.
 pub const OPEN_FILE: &str = "Open the file";
@@ -199,7 +200,7 @@ pub const DESIGNS: &str = "Designs";
 pub const UNSAVED_CHANGES: &str = "Sent with unsaved changes: the file may differ.";
 /// "Use these settings" in the detail area.
 pub const USE: &str = "Use these settings";
-pub const USE_CARD: &str = "Opens this job's project file and puts its material and passes back on it, and speed and force where FlatCraft sent them, as one change you can undo. Then change what you like and send it from Prepare.";
+pub const USE_CARD: &str = "Opens this job's project file and puts its settings back on it, as one change you can undo.\nThese are the material and passes, and speed and force where FlatCraft sent them. Then change what you like and send it from Prepare.";
 /// Why it is dimmed for a job of a design without a project file.
 pub const USE_NO_FILE: &str = "This design had no project file when the job was sent. Press Use on the open design to put the settings on the design you have open.";
 /// Why it is dimmed for a job that was cut together from the cut list.
@@ -234,12 +235,12 @@ pub const RECIPES_CARD: &str = "Shows only your recipes: the jobs you kept to ma
 /// The detail's Recipe section: its title, the name field and the
 /// buttons with their cards.
 pub const RECIPE: &str = "Recipe";
-pub const RECIPE_CARD: &str = "A recipe is a job you keep to make again. It sits at the top of the journal and on Home under Make it again. Give it a name you will know.";
+pub const RECIPE_CARD: &str = "A recipe is a job you keep to make again. Give it a name you will know.\nIt sits at the top of the journal and on Home under Make it again.";
 pub const RECIPE_NAME: &str = "Recipe name";
 pub const RECIPE_NAME_CARD: &str =
     "The name the recipe shows in the journal and on Home. It starts as the document's name.";
 pub const KEEP: &str = "Keep as a recipe";
-pub const KEEP_CARD: &str = "Pins this job as a recipe, so it sits at the top of the journal and on Home under Make it again. One click there opens the file and puts these settings back.";
+pub const KEEP_CARD: &str = "Pins this job as a recipe, so it sits at the top of the journal and on Home under Make it again.\nOne click there opens the file and puts these settings back.";
 pub const RENAME: &str = "Rename";
 pub const RENAME_CARD: &str = "Gives the recipe the name in the field.";
 /// Why Rename is dimmed: the field holds the recipe's name already.
@@ -322,7 +323,7 @@ pub const AGAIN_FROM: &str = "Run again from";
 pub const AGAIN_FROM_CARD: &str =
     "Shows the earlier job that this one repeats, with its settings, its rating and your notes.";
 /// The link's card when that job is removed.
-pub const EARLIER_REMOVED_CARD: &str = "You removed the earlier job. Click to see it in the list of removed jobs, where you can put it back.";
+pub const EARLIER_REMOVED_CARD: &str = "You removed the earlier job. A click shows it in the list of removed jobs, where you can put it back.";
 /// The line without the link when the journal does not have that job.
 pub const EARLIER_GONE: &str = "An earlier job that is not in the journal any more.";
 /// The same while a part of the journal could not be read: it may be there.
@@ -362,8 +363,9 @@ pub fn many_picked_rail(n: usize) -> String {
 
 /// The card of [`USE_HERE`] while the design `design` is open.
 pub fn use_here_card(design: &str) -> String {
+    let design = crate::ui::groups::kept(design);
     format!(
-        "Puts this job's material and passes on {design}, step by step, and speed and force where FlatCraft sent them, as one change you can undo. Use it to make another design the same way."
+        "Puts this job's material and passes on {design}, step by step, as one change you can undo.\nSpeed and force go along where FlatCraft sent them. Use it to make another design the same way."
     )
 }
 

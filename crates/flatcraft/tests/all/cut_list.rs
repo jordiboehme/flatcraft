@@ -190,11 +190,11 @@ pub(crate) fn tick(h: &mut AppHarness, name: &str) {
 pub(crate) fn card_says(h: &mut AppHarness, at: egui::Pos2, text: &str) -> bool {
     h.hover_at(pos2(1.0, 1.0));
     h.run_plan();
-    let before = h.query_all_by_label_contains(text).count();
+    let before = common::cards_saying(h, text);
     h.hover_at(at);
     h.run_plan();
     h.run_plan();
-    h.query_all_by_label_contains(text).count() > before
+    common::cards_saying(h, text) > before
 }
 
 // --------------------------------------------------------------- an agent
@@ -988,6 +988,7 @@ pub(crate) fn quick_click(h: &mut AppHarness, at: egui::Pos2) {
 }
 
 pub(crate) fn notes(h: &AppHarness, text: &str) -> usize {
+    let text = &flatcraft::ui::groups::full(text);
     let toasts = app(h).ui.toasts.iter();
     toasts.filter(|t| t.text.contains(text)).count()
 }
@@ -1601,7 +1602,9 @@ fn from_prepare() {
     assert!(card_says(&mut m.h, at, put_on_list::WHOLE_CARD));
     assert!(put_on_list::WHOLE_CARD.contains("It sends nothing"));
     // The menu is low in the window: the card stands beside it all the same.
-    let card = m.h.get_by_label(put_on_list::WHOLE_CARD).rect();
+    let card =
+        m.h.get_by_label(&flatcraft::ui::groups::full(put_on_list::WHOLE_CARD))
+            .rect();
     let row = item(&m.h).rect();
     assert!(!card.intersects(row), "{card:?} covers {row:?}");
     press_item(&mut m.h);

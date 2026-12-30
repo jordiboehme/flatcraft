@@ -137,6 +137,7 @@ fn line(h: &mut AppHarness) -> (f64, Point) {
 }
 
 fn card_of(h: &mut AppHarness, name: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     h.get_by_label(name).hover();
@@ -370,7 +371,7 @@ fn the_distance_moves_the_line_away() {
 
 #[test]
 fn zero_is_shown_where_it_is_cut() {
-    let ahead = "with 0 the design still lies 0.28 mm in.";
+    let ahead = "With 0 the design still lies 0.28 mm in";
     let dir = tempfile::tempdir().unwrap();
     let s = jinka(&dir);
     let id = rect_at(&s, 90.0, 100.0, 20.0, 20.0);
@@ -1201,7 +1202,11 @@ fn the_band_has_the_card_and_shows_only_in_prepare() {
         let at = band(&h).0.expect("a band").center();
         h.event(egui::Event::PointerMoved(at));
         h.run_plan();
-        assert!(h.query_by_label_contains(MOVED_CARD).is_some(), "{id}");
+        assert!(
+            h.query_by_label_contains(&flatcraft::ui::groups::full(MOVED_CARD))
+                .is_some(),
+            "{id}"
+        );
         switch(&mut h, &s, json!({ "on": false }));
         assert!(band(&h).0.is_some(), "with the switch off too");
         layout(&mut h);
@@ -1344,11 +1349,9 @@ fn the_switch_has_its_card() {
     let s = jinka(&dir);
     rect_at(&s, 90.0, 100.0, 20.0, 20.0);
     let mut h = prepare(&dir, &s);
-    assert!(card_of(&mut h, START, START_CARD));
-    assert!(START_CARD.contains("so set the origin again before the next job"));
-    assert!(
-        START_CARD.contains("With the switch off, the head goes back to the start after the job")
-    );
+    let whole = flatcraft::ui::groups::full(START_CARD);
+    assert!(card_of(&mut h, START, &whole));
+    assert!(whole.contains("so no material is wasted. Your objects in Layout stay"));
     let node = h.get_by_role_and_label(Role::CheckBox, START);
     assert_eq!(
         node.accesskit_node().data().toggled(),

@@ -548,7 +548,8 @@ fn the_zoom_buttons_say_what_they_do_and_why_one_is_dimmed() {
         h.get_by_label(name).hover();
         h.run_plan();
         h.run_plan();
-        assert!(h.query_all_by_label(card).next().is_some(), "{card}");
+        let shown = flatcraft::ui::groups::full(card);
+        assert!(h.query_all_by_label(&shown).next().is_some(), "{card}");
     }
 }
 

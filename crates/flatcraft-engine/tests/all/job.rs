@@ -9,7 +9,7 @@ use flatcraft_engine::handwriting::hands::{Hand, HandId};
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::jobs::stored;
 use flatcraft_engine::machines::{Machines, SaveTo};
-use flatcraft_engine::prefs::{HandwritingPrefs, Preferences};
+use flatcraft_engine::prefs::{HandwritingPrefs, HoverCards, Preferences};
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
@@ -836,6 +836,8 @@ fn no_command_changes_preferences() {
     for origin in [Origin::Agent, Origin::User] {
         for ui in [false, true] {
             let before = Preferences {
+                // Not the default, so putting it back would show, too.
+                hover_cards: HoverCards::AlwaysFull,
                 handwriting: HandwritingPrefs {
                     last: HandId::parse("0123456789ab"),
                     hands: vec![Hand {

@@ -59,7 +59,7 @@ const CANCELLED_WHILE_IT_RAN: &str =
 const CANCELLED_NO_RATING: &str = "It did not finish, so it cannot be rated.";
 /// "Rate..." and its card.
 pub const RATE: &str = "Rate...";
-pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut? On a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
+pub const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: did it go through, and is the backing or the mat cut?\nOn a job FlatCraft wrote for your plotter, a step that worked becomes your setting, and every answer teaches FlatCraft. An export for another app changes no setting.";
 /// The rating cell of a cut that cannot be rated.
 pub const NOT_RATED: &str = "Not rated";
 /// Why the button that shows a file is dimmed.
@@ -68,7 +68,7 @@ pub const MISSING: &str = "The file was moved or deleted.";
 pub const NO_END: &str = "The cut log does not say how this job ended, so FlatCraft counts it as not finished. Send it again if you need it.";
 /// Clear and its card.
 pub const CLEAR: &str = "Clear";
-pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list: done, failed, stopped, cancelled on the plotter and saved as file. Jobs that run, wait for you or wait in line stay. Nothing is deleted on disk: the journal stays as it is, and so does the data to run these jobs again. Undo clear brings the rows back.";
+pub const CLEAR_CARD: &str = "Takes the jobs that ended since you started FlatCraft off this list. Nothing is deleted on disk.\nEnded means done, failed, stopped, cancelled on the plotter or saved as file. Jobs that run or wait stay. The journal and the data to run these jobs again stay too. Undo clear brings the rows back.";
 /// What Clear turns into, and its card.
 pub const UNDO_CLEAR: &str = "Undo clear";
 pub const UNDO_CLEAR_CARD: &str = "Brings back the rows you just cleared.";
@@ -79,7 +79,7 @@ pub const NOTHING_TO_UNDO: &str =
     "Nothing to bring back yet. After a Clear, this puts the cleared rows back.";
 /// "Open the journal" and its card.
 pub const OPEN_JOURNAL: &str = "Open the journal";
-pub const OPEN_JOURNAL_CARD: &str = "Goes to the Journal: every job you ever sent, with its settings and where its project file is. Use it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
+pub const OPEN_JOURNAL_CARD: &str = "Goes to the Journal: every job you ever sent, with its settings and where its project file is.\nUse it to find an older job and get its settings back. This list shows only the latest jobs, but only here can you run a job again.";
 /// Why Cancel is dimmed on a job that ran already.
 pub const NOT_QUEUED: &str =
     "Cancel takes a job out of the line before it runs. This one runs already: use Stop.";

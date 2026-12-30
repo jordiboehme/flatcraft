@@ -303,10 +303,17 @@ pub fn backing_text(backing: bool) -> &'static str {
 }
 
 /// The sentence on mirroring material cut from the back.
-pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is mirrored (flipped left to right) and reads right once it is ironed on. The Prepare workspace asks how to mirror it.";
+pub const MIRROR_TEXT: &str = "This material is cut from the back, so the cut is mirrored (flipped left to right): it reads right once ironed on. Prepare asks how.";
 
 /// The hint for a material never cut.
-pub const NEVER_CUT_TEXT: &str = "You have not cut it on this computer yet: start with a test cut.";
+pub const NEVER_CUT_TEXT: &str = "Never cut on this computer: start with a test cut.";
+
+/// What the blade number of [`values_text`] is.
+const BLADE_IS: &str = " (the number you turn the blade cap to by hand)";
+/// [`BLADE_IS`] as a sentence of its own.
+pub const BLADE_CAP: &str = "The blade number is what you turn the blade cap to by hand.";
+/// [`MIRROR_TEXT`] in a few words, which show at once.
+pub const MIRROR_NOW: &str = "Cut from the back, mirrored.";
 
 /// The values line of a card: "Your setting: speed 5, force 10, 1 pass,
 /// blade 1." (or "FlatCraft suggests ...", or "Starts at ..." on an
@@ -319,7 +326,7 @@ pub fn values_text(m: &MaterialProfile) -> String {
     };
     let blade = m
         .blade_depth
-        .map(|d| format!(", blade {d} (the number you turn the blade cap to by hand)"))
+        .map(|d| format!(", blade {d}{BLADE_IS}"))
         .unwrap_or_default();
     let values = format!("speed {}, force {}, {passes}{blade}.", m.speed, m.force);
     match m.source {
@@ -334,13 +341,73 @@ pub fn values_text(m: &MaterialProfile) -> String {
 /// this plotter, the mat, the backing sheet, mirroring for iron-on, and
 /// the test cut hint.
 pub fn card_text(c: &MaterialCard) -> String {
+    card_parts(c).0.join("\n\n")
+}
+
+/// [`card_text`] as the card of a picker entry: the values are its short
+/// part, with what to watch out for now behind them (the plotter cannot do
+/// these values, the material is cut mirrored or was never cut). All else is
+/// its rest.
+pub fn entry_text(c: &MaterialCard) -> String {
+    let (values, now, rest) = at_once(c);
+    let rest: String = rest.iter().map(|p| format!("\n\n{p}")).collect();
+    let text = match rest.as_str() {
+        "" => values,
+        rest => format!("{values}\n{}", super::groups::kept(rest)),
+    };
+    with_warnings(text, &now)
+}
+
+/// The card of the picker while `c` is picked: its name, its values and what
+/// to watch out for show at once, all else is the rest.
+pub fn picked_text(c: &MaterialCard) -> String {
+    use super::groups::{kept, with_state};
+    let (values, now, mut rest) = at_once(c);
+    let short = values.replace(BLADE_IS, "");
+    if short != values {
+        rest.insert(0, BLADE_CAP.to_string());
+    }
+    let rest: String = rest.iter().map(|p| format!("\n\n{p}")).collect();
+    // With a warning about the values there is room for the first words.
+    let warned = c.profile.as_ref().is_some_and(|m| m.clip.is_some());
+    let head = if warned { PICKER_WARNED } else { PICKER_PICKED };
+    let text = format!("{head}{}", kept(&rest));
+    let text = with_state(&text, &format!("{}: {short}", c.name));
+    with_warnings(text, &now)
+}
+
+fn with_warnings(text: String, now: &[String]) -> String {
+    now.iter().fold(text, |text, w| {
+        super::groups::with_note(&text, &format!("\n\n{w}"))
+    })
+}
+
+/// The parts of [`card_text`]: the values, what to watch out for now, and
+/// all else.
+fn at_once(c: &MaterialCard) -> (String, Vec<String>, Vec<String>) {
+    let (mut parts, values) = card_parts(c);
+    let values = super::groups::kept(&parts.remove(values));
+    let clip = c.profile.as_ref().and_then(|m| m.clip.as_deref());
+    let warns = |p: &String| clip == Some(p.as_str()) || p == NEVER_CUT_TEXT;
+    let mirrored = parts.iter().any(|p| p == MIRROR_TEXT);
+    let (mut now, rest): (Vec<String>, Vec<String>) = parts.into_iter().partition(warns);
+    if mirrored {
+        now.insert(0, MIRROR_NOW.to_string());
+    }
+    (values, now, rest)
+}
+
+/// The parts of [`card_text`], and which of them says the values.
+fn card_parts(c: &MaterialCard) -> (Vec<String>, usize) {
     let Some(m) = &c.profile else {
-        return "Pick a machine first: the values depend on the machine that cuts.".into();
+        let pick = "Pick a machine first: the values depend on the machine that cuts.";
+        return (vec![pick.into()], 0);
     };
     let mut parts = Vec::new();
     if !m.tips.trim().is_empty() {
         parts.push(m.tips.trim().to_string());
     }
+    let values = parts.len();
     parts.push(c.panel.clone().unwrap_or_else(|| values_text(m)));
     if let Some(note) = &m.note
         && m.source != ValueSource::NoData
@@ -358,7 +425,7 @@ pub fn card_text(c: &MaterialCard) -> String {
     if !c.cut_before && m.source != ValueSource::NoData {
         parts.push(NEVER_CUT_TEXT.to_string());
     }
-    parts.join("\n\n")
+    (parts, values)
 }
 
 /// The card of a group heading in the picker.
@@ -379,8 +446,13 @@ pub fn group_hint(g: MaterialGroup) -> &'static str {
     }
 }
 
+/// The card of the picker with the values of the picked material on it
+/// ([`picked_text`]): no need to look for them in the list.
+const PICKER_PICKED: &str = "What you cut. It sets the speed, force and passes.\nThey come from your own setting that worked, else from FlatCraft's suggestion.";
+/// The same while a warning about its values has to show at once, too.
+const PICKER_WARNED: &str = "What you cut.\nIt sets the speed, force and passes. They come from your own setting that worked, else from FlatCraft's suggestion.";
 /// The card of the picker itself.
-pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes: your own setting that worked, else FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
+pub const PICKER_HINT: &str = "What you cut. It sets the speed, force and passes.\nThey come from your own setting that worked, else from FlatCraft's suggestion. The card of each material says which side goes up and which mat to use. Hover a material in the list to read it.";
 
 /// What the person picked in a material picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,7 +511,7 @@ pub const TRIED_HERE_HINT: &str = "Materials that cut well on this machine befor
 /// while empty, and its card.
 pub const PICKER_SEARCH: &str = "Find a material";
 pub const PICKER_SEARCH_PLACEHOLDER: &str = "Type to find...";
-pub const PICKER_SEARCH_HINT: &str = "Type a few letters of a brand, a product or a type, like oracal, 651 or card. Upper and lower case do not matter. Enter picks the first one that is left.";
+pub const PICKER_SEARCH_HINT: &str = "Finds a material by a few letters of a brand, a product or a type, like oracal, 651 or card.\nUpper and lower case do not matter. Enter picks the first one that is left.";
 /// The list while the search finds nothing.
 pub const PICKER_NOTHING: &str =
     "Nothing matches. Try fewer letters, or Browse materials... for the whole database.";
@@ -622,7 +694,7 @@ fn entry_card(r: &egui::Response, c: &MaterialCard, list: egui::Rect) {
     let mut anchor = r.clone();
     anchor.rect = row;
     anchor.interact_rect = row;
-    super::groups::card(&anchor, &c.name, &card_text(c), None, true);
+    super::groups::card(&anchor, &c.name, &entry_text(c), None, true);
 }
 
 /// The notice after a new material cleared the values set by hand.
@@ -642,7 +714,7 @@ pub fn material_toast(cleared: &[&str], material: &str) -> String {
 pub fn picker_card(snap: &Snapshot) -> String {
     let current = &snap.step().material_id;
     match snap.material_cards.iter().find(|c| &c.id == current) {
-        Some(c) => format!("{PICKER_HINT}\n\n{}: {}", c.name, card_text(c)),
+        Some(c) => picked_text(c),
         None => PICKER_HINT.to_string(),
     }
 }
@@ -654,32 +726,33 @@ pub const TEST_CUT_TIP: &str = "job.test_cut";
 /// The test cut hint's button (and the troubleshooter's test cut item's).
 pub const TEST_CUT_BUTTON: &str = "Cut the test";
 /// The card of [`TEST_CUT_BUTTON`].
-pub const TEST_CUT_CARD: &str = "Puts the peel test on a free spot of the mat, away from your design, and cuts only that: two 20 mm squares, one with a triangle and one with a circle inside. Peel it, look, then send the rest. Your design is not cut yet.";
+pub const TEST_CUT_CARD: &str = "Puts the peel test on a free spot of the mat and cuts only that. Your design is not cut yet.\nThe test is two 20 mm squares, one with a triangle and one with a circle inside, away from your design. Peel it, look, then send the rest.";
 
 /// The card of the test cut hint. What a good test cut looks like
 /// depends on the backing sheet: on one, the blade must not go through it.
 /// Without `values` nothing is known about the material: then the ladder
 /// comes first.
 pub fn test_cut_text(material: &str, backing: bool, values: bool) -> String {
+    let material = super::groups::kept(material);
     let good = if backing {
-        "a good cut lets both squares peel off the backing cleanly while the triangle and the circle stay behind, and the backing shows only a light line, not a cut through it. If the backing is cut through, lower the force"
+        "Good: both squares peel off cleanly, triangle and circle stay, the backing shows only a light line. If it is cut through, lower the force."
     } else {
-        "a good cut goes all the way through: both squares come free and the triangle and the circle drop out. If a corner still hangs on, raise the force a little or cut again"
+        "Good: both squares come free, triangle and circle drop out. If a corner still hangs on, raise the force a little or cut again."
     };
     if !values {
         return format!(
-            "You have not cut {material} on this computer yet, and FlatCraft has no values for it. Cut a force ladder: a row of small squares that finds the force. Or type a force for the step and cut the peel test: {good}. A test cut is cheaper than a ruined sheet."
+            "FlatCraft has no values for {material} yet. Cut a force ladder: a row of small squares that finds the force.\nOr type a force and cut the peel test. {good}"
         );
     }
     format!(
-        "You have not cut {material} on this computer yet, so these are starting values, not your values. Cut the peel test first and look at it: {good}. A test cut is cheaper than a ruined sheet."
+        "You have not cut {material} here yet. Cut the peel test first: it is cheaper than a ruined sheet.\nThese are starting values, not your values. {good}"
     )
 }
 
 /// [`TEST_CUT_BUTTON`] while the mat has no room for the peel test.
 pub const TEST_NEW_BUTTON: &str = "Test in a new project";
 /// The card of [`TEST_NEW_BUTTON`].
-pub const TEST_NEW_CARD: &str = "This mat has no free spot for the peel test. So it goes into a new project with the same machine, mat and material, and the same cut settings. Load a spare piece there, then press Send: nothing is cut before that. Your design stays open in its tab.";
+pub const TEST_NEW_CARD: &str = "Opens a new project with the peel test, as this mat has no free spot for it. Nothing is cut before you press Send there.\nIt has the same machine, mat and material, and the same cut settings. Load a spare piece there, then press Send. Your design stays open in its tab.";
 /// Why a test button is dimmed: not even the empty mat can hold the test.
 pub const MAT_TOO_SMALL: &str =
     "This mat is too small for the test, even when it is empty. Pick a larger mat.";
@@ -778,10 +851,15 @@ pub fn test_cut_due(ctx: &egui::Context, snap: &Snapshot) -> bool {
 
 /// The line the Job card's Material row adds to its card while a test cut
 /// is due: the card itself is in the Plan panel only, so Layout stays calm.
-pub fn test_cut_note(name: &str) -> String {
-    format!(
-        "First time on {name}? The Plan panel offers a test cut, so you can check the values before the design."
-    )
+pub const TEST_CUT_NOTE: &str = "Never cut on this computer: the Plan panel has a test cut.";
+
+/// `card` with [`TEST_CUT_NOTE`], in place of the sentence that asks for a
+/// test cut when it has that already.
+pub fn with_test_cut(card: &str) -> String {
+    if card.contains(NEVER_CUT_TEXT) {
+        return card.replace(NEVER_CUT_TEXT, TEST_CUT_NOTE);
+    }
+    super::groups::with_note(card, &format!("\n\n{TEST_CUT_NOTE}"))
 }
 
 /// "Start with a test cut" in the Plan panel, for a material the cut log has never
@@ -1121,7 +1199,7 @@ pub fn left_out_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         ui,
         t,
         None,
-        Some((LEFT_OUT_TITLE, &text)),
+        Some((LEFT_OUT_TITLE, &super::groups::by_sentence(&text))),
         &text,
         &[],
         None,

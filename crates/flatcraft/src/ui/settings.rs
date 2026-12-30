@@ -52,16 +52,16 @@ pub const CUT_MODES: [CutMode; 4] = [
 pub fn mode_hint(m: CutMode) -> &'static str {
     match m {
         CutMode::ObjectOutlines => {
-            "Goes around every shape you can see, holes included, like the middle of an O. Shapes that overlap are each done in full. The right pick for most designs."
+            "Goes around every shape you can see, holes included, like the middle of an O. The right pick for most designs.\nShapes that overlap are each done in full."
         }
         CutMode::AllLines => {
-            "Follows every line exactly as drawn, along its middle, whatever its fill or thickness. Use it for line art, score lines or a drawing made of single strokes."
+            "Follows every line exactly as drawn, along its middle, whatever its fill or thickness.\nUse it for line art, score lines or a drawing made of single strokes."
         }
         CutMode::MergedOutline => {
-            "Welds overlapping shapes into one piece: one line around all of them, none where they overlap. Every overlapping object must use this mode and the same Keep choice. The weld belongs to the object furthest back. Use it for joined script letters or a badge made of several shapes."
+            "Welds overlapping shapes into one piece: one line around all of them, none where they overlap.\nEvery overlapping object must use this mode and the same Keep choice. The weld belongs to the object furthest back. Use it for joined script letters or a badge made of several shapes."
         }
         CutMode::VisibleOutline => {
-            "Follows only what you can see: where an object in front covers this one, that part is left out. An edge two shapes share is done once. Objects lower in the Objects list lie in front (Bring to front and Send to back in Arrange change that), and a skipped object still covers. Use it for layered stickers and knockouts."
+            "Follows only what you can see: where an object in front covers this one, that part is left out.\nAn edge two shapes share is done once. Objects lower in the Objects list lie in front (Bring to front in Arrange changes that), and a skipped object still covers. Use it for layered stickers and knockouts."
         }
     }
 }
@@ -79,11 +79,11 @@ pub fn keep_name(k: KeepMode) -> &'static str {
 pub fn keep_hint(k: KeepMode) -> &'static str {
     match k {
         KeepMode::Pieces => {
-            "Keep the shapes, like stickers. The sheet around them and their holes are waste."
+            "Keeps the shapes, like stickers. The sheet around them and their holes are waste."
         }
-        KeepMode::Stencil => "Keep the sheet, like a stencil. The shapes fall out and are waste.",
+        KeepMode::Stencil => "Keeps the sheet, like a stencil. The shapes fall out and are waste.",
         KeepMode::Both => {
-            "Keep both sides of every cut: the shapes and the sheet around them. The blade never starts or overshoots there; it only turns on the spot."
+            "Keeps both sides of every cut: the shapes and the sheet around them.\nThe blade never starts or overshoots there; it only turns on the spot."
         }
     }
 }
@@ -154,7 +154,7 @@ pub fn sheet_kept(snap: &Snapshot) -> bool {
 }
 
 /// The card of the Weeding heading.
-pub const WEEDING_HINT: &str = "Weeding means peeling away the vinyl you do not need after the cut, so only your design stays on the backing. A weed box and weed lines are extra cuts through that waste only: it comes off in neat pieces instead of tearing. They are cut after the design and show dashed in the Path view.";
+pub const WEEDING_HINT: &str = "Extra cuts through the waste, so it comes off in neat pieces instead of tearing: a weed box and weed lines.\nWeeding means peeling away the vinyl you do not need after the cut, so only your design stays on the backing. These lines are cut after the design and show dashed blue in Prepare.";
 
 /// The title of the Job panel's Material tips section.
 pub const TIPS_HEADING: &str = "Material tips";

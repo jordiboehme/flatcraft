@@ -30,7 +30,7 @@ use super::blocks;
 pub const SECTION: &str = "object.basic_shape";
 
 /// The section's hover card.
-pub const SECTION_CARD: &str = "The settings of the selected shape. It is drawn again from them, so curves and corners stay clean. Convert to paths makes plain lines of it.";
+pub const SECTION_CARD: &str = "The settings of the selected shape. It is drawn again from them, so curves and corners stay clean.\nConvert to paths makes plain lines of it.";
 
 /// The labels of the rows.
 pub const LENGTH: &str = "Length";
@@ -58,7 +58,7 @@ pub const SIDES_CARD: &str =
 pub const POINTS_CARD: &str = "How many points the star has: 3 to 20.";
 pub const DEPTH_CARD: &str =
     "Where the inner corners sit, as a share of the outer ones: 20 % is spiky, 90 % almost round.";
-pub const KEEP_REGULAR_CARD: &str = "Keeps the polygon or star regular: width and height change in step, and new sides, points or depth fit the height to the width. Off, it stretches to any box. It starts on when the shape is regular.";
+pub const KEEP_REGULAR_CARD: &str = "Keeps the polygon or star regular: width and height change in step. Off, it stretches to any box.\nNew sides, points or depth fit the height to the width. It starts on when the shape is regular.";
 
 /// How far a height may be off the regular one for a shape to count as
 /// regular, mm.
@@ -71,7 +71,7 @@ pub struct KeepRegular {
     pub ids: Vec<u64>,
     pub on: bool,
 }
-pub const CONVERT_CARD: &str = "Turns the shape into plain lines. Its settings are gone then, but you can edit its shapes one by one.";
+pub const CONVERT_CARD: &str = crate::ui::tools::CONVERT_CARD;
 
 /// The accessible name of the section's header for `kind`: the ribbon's
 /// shape buttons carry the plain names already.
@@ -396,7 +396,7 @@ fn field_row<T: Numeric + PartialEq>(
     field: Field,
     unit: &str,
 ) -> Option<T> {
-    let card = format!("{card} {}", calc::hint(field.kind));
+    let card = calc::with_hint(card, field.kind);
     let mut v = value;
     let mut typed = false;
     blocks::row(ui, label, &card, None, |ui| {

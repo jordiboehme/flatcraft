@@ -40,7 +40,7 @@ pub const TITLE: &str = "Text";
 pub const NAME: &str = "Text section";
 
 /// The section's hover card.
-pub const SECTION_CARD: &str = "The words of the text and how they are set: font, size, spacing and how it is cut or drawn. Each change is one step to undo. Convert to paths at the end makes plain shapes of it.";
+pub const SECTION_CARD: &str = "The words of the text and how they are set: font, size, spacing and how it is cut or drawn.\nEach change is one step to undo. Convert to paths at the end makes plain shapes of it.";
 
 /// The card's sentence when linked copies are selected.
 pub const LINKED_CARD: &str =
@@ -81,10 +81,10 @@ pub const LINE_SPACING_CARD: &str =
     "How far the lines are apart, as a share of the font's own line height.";
 pub const ALIGN_CARD: &str =
     "Which end of the lines stays put when the words change: left, centre or right.";
-pub const DRAW_CARD: &str = "Outline cuts around each letter, for vinyl and stencils. Centre line draws one line through the middle of each stroke, for a pen. Single-line fonts are made for this.";
+pub const DRAW_CARD: &str = "Outline cuts around each letter, for vinyl and stencils. Centre line draws one line through the middle of each stroke, for a pen.\nSingle-line fonts are made for this.";
 pub const TRIM_CARD: &str = "Cuts off short side lines of the centre line, like the feet of serif letters. Auto suits most fonts.";
 pub const JOIN_CARD: &str = "Letters that touch are cut as one piece, as script fonts need. Turn it off to cut every letter on its own.";
-pub const CONVERT_CARD: &str = "Turns the text into plain shapes. You can then edit single letters as shapes, but not the words any more. Undo brings the text back.";
+pub const CONVERT_CARD: &str = crate::ui::tools::CONVERT_CARD;
 
 /// The Size card's sentence while the font is missing.
 pub const SIZE_MISSING_CARD: &str =
@@ -95,7 +95,7 @@ const OUTLINE_CHOICE: &str = "Cuts around each letter, for vinyl and stencils.";
 const CENTRE_CHOICE: &str = "Draws one line through the middle of each stroke, for a pen.";
 
 /// The sentence of a number row's card while the texts differ.
-pub const MIXED_CARD: &str = "The selected texts have different values here, so the field is empty. A typed value sets it for all of them.";
+pub const MIXED_CARD: &str = "The texts have different values here, so the field is empty. A typed value sets it for all of them.";
 
 /// Why a row is dimmed.
 pub const CENTRE_ONLY: &str =
@@ -246,7 +246,7 @@ pub fn section(
             .and_then(|o| o.link_group)
             .is_some_and(|g| snap.group_size(g) > 1)
     }) {
-        format!("{SECTION_CARD} {LINKED_CARD}")
+        crate::ui::groups::with_note(SECTION_CARD, &format!(" {LINKED_CARD}"))
     } else {
         SECTION_CARD.to_string()
     };
@@ -387,7 +387,7 @@ fn body(
     // Texts that differ show an empty field: a typed value sets them all.
     let mixed_card = |card: String, mixed: bool| {
         if mixed {
-            format!("{card} {MIXED_CARD}")
+            crate::ui::groups::with_note(&card, &format!(" {MIXED_CARD}"))
         } else {
             card
         }
@@ -395,12 +395,12 @@ fn body(
     let size = texts[0].1.size_mm;
     let size_mixed = common(texts.iter().map(|(_, t)| t.size_mm)).is_none();
     let size_card = if missing {
-        format!(
-            "{SIZE_CARD} {SIZE_MISSING_CARD} {}",
-            calc::hint(Kind::Length)
+        calc::with_hint(
+            &crate::ui::groups::with_note(SIZE_CARD, &format!(" {SIZE_MISSING_CARD}")),
+            Kind::Length,
         )
     } else {
-        format!("{SIZE_CARD} {}", calc::hint(Kind::Length))
+        calc::with_hint(SIZE_CARD, Kind::Length)
     };
     if let Some(v) = mm_row(
         ui,
@@ -421,7 +421,7 @@ fn body(
         ui,
         "Letter spacing",
         &mixed_card(
-            format!("{LETTER_SPACING_CARD} {}", calc::hint(Kind::Length)),
+            calc::with_hint(LETTER_SPACING_CARD, Kind::Length),
             spacing_mixed,
         ),
         (doc_id, &ids, "letter"),
@@ -438,10 +438,7 @@ fn body(
     blocks::row_dimmed(
         ui,
         "Line spacing",
-        &mixed_card(
-            format!("{LINE_SPACING_CARD} {}", calc::hint(Kind::Plain)),
-            lines_mixed,
-        ),
+        &mixed_card(calc::with_hint(LINE_SPACING_CARD, Kind::Plain), lines_mixed),
         field_why,
         None,
         |ui| {

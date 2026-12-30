@@ -240,13 +240,13 @@ pub const AGENT_GONE: &str = "The agent disconnected. The window stays open and 
 pub fn agent_card(status: &str) -> &'static str {
     match status {
         AGENT_CONNECTED => {
-            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
+            "An AI agent is working in this window. It cannot start a plotter on its own unless you allow it in Settings.\nIt is connected through MCP (the Model Context Protocol, how agents use apps) and did something in the last minute."
         }
         AGENT_DISCONNECTED => {
-            "The agent's connection closed, so it cannot do anything here any more. The window is yours: keep working, save, and close it when you are done. Start the agent again to connect a new one."
+            "The agent's connection closed, so it cannot do anything here any more. Keep working, save, and close the window when you are done.\nStart the agent again to connect a new one."
         }
         _ => {
-            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a plotter on its own unless you allow it in Settings."
+            "An AI agent is connected, but idle right now. It cannot start a plotter on its own unless you allow it in Settings.\nIt uses MCP (the Model Context Protocol, how agents use apps), and it did nothing in the last minute."
         }
     }
 }
@@ -7209,10 +7209,10 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
 }
 
 /// The cards of the unsaved-changes dialog's buttons.
-pub const SAVE_HINT: &str = "Save the changes to the project file, then go on.";
+pub const SAVE_HINT: &str = "Saves the changes to the project file, then goes on.";
 pub const DONT_SAVE_HINT: &str =
-    "Throw away the changes since the last save and go on. This cannot be undone.";
-pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its changes.";
+    "Throws away the changes since the last save and goes on. This cannot be undone.";
+pub const KEEP_OPEN_HINT: &str = "Stops here and keeps the document open with its changes.";
 /// One more line in the save question: words that no save keeps.
 pub const WORDS_NOT_SAVED: &str =
     "New words for handwriting are not written yet. Saving does not keep them.";
@@ -7223,23 +7223,23 @@ pub const QUIT_WORDS: &str = "Quit without your new words?";
 /// Its buttons and their cards.
 pub const CLOSE_ANYWAY: &str = "Close anyway";
 pub const KEEP_OPEN: &str = "Keep open";
-pub const CLOSE_ANYWAY_HINT: &str = "Close and forget the words. This cannot be undone.";
+pub const CLOSE_ANYWAY_HINT: &str = "Closes and forgets the words. This cannot be undone.";
 pub const KEEP_OPEN_WORDS_HINT: &str =
-    "Stop here. Press Apply in the Handwriting section to write the words.";
+    "Stops here. Press Apply in the Handwriting section to write the words.";
 /// Somebody else closed a project with such words.
 pub const WORDS_CLOSED: &str =
     "A project was closed, and its new words for handwriting are gone. They were not written yet.";
 /// The cards of "Quit while FlatCraft is still working?".
 pub const QUIT_BUSY_HINT: &str =
-    "Quit FlatCraft now. The import, trace or export that runs is lost.";
-pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing quits.";
+    "Quits FlatCraft now. The import, trace or export that runs is lost.";
+pub const STAY_BUSY_HINT: &str = "Keeps FlatCraft open, so you go on working. Nothing quits.";
 /// The title of the question before quitting with jobs that are not
 /// finished.
 pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
 /// The cards of "Quit FlatCraft?" with jobs.
 pub const QUIT_JOBS_HINT: &str =
-    "Stop the running job where it is, drop the queued jobs and quit FlatCraft.";
-pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
+    "Stops the running job where it is, drops the queued jobs and quits FlatCraft.";
+pub const KEEP_WORKING_HINT: &str = "Keeps FlatCraft open. The jobs go on, and nothing is stopped.";
 /// How long "Quit anyway" waits for a running step to stop before the
 /// window closes anyway.
 pub const QUIT_STOP_WAIT: Duration = Duration::from_secs(5);
@@ -7261,7 +7261,7 @@ pub const QUIT_HELD_BACK: &str =
 pub const QUIT_WATCH_LINE: &str =
     "The plotter goes on with what it already has. FlatCraft asks about it at the next start.";
 /// The card of "Quit anyway" while FlatCraft watches a plotter cut.
-pub const QUIT_WATCH_HINT: &str = "Stop what is still being sent, drop the queued jobs and quit FlatCraft. A plotter that has its whole job goes on: only its touchscreen or its power switch stops it.";
+pub const QUIT_WATCH_HINT: &str = "Stops what is still being sent, drops the queued jobs and quits. A plotter that has its whole job goes on.\nOnly its touchscreen or its power switch stops it.";
 
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished while
 /// FlatCraft watches a plotter cut ([`QUIT_WATCH_LINE`] follows).
@@ -7410,6 +7410,10 @@ fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let (theme, warning, tips, distance) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
+        groups::set_always_full(
+            ctx,
+            s.prefs.hover_cards == flatcraft_engine::prefs::HoverCards::AlwaysFull,
+        );
         // Also after `Session::update_prefs` read back another window's.
         let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.

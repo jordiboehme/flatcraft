@@ -45,7 +45,7 @@ use crate::ui::{FlatCraftApp, cut_bar, ribbon, start_check, theme};
 /// The Start button.
 pub const START: &str = "Start";
 /// The card of Start.
-pub const START_CARD: &str = "Starts the picked job at its start check, once the machine is set up the way the check says. Check first, then go: the machine moves right away.";
+pub const START_CARD: &str = "Starts the picked job at its start check. Check first, then go: the machine moves right away.\nPress it once the machine is set up the way the check says.";
 /// Why the job buttons are dimmed while nothing is picked.
 pub const NOTHING_PICKED: &str = "Pick a job on the right first.";
 /// Why Start is dimmed on a job that does not wait at its start check.
@@ -100,10 +100,10 @@ impl JobsGroup {
                 "What to do with the picked job: start it at its check, pause, stop or take it out of the line."
             }
             JobsGroup::Again => {
-                "Put a job that ended in the line once more, or only the step you picked."
+                "Puts a job that ended in the line once more, or only the step you picked."
             }
             JobsGroup::List => {
-                "Tidy the list: clear what ended in this session, or open the journal with every job."
+                "Tidies the list: clears what ended in this session, or opens the journal with every job."
             }
         }
     }

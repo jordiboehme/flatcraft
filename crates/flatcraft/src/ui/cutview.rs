@@ -308,7 +308,7 @@ impl Shown {
 /// The hover card of an object of which nothing is cut ([`Look::Faint`]).
 pub const FAINT_TITLE: &str = "Nothing of this is cut";
 /// What the card says about the faint drawing itself.
-pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint and dashed so you can still find it, pick it and fix it, but the knife passes it by.";
+pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint and dashed, and the knife passes it by.\nThat way you can still find it, pick it and fix it.";
 
 impl Shown {
     /// The objects of `objects` drawn faint (nothing of them is cut), each
@@ -371,12 +371,12 @@ impl Shown {
     pub fn faint_reason(&self, id: u64) -> String {
         let oid = flatcraft_core::document::ObjectId(id);
         if self.geometry.covered.contains(&oid) {
-            return "Objects in front of it cover all of it, and its line mode is Visible outline, so none of its lines are cut. Move it out from under them, bring it to the front, or pick another line mode.".into();
+            return "Objects in front of it cover all of it. Its line mode is Visible outline, so no line is left: move it out from under them, bring it to the front, or pick another line mode.".into();
         }
         if self.geometry.facts(oid).slivers > 0 {
             return too_thin(self.geometry.min_width_mm);
         }
-        "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines as its Line mode to cut the paths as drawn.".into()
+        "It has nothing to cut around: no fill and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines as its Line mode to cut the paths as drawn.".into()
     }
 }
 
@@ -384,7 +384,7 @@ impl Shown {
 /// `min_width_mm`.
 pub fn too_thin(min_width_mm: f64) -> String {
     format!(
-        "All of its filled shapes are thinner than {}, too thin to cut around, so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
+        "All of its filled shapes are thinner than {}, too thin to cut around. The knife would only tear them, so they are left out: make them wider, or give the path a stroke cut as a centre line.",
         flatcraft_engine::report::mm(min_width_mm)
     )
 }

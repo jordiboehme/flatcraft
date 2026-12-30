@@ -161,7 +161,7 @@ pub fn layer_of(id: &'static str) -> egui::LayerId {
 }
 
 /// The card of Cancel when the dialog says nothing else.
-pub const CANCEL_HINT: &str = "Close this question without doing anything.";
+pub const CANCEL_HINT: &str = "Closes this question without doing anything.";
 
 impl Dialog {
     /// A dialog with a title and its body, a Cancel button and nothing

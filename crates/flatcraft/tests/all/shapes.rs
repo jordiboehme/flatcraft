@@ -1457,6 +1457,7 @@ fn field_text(h: &AppHarness, f: fn(&flatcraft::ui::prepare::Fields) -> &String)
 /// The inspector's Shapes line shares its name with the chevron of the
 /// ribbon's Shapes button: a line, not a button, is the one meant then.
 fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     let nodes: Vec<_> = h.query_all_by_label(label).collect();
     let node = if nodes.len() > 1 {
         nodes
@@ -2854,7 +2855,7 @@ fn the_not_now_card_is_true_for_an_unchanged_file() {
     assert!(reload_ask(&h));
     assert_eq!(
         prepare::RELOAD_NOT_NOW_HINT,
-        "Keep everything as it is. You can reload it later."
+        "Keeps everything as it is. You can reload it later."
     );
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();

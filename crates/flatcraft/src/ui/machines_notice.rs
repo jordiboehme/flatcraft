@@ -50,10 +50,10 @@ fn text(problem: &MachinesProblem) -> String {
 
 /// The button that shows the file, with the technical reason in its card.
 fn show_file(problem: &MachinesProblem, file: PathBuf) -> ToastAction {
-    let card = format!(
+    let card = super::groups::kept(&format!(
         "Shows {FILE_NAME} in your file manager.\n\nWhat is wrong: {}",
         problem.reason
-    );
+    ));
     ToastAction::ShowFile { file, card }
 }
 

@@ -82,6 +82,7 @@ impl Window {
     }
 
     pub(crate) fn says(&self, text: &str) -> bool {
+        let text = &flatcraft::ui::groups::full(text);
         self.h.query_all_by_label_contains(text).next().is_some()
     }
 
@@ -99,6 +100,7 @@ impl Window {
 impl Window {
     /// The canvas has a note with `text`.
     fn paints(&self, text: &str) -> bool {
+        let text = &flatcraft::ui::groups::full(text);
         let all = crate::common::painted_texts(&self.h);
         all.iter().any(|t| t.contains(text))
     }
@@ -223,7 +225,11 @@ fn the_cut_list_foot_has_the_same() {
     });
     let undo = undo_len(&w.s);
     assert!(!is_on(&w.h.get_by_role_and_label(Role::CheckBox, ui::TICK)));
-    assert!(card_says(&mut w.h, ui::TICK, "Put a used sheet back"));
+    assert!(card_says(
+        &mut w.h,
+        ui::TICK,
+        "For cutting the rest of a used sheet"
+    ));
     assert_eq!(ghost_lines(&w.h), 0);
     assert!(
         list::hits(&mut w, FOX, 0.0),
@@ -285,7 +291,11 @@ fn the_tick_is_off_and_explains_itself() {
     for gone in [ui::PICK, ui::DISTANCE, ui::NEW_SHEET] {
         assert!(w.h.query_by_label(gone).is_none(), "{gone}");
     }
-    assert!(card_says(&mut w.h, ui::TICK, "Put a used sheet back"));
+    assert!(card_says(
+        &mut w.h,
+        ui::TICK,
+        "For cutting the rest of a used sheet"
+    ));
     assert_eq!(ghost_lines(&w.h), 0);
     assert!(!w.known(), "a file was read while it is off");
     // Off by default, and ticked jobs alone change nothing.

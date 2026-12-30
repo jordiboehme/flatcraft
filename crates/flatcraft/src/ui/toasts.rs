@@ -38,13 +38,13 @@ pub const WARNING_LIFETIME: Duration = Duration::from_secs(8);
 /// Width of a toast card.
 pub const WIDTH: f32 = 340.0;
 /// The hover card of a toast with a file.
-pub const REVEAL_HINT: &str = "Click to show the file in your file manager.";
+pub const REVEAL_HINT: &str = "A click shows the file in your file manager.";
 /// The accessible name of a toast's × button.
 pub const CLOSE_NAME: &str = "Close message";
 /// The button of a toast about a job that waits for a folder.
 pub const PICK_FOLDER: &str = "Pick a folder";
 /// The hover card of [`PICK_FOLDER`].
-pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its file into the folder you pick and goes on. A machine that remembers its folder keeps this one for next time. Cancel in the picker cancels the job.";
+pub const PICK_FOLDER_CARD: &str = "Opens the folder picker and saves the job's file where you say. Cancel in the picker cancels the job.\nThe job goes on after that. A machine that remembers its folder keeps this one for next time.";
 
 /// The button of a notice whose step can be taken back.
 pub const UNDO: &str = "Undo";
@@ -99,16 +99,16 @@ pub const OWN_PLACES: &str = "Use their own places";
 pub const PAGE_PLACES_ASK: &str = "Do they belong on top of each other, like one page per colour? Put them back where the file has them.";
 
 /// The hover card of [`OWN_PLACES`] when pages of a file came in.
-pub const PAGE_PLACES_CARD: &str = "Takes back the arranging only, the pages stay imported. Each goes where its own page puts it, so layers of one design lie on each other again.";
+pub const PAGE_PLACES_CARD: &str = "Takes back the arranging only, the pages stay imported.\nEach goes where its own page puts it, so layers of one design lie on each other again.";
 
 /// [`OWN_PLACES_ASK`] when pages and whole files came in.
 pub const MIXED_PLACES_ASK: &str = "Do they belong on top of each other, like one page or file per colour? Put them back where their files have them.";
 
 /// The hover card of [`OWN_PLACES`] when pages and whole files came in.
-pub const MIXED_PLACES_CARD: &str = "Takes back the arranging only, everything stays imported. Each goes where its own page or file puts it, so layers of one design lie on each other again. Pictures have no place of their own and may pile up.";
+pub const MIXED_PLACES_CARD: &str = "Takes back the arranging only, everything stays imported. Pictures have no place of their own and may pile up.\nEach goes where its own page or file puts it, so layers of one design lie on each other again.";
 
 /// The hover card of [`OWN_PLACES`].
-pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Each goes where its own file puts it, so layers of one design lie on each other again. Pictures have no place of their own and may pile up.";
+pub const OWN_PLACES_CARD: &str = "Takes back the arranging only, the files stay imported. Pictures have no place of their own and may pile up.\nEach goes where its own file puts it, so layers of one design lie on each other again.";
 
 /// The button of a notice about a job: it shows the job in Jobs.
 pub const SHOW_JOB: &str = "Show in Jobs";
@@ -656,7 +656,7 @@ pub fn folded_label(n: usize) -> String {
 }
 
 /// The card of the folded line.
-pub const FOLDED_HINT: &str = "The canvas is too short to show the notices here. Click to open them over the canvas; click Hide to fold them again.";
+pub const FOLDED_HINT: &str = "The canvas is too short to show the notices here. A click opens them over the canvas, Hide folds them again.";
 /// The button that folds opened notices again.
 pub const FOLD_LABEL: &str = "Hide notices";
 /// The card of [`FOLD_LABEL`].

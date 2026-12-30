@@ -1167,6 +1167,7 @@ fn the_preset_submenu_works_with_keys_and_at_the_edge() {
         copy_of_the_cameo(dir.path(), "user-z", long);
         let (s, id) = cameo(&dir);
         let mut h = window(&dir, &s, size);
+        common::cards::long_name(&h.ctx, long);
         go(&mut h, w);
         if w == Workspace::Layout {
             show_job_card(&mut h, &s);
@@ -1389,12 +1390,12 @@ fn the_card_of_a_machine_names_its_preset() {
     assert!(card_says(
         &mut h,
         NAME,
-        "Your machine Silhouette Cameo 2. It uses the plotter preset Silhouette Cameo 2. Pick it and this job goes there."
+        "Your machine Silhouette Cameo 2. Pick it and this job goes there. It uses the plotter preset Silhouette Cameo 2."
     ));
     assert!(card_says(
         &mut h,
         "File Output",
-        "It uses the plotter preset File Output (GPGL Cameo 2). It asks where to save at every send. Pick it"
+        "Pick it and this job goes there. It uses the plotter preset File Output (GPGL Cameo 2). It asks where to save at every send."
     ));
 }
 

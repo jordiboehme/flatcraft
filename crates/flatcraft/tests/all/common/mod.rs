@@ -1,5 +1,6 @@
 //! Helpers shared by the window tests.
 
+pub mod cards;
 pub mod earlier_jobs;
 pub mod held;
 pub mod jobs;
@@ -112,12 +113,16 @@ pub fn harness_sized(
     max_steps: u64,
     setup: impl FnOnce(FlatCraftApp) -> FlatCraftApp,
 ) -> AppHarness {
+    let watch = cards::Watch::default();
+    let cards = watch.started();
     let mut h = Harness::builder()
         .with_size(size)
         .with_max_steps(max_steps)
         .with_context_setup(fonts::install)
         .build_ui_state(
-            |ui, app: &mut Option<FlatCraftApp>| {
+            move |ui, app: &mut Option<FlatCraftApp>| {
+                // Checks the hover cards when the window is dropped.
+                let _ = &watch;
                 if let Some(app) = app {
                     ui::shell(ui, app);
                 }
@@ -125,6 +130,7 @@ pub fn harness_sized(
             None,
         );
     let ctx = h.ctx.clone();
+    cards.on(&ctx);
     fonts::install(&ctx);
     OutputLog::of(&ctx);
     // Home's pictures are drawn within the frame: a worker that finishes
@@ -1065,4 +1071,25 @@ pub fn jinka_with_blade(
     let blade = s.add_tool(&machine, new, None).unwrap();
     s.put_tool_in(&machine, &blade).unwrap();
     (machine, blade)
+}
+
+/// How many texts on the screen hold the short part of `text` and, after it,
+/// its rest. A state may stand between the two.
+pub fn cards_saying(h: &AppHarness, text: &str) -> usize {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let (short, rest) = flatcraft::ui::groups::parts(text);
+    let short = flatcraft::ui::groups::full(short);
+    let short = short.as_str();
+    // As the card draws it.
+    let rest = rest.map(|r| r.replace('\u{2028}', "\n"));
+    let says = |t: &str| {
+        t.split_once(short)
+            .is_some_and(|(_, after)| rest.as_ref().is_none_or(|r| after.contains(r)))
+    };
+    h.query_all_by_label_contains(short)
+        .filter(|n| {
+            let n = n.accesskit_node();
+            n.label().or(n.value()).is_some_and(|t| says(&t))
+        })
+        .count()
 }
