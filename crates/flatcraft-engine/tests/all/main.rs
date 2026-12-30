@@ -16,6 +16,7 @@ mod bridges;
 mod by_shape;
 mod by_shape_groups;
 mod by_shape_preview;
+mod by_shape_sent;
 mod by_shape_work;
 mod cache;
 mod calibrate;

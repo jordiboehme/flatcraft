@@ -31,7 +31,7 @@ const CAMEO: &str = "silhouette-cameo-2";
 pub(crate) const MAT: &str = "mat-12x12";
 const LONG_MAT: &str = "mat-12x24";
 pub(crate) const ROLL: &str = "no-mat";
-const VINYL: &str = "adhesive-vinyl-permanent";
+pub(crate) const VINYL: &str = "adhesive-vinyl-permanent";
 const PAPER: &str = "copy-paper";
 
 /// A shop with one rectangle, whose Cameo 2 takes every job.
