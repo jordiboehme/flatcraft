@@ -1,7 +1,7 @@
 //! Arrange commands: align, distribute and Arrange once (packing).
 
 use flatcraft_core::auto_arrange::Fit;
-use flatcraft_core::document::{Document, Object, ObjectId};
+use flatcraft_core::document::{Document, Mirror, Object, ObjectId};
 use kurbo::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -634,7 +634,12 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     let mut plan = match p.fit {
         FitParam::Boxes => plan_by(None),
         FitParam::Shapes => {
-            let flip = cut_flip(doc, &facts, mw);
+            // An open question may be answered with each group in place.
+            let open = facts.asks().then(|| MirrorFacts {
+                choice: Some(Mirror::EachGroup),
+                ..facts.clone()
+            });
+            let flip = cut_flip(doc, open.as_ref().unwrap_or(&facts), mw);
             let with = (&outlines, mw);
             plan_by(Some(&ByShape {
                 shapes: shapes_of(doc, &leaves, &objects, turning, flip.as_ref(), with),

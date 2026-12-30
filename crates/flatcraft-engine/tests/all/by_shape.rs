@@ -630,6 +630,28 @@ fn what_flips_on_the_spot_keeps_the_distance_as_it_is_cut() {
     }
 }
 
+/// The question how to mirror is still open: any answer keeps the distance.
+#[test]
+fn an_open_mirror_question_counts_both_sides() {
+    let mut shop = Shop::new(MAT);
+    for n in 0..16 {
+        let x = 6.0 + 15.0 * f64::from(n);
+        match n % 2 {
+            0 => shop.shape("l", [x, 6.0, 70.0, 50.0], &ell(70.0, 50.0, 8.0)),
+            // Where the upright of the "L" is when it is flipped.
+            _ => shop.rect("in", [x, 90.0, 56.0, 38.0]),
+        };
+    }
+    shop.run("job.set_material", json!({ "id": "heat-transfer-vinyl" }));
+    let params = json!({ "fit": "shapes", "allow_turning": false });
+    let done = arrange(&mut shop, params);
+    assert_eq!(done["did_not_fit"], json!([]), "{done}");
+    for answer in ["each_group", "layout", "off"] {
+        shop.run("job.set_mirror", json!({ "mirror": answer }));
+        keeps(&shop, 2.0);
+    }
+}
+
 /// A group that holds something that is not cut flips about the middle of what
 /// is cut, which is not the middle of its box: then it counts by that box.
 #[test]

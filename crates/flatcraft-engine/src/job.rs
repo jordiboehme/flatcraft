@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flatcraft_core::document::{
-    CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId, Step, StepId, Tool,
+    CutOptions, Document, GroupId, JobSettings, KeepMode, Mirror, ObjectId, Step, StepId, Tool,
     WeedSettings,
 };
 use flatcraft_core::geometry::{Cap, CutPath};
@@ -856,6 +856,9 @@ pub struct JobInput {
     /// its step. A flipped input is never the document's: its geometry
     /// never goes into the document's cache.
     pub cut_mirror: Option<flatcraft_core::document::Mirror>,
+    /// The flip of a cut that mirrors each group in place, for the check of
+    /// pairs, whether this input is flipped already or is still the design.
+    pub in_place: Option<InPlace>,
     /// The lines of the document that no step cuts
     /// ([`report::cut_nowhere_issues`]), read from the whole document
     /// even for the input of one step, as every step counts.
@@ -887,6 +890,14 @@ pub struct JobInput {
     /// Where the alignment cut may not go because of earlier cuts
     /// ([`JobInput::keeping_off`]).
     pub no_go: crate::earlier::around::NoGo,
+}
+
+/// The flip of a cut that mirrors each group in place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InPlace {
+    pub flip: Arc<crate::mirror::CutFlip>,
+    /// The objects of the input are flipped already.
+    pub done: bool,
 }
 
 /// The cut geometry of a [`JobInput`]: a cached build to start from (the
@@ -1479,7 +1490,7 @@ impl JobInput {
         let plotter = session.plotter_of_step(step, &to.plotter, to.machine_id());
         Ok(Self::from_parts(doc, plotter, &material)
             .with_seed(st.cached_cut_geometry())
-            .with_mirror(crate::mirror::MirrorFacts::from_session(doc, session))
+            .to_be_mirrored(doc, crate::mirror::MirrorFacts::from_session(doc, session))
             .with_offsets_of(&session.offsets_of_steps(doc, &to.plotter, to.machine_id()))
             .keeping_off(&crate::earlier::around::Around::of(session, st).no_go())
             .in_job_on(&session.plotter_of_job(doc, &to.plotter, to.machine_id())))
@@ -1704,6 +1715,7 @@ impl JobInput {
             cut: CutSeed::new(self.cut.seed.clone().or_else(|| self.seed_geometry())),
             mirror: self.mirror.clone(),
             cut_mirror: self.cut_mirror,
+            in_place: self.in_place.clone(),
             cut_nowhere: Vec::new(),
             roll_end_mm: self.roll_end_mm,
             end: self.end,
@@ -1768,6 +1780,7 @@ impl JobInput {
             cut: CutSeed::default(),
             mirror,
             cut_mirror: None,
+            in_place: None,
             cut_nowhere,
             roll_end_mm,
             end,
@@ -1797,6 +1810,32 @@ impl JobInput {
         self
     }
 
+    /// [`Self::with_mirror`] for the input of the whole design `doc`, which
+    /// stays as it is: only its check of pairs looks at the cut.
+    pub fn to_be_mirrored(mut self, doc: &Document, facts: crate::mirror::MirrorFacts) -> Self {
+        if facts.choice == Some(Mirror::EachGroup) {
+            let flip = crate::mirror::cut_flip(doc, &facts, self.knife());
+            self.in_place = flip.map(|f| InPlace {
+                flip: Arc::new(f),
+                done: false,
+            });
+        }
+        self.with_mirror(facts)
+    }
+
+    /// The other side of a cut that mirrors each group in place: the cut for
+    /// the design, and the design for the cut.
+    pub(crate) fn turned_in_place(&self, flip: &crate::mirror::CutFlip) -> Self {
+        let mut other = self.clone();
+        for o in &mut other.objects {
+            if let Some(x) = flip.axes.get(&o.id) {
+                crate::mirror::reflect(&mut o.transform, *x);
+            }
+        }
+        other.cut = CutSeed::new(self.seed_geometry());
+        other
+    }
+
     /// The input as the cut flips it ([`crate::mirror::cut_flip`]): every
     /// object `flip` names reflected across its line, and the input marked
     /// as cut with the flip's mirror when its step is one it flips. The
@@ -1819,6 +1858,11 @@ impl JobInput {
         if any {
             self.cut = CutSeed::new(self.seed_geometry());
         }
+        let in_place = any && flip.mirror == Mirror::EachGroup;
+        self.in_place = in_place.then(|| InPlace {
+            flip: Arc::new(flip.clone()),
+            done: true,
+        });
         self.sheet = self.sheet.flipped(flip);
         self
     }
@@ -1837,6 +1881,11 @@ impl JobInput {
         }
         for f in &mut self.auto_frames {
             *f = *f + start.by;
+        }
+        if let Some(p) = &mut self.in_place {
+            for x in Arc::make_mut(&mut p.flip).axes.values_mut() {
+                *x += start.by.x;
+            }
         }
         self.sheet = self.sheet.moved(start.by);
         // The length of the roll is in the start.
@@ -2560,6 +2609,8 @@ pub(crate) fn build_planned_with(
         input.start.is_some(),
         earlier,
     ));
+
+    issues.extend(report::crossing_in_the_cut(input));
 
     let settings = cut_settings(input);
     // A pen gets no knife compensation from the plotter either: `FC0`.
