@@ -204,7 +204,7 @@ impl Shaping {
     pub(super) fn near(&self, doc: &Document, knife: Knife, earlier: &Around) -> Near {
         let facts = self.facts.as_ref();
         facts.map_or_else(Near::default, |facts| {
-            Near::of(&earlier.found(doc, facts, knife))
+            Near::of(&earlier.found(doc, facts, (&self.outlines, knife)))
         })
     }
 }

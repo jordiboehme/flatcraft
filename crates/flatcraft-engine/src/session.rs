@@ -2508,6 +2508,18 @@ impl Session {
         self.outlines.took()
     }
 
+    /// What was measured to check a design against the earlier cuts, for tests.
+    #[doc(hidden)]
+    pub fn earlier_work(&self) -> crate::by_shape::Looked {
+        self.outlines.looked()
+    }
+
+    /// Forgets every outline and what was found with it, for tests.
+    #[doc(hidden)]
+    pub fn forget_outlines(&mut self) {
+        self.outlines = Default::default();
+    }
+
     /// Called by a mutating command whose run changed nothing the user would
     /// undo (`object.reload` when no file changed). A command that leaves the
     /// document exactly as it was needs no call: `run_command` notices that

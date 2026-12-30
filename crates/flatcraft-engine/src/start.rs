@@ -361,16 +361,8 @@ pub(crate) fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<R
     crate::cutgeom::cut_bounds(&drawn(doc, o), knife)
 }
 
-/// The lines that [`drawn_bounds`] has the box of.
-pub(crate) fn drawn_outline(
-    doc: &Document,
-    o: &Object,
-    knife: Knife,
-) -> Option<crate::cutgeom::Traced> {
-    crate::cutgeom::cut_outline(&drawn(doc, o), knife)
-}
-
-fn drawn<'a>(doc: &Document, o: &'a Object) -> std::borrow::Cow<'a, Object> {
+/// `o` with the lines that [`drawn_bounds`] has the box of.
+pub(crate) fn drawn<'a>(doc: &Document, o: &'a Object) -> std::borrow::Cow<'a, Object> {
     use std::borrow::Cow;
     if !is_drawn(doc, o) {
         return Cow::Borrowed(o);

@@ -186,11 +186,14 @@ impl Cuts {
             return Vec::new();
         }
         let step = |id: StepId| self.steps.get(&id).cloned();
-        let of = |id: ObjectId, step: StepId| self.lines(planned, id, step);
+        let near = |around: &Around, id: ObjectId, step: StepId| {
+            let off = [self.beyond_mm, PLANNED_OFF_MM];
+            let own = self.lines(planned, id, step);
+            own.is_none_or(|own| around.is_near_lines(step, &own, off))
+        };
         let lines = Lines {
-            of: &of,
+            near: &near,
             beyond_mm: self.beyond_mm,
-            off_mm: PLANNED_OFF_MM,
         };
         let found = Found {
             warm_up: (self.warm_ups.iter()).any(|(step, line)| around.is_on_line(*step, line)),

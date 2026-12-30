@@ -43,6 +43,7 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, Vec
 
 use crate::job::{JobInput, JobObject};
 use crate::line_styles::RingStyles;
+use crate::recent::Recent;
 use crate::shape_pack::Outline;
 use flatcraft_core::document::Document;
 use flatcraft_core::line_style::LineStyle;
@@ -1189,6 +1190,8 @@ fn cut_bounds_in(
     let at_origin = match found {
         Some(b) => b,
         None => {
+            #[cfg(feature = "build-counters")]
+            BOXES_MEASURED.with(|n| n.set(n.get() + 1));
             let affine = centred.affine(object.local_bounds);
             let styled = crate::line_styles::has_any(object);
             let b = cut_bounds_of(&object.geometry, &object.cut, affine, knife, styled);
@@ -1299,68 +1302,48 @@ impl BoundsMemoKey {
 /// holds its geometry weakly: it never keeps a closed document's shapes
 /// alive, and a box whose geometry is gone (or whose address now belongs
 /// to other geometry) is never used. At most [`BOUNDS_MEMO_SIZE`] boxes.
-#[derive(Debug, Default)]
-struct BoundsMemo {
-    entries: std::collections::HashMap<BoundsMemoKey, MemoEntry>,
-    clock: u64,
-}
-
 #[derive(Debug)]
-struct MemoEntry {
-    geometry: std::sync::Weak<Vec<CutPath>>,
-    bounds: Option<Rect>,
-    used: u64,
+struct BoundsMemo(Recent<BoundsMemoKey, (std::sync::Weak<Vec<CutPath>>, Option<Rect>)>);
+
+impl Default for BoundsMemo {
+    fn default() -> Self {
+        Self(Recent::new(BOUNDS_MEMO_SIZE, usize::MAX))
+    }
 }
 
 impl BoundsMemo {
     fn get(&mut self, key: &BoundsMemoKey, geometry: &Arc<Vec<CutPath>>) -> Option<Option<Rect>> {
-        self.clock += 1;
-        let clock = self.clock;
-        let e = self.entries.get_mut(key)?;
-        if !e
-            .geometry
-            .upgrade()
-            .is_some_and(|g| Arc::ptr_eq(&g, geometry))
-        {
-            self.entries.remove(key);
-            return None;
-        }
-        e.used = clock;
-        Some(e.bounds)
+        let (of, bounds) = self.0.get(key)?;
+        let same = std::ptr::eq(of.as_ptr(), Arc::as_ptr(geometry));
+        same.then_some(*bounds)
     }
 
     fn put(&mut self, key: BoundsMemoKey, geometry: &Arc<Vec<CutPath>>, bounds: Option<Rect>) {
-        if self.entries.len() >= BOUNDS_MEMO_SIZE {
-            self.entries.retain(|_, e| e.geometry.strong_count() > 0);
-        }
-        while self.entries.len() >= BOUNDS_MEMO_SIZE {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.used)
-                .map(|(k, _)| *k)
-            else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-        self.clock += 1;
-        self.entries.insert(
-            key,
-            MemoEntry {
-                geometry: Arc::downgrade(geometry),
-                bounds,
-                used: self.clock,
-            },
-        );
+        let alive = |(of, _): &(std::sync::Weak<_>, _)| of.strong_count() > 0;
+        let entry = (Arc::downgrade(geometry), bounds);
+        self.0.put(key, entry, 0, alive);
     }
+}
+
+#[cfg(feature = "build-counters")]
+thread_local! {
+    static BOXES_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many boxes [`cut_bounds`] really measured on this thread. Test
+/// instrumentation: only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn boxes_measured_here() -> usize {
+    BOXES_MEASURED.with(std::cell::Cell::get)
 }
 
 /// The memo of [`cut_bounds`], for every session of the process.
 static BOUNDS_MEMO: std::sync::OnceLock<std::sync::Mutex<BoundsMemo>> = std::sync::OnceLock::new();
 
-/// At most this many boxes are kept; the least recently used goes first.
-const BOUNDS_MEMO_SIZE: usize = 256;
+/// At most this many boxes are kept; the least recently used go first. More
+/// than a large design has objects: every command measures them all, and with
+/// too few kept it would do so anew each time.
+const BOUNDS_MEMO_SIZE: usize = 8192;
 
 /// `options` for a box of what is cut with `knife`. The cross-object modes take
 /// the object outlines: they hold every piece that is cut, whatever the other
@@ -3702,9 +3685,12 @@ pub(crate) mod tests {
     fn the_box_memo_is_bounded_and_holds_no_geometry() {
         // A memo of its own: other tests use the process-wide one meanwhile.
         let memo = std::sync::Mutex::new(BoundsMemo::default());
-        let len = || memo.lock().unwrap().entries.len();
+        let len = || memo.lock().unwrap().0.len();
         let mut objects = Vec::new();
-        for k in 0..(BOUNDS_MEMO_SIZE + 60) {
+        let mut k = 0;
+        // Past the first time it is full, until it is full again.
+        while k < BOUNDS_MEMO_SIZE + 60 || len() < BOUNDS_MEMO_SIZE {
+            k += 1;
             let x = k as f64;
             let path = kurbo::Rect::new(x, 0.0, x + 5.0, 5.0).to_path(0.01);
             let geometry = vec![CutPath {

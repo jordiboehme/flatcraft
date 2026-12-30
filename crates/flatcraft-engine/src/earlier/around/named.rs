@@ -332,7 +332,8 @@ impl Named {
         let doc = &st.document;
         let knife = crate::commands::knife_for(&s.profiles, &doc.job.plotter_id);
         let facts = MirrorFacts::from_session(doc, s);
-        let found: Found = self.of_design(s, st).found(doc, &facts, knife);
+        let with = (&s.outlines, knife);
+        let found: Found = self.of_design(s, st).found(doc, &facts, with);
         let said = found.answer();
         let mut answer = self.answer();
         answer["too_near"] = said["too_near"].clone();

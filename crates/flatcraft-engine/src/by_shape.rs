@@ -9,7 +9,7 @@
 //! ([`crate::cutgeom::cut_outline`]), without what lies inside of them
 //! ([`crate::shape_pack::Outline::simple`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use flatcraft_core::auto_arrange::Fit;
@@ -21,11 +21,13 @@ use kurbo::{Point, Rect, Vec2};
 use crate::auto_group::shapes::Input as GroupInput;
 use crate::commands::{arrange_bounds, centred_arrange_bounds_turned, inside, placed_frame};
 use crate::cutgeom::{BoundsMemoKey, Knife, Traced, cut_outline};
+use crate::earlier::around::Known;
 use crate::mirror::CutFlip;
 use crate::placement::{
     AUTO_TURN_DEG, AutoObject, EarlierCuts, PackItem, Packing, auto_turn, pack_on_sheets, repivot,
     snapped,
 };
+use crate::recent::Recent;
 use crate::shape_pack::{Obstacle, Quarter, ShapeItem, Spacing, Work, pack_shapes};
 
 /// How much Arrange once may do ([`Work`]): some seconds at most.
@@ -359,9 +361,14 @@ fn around_all(b: Rect, own: Option<&Shaped>) -> Rect {
 
 // ------------------------------------------------------------- the outlines
 
-/// How many outlines are kept, and how many points in all of them.
-const MOST_KEPT: usize = 512;
+/// How many outlines are kept, and how many points in all of them. More than a
+/// large design has objects: every command looks at them all.
+const MOST_KEPT: usize = 8192;
 const MOST_POINTS: usize = 2_000_000;
+
+/// How many places are kept for which it is known whether an object is too near
+/// to an earlier cut there.
+const MOST_SPOTS: usize = 2 * MOST_KEPT;
 
 /// How many packings are kept for each group by shape: a command arranges its
 /// group, the pass after it arranges the group again, and undo goes back.
@@ -389,15 +396,39 @@ pub struct Took {
     pub work: u64,
 }
 
-#[derive(Debug, Default)]
+/// What the checks against the earlier cuts of a session looked at so far,
+/// counted and not timed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// How many outlines were made, for packing by shape too.
+    pub outlines: usize,
+    /// How many were held against the pieces that are cut already.
+    pub compared: usize,
+}
+
+#[derive(Debug)]
 struct Kept {
     took: Took,
-    traced: HashMap<BoundsMemoKey, (Weak<Vec<CutPath>>, Arc<Traced>)>,
-    points: usize,
+    looked: Looked,
+    traced: Recent<BoundsMemoKey, (Weak<Vec<CutPath>>, Drawn)>,
+    near: Recent<Spot, Verdict>,
     /// The last packings of groups, the last one used at the end.
     packed: VecDeque<(GroupInput, Better<usize>)>,
     /// How many of them are kept.
     most_packed: usize,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            took: Took::default(),
+            looked: Looked::default(),
+            traced: Recent::new(MOST_KEPT, MOST_POINTS),
+            near: Recent::new(MOST_SPOTS, usize::MAX),
+            packed: VecDeque::new(),
+            most_packed: 0,
+        }
+    }
 }
 
 impl Outlines {
@@ -409,7 +440,7 @@ impl Outlines {
             true => Traced::of_box(placed_frame(o)?),
             false => {
                 let by = o.transform.center_mm.to_vec2();
-                self.at_origin(o, knife).moved(|p| p + by)
+                self.at_origin(o, knife).traced.moved(|p| p + by)
             }
         };
         // Lines without a length have a box and no outline.
@@ -450,6 +481,11 @@ impl Outlines {
         self.kept().took
     }
 
+    /// See [`Looked`].
+    pub(crate) fn looked(&self) -> Looked {
+        self.kept().looked
+    }
+
     /// Notes that a group is planned by shape.
     pub(crate) fn planned(&self) {
         self.kept().took.plans += 1;
@@ -469,30 +505,94 @@ impl Outlines {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn at_origin(&self, o: &Object, knife: Knife) -> Arc<Traced> {
+    /// The lines that `o` is cut along where it lies; `None` when nothing is, and
+    /// only its box is known. They are the same wherever it lies.
+    fn lines(&self, o: &Object, knife: Knife) -> Option<Traced> {
+        let by = o.transform.center_mm.to_vec2();
+        let Drawn { traced, is_cut } = self.at_origin(o, knife);
+        is_cut.then(|| traced.moved(|p| p + by))
+    }
+
+    /// Whether `look` finds the lines of `o`, flipped across `flip`, too near to
+    /// the pieces of `sheet` for `distance_mm`. It is asked once for each place.
+    pub(crate) fn is_near(
+        &self,
+        (o, knife): (&Object, Knife),
+        flip: Option<f64>,
+        (sheet, distance_mm): (&Arc<Known>, f64),
+        look: impl FnOnce(&Traced) -> bool,
+    ) -> bool {
+        let center = o.transform.center_mm;
+        let spot = Spot {
+            shape: BoundsMemoKey::of(o, knife),
+            at: [center.x, center.y].map(f64::to_bits),
+            flip: flip.map(f64::to_bits),
+            sheet: Arc::as_ptr(sheet) as usize,
+            distance: distance_mm.to_bits(),
+        };
+        if let Some((.., near)) = self.kept().near.get(&spot) {
+            return *near;
+        }
+        let near = self.lines(o, knife).is_none_or(|own| {
+            let own = match flip {
+                Some(x) => own.moved(|p| Point::new(2.0 * x - p.x, p.y)),
+                None => own,
+            };
+            self.kept().looked.compared += 1;
+            look(&own)
+        });
+        let entry = (Arc::downgrade(&o.geometry), Arc::downgrade(sheet), near);
+        let alive =
+            |(shape, sheet, _): &Verdict| shape.strong_count() > 0 && sheet.strong_count() > 0;
+        self.kept().near.put(spot, entry, 0, alive);
+        near
+    }
+
+    fn at_origin(&self, o: &Object, knife: Knife) -> Drawn {
         let key = BoundsMemoKey::of(o, knife);
-        if let Some((_, traced)) = self.kept().traced.get(&key) {
-            return Arc::clone(traced);
+        if let Some((_, drawn)) = self.kept().traced.get(&key) {
+            return drawn.clone();
         }
         #[cfg(test)]
         tests::TRACED.with(|n| n.set(n.get() + 1));
         let mut centred = crate::line_styles::shape_of(o);
         centred.transform.center_mm = Point::ORIGIN;
-        let traced = cut_outline(&centred, knife)
-            .unwrap_or_else(|| Traced::of_lines(&centred.placed_paths()));
+        let cut = cut_outline(&centred, knife);
+        let is_cut = cut.is_some();
+        let traced = cut.unwrap_or_else(|| Traced::of_lines(&centred.placed_paths()));
         let traced = Arc::new(traced.simple());
         let points: usize = traced.outline.loops.iter().map(|l| l.0.len()).sum();
+        let drawn = Drawn { traced, is_cut };
         let mut kept = self.kept();
-        if kept.traced.len() >= MOST_KEPT || kept.points + points > MOST_POINTS {
-            kept.traced.clear();
-            kept.points = 0;
-        }
-        kept.points += points;
-        let shape = Arc::downgrade(&o.geometry);
-        kept.traced.insert(key, (shape, Arc::clone(&traced)));
-        traced
+        kept.looked.outlines += 1;
+        let entry = (Arc::downgrade(&o.geometry), drawn.clone());
+        let alive = |(shape, _): &(Weak<_>, _)| shape.strong_count() > 0;
+        kept.traced.put(key, entry, points, alive);
+        drawn
     }
 }
+
+/// An outline about the centre of its object.
+#[derive(Debug, Clone)]
+struct Drawn {
+    traced: Arc<Traced>,
+    /// Something of it is cut. Else it is of the lines as they are.
+    is_cut: bool,
+}
+
+/// Where the lines of an object are held against the pieces of a sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Spot {
+    shape: BoundsMemoKey,
+    at: [u64; 2],
+    flip: Option<u64>,
+    sheet: usize,
+    distance: u64,
+}
+
+/// Whether they are too near there. It keeps neither the shape nor the sheet,
+/// only their places in the memory, as the outlines do.
+type Verdict = (Weak<Vec<CutPath>>, Weak<Known>, bool);
 
 /// The shapes of the items `units` of Arrange once, which hold the `leaves` as
 /// [`crate::placement::auto_units`] has them. With `turning` each that may
@@ -854,6 +954,48 @@ mod tests {
             made(&object(&other, place(0.0), cut));
         }
         assert!(kept.kept().traced.len() <= MOST_KEPT);
+    }
+
+    /// The lines held against an earlier cut are the ones made where it lies.
+    #[test]
+    fn the_lines_of_an_object_go_with_it() {
+        let knife = Knife::default();
+        for (d, cut) in [
+            ("M0 0C10 -8 25 9 20 20S3 31 0 12Z", true),
+            ("M0 0L20 7 3 14", true),
+            // Nothing at all.
+            ("", false),
+        ] {
+            let mut path = drawn(d);
+            path.paint.fill = Some(flatcraft_core::geometry::FillRule::NonZero);
+            let b = Rect::new(0.0, 0.0, 20.0, 30.0);
+            let paths = if cut { vec![path] } else { Vec::new() };
+            let t = flatcraft_core::transform::Transform {
+                center_mm: Point::new(140.3, 77.7),
+                rotation_deg: 33.0,
+                ..Default::default()
+            };
+            let outlines = flatcraft_core::document::CutOptions {
+                mode: flatcraft_core::document::CutMode::ObjectOutlines,
+                ..Default::default()
+            };
+            let o = Object::shape_only(Arc::new(paths), b, t, outlines);
+            let there = cut_outline(&o, knife).map(Traced::simple);
+            let own = Outlines::default().lines(&o, knife);
+            assert_eq!((there.is_some(), own.is_some()), (cut, cut), "{d}");
+            let (Some(there), Some(own)) = (there, own) else {
+                continue;
+            };
+            assert_eq!(there.tolerance_mm, own.tolerance_mm);
+            let points = |t: &Traced| -> Vec<Point> {
+                let loops = t.outline.loops.iter();
+                loops.flat_map(|l| l.0.iter().copied()).collect()
+            };
+            let (there, own) = (points(&there), points(&own));
+            assert_eq!(there.len(), own.len(), "{d}");
+            let off = there.iter().zip(&own).map(|(a, b)| a.distance(*b));
+            assert!(off.fold(0.0, f64::max) < 1e-9, "{d}");
+        }
     }
 
     /// Whatever an object is cut as, its outline fills the box that the

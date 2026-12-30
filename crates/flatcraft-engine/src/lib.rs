@@ -68,6 +68,7 @@ pub mod prefs;
 pub mod preview;
 pub mod projection;
 pub mod recall;
+mod recent;
 pub mod recovery;
 pub mod registry;
 pub mod report;

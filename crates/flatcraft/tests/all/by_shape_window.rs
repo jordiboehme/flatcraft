@@ -904,7 +904,11 @@ fn a_saving_that_failed_is_not_worked_out_again() {
         });
         let before = saving_of.started;
         select(&s, &ids);
-        run(&s, "object.move", json!({ "ids": ids, "dx_mm": 1.0, "dy_mm": 0.0 }));
+        run(
+            &s,
+            "object.move",
+            json!({ "ids": ids, "dx_mm": 1.0, "dy_mm": 0.0 }),
+        );
         h.step();
         wait_for_workers(&mut h);
         for _ in 0..10 {
@@ -915,7 +919,11 @@ fn a_saving_that_failed_is_not_worked_out_again() {
     }
     let saving_of = &mut app_mut(&mut h).ui.prepare.group_saving;
     saving_of.set_work(group_saving::work_out);
-    run(&s, "object.move", json!({ "ids": ids, "dx_mm": 1.0, "dy_mm": 0.0 }));
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": ids, "dx_mm": 1.0, "dy_mm": 0.0 }),
+    );
     h.step();
     wait_for_workers(&mut h);
     assert!(matches!(snap(&mut h).group_saved, Some((_, Some(Some(_))))));

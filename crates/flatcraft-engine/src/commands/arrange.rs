@@ -653,7 +653,7 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         // what the check before a cut would say of it alone, is not taken.
         let near = |doc: &Document| match earlier.is_idle() {
             true => Near::default(),
-            false => Near::of(&earlier.found(doc, &facts, mw)),
+            false => Near::of(&earlier.found(doc, &facts, (&outlines, mw))),
         };
         let missing = done.did_not_fit.len() > plan.did_not_fit.len();
         let too_near = near(doc);
