@@ -50,7 +50,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 41] = [
+const REACHABLE: [(&str, &[&str]); 42] = [
     ("job.test_cut", &["Start with a test cut"]),
     ("plan.last_good", &["Different from your last good cut"]),
     ("tools.blade_angle", &["How a blade angle is counted"]),
@@ -102,6 +102,7 @@ const REACHABLE: [(&str, &[&str]); 41] = [
             "Cut strategy: Outlines last",
         ],
     ),
+    ("object_distance_mm", &[settings_window::OBJECT_DISTANCE]),
     ("roll_start_gap_mm", &[settings_window::ROLL_GAP]),
     (
         "rotate_each",
@@ -970,7 +971,7 @@ fn the_recent_jobs_choice_is_stored_on_ok() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Jobs");
+    open_recent(&mut h);
     click(&mut h, "Recent jobs: Last days");
     h.get_by_label("Recent jobs count").click();
     h.run_plan();
@@ -982,6 +983,13 @@ fn the_recent_jobs_choice_is_stored_on_ok() {
     click(&mut h, "OK");
     assert_eq!(stored_prefs(&dir).jobs_list, JobsListLimit::Days(14));
     assert_eq!(s.lock().unwrap().prefs.jobs_list, JobsListLimit::Days(14));
+}
+
+/// The page Jobs, scrolled down to Recent jobs.
+fn open_recent(h: &mut AppHarness) {
+    open(h, "Jobs");
+    h.get_by_label("Recent jobs count").scroll_to_me();
+    h.run_plan();
 }
 
 /// Logs a cut for each of `ids`, oldest first, with a stand-in for its data.
@@ -1030,7 +1038,7 @@ fn a_smaller_recent_list_lets_the_older_data_go() {
     // own sweep keeps all of them either way: the list shows seven.
     recent_jobs(&dir, &["a", "b", "c"]);
     let type_two = |h: &mut AppHarness| {
-        open(h, "Jobs");
+        open_recent(h);
         h.get_by_label("Recent jobs count").click();
         h.run_plan();
         h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
@@ -1152,7 +1160,7 @@ fn the_recent_jobs_count_names_its_unit() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, &s);
-    open(&mut h, "Jobs");
+    open_recent(&mut h);
     let field = h.get_by_label("Recent jobs count").rect();
     let unit = |h: &AppHarness, word: &str| {
         h.query_all_by_label(word)

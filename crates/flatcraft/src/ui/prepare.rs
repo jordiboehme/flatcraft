@@ -639,12 +639,12 @@ pub struct PrepareState {
     /// document and revision: read once per change, not every frame.
     pub elsewhere: Option<(u64, u64, Arc<Elsewhere>)>,
     /// What the frame tool of an Auto-copy group prepared for its source
-    /// when its drag began, for its document, source and revision: each
-    /// frame of the drag only counts the copies again (see
-    /// `Snapshot::copy_badge`).
+    /// when its drag began, for its document, source and revision and the
+    /// bits of the distance between objects: each frame of the drag only
+    /// counts the copies again (see `Snapshot::copy_badge`).
     /// `None` inside when the source has nothing to count (hidden or
     /// without a box), so that is not asked again every frame.
-    pub copy_prepared: Option<(u64, u64, u64, Option<FramePrepared>)>,
+    pub copy_prepared: Option<([u64; 4], Option<FramePrepared>)>,
 }
 
 /// The engine's `pass::Prepared` of a frame resize, shared.
@@ -1852,6 +1852,8 @@ pub struct Snapshot {
     pub auto_reload: bool,
     /// The ribbon actions pinned as buttons (preference ids).
     pub ribbon_pins: Vec<String>,
+    /// The distance between objects of the settings, in mm.
+    pub object_distance_mm: f64,
     /// The spacing of the one-click Arrange once, in mm (preferences).
     pub auto_spacing_mm: f64,
     /// Whether the one-click Arrange once may turn objects (preferences).
@@ -3149,16 +3151,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         if let Some((tool_doc, src, frame)) = copy_live
             && tool_doc == doc_id
         {
-            let key = (doc_id, src, st.revision());
-            let fresh = !copy_prepared
-                .as_ref()
-                .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
+            // A new group takes the distance of the settings.
+            let spacing_mm = s.prefs.object_distance();
+            let key = [doc_id, src, st.revision(), spacing_mm.to_bits()];
+            let fresh = !copy_prepared.as_ref().is_some_and(|(was, _)| *was == key);
             if fresh {
-                let p = copies::prepare_source(&st.document, ObjectId(src), min_width, &around)
-                    .map(|p| FramePrepared(Arc::new(p)));
-                *copy_prepared = Some((key.0, key.1, key.2, p));
+                let source = ObjectId(src);
+                let p =
+                    copies::prepare_source(&st.document, source, min_width, &around, spacing_mm)
+                        .map(|p| FramePrepared(Arc::new(p)));
+                *copy_prepared = Some((key, p));
             }
-            if let Some((_, _, _, Some(p))) = copy_prepared.as_ref()
+            if let Some((_, Some(p))) = copy_prepared.as_ref()
                 && let Some(member) = p.0.members.first()
             {
                 let settings = flatcraft_core::auto_arrange::AutoArrange {
@@ -3166,6 +3170,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         source: ObjectId(src),
                         count: None,
                     }),
+                    spacing_mm,
                     ..flatcraft_core::auto_arrange::AutoArrange::new(frame)
                 };
                 copy_badge = Some(copies::badge(&copies::plan(
@@ -3540,9 +3545,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             profile_problem,
             auto_reload: s.prefs.auto_reload,
             ribbon_pins: s.prefs.ribbon_pins.clone(),
-            auto_spacing_mm: arrange::remembered_spacing(&arrange::memory_from_prefs(
-                &s.prefs.tool_cards,
-            )),
+            object_distance_mm: s.prefs.object_distance(),
+            auto_spacing_mm: arrange::remembered_spacing(
+                &arrange::memory_from_prefs(&s.prefs.tool_cards),
+                s.prefs.object_distance(),
+            ),
             auto_turning: arrange::remembered_turning(&arrange::memory_from_prefs(
                 &s.prefs.tool_cards,
             )),

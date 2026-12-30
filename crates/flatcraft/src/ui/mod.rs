@@ -983,6 +983,8 @@ pub struct FlatCraftApp {
     pub revealer: Box<dyn files::Revealer>,
     /// `Preferences.hidden_tips` as this window last followed it.
     tips_seen: std::collections::BTreeSet<String>,
+    /// The distance between objects of the settings that the cards follow.
+    distance_seen: f64,
     /// The notice about the machines file, if one was shown.
     machines_notice: Option<machines_notice::Shown>,
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
@@ -1097,7 +1099,18 @@ impl FlatCraftApp {
     /// lets go of the data of jobs Recent does not show any more
     /// ([`sweep_recent_jobs`]) and of handwriting models nobody uses.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
+        let (
+            theme,
+            rotate_each,
+            colours,
+            snapping,
+            cards,
+            panels,
+            sections,
+            tips,
+            seen,
+            distance_seen,
+        ) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
@@ -1109,6 +1122,7 @@ impl FlatCraftApp {
                 s.prefs.panel_sections.clone(),
                 s.prefs.hidden_tips.clone(),
                 s.last_simulator_send().map_or(0, |n| n.count),
+                s.prefs.object_distance(),
             )
         };
         sweep_recent_jobs(config_dir.clone());
@@ -1136,6 +1150,7 @@ impl FlatCraftApp {
             config_dir,
             ui,
             tips_seen: tips,
+            distance_seen,
             machines_notice: None,
             tokens,
             follows_system: theme == Theme::System,
@@ -7265,15 +7280,25 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
 /// warning about a broken preferences file as a toast.
 fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let now = (app.clock)();
-    let (theme, warning, tips) = {
+    let (theme, warning, tips, distance) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
         // Also after `Session::update_prefs` read back another window's.
         let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.
         let theme = app.ui.settings.preview_theme.unwrap_or(s.prefs.theme);
-        (theme, s.take_prefs_warning(), tips)
+        (
+            theme,
+            s.take_prefs_warning(),
+            tips,
+            s.prefs.object_distance(),
+        )
     };
+    let was = std::mem::replace(&mut app.distance_seen, distance);
+    if was != distance {
+        arrange::follow_distance(&mut app.ui.prepare, was, distance);
+        app.ui.jobs.together.follow_distance();
+    }
     if let Some(tips) = tips {
         follow_tips(ctx, app, tips);
     }

@@ -304,6 +304,28 @@ fn ticks_set_while_the_start_check_waits_are_said() {
     assert_eq!(finished(&shop.s, id).state, JobState::Done);
 }
 
+/// A new distance between objects in Settings while the start check waits.
+#[test]
+fn a_new_distance_in_settings_while_the_start_check_waits_counts() {
+    let mut shop = steered(&[[200.0, 200.0, 10.0, 10.0]]);
+    // 12 mm beside it.
+    shop.rect("fox", [222.0, 200.0, 20.0, 10.0]);
+    read(&mut shop.s);
+    let id = shop.s.jobs.submit(frozen(&shop.s));
+    let (number, info) = waits(&shop.s, id);
+    assert_eq!(earlier_ones(&info), [] as [&str; 0]);
+    let set = |p: &mut flatcraft_engine::prefs::Preferences| p.set_object_distance(20.0);
+    shop.s.update_prefs(set).unwrap();
+    let (_, info) = asks_again(&shop.s, id, number);
+    // Its warm-up cut is as near as the design.
+    let warm_up = WARM_UP.replace("0.5 mm", "20 mm");
+    assert_eq!(
+        earlier_ones(&info),
+        [ON_IT.replace("5 mm", "20 mm"), warm_up]
+    );
+    shop.s.jobs.cancel(id);
+}
+
 /// The lines about earlier cuts are easy to notice in the start check.
 #[test]
 fn the_lines_about_earlier_cuts_are_highlighted() {

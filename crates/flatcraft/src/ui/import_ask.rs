@@ -39,8 +39,6 @@ const QUIET_S: f64 = 0.4;
 const LOOK_S: f64 = 1.0;
 /// Pictures further away than this many times the list's height are dropped.
 const KEEP_VIEWS: f32 = 2.0;
-/// The room between two objects side by side, mm.
-const SPACING_MM: f64 = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
 
 /// Where the files of an import go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,6 +432,8 @@ pub struct ImportAsk {
     target: Target,
     rest: Vec<PathBuf>,
     usable: Option<Usable>,
+    /// The distance between objects of the settings.
+    spacing_mm: f64,
     worker: Worker,
     /// The window asks; it stays until the person answers.
     pub open: bool,
@@ -474,6 +474,7 @@ impl ImportAsk {
         ctx: &egui::Context,
         request: Request,
         usable: Option<Usable>,
+        spacing_mm: f64,
         hook: Option<Hook>,
     ) -> std::io::Result<Self> {
         let worker = Worker::start(ctx, usable, hook)?;
@@ -490,6 +491,7 @@ impl ImportAsk {
             target: request.target,
             rest: request.rest,
             usable,
+            spacing_mm,
             worker,
             open: false,
             back,
@@ -840,7 +842,7 @@ impl ImportAsk {
                 .map(|[w, h]| kurbo::Size::new(w, h))
                 .collect();
             let area = kurbo::Rect::new(0.0, 0.0, wide, high);
-            let places = placement::side_by_side(&sizes, &[], area, SPACING_MM);
+            let places = placement::side_by_side(&sizes, &[], area, self.spacing_mm);
             (places.iter().zip(&sizes)).all(|(at, size)| at.y + size.height <= high + 0.01)
         });
         !fits
@@ -1086,15 +1088,16 @@ impl FlatCraftApp {
                 let Some(request) = self.ui.import_ask.next.pop_front() else {
                     return;
                 };
-                let usable = {
+                let (usable, spacing_mm) = {
                     let s = lock(&self.session);
                     // The mat of a project that does not exist yet is not
                     // known.
                     let known = request.target != Target::NewProject || s.may_be_replaced();
-                    known.then(|| Usable::of(&s)).flatten()
+                    let usable = known.then(|| Usable::of(&s)).flatten();
+                    (usable, s.prefs.object_distance())
                 };
                 let hook = self.ui.import_ask.hook.clone();
-                match ImportAsk::start(&ctx, request, usable, hook) {
+                match ImportAsk::start(&ctx, request, usable, spacing_mm, hook) {
                     Ok(ask) => self.ui.import_ask.current = Some(ask),
                     Err(e) => {
                         self.toast(Toast::error(format!("Cannot look into the files: {e}")));

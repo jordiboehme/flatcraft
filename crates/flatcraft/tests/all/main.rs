@@ -75,6 +75,7 @@ mod materials_window;
 mod mcp_stdio;
 mod menu_model;
 mod notes;
+mod object_distance;
 mod objects_panel;
 mod offset;
 mod origin_and_machines;

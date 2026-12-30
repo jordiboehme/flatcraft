@@ -70,7 +70,7 @@ pub const CUT_MENU_CARD: &str = "More ways to use this sheet: as a file for a US
 pub const LAYOUT: &str = "Edit in Layout";
 pub const LAYOUT_CARD: &str = "Opens this sheet as a new project in Layout, where you can move the pieces and send it yourself. It is not saved yet. The cut list stays as it is.";
 pub const GAP: &str = "Gap";
-pub const GAP_CARD: &str = "The smallest distance between two pieces, 0 to 100 mm. With One box per object FlatCraft keeps more: each piece has its own weed box, a cut around it that helps you lift the waste, and two boxes need twice the box margin plus 5.1 mm.";
+pub const GAP_CARD: &str = "The smallest distance between two pieces, 0 to 100 mm. With 0 they may touch. It starts with \"Distance between objects\" in Settings, and a new number there counts here too. With One box per object FlatCraft keeps more: each piece has its own weed box, a cut around it that helps you lift the waste, and two boxes need twice the box margin plus 5.1 mm.";
 pub const TURN: &str = "May turn the pieces";
 pub const TURN_CARD: &str = "Turns a piece by 90 degrees when that saves room. Switch it off for material with a direction, like felt or a film with a pattern. A piece that would not be cut the same after a turn stays as it is: with the mirror Each group in place when its parts are not one group, and when only some of its steps are mirrored.";
 /// The card of the numbers at the top of the foot.
@@ -364,6 +364,12 @@ impl Together {
         let gap_mm = self.unsaved.0.unwrap_or_else(|| s.prefs.cut_list_gap());
         let turn = self.unsaved.1.unwrap_or(s.prefs.cut_list_turn);
         self.settings = Some((gap_mm, turn));
+    }
+
+    /// The person changed the distance between objects in Settings: it counts
+    /// here in place of a gap that could not be stored.
+    pub fn follow_distance(&mut self) {
+        self.unsaved.0 = None;
     }
 
     /// The question how to mirror is open.
@@ -794,7 +800,7 @@ impl FlatCraftApp {
             match ask {
                 Ask::Gap(gap_mm) => {
                     tg.view = true;
-                    let kept = self.keep_setting(|p| p.cut_list_gap_mm = gap_mm);
+                    let kept = self.keep_setting(|p| p.cut_list_gap_mm = Some(gap_mm));
                     self.ui.jobs.together.unsaved.0 = (!kept).then_some(gap_mm);
                 }
                 Ask::Turn(on) => {

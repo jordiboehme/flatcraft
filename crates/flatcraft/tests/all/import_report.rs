@@ -613,6 +613,25 @@ fn place_beside_is_dimmed_with_the_reason_when_there_is_no_room() {
     assert!(h.query_by_label(BESIDE_CARD).is_some());
 }
 
+/// The room there has to be is that of the distance in Settings.
+#[test]
+fn place_beside_goes_by_the_distance_between_objects() {
+    for (mm, why) in [(5.0, None), (20.0, Some(NO_ROOM))] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = start(&dir);
+        s.lock().unwrap().prefs.object_distance_mm = mm;
+        let a = run(&s, "document.state", json!({}))["cutting_area_mm"].clone();
+        let n = |k: &str| a[k].as_f64().unwrap();
+        let (w, h_mm) = (n("x1") - n("x0"), n("y1") - n("y0") - 30.0);
+        agent_rect(&s, "sheet", n("x0"), n("y0"), w, h_mm);
+        let sticker = page(r#"<rect x="30" y="30" width="20" height="20"/>"#);
+        drop_svg(&mut h, &dir, "sticker", &sticker);
+        let card = app(&h).ui.prepare.report.clone().expect("a card");
+        assert!(card.beside);
+        assert_eq!(card.beside_blocked, why, "{mm}");
+    }
+}
+
 #[test]
 fn a_reload_of_the_design_does_not_join_what_place_beside_moves() {
     let dir = tempfile::tempdir().unwrap();

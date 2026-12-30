@@ -259,7 +259,7 @@ fn a_command_in_the_table_gets_a_working_card_from_it_alone() {
         };
         select(&s, &[a]);
         let list: &'static [&'static str] = Box::leak(vec![c].into_boxed_slice());
-        let card = tool_card::CardState::new(list, None, &Default::default());
+        let card = tool_card::CardState::new(list, None, &Default::default(), 5.0);
         let params = card.params(&[a], Some(a));
         for m in meta::fields_of(c) {
             // Left out, the command takes its own default: the selection's

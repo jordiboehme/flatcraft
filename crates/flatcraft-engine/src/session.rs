@@ -1876,6 +1876,7 @@ impl Session {
                 w.stamp = stamp;
                 w.warned = None;
                 let old = std::mem::replace(&mut self.prefs, prefs);
+                self.note_distance(&old);
                 // Switched off there too: nothing is left to store.
                 self.agents_off &= self.prefs.allow_agent_cuts;
                 keep_unstored(&mut self.prefs, self.agents_off, &self.hand_not_stored);
@@ -1977,12 +1978,20 @@ impl Session {
         self.follow_prefs(fresh, Ok(warning))
     }
 
+    /// Earlier cuts may keep another distance than with `old`.
+    fn note_distance(&self, old: &Preferences) {
+        if old.object_distance() != self.prefs.object_distance() {
+            self.jobs.ticks_changed();
+        }
+    }
+
     fn follow_prefs(
         &mut self,
         fresh: Preferences,
         written: std::io::Result<Option<String>>,
     ) -> std::io::Result<()> {
         let old = std::mem::replace(&mut self.prefs, fresh);
+        self.note_distance(&old);
         self.note_gone_hands(&old);
         self.prefs_not_stored = written.is_err();
         self.agents_off &= written.is_err();

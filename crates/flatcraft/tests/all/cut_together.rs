@@ -946,7 +946,7 @@ fn the_settings_of_another_window_count() {
     let other = |w: &mut Window, mm: f64| {
         let now = {
             let s = w.s.lock().unwrap();
-            let change = |p: &mut Preferences| p.cut_list_gap_mm = mm;
+            let change = |p: &mut Preferences| p.cut_list_gap_mm = Some(mm);
             let (now, written) = Preferences::update(w.dir.path(), &s.prefs, change);
             written.unwrap();
             now

@@ -2575,6 +2575,7 @@ fn new_copy_badge(s: &SharedSession, source: u64, frame: Rect) -> String {
         ObjectId(source),
         knife,
         &Default::default(),
+        guard.prefs.object_distance(),
     )
     .unwrap();
     let settings = AutoArrange {
@@ -2582,6 +2583,7 @@ fn new_copy_badge(s: &SharedSession, source: u64, frame: Rect) -> String {
             source: ObjectId(source),
             count: None,
         }),
+        spacing_mm: guard.prefs.object_distance(),
         ..AutoArrange::new(frame)
     };
     copies::badge(&copies::plan(&settings, &p.members[0], &p.obstacles))
@@ -2614,8 +2616,16 @@ fn copy_plan(
 
 #[test]
 fn the_badge_counts_while_the_frame_is_drawn() {
+    let counts = [5.0, 20.0].map(badge_while_drawn);
+    assert_ne!(counts[0], counts[1], "fewer fit at 20 mm");
+}
+
+/// The badge with `mm` between objects in Settings; the group that is made
+/// holds as many.
+fn badge_while_drawn(mm: f64) -> String {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    s.lock().unwrap().prefs.object_distance_mm = mm;
     let a = import_square(&s);
     select(&s, &[a]);
     let (mut h, _) = rig(&dir, s.clone());
@@ -2653,6 +2663,7 @@ fn the_badge_counts_while_the_frame_is_drawn() {
     // The group holds what the badge said.
     let g = auto_groups(&s)[0].0;
     assert_eq!(format!("{} copies", units(&s, g).len()), want);
+    want
 }
 
 #[test]
@@ -2904,6 +2915,7 @@ fn the_frame_tool_counts_around_the_same_obstacles_as_the_pass() {
             ObjectId(a),
             knife,
             &Default::default(),
+            guard.prefs.object_distance(),
         )
         .unwrap();
         let outline_box =
@@ -3090,7 +3102,7 @@ fn a_source_with_nothing_to_count_is_prepared_once_per_drag() {
     let sn = snap(&mut h);
     assert_eq!(sn.copy_badge, None);
     let doc = s.lock().unwrap().doc().id();
-    let (d, src, _, p) = app(&h).ui.prepare.copy_prepared.clone().unwrap();
+    let ([d, src, ..], p) = app(&h).ui.prepare.copy_prepared.clone().unwrap();
     assert_eq!((d, src), (doc, a));
     assert!(p.is_none(), "the answer is kept");
 }

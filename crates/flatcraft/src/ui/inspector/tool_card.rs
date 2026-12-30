@@ -83,12 +83,18 @@ pub struct Mode {
 
 impl CardState {
     /// A card for `commands`: every field at its start value, then the
-    /// remembered values over them.
-    pub fn new(commands: &'static [&'static str], mode: Option<Mode>, memory: &Values) -> Self {
+    /// remembered values over them. `between_mm` is the distance between
+    /// objects of the settings.
+    pub fn new(
+        commands: &'static [&'static str],
+        mode: Option<Mode>,
+        memory: &Values,
+        between_mm: f64,
+    ) -> Self {
         let mut values = Values::new();
         for c in commands {
             for m in meta::fields_of(c) {
-                if let Some(v) = meta::start_value(c, m.path) {
+                if let Some(v) = meta::start_value(c, m.path, between_mm) {
                     values.insert(key(c, m.path), v);
                 }
             }

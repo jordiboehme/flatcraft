@@ -217,7 +217,12 @@ impl ArrangePanel {
 /// values the cards ran with last, and the fields with a preference as
 /// stored now.
 pub fn open(st: &mut PrepareState, snap: &Snapshot, kind: PanelKind) {
-    let mut card = CardState::new(kind.commands(), kind.mode(), &st.panel_last);
+    let mut card = CardState::new(
+        kind.commands(),
+        kind.mode(),
+        &st.panel_last,
+        snap.object_distance_mm,
+    );
     card.load_prefs(st, snap);
     if kind == PanelKind::Offset {
         offset_card::open(&mut card, snap);
@@ -233,13 +238,25 @@ pub fn open(st: &mut PrepareState, snap: &Snapshot, kind: PanelKind) {
 }
 
 /// The gap the one-click Arrange once leaves: the Arrange once card's
-/// last one, else the command's default.
-pub fn remembered_spacing(memory: &Values) -> f64 {
+/// last one, else `between_mm`, the distance between objects of the settings.
+pub fn remembered_spacing(memory: &Values, between_mm: f64) -> f64 {
     memory
         .get(&tool_card::key("arrange.auto", "spacing_mm"))
         .and_then(Value::as_f64)
-        .or_else(|| meta::start_value("arrange.auto", "spacing_mm")?.as_f64())
-        .unwrap_or_default()
+        .unwrap_or(between_mm)
+}
+
+/// The person changed the distance between objects from `was_mm` to `now_mm`
+/// in Settings, here or in another window: the cards start with it from now
+/// on. In a card that is open a number the person typed stays.
+pub fn follow_distance(st: &mut PrepareState, was_mm: f64, now_mm: f64) {
+    for key in flatcraft_engine::prefs::DISTANCE_CARDS {
+        let last = st.panel_last.remove(key).and_then(|v| v.as_f64());
+        let open = st.panel.as_mut().and_then(|p| p.card.values.get_mut(key));
+        if let Some(v) = open.filter(|v| v.as_f64() == Some(last.unwrap_or(was_mm))) {
+            *v = Value::from(now_mm);
+        }
+    }
 }
 
 /// Whether the one-click Arrange once may turn objects: the Arrange once

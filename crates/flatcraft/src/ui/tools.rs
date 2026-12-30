@@ -2723,12 +2723,12 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.copies",
         "gap_x_mm",
-        "The gap between two neighbours side by side, from edge to edge. 0 makes them touch.",
+        "The gap between two neighbours side by side, from edge to edge. 0 makes them touch. It starts with \"Distance between objects\" in Settings.",
     ),
     (
         "object.copies",
         "gap_y_mm",
-        "The gap between two rows, from edge to edge. 0 makes them touch.",
+        "The gap between two rows, from edge to edge. 0 makes them touch. It starts with \"Distance between objects\" in Settings.",
     ),
     (
         "object.copies",
@@ -2813,7 +2813,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "arrange.auto",
         "spacing_mm",
-        "The gap left between packed objects, and between them and the objects that stay. A pinned Arrange once uses it too.",
+        "The gap left between packed objects, and between them and the objects that stay. 0 lets them touch. A pinned Arrange once uses it too. It starts with \"Distance between objects\" in Settings.",
     ),
     (
         "arrange.auto",
@@ -2863,7 +2863,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "group.auto_arrange",
         "spacing_mm",
-        "The gap between the objects, and from other objects on the mat when Arrange around others is on.",
+        "The gap between the objects, and from other objects on the mat when Arrange around others is on. 0 lets them touch. A new group starts with \"Distance between objects\" in Settings, a group you already have keeps its own.",
     ),
     (
         "group.auto_arrange",

@@ -24,6 +24,7 @@ use crate::machines::Machines;
 use crate::machines_problem::ReadError;
 use crate::mirror::CutFlip;
 use crate::outlines;
+use crate::prefs::Preferences;
 use crate::session::{DocState, Session};
 
 /// How much more than its shapes the lines of a job may reach, mm: the
@@ -156,10 +157,15 @@ impl Cuts {
         let Some(earlier) = earlier.filter(|e| e.on) else {
             return Some(Vec::new());
         };
+        // The settings only when the machine has no distance of its own.
+        let between_mm = match earlier.distance_mm {
+            Some(mm) => mm,
+            None => Preferences::read(config_dir).ok()?.object_distance(),
+        };
         let log = OnceLock::new();
         let around = Around::over(
             self.sheets.clone(),
-            |key| sheet_of(&earlier, key),
+            |key| sheet_of(&earlier, key, between_mm),
             |key, ticks| {
                 let look = Look {
                     key: key.clone(),

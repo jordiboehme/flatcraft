@@ -358,7 +358,7 @@ fn a_distance_out_of_range_is_refused() {
             let text = text.replace(&odd, &format!("distance_mm = {value}"));
             let all: Machines = toml::from_str(&text).unwrap();
             let m = all.get(&key.machine).unwrap();
-            assert_eq!(m.remembered.earlier.distance_mm, 5.0, "{value}");
+            assert_eq!(m.remembered.earlier.distance_mm, None, "{value}");
         }
     }
 }
@@ -1617,7 +1617,6 @@ fn what_the_file_says() {
         said,
         json!({
             "on": true,
-            "distance_mm": 5.0,
             "sheets": [
                 {
                     "mat_id": MAT, "material_id": VINYL, "colour": RED,

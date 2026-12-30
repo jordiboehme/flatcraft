@@ -578,7 +578,7 @@ fn preferences_of_0_5_0_get_the_settings_of_the_cut_list() {
 
     let dir = tempfile::tempdir().unwrap();
     let kept = Preferences {
-        cut_list_gap_mm: 12.5,
+        cut_list_gap_mm: Some(12.5),
         cut_list_turn: false,
         ..p
     };

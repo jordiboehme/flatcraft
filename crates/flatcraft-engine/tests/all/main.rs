@@ -90,6 +90,7 @@ mod materials_commands;
 mod move_lines;
 mod multi_select;
 mod notes;
+mod object_distance;
 mod object_overcut;
 mod offset_commands;
 mod offset_cut;

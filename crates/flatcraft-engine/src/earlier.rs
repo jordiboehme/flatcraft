@@ -47,10 +47,6 @@ pub mod around;
 
 pub use around::{Known, Placed, PlacedNext, Reading, catch_up, hand_in, known, may_read, place};
 
-/// The distance a new job keeps from an earlier cut until the person changes
-/// it, mm. The range is that of the cut list ([`GAP_MM`]).
-pub const DISTANCE_MM: f64 = 5.0;
-
 /// Why it cannot be on for a roll.
 pub const ON_A_ROLL: &str = "Only for mats so far. On a roll the start point moves with every job.";
 /// Why it cannot be on for a file, a simulator or a preset without a machine.
@@ -86,25 +82,17 @@ pub struct SheetKey {
 
 /// What is remembered of a machine: the switch and the distance are the same
 /// for all its sheets, each sheet has its own ticks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Earlier {
     pub on: bool,
-    /// Always in [`GAP_MM`].
-    #[serde(deserialize_with = "distance")]
-    pub distance_mm: f64,
+    /// How far a new job stays away, always in [`GAP_MM`]. `None`: the person
+    /// typed none for this machine, so it is the distance between objects of
+    /// the settings.
+    #[serde(deserialize_with = "distance", skip_serializing_if = "Option::is_none")]
+    pub distance_mm: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sheets: Vec<Ticks>,
-}
-
-impl Default for Earlier {
-    fn default() -> Self {
-        Self {
-            on: false,
-            distance_mm: DISTANCE_MM,
-            sheets: Vec::new(),
-        }
-    }
 }
 
 /// The ticked jobs of one sheet of a machine.
@@ -144,13 +132,8 @@ pub struct Sheet {
 }
 
 /// Anybody can edit the file.
-fn distance<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    let mm = f64::deserialize(d)?;
-    Ok(if GAP_MM.contains(&mm) {
-        mm
-    } else {
-        DISTANCE_MM
-    })
+fn distance<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Ok(Some(f64::deserialize(d)?).filter(|mm| GAP_MM.contains(mm)))
 }
 
 impl Earlier {
@@ -394,13 +377,15 @@ fn sheet_colour_among(steps: &[&Step], step: &Step) -> Option<[u8; 3]> {
 /// What is remembered of the sheet `key` and its machine.
 pub fn sheet(s: &Session, key: &SheetKey) -> Sheet {
     let machine = s.machines.get(&key.machine);
+    let between_mm = s.prefs.object_distance();
     machine.map_or_else(
-        || sheet_of(&Earlier::default(), key),
-        |m| sheet_of(&m.remembered.earlier, key),
+        || sheet_of(&Earlier::default(), key, between_mm),
+        |m| sheet_of(&m.remembered.earlier, key, between_mm),
     )
 }
 
-fn sheet_of(earlier: &Earlier, key: &SheetKey) -> Sheet {
+/// `between_mm`: the distance between objects of the settings.
+fn sheet_of(earlier: &Earlier, key: &SheetKey, between_mm: f64) -> Sheet {
     let ticks = earlier.ticks(key);
     Sheet {
         mat_id: ticks.mat_id,
@@ -408,7 +393,7 @@ fn sheet_of(earlier: &Earlier, key: &SheetKey) -> Sheet {
         colour: ticks.colour,
         on: earlier.on,
         jobs: ticks.jobs,
-        distance_mm: earlier.distance_mm,
+        distance_mm: earlier.distance_mm.unwrap_or(between_mm),
     }
 }
 
@@ -458,7 +443,24 @@ pub fn set_distance(s: &mut Session, key: &SheetKey, mm: f64) -> Result<(), Stri
     if !GAP_MM.contains(&mm) {
         return Err("The distance must be from 0 to 100 mm.".into());
     }
-    change(s, key, |earlier| earlier.distance_mm = mm)
+    // The one of the settings needs no place of its own: both stay until that
+    // one changes.
+    let own = (mm != s.prefs.object_distance()).then_some(mm);
+    change(s, key, |earlier| earlier.distance_mm = own)
+}
+
+/// The person changed the distance between objects in Settings: it counts for
+/// every machine from now on, in place of what was typed there before. One save
+/// at most.
+pub fn follow_setting(s: &mut Session) -> Result<(), String> {
+    change_machines(s, |all| {
+        let each = all.list.iter_mut().map(|m| &mut m.remembered.earlier);
+        // Each of them: no `any`, which stops at the first.
+        let had = each
+            .filter_map(|earlier| earlier.distance_mm.take())
+            .count();
+        if had == 0 { Err(None) } else { Ok(()) }
+    })
 }
 
 /// A new sheet `key` lies on the mat: nothing is ticked on it.
@@ -479,14 +481,25 @@ fn change(
     key: &SheetKey,
     change: impl FnOnce(&mut Earlier),
 ) -> Result<(), String> {
-    let mut before = None;
-    let changed = Machines::try_update(&s.config_dir, &s.machines, |all| {
-        before = Some(all.clone());
+    change_machines(s, |all| {
         let machine = all.list.iter_mut().find(|m| m.id == key.machine);
         let earlier = &mut machine.ok_or(Some(MACHINE_GONE))?.remembered.earlier;
         let was = earlier.clone();
         change(earlier);
         if *earlier == was { Err(None) } else { Ok(()) }
+    })
+}
+
+/// Saves the machines after `change`, unless it has a reason not to:
+/// `Err(None)` when nothing changed.
+fn change_machines(
+    s: &mut Session,
+    change: impl FnOnce(&mut Machines) -> Result<(), Option<&'static str>>,
+) -> Result<(), String> {
+    let mut before = None;
+    let changed = Machines::try_update(&s.config_dir, &s.machines, |all| {
+        before = Some(all.clone());
+        change(all)
     });
     match changed {
         Ok(((), fresh, Ok(()))) => {
