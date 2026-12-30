@@ -461,6 +461,9 @@ fn out_of_range_fc_is_refused() {
         ),
         "{err:?}"
     );
+    // The same range as the field in the window; a stored 100 still goes.
+    let said = err.to_string();
+    assert!(said.ends_with("allowed is 0 to 99"), "{said}");
 }
 
 fn host_output(offset_mm: f64, pivot_threshold_deg: f64) -> PlotterProfile {

@@ -124,9 +124,8 @@ pub(crate) struct ToolsRow {
     pub(crate) list: Vec<Line>,
     /// "Which blade is in your ...?", while it is open.
     question: Option<BladeQuestion>,
-    /// The id of the blade in the machine while nobody said which one it is,
-    /// and the list to pick it from.
-    pick: Option<(String, Blades)>,
+    /// The blade in the machine while nobody said which one it is.
+    pick: Option<ToPick>,
     /// The plotter steers the knife itself.
     firmware: bool,
     /// The plotter sets the depth of the blade itself.
@@ -237,8 +236,12 @@ pub(crate) fn read(
         question: s.blade_question(&m.id),
         pick: m
             .blade_tool()
-            .filter(|_| s.blade_known(m) == Some(false))
-            .map(|t| (t.id.clone(), Blades::of(s, &m.profile_id))),
+            .filter(|_| s.blade_to_pick(m))
+            .map(|t| ToPick {
+                tool: t.id.clone(),
+                angle_deg: t.angle_deg,
+                blades: Blades::of(s, &m.profile_id),
+            }),
         firmware: matches!(
             preset.knife_compensation,
             KnifeCompensation::Firmware { .. }
@@ -247,6 +250,16 @@ pub(crate) fn read(
         speed_range: preset.speed_range,
         force_range: preset.force_range,
     }
+}
+
+/// A blade to pick from the list of blades.
+#[derive(Debug)]
+struct ToPick {
+    /// Its id in the list of tools.
+    tool: String,
+    /// The angle somebody said, without the offset for it.
+    angle_deg: Option<f64>,
+    blades: Blades,
 }
 
 fn one_blade(s: &Session, m: &Machine) -> BladeRow {
@@ -689,8 +702,7 @@ fn details(
         )
         .truncate(),
     );
-    let blades = (row.pick.as_ref()).filter(|(id, _)| *id == line.id);
-    if let Some((_, blades)) = blades {
+    if let Some(pick) = row.pick.as_ref().filter(|p| p.tool == line.id) {
         let open = std::mem::take(&mut edit.open_blades) && why.is_none();
         ui.horizontal_top(|ui| {
             manage::label(ui, t, manage::BLADE);
@@ -699,10 +711,11 @@ fn details(
             ui.allocate_ui_with_layout(size, layout, |ui| {
                 ui.add_enabled_ui(why.is_none(), |ui| {
                     let id = blades_id(false);
-                    let label = edit.angle.map_or(NOT_SAID.to_string(), blade_name);
-                    let now = edit.angle.map(Pick::Angle);
+                    let angle = edit.angle.or(pick.angle_deg);
+                    let label = angle.map_or(NOT_SAID.to_string(), blade_name);
+                    let now = angle.map(Pick::Angle);
                     let (r, picked) =
-                        blade_picker::show(ui, id, &label, blades, now.as_ref(), open);
+                        blade_picker::show(ui, id, &label, &pick.blades, now.as_ref(), open);
                     set_name(ui, &r, manage::BLADE);
                     card(&r, manage::BLADE, blade_picker::FIELD_CARD, why, false);
                     if let Some(picked) = picked {
@@ -1409,7 +1422,7 @@ impl FlatCraftApp {
         let m = s.machines.get(machine)?;
         let here = edit.of.as_ref() == Some(&(machine.clone(), tool.to_string()))
             && m.blade_tool().is_some_and(|t| t.id == tool);
-        (here && s.blade_known(m) == Some(false)).then_some(angle)
+        (here && s.blade_to_pick(m)).then_some(angle)
     }
 
     /// Stores the value typed for a tool and not left yet: Machines is

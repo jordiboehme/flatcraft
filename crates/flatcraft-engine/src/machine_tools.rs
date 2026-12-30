@@ -340,16 +340,20 @@ pub fn checked_offset(mm: f64) -> Result<f64, String> {
 /// half of it. `None` on every other plotter, where a blade can
 /// really have 0.9.
 pub fn half_of_blade_size(preset: &PlotterProfile, offset_mm: f64) -> Option<f64> {
-    let silhouette = matches!(preset.protocol, Protocol::Gpgl { .. });
-    if !silhouette || !matches!(preset.knife_compensation, KnifeCompensation::Host { .. }) {
+    if !is_silhouette(preset)
+        || !matches!(preset.knife_compensation, KnifeCompensation::Host { .. })
+    {
         return None;
     }
-    half_of_size(offset_mm)
+    let mut sizes = [0.9, 1.5].into_iter();
+    sizes
+        .find(|s| (s - offset_mm).abs() < 1e-6)
+        .map(|s| s / 2.0)
 }
 
-fn half_of_size(mm: f64) -> Option<f64> {
-    let mut sizes = [0.9, 1.5].into_iter();
-    sizes.find(|s| (s - mm).abs() < 1e-6).map(|s| s / 2.0)
+/// A Silhouette, or an own copy of one: they are the plotters that speak GPGL.
+fn is_silhouette(preset: &PlotterProfile) -> bool {
+    matches!(preset.protocol, Protocol::Gpgl { .. })
 }
 
 /// `value` inside `range`, the preset's speed or force (`what`).

@@ -5,12 +5,14 @@
 
 use flatcraft_core::document::{Step, Tool};
 use flatcraft_device::{PlotterProfile, Protocol, TransportSpec};
+use serde_json::{Value, json};
 
 use super::{
-    MachineTool, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset,
-    half_of_blade_size, half_of_size, list_before, preset_of, usable,
+    MachineTool, TOOL_GONE, blade_name, checked_angle, checked_name, checked_offset, is_silhouette,
+    list_before, preset_of, usable,
 };
-use crate::jobs::FrozenJob;
+use crate::jobs::state::CheckReason;
+use crate::jobs::{FrozenJob, JobId, JobState};
 use crate::machines::{self, Machine, MachineId, Machines, blade_of_cuts};
 use crate::session::Session;
 use crate::step_tools::steered_mm;
@@ -38,18 +40,12 @@ pub struct BladeQuestion {
     /// The offsets the blade files name for 45 and for 60 degrees here, mm.
     pub at_45: Option<f64>,
     pub at_60: Option<f64>,
-    /// It is a Silhouette, whose blades have a size that is easy to take for
-    /// the offset ([`half_of_blade_size`]).
-    pub sizes: bool,
+    /// The angle somebody said already, while the blade is steered with
+    /// another offset than the blade files name for it.
+    pub angle_deg: Option<f64>,
 }
 
 impl BladeQuestion {
-    /// Half of the typed `offset_mm` when that looks like the size of the
-    /// blade.
-    pub fn half_of_size(&self, offset_mm: f64) -> Option<f64> {
-        self.sizes.then(|| half_of_size(offset_mm)).flatten()
-    }
-
     pub fn named(&self, angle_deg: f64) -> Option<f64> {
         if angle_deg == 45.0 {
             self.at_45
@@ -121,6 +117,34 @@ pub enum BladeOfJob {
     Older { was_mm: f64, now_mm: f64 },
 }
 
+impl BladeOfJob {
+    /// The line of the start check about it: the window and an agent have
+    /// the same words.
+    pub fn line(&self) -> String {
+        // As the fields of the window show an offset.
+        let mm = |v: f64| (v * 1000.0).round() / 1000.0;
+        match self {
+            BladeOfJob::NotKnown { name, again } => {
+                // A job run again keeps its bytes, so a new send of it sets
+                // nothing.
+                let how = if *again {
+                    "Pick your blade in Machines for the next job."
+                } else {
+                    "To set it, cancel this job, pick your blade in Machines and send it again."
+                };
+                format!(
+                    "FlatCraft does not know which blade is in your {name}. With the wrong offset small circles do not close. {how}"
+                )
+            }
+            BladeOfJob::Older { was_mm, now_mm } => format!(
+                "This job was made with a blade offset of {} mm, and your blade has {} mm now. To use that, cancel this job and send it again.",
+                mm(*was_mm),
+                mm(*now_mm)
+            ),
+        }
+    }
+}
+
 /// Whether the cuts of `preset` go to a real cutter that takes the path as
 /// FlatCraft steers it: a plotter on USB, or an HPGL file for one. A GPGL file
 /// is for a plotter that corrects the corners itself, and the simulator moves
@@ -135,18 +159,41 @@ fn steers_a_cutter(preset: &PlotterProfile) -> bool {
 }
 
 impl Session {
-    /// Whether somebody said which blade the machine `m` cuts with: its
-    /// angle, or an offset, of the blade or in the preset. `None` where it
-    /// makes no difference: FlatCraft steers no blade there
-    /// ([`steers_a_cutter`]).
+    /// Whether somebody said which blade the machine `m` cuts with
+    /// ([`Session::blade_said`]). `None` where there is nothing to ask:
+    /// FlatCraft steers no blade there ([`steers_a_cutter`]), or it is a
+    /// Silhouette, whose preset has the right offset.
     pub fn blade_known(&self, m: &Machine) -> Option<bool> {
+        let preset = self.profiles.plotter(&m.profile_id).ok()?;
+        if is_silhouette(&preset) {
+            return None;
+        }
+        self.blade_said(m)
+    }
+
+    /// Whether the blade in `m` can be picked from the list of blades: nobody
+    /// said yet which one it is. Also on a Silhouette, which is never asked.
+    pub fn blade_to_pick(&self, m: &Machine) -> bool {
+        self.blade_said(m) == Some(false)
+    }
+
+    /// Whether the offset of the blade in `m` is one somebody chose: typed
+    /// for the blade or in the preset. The angle alone sets none, so it counts
+    /// only while the blade files name no other offset for it than the one the
+    /// blade is steered with. `None` where FlatCraft steers no blade.
+    fn blade_said(&self, m: &Machine) -> Option<bool> {
         let preset = self.profiles.plotter(&m.profile_id).ok()?;
         if preset.id != m.profile_id || !steers_a_cutter(&preset) {
             return None;
         }
         let steered = steered_mm(&preset)?;
-        let blade = m.blade_tool();
-        let said = blade.is_some_and(|t| t.angle_deg.is_some() || t.offset_mm.is_some());
+        let fits = |deg: f64| {
+            let named = self.named_offset(&m.profile_id, deg);
+            named.is_none_or(|mm| (mm - steered).abs() <= SAME_MM)
+        };
+        let said = m
+            .blade_tool()
+            .is_some_and(|t| t.offset_mm.is_some() || t.angle_deg.is_some_and(fits));
         Some(said || self.offset_is_typed(&preset, steered))
     }
 
@@ -182,7 +229,7 @@ impl Session {
             offset_mm: steered_mm(&preset)?,
             at_45: self.named_offset(&m.profile_id, 45.0),
             at_60: self.named_offset(&m.profile_id, 60.0),
-            sizes: half_of_blade_size(&preset, 0.9).is_some(),
+            angle_deg: m.blade_tool().and_then(|t| t.angle_deg),
         })
     }
 
@@ -263,10 +310,35 @@ impl Session {
         })
     }
 
+    /// Puts what the start check of `job` says about its blade first into the
+    /// `info` of the check in `reply`, for an agent. It is looked up now, as
+    /// the window does: the person may have picked the blade while the job
+    /// waits.
+    pub(crate) fn tell_blade(&self, job: JobId, reply: &mut Value) {
+        let Some(info) = reply
+            .pointer_mut("/check/info")
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        let folder = |state: &JobState| matches!(state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
+        if self.jobs.get(job).is_none_or(|j| folder(&j.state)) {
+            return;
+        }
+        let blade = self.jobs.frozen(job).and_then(|j| self.blade_of_job(&j));
+        if let Some(blade) = blade {
+            info.insert(0, json!(blade.line()));
+        }
+    }
+
     /// The offset `job` was made with, mm, while nobody said which blade cuts
-    /// it: that of its frozen step.
+    /// it: that of its frozen step. `None` for a job run again: it keeps the
+    /// bytes of its first run, whatever the preset has now.
     pub fn unknown_offset_of_job(&self, job: &FrozenJob) -> Option<f64> {
-        if !matches!(self.blade_of_job(job), Some(BladeOfJob::NotKnown { .. })) {
+        if !matches!(
+            self.blade_of_job(job),
+            Some(BladeOfJob::NotKnown { again: false, .. })
+        ) {
             return None;
         }
         let m = self.machines.get(&job.machine)?;
@@ -291,7 +363,7 @@ impl Session {
         let angle_deg = checked_angle(angle_deg)?;
         let typed = typed_mm.map(checked_offset).transpose()?;
         self.store_answer(machine, |s, m| {
-            if m.remembered.blade_answered {
+            if m.remembered.blade_answered || s.blade_known(m) != Some(false) {
                 return Err(ANSWERED.into());
             }
             s.said_angle(m, angle_deg, typed)
@@ -345,7 +417,7 @@ impl Session {
         said: impl FnOnce(&Self, &Machine) -> Result<Said, String>,
     ) -> Result<BladeSet, String> {
         self.update_machine(machine, |s, m| {
-            if s.blade_known(m) != Some(false) {
+            if !s.blade_to_pick(m) {
                 return Err(ANSWERED.into());
             }
             s.no_job_cuts(machine)?;
@@ -451,7 +523,8 @@ impl Session {
     }
 
     /// "Show all hints" in Settings: asks again about every machine whose
-    /// blade is still not known.
+    /// blade is still not known. What cannot be written is not done: the
+    /// session stays with the machines as they were.
     pub fn ask_blades_again(&mut self) -> std::io::Result<()> {
         let left: Vec<MachineId> = (self.machines.list.iter())
             .filter(|m| m.remembered.blade_answered && self.blade_known(m) == Some(false))
@@ -460,12 +533,17 @@ impl Session {
         if left.is_empty() {
             return Ok(());
         }
+        let mut before = None;
         let (fresh, written) = Machines::update(&self.config_dir, &self.machines, |all| {
+            before = Some(all.clone());
             for m in all.list.iter_mut().filter(|m| left.contains(&m.id)) {
                 m.remembered.blade_answered = false;
             }
         });
-        self.take_machines(fresh);
+        self.take_machines(match &written {
+            Ok(()) => fresh,
+            Err(_) => before.unwrap_or(fresh),
+        });
         written
     }
 }

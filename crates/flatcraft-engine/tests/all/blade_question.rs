@@ -215,10 +215,10 @@ fn an_answer_gives_the_blade_its_angle_and_the_offset_of_the_file() {
 
 #[test]
 fn a_typed_offset_is_never_asked() {
-    for more in ["offset_mm = 0.31\n", "angle_deg = 45.0\n"] {
+    for angle in ["", "angle_deg = 45.0\n"] {
         let d = dirs();
-        let s = session_with(&d, &listed(JINKA, more));
-        assert!(!asks(&s), "{more}");
+        let s = session_with(&d, &listed(JINKA, &format!("{angle}offset_mm = 0.31\n")));
+        assert!(!asks(&s), "{angle}");
     }
     // Typed on the Machine tab while the question is open.
     let d = dirs();
@@ -230,14 +230,72 @@ fn a_typed_offset_is_never_asked() {
     assert!(!asks(&s) && !asks(&again(&d)));
 }
 
+/// The angle alone sets no offset: a 45 degree blade would go on with the
+/// 0.23 mm of the preset, which is the value for 60 degrees.
+#[test]
+fn an_angle_without_its_offset_is_still_asked() {
+    let of = |preset: &str, angle: f64| {
+        let d = dirs();
+        own_preset(&d, JINKA, &host(0.31));
+        let text = listed(preset, &format!("angle_deg = {angle:?}\n"));
+        let mut s = session_with(&d, &text);
+        (asks(&s), known(&mut s))
+    };
+    let open = (true, json!(false));
+    let said = (false, json!(true));
+    // As 0.5.0 stores the angle of the first blade.
+    assert_eq!(of(JINKA, 45.0), open);
+    assert_eq!(of(JINKA, 60.0), said, "it is steered with that offset");
+    assert_eq!(of(JINKA, 30.0), said, "no file names an offset for it");
+    assert_eq!(of(VEVOR, 45.0), said, "its preset has that offset");
+    assert_eq!(
+        of("mine", 45.0),
+        said,
+        "the person typed 0.31 in the preset"
+    );
+
+    // One click answers it, and its Undo keeps the angle.
+    let d = dirs();
+    let mut s = session_with(&d, &listed(JINKA, "angle_deg = 45.0\n"));
+    let set = s.answer_blade(&garage(), 45.0, None).unwrap();
+    assert_eq!((set.was_mm, set.offset_mm), (0.23, 0.38));
+    assert!(!asks(&s) && !asks(&again(&d)));
+    s.take_blade_back(&garage(), &set).unwrap();
+    let blade = stored(&d).blade_tool().unwrap().clone();
+    assert_eq!((blade.angle_deg, blade.offset_mm), (Some(45.0), None));
+    assert!(asks(&s));
+    // Put away: the list in Machines still sets it.
+    s.leave_blade_question(&garage()).unwrap();
+    s.pick_blade(&garage(), &PickedBlade::Angle(45.0)).unwrap();
+    assert_eq!(stored(&d).blade_tool().unwrap().offset_mm, Some(0.38));
+}
+
+/// "Add tool..." asks for the angle of the blade that is in the machine.
+#[test]
+fn an_angle_said_in_the_dialog_leaves_the_question_open() {
+    for (angle, open) in [(45.0, true), (60.0, false)] {
+        let d = dirs();
+        let mut s = session_with(&d, &plain(JINKA));
+        let new = NewTool::Blade {
+            numbered_cap: false,
+            angle_deg: 60.0,
+            offset_mm: 0.23,
+            name: "Second".into(),
+        };
+        s.add_tool(&garage(), new, Some(angle)).unwrap();
+        assert_eq!(stored(&d).tools[0].angle_deg, Some(angle));
+        assert_eq!(asks(&s), open, "{angle}");
+    }
+}
+
 #[test]
 fn an_offset_typed_in_the_preset_counts() {
     // (what the preset inherits from, its offset, whether it is typed)
     for (from, mm, typed) in [
         (JINKA, 0.38, true),
         (JINKA, 0.23, false),
-        (CAMEO, 0.5, true),
-        (CAMEO, 0.45, false),
+        (VEVOR, 0.4, true),
+        (VEVOR, 0.25, false),
     ] {
         let d = dirs();
         own_preset(&d, from, &host(mm));
@@ -260,10 +318,9 @@ fn firmware_is_never_asked() {
     let mut s = session_with(&d, &plain(CAMEO));
     assert!(!asks(&s));
     assert!(s.answer_blade(&garage(), 45.0, Some(0.4)).is_err());
-    // FlatCraft steers the blade now.
+    // FlatCraft steers the blade now, and still never asks: the offset of a
+    // Silhouette is known.
     switch(&mut s, "mine");
-    assert!(asks(&s));
-    switch(&mut s, CAMEO);
     assert!(!asks(&s));
     // Nor is a file for such a plotter, or another app.
     for preset in ["file-output-gpgl-cameo2", "cricut-design-space-svg"] {
@@ -330,6 +387,43 @@ fn an_hpgl_file_is_asked_about_and_gets_the_answer() {
     assert!(!asks(&s) && !step_asks(&s));
     assert_eq!(known(&mut s), json!(true));
     assert_ne!(bytes(&s), before);
+}
+
+/// A Silhouette is never asked, also when FlatCraft steers its blade: the
+/// 0.45 mm of its preset is right. The list of blades still sets another one.
+#[test]
+fn no_blade_question_on_a_silhouette() {
+    for more in ["", "angle_deg = 45.0\n"] {
+        let d = dirs();
+        own_preset(&d, CAMEO, &host(0.45));
+        let mut s = session_with(&d, &listed("mine", more));
+        with_a_star(&mut s, "mine");
+        assert!(!asks(&s) && !step_asks(&s));
+        assert_eq!(known(&mut s), Value::Null);
+        let job = frozen(&s);
+        assert_eq!(s.blade_of_job(&job), None);
+        assert_eq!(s.unknown_offset_of_job(&job), None);
+        s.leave_blade_question(&garage()).unwrap();
+        assert!(!s.blade_questions_left());
+        assert!(s.answer_blade(&garage(), 45.0, Some(0.3)).is_err());
+        // No blade file names an offset for 45 degrees there: that is said.
+        let picked = s.pick_blade(&garage(), &named("graphtec-cb09"));
+        assert_eq!(picked.is_ok(), more.is_empty(), "{picked:?}");
+    }
+    // Picked with an offset that differs: a job of before says so.
+    let d = dirs();
+    own_preset(&d, CAMEO, &host(0.45));
+    let mut s = session_with(&d, &plain("mine"));
+    with_a_star(&mut s, "mine");
+    let job = frozen(&s);
+    let picked = PickedBlade::Typed {
+        angle_deg: 60.0,
+        offset_mm: 0.5,
+    };
+    s.pick_blade(&garage(), &picked).unwrap();
+    let (was_mm, now_mm) = (0.45, 0.5);
+    let older = BladeOfJob::Older { was_mm, now_mm };
+    assert_eq!(s.blade_of_job(&job), Some(older));
 }
 
 /// A file for a Cameo 2 is not asked about, whatever its copy says.
@@ -436,12 +530,18 @@ fn an_older_skycut_cuts_as_before() {
     }
 }
 
-/// A preset no blade file knows, of the person: nothing is guessed.
+/// Blade files without an offset for this plotter: nothing is guessed.
 #[test]
 fn without_a_value_nothing_is_guessed() {
     let d = dirs();
-    own_preset(&d, CAMEO, &host(0.45));
-    let mut s = session_with(&d, &plain("mine"));
+    let mut s = session_with(&d, &plain(JINKA));
+    let mut db = (*flatcraft_materials::Database::shipped()).clone();
+    for blade in db.blades.values_mut() {
+        blade.offsets.clear();
+    }
+    let own = s.materials.data.own.clone();
+    let db = vec![std::sync::Arc::new(db)];
+    s.replace_materials(flatcraft_materials::Materials::new(db, own));
     let q = s.blade_question(&garage()).unwrap();
     assert_eq!((q.named(45.0), q.named(60.0)), (None, None));
     let before = file(&d);
@@ -490,6 +590,19 @@ fn hints_again_ask_only_for_unknown_blades() {
     assert!(s.blade_question(&shed).is_some());
     assert!(!asks(&s) && !asks(&again(&d)));
     assert!(!s.blade_questions_left());
+}
+
+/// What could not be written is not in the session either.
+#[test]
+fn hints_again_that_are_not_saved_leave_no_trace() {
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    s.leave_blade_question(&garage()).unwrap();
+    let before = s.machines.clone();
+    std::fs::write(d.config.path().join(FILE_NAME), "garbage [").unwrap();
+    assert!(s.ask_blades_again().is_err());
+    assert_eq!(s.machines, before);
+    assert!(!asks(&s) && s.blade_questions_left());
 }
 
 #[test]
@@ -710,8 +823,68 @@ fn a_repeated_job_says_so_with_its_unknown_blade() {
     let name = "Garage".to_string();
     let said = BladeOfJob::NotKnown { name, again: true };
     assert_eq!(s.blade_of_job(&job), Some(said));
+    // It keeps the offset of its first run: no line names the one of now.
+    assert_eq!(s.unknown_offset_of_job(&job), None);
     s.answer_blade(&garage(), 45.0, None).unwrap();
     assert_eq!(s.blade_of_job(&job), None);
+}
+
+const NOT_KNOWN: &str = "FlatCraft does not know which blade is in your Garage. With the wrong offset small circles do not close. To set it, cancel this job, pick your blade in Machines and send it again.";
+
+/// An agent reads the lines about the blade that the person sees at the
+/// start check, in every reply with that check, as they are now.
+#[test]
+fn an_agent_reads_the_lines_about_the_blade() {
+    use flatcraft_engine::unlocked::execute;
+    let d = dirs();
+    let mut s = session_with(&d, &plain(JINKA));
+    with_a_star(&mut s, JINKA);
+    let fake = crate::save_file::Fake(Default::default(), None);
+    s.use_transports(Box::new(fake));
+    s.has_ui = true;
+    let s = std::sync::Mutex::new(s);
+    let sent = execute(&s, "job.send", json!({}), Origin::Agent).unwrap();
+    assert_eq!(sent["state"], "waiting", "{sent}");
+    assert_eq!(sent["check"]["info"][0], NOT_KNOWN);
+    let id = sent["job_id"].clone();
+    let info = || {
+        let get = |under_lock: bool| {
+            let params = json!({ "id": id });
+            if under_lock {
+                let mut s = s.lock().unwrap();
+                s.execute("jobs.get", params, Origin::Agent).unwrap()
+            } else {
+                execute(&s, "jobs.get", params, Origin::Agent).unwrap()
+            }
+        };
+        let list = execute(&s, "jobs.list", json!({}), Origin::Agent).unwrap();
+        let all = [get(false), get(true), list["queue"][0].clone()];
+        let [a, b, c] = all.map(|j| j["check"]["info"].clone());
+        assert!(a == b && b == c, "{a} {b} {c}");
+        a
+    };
+    assert_eq!(info()[0], NOT_KNOWN);
+    // Said once, however often it is read.
+    let lines = info().as_array().unwrap().clone();
+    assert_eq!(lines.iter().filter(|l| *l == NOT_KNOWN).count(), 1);
+    let answer = |mm| {
+        let mut s = s.lock().unwrap();
+        s.answer_blade(&garage(), 45.0, mm).unwrap()
+    };
+    let set = answer(None);
+    assert_eq!(
+        info()[0],
+        "This job was made with a blade offset of 0.23 mm, and your blade has 0.38 mm now. To use that, cancel this job and send it again."
+    );
+    let left = info().as_array().unwrap().len();
+    assert_eq!(left, lines.len(), "one line in place of the other");
+    let back = s.lock().unwrap().take_blade_back(&garage(), &set);
+    back.unwrap();
+    // The same offset as the job has: nothing to say.
+    answer(Some(0.23));
+    assert_eq!(info().as_array().unwrap().len(), left - 1);
+    let gone = execute(&s, "jobs.cancel", json!({ "id": id }), Origin::Agent).unwrap();
+    assert!(gone["check"].is_null(), "{gone}");
 }
 
 #[test]

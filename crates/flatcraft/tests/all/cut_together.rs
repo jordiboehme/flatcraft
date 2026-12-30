@@ -1202,6 +1202,44 @@ fn save_as_file() {
     );
 }
 
+/// A sheet saved for a plotter whose blade nobody named says the offset it
+/// was made with, once.
+#[test]
+fn a_saved_sheet_with_an_unknown_blade_says_so_once() {
+    const JINKA: &str = "jinka-xl-pro-721";
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let machine = common::held::add_machine(&s, JINKA, "Garage", None);
+    run(&s, "job.set_plotter", json!({ "id": JINKA }));
+    let designs = [("Rocket", 40.0, 30.0, 1), ("Fox", 40.0, 30.0, 1)];
+    fill(&s, &machine, "roll", CARD, &designs);
+    let files = ["a.plt", "b.plt"].map(|n| dir.path().join(n));
+    let picker = FakePicker::answering(files.clone());
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let mut said = Vec::new();
+    for (file, design) in files.iter().zip(["Rocket", "Fox"]) {
+        tick(&mut h, design);
+        app_mut(&mut h).ui.toasts.clear();
+        button(&h, CUT_MENU.into()).click();
+        h.run_plan();
+        button(&h, ITEM.into()).click();
+        h.run_plan();
+        step_until(&mut h, "the file", |h| {
+            file.exists() && !app(h).file_save.busy()
+        });
+        steps(&mut h, 2);
+        let toasts = app(&h).ui.toasts.iter();
+        let details = toasts.filter_map(|t| t.detail.clone());
+        said.push(details.filter(|d| d.contains("0.23 mm")).count());
+        let g = s.lock().unwrap();
+        let m = g.machines.get(&machine).unwrap();
+        assert!(m.remembered.blade_answered);
+    }
+    assert_eq!(said, [1, 0]);
+}
+
 /// The file of a click that did not wait for the plan is the same.
 #[test]
 fn save_as_file_before_the_plan_is_there() {

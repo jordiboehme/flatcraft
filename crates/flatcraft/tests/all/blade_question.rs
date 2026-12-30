@@ -108,6 +108,20 @@ fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
     count(h, text) > before
 }
 
+/// Picks the blade that is in the machine in its list of tools.
+fn show_the_blade(h: &mut AppHarness, s: &SharedSession, id: &MachineId) {
+    let name = machine(s, id).blade_tool().unwrap().name.clone();
+    let marked = format!("{name}, in the machine");
+    h.query_all_by_role(Role::Button)
+        .find(|n| {
+            let l = n.accesskit_node().label().unwrap_or_default();
+            l == name || l == marked
+        })
+        .unwrap_or_else(|| panic!("no row {name}"))
+        .click();
+    run(h);
+}
+
 fn blades_open(h: &AppHarness) -> bool {
     let search = "Search the blades";
     h.query_by_role_and_label(Role::TextInput, search).is_some()
@@ -193,7 +207,7 @@ fn a_click_on_45_sets_the_offset_of_the_blade_file() {
 }
 
 const PACKET: &str = "Does the packet name another offset? Then take that one.";
-const THICK: &str = "Blades for thick material often have 0.50 mm.";
+const THICK: &str = "Blades for thick material often have 0.5 mm.";
 const CHANGE: &str = "Change...";
 
 /// Nowhere does the app say which manual a value is from.
@@ -306,8 +320,27 @@ fn change_says_when_the_blade_is_gone() {
     assert_eq!(count(&h, "Set to 0.25 mm"), 0);
 }
 
-/// Garage with a preset of the person's own that no blade file knows.
-fn own_garage(dir: &tempfile::TempDir) -> (SharedSession, MachineId) {
+/// The blade files, with an offset for the plotters or without any.
+fn blade_files(s: &SharedSession, offsets: bool) {
+    let mut db = (*flatcraft_materials::Database::shipped()).clone();
+    for blade in db.blades.values_mut().filter(|_| !offsets) {
+        blade.offsets.clear();
+    }
+    let mut g = s.lock().unwrap();
+    let own = g.materials.data.own.clone();
+    let db = vec![std::sync::Arc::new(db)];
+    g.replace_materials(flatcraft_materials::Materials::new(db, own));
+}
+
+/// Garage where no blade file names an offset.
+fn no_offsets_garage(dir: &tempfile::TempDir) -> (SharedSession, MachineId) {
+    let (s, id) = garage(dir, JINKA);
+    blade_files(&s, false);
+    (s, id)
+}
+
+/// Garage is a Silhouette whose blade FlatCraft steers.
+fn silhouette_garage(dir: &tempfile::TempDir) -> (SharedSession, MachineId) {
     let plotters = dir.path().join("profiles/plotters");
     std::fs::create_dir_all(&plotters).unwrap();
     let text = format!(
@@ -320,7 +353,7 @@ fn own_garage(dir: &tempfile::TempDir) -> (SharedSession, MachineId) {
 #[test]
 fn no_value_known_asks_for_the_offset() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, id) = own_garage(&dir);
+    let (s, id) = no_offsets_garage(&dir);
     let before = file(&dir);
     let mut h = prepare(&dir, &s, &id);
     click(&mut h, "45°");
@@ -406,6 +439,61 @@ fn a_plotter_that_steers_itself_shows_no_card() {
     let mut h = prepare(&dir, &s, &id);
     assert_eq!(count(&h, ASKS), 0);
     go(&mut h, Workspace::Machines);
+    assert_eq!(count(&h, ASKS), 0);
+}
+
+/// Nor does a Silhouette whose blade FlatCraft steers: its offset is known.
+/// Its blade can still be picked in Machines, and a file says nothing.
+#[test]
+fn a_silhouette_shows_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = silhouette_garage(&dir);
+    let mut h = prepare(&dir, &s, &id);
+    assert_eq!(count(&h, ASKS), 0);
+    go(&mut h, Workspace::Machines);
+    assert_eq!(count(&h, ASKS), 0);
+    s.lock().unwrap().list_the_blade(&id).unwrap();
+    run(&mut h);
+    show_the_blade(&mut h, &s, &id);
+    open_blades(&mut h);
+    click(&mut h, "Graphtec");
+    pick_blade(&mut h, "Graphtec CB09");
+    assert_eq!(offset(&s, &id), Some(0.45));
+}
+
+fn ready(h: &AppHarness, angle: &str) -> bool {
+    let button = h.get_by_role_and_label(Role::Button, angle);
+    button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// "Add tool..." asks for the angle of the blade that is in the machine. That
+/// sets no offset, so the question stays, with that answer ready.
+#[test]
+fn an_angle_said_in_the_dialog_is_one_click_from_its_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id) = garage(&dir, JINKA);
+    let mut h = machines(&dir, &s, &id);
+    assert!(!ready(&h, "45°") && !ready(&h, "60°"));
+    click(&mut h, "Add tool...");
+    let there = "The blade in the machine now: 45°";
+    h.get_by_role_and_label(Role::RadioButton, there).click();
+    run(&mut h);
+    click(&mut h, "Add tool");
+    let blade = machine(&s, &id).blade_tool().unwrap().clone();
+    assert_eq!((blade.angle_deg, blade.offset_mm), (Some(45.0), None));
+    app_mut(&mut h).ui.toasts.clear();
+    for at in [Workspace::Prepare, Workspace::Machines] {
+        go(&mut h, at);
+        assert_eq!(count(&h, ASKS), 1, "{at:?}");
+        assert!(ready(&h, "45°") && !ready(&h, "60°"), "{at:?}");
+    }
+    // The field of the tool says what is known.
+    show_the_blade(&mut h, &s, &id);
+    let shown = h.get_by_role_and_label(Role::ComboBox, "Blade");
+    let shown = shown.accesskit_node().value();
+    assert_eq!(shown.as_deref(), Some("45° blade"));
+    click(&mut h, "45°");
+    assert_eq!(offset(&s, &id), Some(0.38));
     assert_eq!(count(&h, ASKS), 0);
 }
 
@@ -785,24 +873,19 @@ fn show_all_hints_waits_to_be_stored() {
     assert_eq!(ways(&mut h), [false; 2]);
 }
 
-/// The preset is another one now, whose blade file knows the offset.
+/// The blade files know the offset now.
 #[test]
 fn a_half_typed_answer_goes_when_the_offset_is_known() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, id) = own_garage(&dir);
+    let (s, id) = no_offsets_garage(&dir);
     let mut h = machines(&dir, &s, &id);
-    let preset = |to: &str| {
-        let mut g = s.lock().unwrap();
-        g.machines.put_profile(&id, to);
-        g.machines.save(dir.path()).unwrap();
-    };
     click(&mut h, "45°");
     type_offset(&mut h, "0.3");
-    for to in [JINKA, "mine"] {
-        preset(to);
+    for offsets in [true, false] {
+        blade_files(&s, offsets);
         run(&mut h);
-        assert_eq!(count(&h, "FlatCraft knows no offset"), 0, "{to}");
-        assert_eq!(count(&h, text::WHY_IT_MATTERS), 1, "{to}");
+        assert_eq!(count(&h, "FlatCraft knows no offset"), 0, "{offsets}");
+        assert_eq!(count(&h, text::WHY_IT_MATTERS), 1, "{offsets}");
     }
     assert_eq!(offset(&s, &id), None);
 }
@@ -927,10 +1010,11 @@ fn says_we(t: &str) -> bool {
 fn the_start_check_says_what_helps() {
     let name = "Garage".to_string();
     let line = |again| {
-        text::job_line(&BladeOfJob::NotKnown {
+        BladeOfJob::NotKnown {
             name: name.clone(),
             again,
-        })
+        }
+        .line()
     };
     let first = "FlatCraft does not know which blade is in your Garage. With the wrong offset small circles do not close.";
     assert_eq!(
@@ -939,7 +1023,9 @@ fn the_start_check_says_what_helps() {
             "{first} To set it, cancel this job, pick your blade in Machines and send it again."
         )
     );
-    assert_eq!(line(true), first);
+    // Its bytes stay, so there is nothing to send again.
+    let next = "Pick your blade in Machines for the next job.";
+    assert_eq!(line(true), format!("{first} {next}"));
 }
 
 #[test]
@@ -951,7 +1037,7 @@ fn the_texts_are_plain() {
         offset_mm: 0.23,
         at_45: Some(0.38),
         at_60: None,
-        sizes: true,
+        angle_deg: Some(45.0),
     };
     let unknown = |again| BladeOfJob::NotKnown {
         name: "Garage".into(),
@@ -1006,9 +1092,9 @@ fn the_texts_are_plain() {
     let nobody = guide.iter().filter(|t| t.contains("Knife compensation"));
     assert_eq!(nobody.count(), 3);
     for t in guide.iter().map(String::as_str).chain([
-        &*text::job_line(&unknown(false)),
-        &text::job_line(&unknown(true)),
-        &text::job_line(&older),
+        &*unknown(false).line(),
+        &unknown(true).line(),
+        &older.line(),
         &text::angle_card(&q, 45.0),
         &text::angle_card(&q, 60.0),
         &text::title(&q.name),
@@ -1084,28 +1170,13 @@ fn the_blade_is_picked_from_the_notice_of_a_file() {
     assert!(machine(&s, &id).remembered.blade_answered);
 }
 
-/// The field of the question says it too.
-#[test]
-fn the_question_knows_the_size_of_a_blade() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, id) = own_garage(&dir);
-    let mut h = prepare(&dir, &s, &id);
-    click(&mut h, "45°");
-    type_offset(&mut h, "0.9");
-    assert_eq!(count(&h, "The offset is half of it: 0.45 mm."), 1);
-    click(&mut h, "Use 0.45");
-    assert_eq!(count(&h, "That looks like the size"), 0);
-    click(&mut h, text::SET);
-    assert_eq!(offset(&s, &id), Some(0.45));
-}
-
 /// No blade file names an offset for a 45° blade here. The angle is kept
 /// until the offset is typed, and stored with it.
 #[test]
 fn a_picked_angle_waits_for_its_offset() {
     for typed in [Some("0.3"), None] {
         let dir = tempfile::tempdir().unwrap();
-        let (s, id) = own_garage(&dir);
+        let (s, id) = no_offsets_garage(&dir);
         let mut h = prepare(&dir, &s, &id);
         click(&mut h, text::ANOTHER);
         pick_blade(&mut h, "45° blade");

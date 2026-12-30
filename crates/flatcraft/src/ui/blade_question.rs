@@ -5,14 +5,13 @@
 
 use egui::{Align, Layout, RichText, Ui, vec2};
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
-use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::{FrozenJob, JobId};
 use flatcraft_engine::machine_tools::{
-    ANSWERED, BladeOfJob, BladeQuestion, BladeSet, PickedBlade, blade_name, checked_offset,
+    ANSWERED, BladeQuestion, BladeSet, PickedBlade, blade_name, checked_offset,
 };
 use flatcraft_engine::machines::{self, MachineId, MachineKind};
 
 use super::inspector::blocks::{self, HIDE_TIP_TARGET};
-use super::machines::blade_picker;
 use super::settings::set_name;
 use super::theme::Tokens;
 use super::toasts::ToastAction;
@@ -41,7 +40,7 @@ pub const BACK_CARD: &str =
 /// Under a value of the blade files: what is printed on the packet wins.
 pub const PACKET: &str = "Does the packet name another offset? Then take that one.";
 /// The same after 60 degrees, where the values differ most.
-pub const THICK: &str = "Blades for thick material often have 0.50 mm.";
+pub const THICK: &str = "Blades for thick material often have 0.5 mm.";
 /// The button beside the Undo of an answer.
 pub const CHANGE: &str = "Change...";
 pub const CHANGE_CARD: &str = "Opens the blade in Machines, where you type another offset.";
@@ -125,27 +124,6 @@ pub fn file_line(offset_mm: f64) -> String {
     )
 }
 
-/// The line of a start check about the blade of its job.
-pub fn job_line(blade: &BladeOfJob) -> String {
-    match blade {
-        BladeOfJob::NotKnown { name, again } => {
-            let how = if *again {
-                ""
-            } else {
-                " To set it, cancel this job, pick your blade in Machines and send it again."
-            };
-            format!(
-                "FlatCraft does not know which blade is in your {name}. With the wrong offset small circles do not close.{how}"
-            )
-        }
-        BladeOfJob::Older { was_mm, now_mm } => format!(
-            "This job was made with a blade offset of {} mm, and your blade has {} mm now. To use that, cancel this job and send it again.",
-            mm(*was_mm),
-            mm(*now_mm)
-        ),
-    }
-}
-
 fn mm(v: f64) -> String {
     super::machines::tools::millimetres(v)
 }
@@ -223,7 +201,7 @@ pub(crate) fn show(
                 answer = Some(Answer::Leave);
             }
             let asked = match typing(ui.ctx(), q) {
-                Some(typed) => type_offset(ui, t, q, typed, why),
+                Some(typed) => type_offset(ui, t, typed, why),
                 None => pick(ui, t, q, why),
             };
             answer = answer.take().or(asked);
@@ -281,18 +259,34 @@ fn controls(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 fn button(ui: &mut Ui, label: &str, card: &str, why: Option<&str>) -> bool {
-    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    add_button(ui, egui::Button::new(label), label, card, why)
+}
+
+fn add_button(
+    ui: &mut Ui,
+    button: egui::Button<'_>,
+    label: &str,
+    card: &str,
+    why: Option<&str>,
+) -> bool {
+    let r = ui.add_enabled(why.is_none(), button);
     groups::card(&r, label, card, why, false);
     r.clicked()
 }
 
-/// The question with its four answers.
+/// The question with its four answers. The angle somebody said already is
+/// marked: one click gives the blade the offset for it.
 fn pick(ui: &mut Ui, t: &Tokens, q: &BladeQuestion, why: Option<&str>) -> Option<Answer> {
     text(ui, t, WHY_IT_MATTERS);
     let mut answer = None;
     controls(ui, |ui| {
         for angle in [45.0, 60.0] {
-            if button(ui, &angle_label(angle), &angle_card(q, angle), why) {
+            let label = angle_label(angle);
+            let mut b = egui::Button::new(&label);
+            if q.angle_deg == Some(angle) {
+                b = b.selected(true);
+            }
+            if add_button(ui, b, &label, &angle_card(q, angle), why) {
                 if q.named(angle).is_some() {
                     answer = Some(Answer::Angle(angle, None));
                 } else {
@@ -317,13 +311,7 @@ fn pick(ui: &mut Ui, t: &Tokens, q: &BladeQuestion, why: Option<&str>) -> Option
 }
 
 /// The offset of a blade no file knows.
-fn type_offset(
-    ui: &mut Ui,
-    t: &Tokens,
-    q: &BladeQuestion,
-    mut typed: Typing,
-    why: Option<&str>,
-) -> Option<Answer> {
+fn type_offset(ui: &mut Ui, t: &Tokens, mut typed: Typing, why: Option<&str>) -> Option<Answer> {
     let before = typed.clone();
     text(ui, t, &where_to_find(typed.angle_deg));
     let mut send = false;
@@ -348,15 +336,6 @@ fn type_offset(
         send |= button(ui, SET, SET_CARD, why.or(empty));
         back = button(ui, BACK, BACK_BUTTON_CARD, None);
     });
-    let value = Field::new(NumKind::Length).eval(&typed.text, None).ok();
-    if let Some(half) = value
-        .and_then(|mm| q.half_of_size(mm))
-        .filter(|_| why.is_none())
-        && blade_picker::size_hint(ui, t, half)
-    {
-        typed.text = mm(half);
-        typed.error = None;
-    }
     if let Some(e) = &typed.error {
         ui.add(egui::Label::new(RichText::new(e).color(t.warn_text)).wrap());
     }
@@ -497,15 +476,22 @@ impl FlatCraftApp {
 
     /// The person's `job` was done. A written file has no start check, so
     /// here it counts as an answer when the question is open for its blade.
-    /// Then its notice says so with the line this returns ([`file_line`]),
-    /// and has the button that leads to the blade.
+    /// See [`Self::saved_passed_by`].
     pub(crate) fn file_passed_by(&mut self, job: JobId) -> Option<(String, ToastAction)> {
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         let job = runner.frozen(job)?;
         if machines::kind(&job.profile) != MachineKind::File {
             return None;
         }
-        let offset_mm = lock(&self.session).unknown_offset_of_job(&job)?;
+        self.saved_passed_by(&job)
+    }
+
+    /// `job` was written into a file, by File Output or "Save as file...".
+    /// With the question open for its blade its notice says so with the line
+    /// this returns ([`file_line`]), and has the button that leads to the
+    /// blade.
+    pub(crate) fn saved_passed_by(&mut self, job: &FrozenJob) -> Option<(String, ToastAction)> {
+        let offset_mm = lock(&self.session).unknown_offset_of_job(job)?;
         self.blade_passed_by(&job.machine);
         let machine = job.machine.clone();
         Some((file_line(offset_mm), ToastAction::PickBlade { machine }))
@@ -517,6 +503,107 @@ impl FlatCraftApp {
         let done = lock(&self.session).leave_blade_question(machine);
         if let Err(why) = done {
             self.toast(Toast::error(why));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use flatcraft_device::link::fake::FakeFinder;
+    use flatcraft_device::{PlotterProfile, ProfileStore, Transport, TransportError};
+    use flatcraft_engine::jobs::runner::OutputFolder;
+    use flatcraft_engine::jobs::state::{CheckReason, JobState};
+    use flatcraft_engine::jobs::{JobRunner, TransportFactory};
+    use flatcraft_engine::machines::Machine;
+    use flatcraft_engine::prefs::Preferences;
+    use flatcraft_engine::session::{Origin, Session};
+    use flatcraft_engine::unlocked;
+    use serde_json::json;
+
+    use super::*;
+    use crate::ui::Workspace;
+
+    const JINKA: &str = "jinka-xl-pro-721";
+    const RECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="40" height="30"/></svg>"#;
+
+    /// Opens no plotter.
+    struct Nothing;
+
+    impl TransportFactory for Nothing {
+        fn open(
+            &self,
+            _: &Machine,
+            _: &PlotterProfile,
+            _: Option<OutputFolder>,
+            _: f64,
+        ) -> Result<Box<dyn Transport + Send>, TransportError> {
+            Err(TransportError::NotAvailable("no plotter".into()))
+        }
+
+        fn profile_now(&self, _: &MachineId) -> Option<PlotterProfile> {
+            ProfileStore::system().plotter(JINKA).ok()
+        }
+    }
+
+    fn app(dir: &Path) -> (FlatCraftApp, Arc<JobRunner>, MachineId) {
+        let text = format!(
+            "[[machine]]\nid = \"m-0000000000000721\"\nname = \"Garage\"\nprofile_id = \"{JINKA}\"\n"
+        );
+        std::fs::write(dir.join(machines::FILE_NAME), text).unwrap();
+        let mut session = Session::with_finder(
+            ProfileStore::load(&dir.join("profiles")).unwrap(),
+            Preferences::default(),
+            true,
+            dir.into(),
+            Arc::new(FakeFinder::new(Vec::new())),
+        );
+        session.use_transports(Box::new(Nothing));
+        for (command, params) in [
+            ("job.set_plotter", json!({ "id": JINKA })),
+            ("object.import_svg", json!({ "name": "rect", "svg": RECT })),
+        ] {
+            session.execute(command, params, Origin::User).unwrap();
+        }
+        let step = session.doc().document.job.steps[0].id;
+        let values = json!({ "id": step, "speed": 5, "force": 10, "passes": 1 });
+        session.execute("steps.set", values, Origin::User).unwrap();
+        let runner = Arc::clone(&session.jobs);
+        let now = Instant::now();
+        let session = Arc::new(Mutex::new(session));
+        let app = FlatCraftApp::new(&egui::Context::default(), session, dir.into())
+            .with_clock(move || now);
+        (app, runner, MachineId("m-0000000000000721".into()))
+    }
+
+    /// A save can end and start its job while Jobs is not shown: whether the
+    /// question is open is asked at that start.
+    #[test]
+    fn a_start_away_from_jobs_counts_as_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, runner, machine) = app(dir.path());
+        let sent = unlocked::execute(&app.session, "job.send", json!({}), Origin::User).unwrap();
+        let job = JobId(sent["job_id"].as_u64().unwrap());
+        app.ui.workspace = Workspace::Prepare;
+        app.pump_start_checks(&egui::Context::default());
+        let Some(JobState::Waiting(check)) = runner.get(job).map(|j| j.state) else {
+            panic!("{sent}");
+        };
+        assert_eq!(check.reason, CheckReason::Start);
+        let answered = |app: &FlatCraftApp| {
+            let s = lock(&app.session);
+            s.machines.get(&machine).unwrap().remembered.blade_answered
+        };
+        assert!(!answered(&app));
+        app.start_job(&runner, job, (check.number, 0), &check.reason, &[]);
+        assert!(answered(&app));
+        let until = Instant::now() + Duration::from_secs(60);
+        while runner.get(job).unwrap().state.is_active() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }

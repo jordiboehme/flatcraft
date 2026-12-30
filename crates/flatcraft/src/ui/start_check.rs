@@ -325,7 +325,8 @@ pub struct StartCheck {
     /// with its line and button on the card; set every frame.
     pub(crate) mark: Option<super::machines_panel::Marked>,
     /// What to say about the blade: nobody told FlatCraft which one it is,
-    /// or it was told after the job was made; set every frame.
+    /// or it was told after the job was made; set every frame in Jobs, only to
+    /// show it.
     pub(crate) blade: Option<BladeOfJob>,
     /// The save area: the person's design has no file or unsaved changes
     /// (only at the check of the first step, with "Offer to save" on).
@@ -1239,8 +1240,7 @@ pub(crate) fn body(
     }
     if let Some(blade) = &open.blade {
         space(ui);
-        let line = super::blade_question::job_line(blade);
-        ui.add(egui::Label::new(RichText::new(line).color(t.warn_text)).wrap());
+        ui.add(egui::Label::new(RichText::new(blade.line()).color(t.warn_text)).wrap());
     }
     // The lines about the blade or pen first, easy to notice: values set
     // for another blade can spoil the cut. No frame, so "Do this now" stays
@@ -2077,6 +2077,12 @@ impl super::FlatCraftApp {
         reason: &CheckReason,
         lines: &[String],
     ) {
+        // Asked now: the card can be of a frame long ago, when a save ends
+        // away from Jobs.
+        let asked = runner.frozen(job).filter(|frozen| {
+            let blade = super::lock(&self.session).blade_of_job(frozen);
+            matches!(blade, Some(BladeOfJob::NotKnown { .. }))
+        });
         let started = if lines.is_empty() {
             runner.start_if(job, number, step_index, reason, Origin::User, false)
         } else {
@@ -2086,11 +2092,8 @@ impl super::FlatCraftApp {
             // Gone at once: no second press reaches it before the next
             // look at the runner.
             Ok(()) => {
-                let cards = &mut self.ui.start_check.cards;
-                let asked = (cards.iter().find(|c| c.job == job))
-                    .is_some_and(|c| matches!(c.blade, Some(BladeOfJob::NotKnown { .. })));
-                cards.retain(|c| c.job != job);
-                if asked && let Some(frozen) = runner.frozen(job) {
+                self.ui.start_check.cards.retain(|c| c.job != job);
+                if let Some(frozen) = asked {
                     self.blade_passed_by(&frozen.machine);
                 }
             }
