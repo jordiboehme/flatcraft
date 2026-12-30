@@ -106,6 +106,7 @@ pub fn report_url(vid: u16, pid: u16) -> String {
 
 /// The card of a plotter found on USB, to add it as a machine.
 pub fn add_card(name: &str) -> String {
+    let name = super::groups::kept(name);
     format!(
         "Adds the plotter that is plugged in now as a machine called {name}. FlatCraft remembers which plotter it is, so its jobs never go to another one. You can rename it."
     )

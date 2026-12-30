@@ -1118,15 +1118,18 @@ fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> egui::Response {
     ui.painter()
         .set(bg, egui::Shape::rect_filled(rect, t.radius, fill));
     let kind = r.kind.map_or(PRESET_GONE, group_name);
-    let mut text = format!(
-        "{kind}: {}. Click to see and change it on the right.",
-        r.preset
-    );
-    if let Some(untested) = r.untested {
-        text = format!("{text} {}: {untested}", super::devices::UNTESTED);
-    }
+    let text = row_card(kind, &r.preset, r.untested);
     card(&resp, &r.name, &text, None, true);
     resp
+}
+
+/// The card of a machine's row: its kind and its preset, and why it is
+/// marked "Untested", if it is.
+pub fn row_card(kind: &str, preset: &str, untested: Option<&str>) -> String {
+    let preset = super::groups::kept(preset);
+    let text = format!("{kind}: {preset}. Click to see and change it on the right.");
+    let mark = |why| format!(" {}: {why}", super::devices::UNTESTED);
+    super::groups::with_note(&text, &untested.map(mark).unwrap_or_default())
 }
 
 /// A label in the details' label column.

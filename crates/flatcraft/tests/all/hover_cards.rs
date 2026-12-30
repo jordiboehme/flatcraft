@@ -519,10 +519,23 @@ fn a_line_break_in_a_name_ends_no_short_part() {
         save_offer::saves_into(&path),
         home::locate_card(odd, &path),
         flatcraft::ui::report::colour_card(&(odd.to_string(), None, 1)),
+        flatcraft::ui::devices::add_card(odd),
+        flatcraft::ui::manage_machines::row_card("Plotters", odd, None),
     ] {
         assert_eq!(parts(&t).1, None, "{t}");
         assert!(full(&t).contains(odd), "{t}");
     }
+}
+
+/// An empty note changes nothing, and the mark of a machine nobody has
+/// tested yet is a note like the others.
+#[test]
+fn an_empty_note_adds_nothing() {
+    assert_eq!(with_note(&text(), ""), text());
+    assert_eq!(with_note(SHORT, ""), SHORT);
+    let marked = flatcraft::ui::manage_machines::row_card("Plotters", "Cameo 2", Some("Odd\none."));
+    assert_eq!(parts(&marked).1, None, "{marked}");
+    assert!(full(&marked).ends_with("Untested: Odd\none."), "{marked}");
 }
 
 /// The state of a row shows with the short part of its card.

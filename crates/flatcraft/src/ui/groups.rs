@@ -91,8 +91,12 @@ pub fn kept(text: &str) -> String {
 }
 
 /// `text` with `note` behind its short part, so the note shows at once. It
-/// starts with its own space or line breaks, which stay ([`kept`]).
+/// starts with its own space or line breaks, which stay ([`kept`]). An empty
+/// note changes nothing.
 pub fn with_note(text: &str, note: &str) -> String {
+    if note.is_empty() {
+        return text.to_string();
+    }
     let (short, rest) = parts(text);
     let note = kept(note);
     match rest {
