@@ -324,19 +324,21 @@ pub fn rescale(o: &mut Object, f: f64, lib: &FontLibrary) -> Result<(), &'static
                         lines.push(c);
                     }
                 };
-                kurbo::flatten(p.path.elements().iter().copied(), 0.001, |el| match el {
-                    kurbo::PathEl::MoveTo(q) => {
-                        done(&mut c, false);
-                        c.push([(q.x - at.x) * f, (q.y - at.y) * f]);
-                    }
-                    kurbo::PathEl::LineTo(q) => c.push([(q.x - at.x) * f, (q.y - at.y) * f]),
-                    kurbo::PathEl::ClosePath => {
-                        if c.len() > 1 && c.first() == c.last() {
-                            c.pop();
+                flatcraft_path::flatten::lines(p.path.elements().iter().copied(), 0.001, |el| {
+                    match el {
+                        kurbo::PathEl::MoveTo(q) => {
+                            done(&mut c, false);
+                            c.push([(q.x - at.x) * f, (q.y - at.y) * f]);
                         }
-                        done(&mut c, true);
+                        kurbo::PathEl::LineTo(q) => c.push([(q.x - at.x) * f, (q.y - at.y) * f]),
+                        kurbo::PathEl::ClosePath => {
+                            if c.len() > 1 && c.first() == c.last() {
+                                c.pop();
+                            }
+                            done(&mut c, true);
+                        }
+                        kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..) => {}
                     }
-                    kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..) => {}
                 });
                 done(&mut c, false);
             }

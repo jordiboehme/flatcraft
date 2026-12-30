@@ -692,6 +692,8 @@ pub struct JobObject {
     /// not edited before it is converted to paths, so the hints do not
     /// offer Edit shapes.
     pub basic_shape: bool,
+    /// Whether it follows a file on disk, so it can be read again from there.
+    pub linked: bool,
     /// The line, width and hosts of a bridge
     /// ([`flatcraft_core::document::Object::bridge`]); `None` for any
     /// other object.
@@ -799,6 +801,7 @@ impl PartialEq for JobObject {
             && self.text == other.text
             && self.handwriting == other.handwriting
             && self.basic_shape == other.basic_shape
+            && self.linked == other.linked
             && self.bridge == other.bridge
             && crate::cutgeom::same_styles(self.line_styles.as_ref(), other.line_styles.as_ref())
     }
@@ -1378,6 +1381,7 @@ impl JobInput {
                 text: o.text.is_some(),
                 handwriting: o.handwriting.is_some(),
                 basic_shape: o.basic_shape.is_some(),
+                linked: o.link.is_some(),
                 bridge: o.bridge.as_ref().map(crate::bridge::BridgeFacts::of),
                 line_styles: crate::line_styles::resolve(o),
                 original: families.original(o.id).unwrap_or(o.id),

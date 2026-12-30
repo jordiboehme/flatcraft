@@ -14,9 +14,9 @@ use flatcraft_core::document::{Document, ObjectId, Step, StepId};
 use flatcraft_path::ToolpathKind;
 use kurbo::{Point, Rect};
 
-use super::around::{Around, Found, Known, Weeding, as_cut, weeding};
+use super::around::{Around, Found, Known, Lines, Weeding, as_cut, weeding};
 use super::{Look, OnMat, SheetKey, boxes_of_lines, sheet_colour_among, sheet_of};
-use crate::cutgeom::Knife;
+use crate::cutgeom::{Knife, Traced};
 use crate::cutlog;
 use crate::destination::Destination;
 use crate::jobs::state::{FrozenJob, FrozenStep};
@@ -24,12 +24,17 @@ use crate::machines::Machines;
 use crate::machines_problem::ReadError;
 use crate::mirror::CutFlip;
 use crate::outlines;
+use crate::prefs::Preferences;
 use crate::session::{DocState, Session};
 
 /// How much more than its shapes the lines of a job may reach, mm: the
 /// overcut. A job that is known only by its lines counts as too near that much
 /// later.
 const LINES_BEYOND_MM: f64 = 1.0;
+
+/// How far the lines of a plan may be off the ones the design was placed by,
+/// mm: both are curves in short lines.
+const PLANNED_OFF_MM: f64 = 0.01;
 
 /// What a frozen job knows of the earlier cuts.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -90,7 +95,7 @@ impl Ahead {
             beyond_mm: 0.0,
         };
         let around = sheets.around(s, cuts.sheets.clone());
-        let said = cuts.said(&around);
+        let said = cuts.said(&around, planned);
         Self { cuts, said }
     }
 
@@ -101,8 +106,8 @@ impl Ahead {
         outlines::guarded(|| {
             let own = &job.earlier.cuts;
             now = match own.sheets.is_empty() {
-                false => own.now(config_dir),
-                true => Cuts::of_lines(job).now(config_dir),
+                false => own.now(job, config_dir),
+                true => Cuts::of_lines(job).now(job, config_dir),
             }
         });
         now
@@ -138,7 +143,7 @@ impl Cuts {
         cuts
     }
 
-    fn now(&self, config_dir: &Path) -> Option<Vec<String>> {
+    fn now(&self, job: &FrozenJob, config_dir: &Path) -> Option<Vec<String>> {
         let Some(first) = self.sheets.values().next() else {
             return Some(Vec::new());
         };
@@ -152,10 +157,16 @@ impl Cuts {
         let Some(earlier) = earlier.filter(|e| e.on) else {
             return Some(Vec::new());
         };
+        // The settings only when the machine has no distance of its own. A
+        // file that cannot be read counts as the defaults, as at the start.
+        let between_mm = match earlier.distance_mm {
+            Some(mm) => mm,
+            None => (Preferences::read(config_dir).unwrap_or_default()).object_distance(),
+        };
         let log = OnceLock::new();
         let around = Around::over(
             self.sheets.clone(),
-            |key| sheet_of(&earlier, key),
+            |key| sheet_of(&earlier, key, between_mm),
             |key, ticks| {
                 let look = Look {
                     key: key.clone(),
@@ -166,19 +177,56 @@ impl Cuts {
                 Some(Arc::new(Known::read(look, Default::default())))
             },
         );
-        Some(self.said(&around))
+        Some(self.said(&around, &job.steps))
     }
 
-    fn said(&self, around: &Around) -> Vec<String> {
+    /// What there is to say when the job cuts the lines of the steps `planned`.
+    fn said(&self, around: &Around, planned: &[FrozenStep]) -> Vec<String> {
         if around.is_idle() {
             return Vec::new();
         }
         let step = |id: StepId| self.steps.get(&id).cloned();
+        let near = |around: &Around, id: ObjectId, step: StepId| {
+            let off = [self.beyond_mm, PLANNED_OFF_MM];
+            let own = self.lines(planned, id, step);
+            own.is_none_or(|own| around.is_near_lines(step, &own, off))
+        };
+        let lines = Lines {
+            near: &near,
+            beyond_mm: self.beyond_mm,
+        };
         let found = Found {
             warm_up: (self.warm_ups.iter()).any(|(step, line)| around.is_on_line(*step, line)),
-            ..around.found_of(&self.lies, &self.weeding, step, self.beyond_mm)
+            ..around.found_of((&self.lies, &lines), &self.weeding, step)
         };
         found.said(|id| self.objects.get(&id).map(String::as_str))
+    }
+
+    /// The lines that `planned` has of the object `id` in `step`: what lies
+    /// there is what is cut. All of the step when none is its own, because it
+    /// is cut together with another one or nobody knows the objects.
+    fn lines(&self, planned: &[FrozenStep], id: ObjectId, step: StepId) -> Option<Traced> {
+        let own = planned.iter().find(|s| s.step.id == step)?;
+        let (lines, _) = own.toolpaths()?;
+        let design = !self.objects.is_empty();
+        let cut = || {
+            lines
+                .iter()
+                .filter(|t| !design || t.kind == ToolpathKind::Cut)
+        };
+        let mut traced = Traced::default();
+        for t in cut().filter(|t| design && t.source.object == id) {
+            traced.add_cut(&t.points, 0.0);
+        }
+        if traced.outline.loops.is_empty() {
+            for t in cut() {
+                traced.add_cut(&t.points, 0.0);
+            }
+        }
+        (!traced.outline.loops.is_empty()).then(|| Traced {
+            tolerance_mm: 0.0,
+            ..traced.simple()
+        })
     }
 }
 

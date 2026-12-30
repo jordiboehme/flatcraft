@@ -175,8 +175,8 @@ fn maybe_copies<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error
 
 const COPIES: &str = "count must be a whole number from 1 to 500";
 
-fn gap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    f64::deserialize(d).map_err(|_| D::Error::custom("gap_mm must be a number from 0 to 100"))
+fn gap<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Option::deserialize(d).map_err(|_| D::Error::custom("gap_mm must be a number from 0 to 100"))
 }
 
 /// `name` as the list shows it.
@@ -487,10 +487,6 @@ pub struct CutEntryParams {
     pub count: u32,
 }
 
-fn five() -> f64 {
-    5.0
-}
-
 fn yes() -> bool {
     true
 }
@@ -502,10 +498,10 @@ pub struct CutTogetherParams {
     pub entries: Vec<CutEntryParams>,
     /// The machine the designs are for. Another one is refused. Default: that machine.
     pub machine_id: Option<String>,
-    /// The smallest distance between two pieces, 0 to 100 mm.
-    #[serde(default = "five", deserialize_with = "gap")]
+    /// The smallest distance between two pieces, 0 to 100 mm. Without it: the distance set in Settings.
+    #[serde(default, deserialize_with = "gap")]
     #[schemars(range(min = 0, max = 100))]
-    pub gap_mm: f64,
+    pub gap_mm: Option<f64>,
     /// Turn a piece by 90 degrees when that saves room. Use false for material with a direction, like felt or a film with a pattern.
     #[serde(default = "yes")]
     pub allow_turning: bool,
@@ -571,7 +567,7 @@ fn cut_together(
             None => None,
         };
         let options = Options {
-            gap_mm: p.gap_mm,
+            gap_mm: p.gap_mm.unwrap_or(own.prefs.object_distance()),
             may_turn: p.allow_turning,
             earlier: match &named {
                 Some(named) => named.on_sheet(),
@@ -795,12 +791,13 @@ command!(
 mod tests {
     use super::*;
 
-    /// The parameters of a call are what the window has as its defaults.
+    /// The parameters of a call are what the window has as its defaults: the
+    /// gap is the distance of the settings in both.
     #[test]
     fn the_defaults_are_those_of_the_window() {
         let p: CutTogetherParams = super::super::parse(json!({ "entries": [] })).unwrap();
         let prefs = crate::prefs::Preferences::default();
-        assert_eq!(p.gap_mm, prefs.cut_list_gap());
+        assert_eq!((p.gap_mm, prefs.cut_list_gap_mm), (None, None));
         assert_eq!(p.allow_turning, prefs.cut_list_turn);
     }
 

@@ -1025,7 +1025,11 @@ pub fn row_dimmed(
         };
         set_name(ui, &r, &name);
         groups::card(&r, label, &card, why, false);
-        ui.add_space(metrics::SPACE_4);
+        // A wide widget without a value to reset may use the room of the arrow.
+        let room = ui.available_width().max(0.0);
+        if source.is_some() || room > metrics::SPACE_4 {
+            ui.add_space(metrics::SPACE_4);
+        }
         match &source {
             Some(s) if s.changed => {
                 let name = format!("Reset {}", label.to_lowercase());
@@ -1041,8 +1045,12 @@ pub fn row_dimmed(
                     reset = Some(s.reset.clone());
                 }
             }
-            _ => {
+            Some(_) => {
                 ui.allocate_exact_size(vec2(h, h), Sense::hover());
+            }
+            None => {
+                let left = ui.available_width().clamp(0.0, h);
+                ui.allocate_exact_size(vec2(left, h), Sense::hover());
             }
         }
         out = Some(r);

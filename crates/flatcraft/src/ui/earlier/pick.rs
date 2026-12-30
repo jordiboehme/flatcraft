@@ -37,7 +37,7 @@ pub const USE_LIST_CARD: &str = "Ticks these jobs for this sheet. FlatCraft pack
 pub const CANCEL_CARD: &str = "Closes the list. The ticks stay as they were.";
 pub const ROW_CARD: &str = "Tick it when it is on the sheet that is on the mat now.";
 pub const STOPPED: &str = "Stopped partway. The whole outline is kept free.";
-pub const FAILED: &str = "Failed. Nothing may have been cut.";
+pub const FAILED: &str = "Failed. Maybe nothing was cut.";
 pub const CANCELLED: &str = "Cancelled on the plotter. The whole outline is kept free.";
 pub const CUT: &str = "Cut";
 /// Of a job that only had pen steps.

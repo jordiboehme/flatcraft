@@ -7,8 +7,14 @@
 //! `object.rotate` does.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use flatcraft_core::auto_arrange::Fit;
 use kurbo::{Point, Rect, Vec2};
+
+use crate::by_shape::{Better, ByShape, WhyBoxes, better_on_sheets, by_boxes};
+use crate::cutgeom::Traced;
+use crate::shape_pack::Work;
 
 /// Sine and cosine of `degrees`, exact at multiples of 90 degrees, so a
 /// quarter turn lands centres on round numbers.
@@ -249,22 +255,35 @@ pub struct AutoObject<K> {
 /// objects that stay where they are and are packed around (`fixed`), and
 /// the chosen objects that stay because they are hidden (`hidden`).
 ///
-/// `turned` are the packed objects that first turn by 90 degrees
-/// clockwise, each with the centre of its box that it turns about (see
-/// [`auto_turn`]); their move in `moves` applies after the turn.
+/// `turned` are the packed objects that first turn, each with the centre of
+/// its box that it turns about and the degrees clockwise (see [`auto_turn`]);
+/// their move in `moves` applies after the turn. By boxes that is always
+/// [`AUTO_TURN_DEG`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoPlan<K> {
     pub moves: Vec<(K, Vec2)>,
     pub did_not_fit: Vec<K>,
     pub fixed: Vec<K>,
     pub hidden: Vec<K>,
-    pub turned: Vec<(K, Point)>,
+    pub turned: Vec<(K, Point, f64)>,
+    /// What it is packed by. Shapes only when they were better.
+    pub fit_used: Fit,
+    /// Why it is by boxes when shapes were asked for.
+    pub why_boxes: Option<WhyBoxes>,
+    /// How much shorter it is than by boxes, mm, when as many fit.
+    pub shorter_mm: f64,
+    /// How many more fit than by boxes.
+    pub more: usize,
+    /// What packing by shape took.
+    pub work_done: Work,
 }
 
 impl<K: PartialEq> AutoPlan<K> {
-    /// The centre `key` turns about, `None` when it does not turn.
-    pub fn turn_of(&self, key: &K) -> Option<Point> {
-        self.turned.iter().find(|(k, _)| k == key).map(|(_, c)| *c)
+    /// The centre `key` turns about and by how many degrees, `None` when it
+    /// does not turn.
+    pub fn turn_of(&self, key: &K) -> Option<(Point, f64)> {
+        let own = self.turned.iter().find(|(k, ..)| k == key);
+        own.map(|(_, centre, deg)| (*centre, *deg))
     }
 }
 
@@ -327,6 +346,22 @@ pub fn auto_arrange<K: Copy + Ord>(
     allow_turning: bool,
     earlier: &EarlierCuts<K>,
 ) -> AutoPlan<K> {
+    let area = (area, spacing);
+    auto_arrange_by(objects, chosen, area, allow_turning, earlier, None)
+}
+
+/// [`auto_arrange`] into `area` with `spacing` mm, and with `by_shape` also by
+/// the real shapes ([`crate::by_shape`]): the better of the two. By shape a
+/// piece that may turn is tried at every quarter turn. Without `by_shape`, and
+/// where the shapes are not better, it is by boxes, the same to the last bit.
+pub fn auto_arrange_by<K: Copy + Ord>(
+    objects: &[AutoObject<K>],
+    chosen: &[K],
+    (area, spacing): (Rect, f64),
+    allow_turning: bool,
+    earlier: &EarlierCuts<K>,
+    by_shape: Option<&ByShape<K>>,
+) -> AutoPlan<K> {
     let mut items = Vec::new();
     // The true turned box of each item that may turn.
     let mut turned_boxes: Vec<(K, Rect)> = Vec::new();
@@ -363,55 +398,71 @@ pub fn auto_arrange<K: Copy + Ord>(
             (false, None) => {}
         }
     }
+    let turned_box = |key: &K| {
+        let own = turned_boxes.iter().find(|(k, _)| k == key);
+        own.map(|(_, tb)| *tb)
+    };
     let cuts = earlier.all();
-    let mut packing = if cuts.is_empty() {
-        pack(&items, &obstacles, area, spacing)
-    } else if earlier.as_one {
+    let mut best = if !cuts.is_empty() && earlier.as_one {
         let cuts = (cuts.as_slice(), earlier.distance);
-        pack_as_one(&items, &obstacles, area, spacing, cuts, true)
+        let packing = pack_as_one(&items, &obstacles, area, spacing, cuts, true);
+        Better {
+            why_boxes: by_shape.map(|_| WhyBoxes::AsOne),
+            ..by_boxes(&items, packing, turned_box)
+        }
     } else {
         // The last list is for an item nobody knows the sheet of.
         let sheets = earlier.sheets.iter().chain([&cuts]);
-        let taken: Vec<Vec<Rect>> = sheets
-            .map(|own| {
-                let off = keep_off(own, earlier.distance, spacing);
-                obstacles.iter().copied().chain(off).collect()
-            })
-            .collect();
+        let taken: Vec<Vec<Rect>> = match cuts.is_empty() {
+            true => vec![obstacles],
+            false => sheets
+                .map(|own| {
+                    let off = keep_off(own, earlier.distance, spacing);
+                    obstacles.iter().copied().chain(off).collect()
+                })
+                .collect(),
+        };
         let of = |key: &K| {
             let known = earlier.of.get(key).copied();
             known
                 .filter(|i| *i < taken.len())
                 .unwrap_or(taken.len() - 1)
         };
-        pack_on_sheets(&items, &taken, of, area, spacing)
-    };
-    let mut moves = Vec::with_capacity(packing.placed.len());
-    let mut turned = Vec::new();
-    for p in &packing.placed {
-        let Some(b) = items.iter().find(|i| i.key == p.key).map(|i| i.bounds) else {
-            continue;
-        };
-        let tb = turned_boxes
-            .iter()
-            .find(|(k, _)| *k == p.key)
-            .map(|(_, tb)| *tb);
-        match tb.filter(|_| p.turned) {
-            // The move takes the true turned box's top-left to the spot.
-            Some(tb) => {
-                moves.push((p.key, (b.origin() + p.delta) - tb.origin()));
-                turned.push((p.key, b.center()));
+        match by_shape {
+            None => {
+                let packing = pack_on_sheets(&items, &taken, of, area, spacing);
+                by_boxes(&items, packing, turned_box)
             }
-            None => moves.push((p.key, p.delta)),
+            Some(shapes) => {
+                let stay = objects.iter().filter(|o| fixed.contains(&o.key));
+                let stay: Vec<(K, Rect)> = stay.filter_map(|o| Some((o.key, o.bounds?))).collect();
+                let around = (taken.as_slice(), stay.as_slice(), earlier);
+                better_on_sheets(&items, around, of, (area, spacing), shapes)
+            }
+        }
+    };
+    let mut moves = Vec::with_capacity(best.places.len());
+    let mut turned = Vec::new();
+    for p in &best.places {
+        moves.push((p.key, p.by));
+        if p.turn_deg != 0.0
+            && let Some(b) = items.iter().find(|i| i.key == p.key).map(|i| i.bounds)
+        {
+            turned.push((p.key, b.center(), p.turn_deg));
         }
     }
-    no_box.append(&mut packing.did_not_fit);
+    no_box.append(&mut best.did_not_fit);
     AutoPlan {
         moves,
         did_not_fit: no_box,
         fixed,
         hidden,
         turned,
+        fit_used: best.fit_used,
+        why_boxes: best.why_boxes,
+        shorter_mm: best.shorter_mm,
+        more: best.more,
+        work_done: best.work_done,
     }
 }
 
@@ -628,6 +679,8 @@ pub struct EarlierCuts<K> {
     pub distance: f64,
     /// The boxes of each sheet, or of several that an item is cut from.
     pub sheets: Vec<Vec<Rect>>,
+    /// The lines of each of `sheets` for By shape, piece by piece.
+    pub pieces: Vec<Vec<Arc<Traced>>>,
     /// Which of `sheets` each item keeps clear of. One that is not listed
     /// keeps clear of all.
     pub of: BTreeMap<K, usize>,
@@ -641,6 +694,7 @@ impl<K> Default for EarlierCuts<K> {
         Self {
             distance: 0.0,
             sheets: Vec::new(),
+            pieces: Vec::new(),
             of: BTreeMap::new(),
             as_one: false,
         }
@@ -785,7 +839,7 @@ fn take(free: &mut Vec<Rect>, used: Rect) {
 const SNAP_MM: f64 = 1e-6;
 
 /// `v` on the [`SNAP_MM`] grid, as a whole number to compare.
-fn snapped(v: f64) -> i64 {
+pub(crate) fn snapped(v: f64) -> i64 {
     (v / SNAP_MM).round() as i64
 }
 
@@ -842,7 +896,7 @@ pub const PACK_ORDERS: [PackOrder; 4] = [
 
 impl PackOrder {
     /// The sort key of an unturned box, largest first.
-    fn key(self, b: Rect) -> i64 {
+    pub(crate) fn key(self, b: Rect) -> i64 {
         match self {
             PackOrder::Tallest => snapped(b.height()),
             PackOrder::Widest => snapped(b.width()),
@@ -906,7 +960,7 @@ pub fn pack<K: Copy + Ord>(
 /// [`pack`] with several lists of obstacles: `of` says which one an item is
 /// packed around. The items keep clear of each other whichever list they
 /// have.
-fn pack_on_sheets<K: Copy + Ord, O: AsRef<[Rect]>>(
+pub(crate) fn pack_on_sheets<K: Copy + Ord, O: AsRef<[Rect]>>(
     items: &[PackItem<K>],
     obstacles: &[O],
     of: impl Fn(&K) -> usize,
@@ -1824,7 +1878,7 @@ mod tests {
             distance: 2.0,
             sheets: vec![(0..300).map(ghost).collect()],
             of: (0..200).map(|k| (k, 0)).collect(),
-            as_one: false,
+            ..Default::default()
         };
         let object = |k: u32| AutoObject {
             key: k,

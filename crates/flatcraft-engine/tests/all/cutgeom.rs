@@ -1906,3 +1906,31 @@ fn a_moved_seed_gives_the_moved_cut() {
         close(&here, &seeded, by);
     }
 }
+
+/// Curves whose middle is straight to the last bits: the flattening of kurbo
+/// answers them with a point that is no number.
+#[test]
+fn a_drawing_of_even_curves_is_imported_and_cut() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="54.13494244230278mm" height="54.13494244230278mm" viewBox="-5 -5 54.13494244230278 54.13494244230278"><path d="M0 11.033735610575695C22.06747122115139 -6.620241366345417 0 22.06747122115139 22.06747122115139 11.033735610575695C11.033735610575695 22.06747122115139 11.033735610575695 0 0 11.033735610575695Z"/></svg>"#;
+    let dirs = crate::common::dirs();
+    let mut s = crate::common::session(&dirs);
+    let id = crate::common::import_svg(&mut s, "even", svg);
+    for mode in [
+        "all_lines",
+        "object_outlines",
+        "merged_outline",
+        "visible_outline",
+    ] {
+        crate::common::run(
+            &mut s,
+            "object.set_cut_options",
+            json!({ "ids": [id], "mode": mode }),
+        );
+        let said = crate::common::run(&mut s, "document.check", json!({}));
+        // Where it crosses itself a part is too thin to cut, and that is all.
+        let issues = said["issues"].as_array().unwrap();
+        let known = issues.iter().all(|i| i["code"] == "thin_slivers");
+        assert!(known, "{mode}: {said}");
+        assert!(!crate::common::cut_lines(&s).is_empty(), "{mode}");
+    }
+}

@@ -589,7 +589,7 @@ impl ImportCard {
             });
             self.beside_blocked = match &beside {
                 Some((b, area)) if self.beside => b
-                    .shift(*area, flatcraft_core::auto_arrange::DEFAULT_SPACING_MM)
+                    .shift(*area, snap.object_distance_mm)
                     .is_none()
                     .then_some(NO_ROOM),
                 _ => None,

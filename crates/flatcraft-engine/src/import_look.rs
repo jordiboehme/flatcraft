@@ -666,7 +666,7 @@ impl Part {
 impl Pen {
     fn draw(&mut self, path: impl IntoIterator<Item = PathEl>) {
         let mut part = Part::new(Point::ZERO);
-        kurbo::flatten(path, self.detail.large / 4.0, |el| {
+        flatcraft_path::flatten::lines(path, self.detail.large / 4.0, |el| {
             if self.points > self.max {
                 return;
             }

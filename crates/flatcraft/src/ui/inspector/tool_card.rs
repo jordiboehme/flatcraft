@@ -83,12 +83,18 @@ pub struct Mode {
 
 impl CardState {
     /// A card for `commands`: every field at its start value, then the
-    /// remembered values over them.
-    pub fn new(commands: &'static [&'static str], mode: Option<Mode>, memory: &Values) -> Self {
+    /// remembered values over them. `between_mm` is the distance between
+    /// objects of the settings.
+    pub fn new(
+        commands: &'static [&'static str],
+        mode: Option<Mode>,
+        memory: &Values,
+        between_mm: f64,
+    ) -> Self {
         let mut values = Values::new();
         for c in commands {
             for m in meta::fields_of(c) {
-                if let Some(v) = meta::start_value(c, m.path) {
+                if let Some(v) = meta::start_value(c, m.path, between_mm) {
                     values.insert(key(c, m.path), v);
                 }
             }
@@ -616,6 +622,9 @@ pub struct ToolCard<'a> {
     pub title_card: &'a str,
     /// One or two dimmed lines under the title.
     pub description: &'a str,
+    /// Said in place of the description while a preview is worked out. The card
+    /// keeps its height.
+    pub working: Option<&'a str>,
     /// A dimmed note over the buttons (what does not fit, why OK is off).
     pub note: Option<&'a str>,
     /// Why OK cannot run, or `None` when it can.
@@ -679,14 +688,21 @@ pub fn show(
         });
         if !card.description.is_empty() {
             ui.add_space(metrics::SPACE_4);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(card.description)
-                        .font(metrics::secondary())
-                        .color(t.text_dim),
+            let line = |text: &str| {
+                let text = RichText::new(text).font(metrics::secondary());
+                egui::Label::new(text.color(t.text_dim)).wrap()
+            };
+            let height = (ui.painter())
+                .layout(
+                    card.description.into(),
+                    metrics::secondary(),
+                    t.text_dim,
+                    ui.available_width(),
                 )
-                .wrap(),
-            );
+                .size()
+                .y;
+            let said = ui.add(line(card.working.unwrap_or(card.description)));
+            ui.add_space((height - said.rect.height()).max(0.0));
         }
         ui.add_space(metrics::SPACE_4);
         // The fields scroll on their own when the window is short: the

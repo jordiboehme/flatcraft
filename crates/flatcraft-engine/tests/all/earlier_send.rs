@@ -9,6 +9,7 @@ use flatcraft_engine::earlier;
 use flatcraft_engine::job::{self, JobInput, NO_ROOM_TO_ALIGN};
 use flatcraft_engine::jobs::{FrozenJob, JobId, JobState};
 use flatcraft_engine::machines::{Machine, MachineId};
+use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_engine::{outlines, unlocked};
 use flatcraft_path::ToolpathKind;
@@ -302,6 +303,61 @@ fn ticks_set_while_the_start_check_waits_are_said() {
     // Nothing changed since: it goes.
     shop.s.jobs.start(id, Origin::User, false).unwrap();
     assert_eq!(finished(&shop.s, id).state, JobState::Done);
+}
+
+/// A new distance between objects in Settings while the start check waits.
+#[test]
+fn a_new_distance_in_settings_while_the_start_check_waits_counts() {
+    // Changed in this window, then in another one.
+    for here in [true, false] {
+        new_distance(here);
+    }
+}
+
+fn new_distance(here: bool) {
+    let mut shop = steered(&[[200.0, 200.0, 10.0, 10.0]]);
+    shop.s.watch_prefs_file();
+    // 12 mm beside it.
+    shop.rect("fox", [222.0, 200.0, 20.0, 10.0]);
+    read(&mut shop.s);
+    let id = shop.s.jobs.submit(frozen(&shop.s));
+    let (number, info) = waits(&shop.s, id);
+    assert_eq!(earlier_ones(&info), [] as [&str; 0]);
+    let set = |p: &mut Preferences| p.set_object_distance(20.0);
+    if here {
+        shop.s.update_prefs(set).unwrap();
+    } else {
+        let (_, written) = Preferences::update(shop.d.config.path(), &shop.s.prefs, set);
+        written.unwrap();
+        assert!(shop.s.refresh_prefs_now());
+    }
+    let (_, info) = asks_again(&shop.s, id, number);
+    // Its warm-up cut is as near as the design.
+    let warm_up = WARM_UP.replace("0.5 mm", "20 mm");
+    assert_eq!(
+        earlier_ones(&info),
+        [ON_IT.replace("5 mm", "20 mm"), warm_up]
+    );
+    shop.s.jobs.cancel(id);
+}
+
+/// Preferences that cannot be read count as the defaults, so a job that is
+/// ticked later is still seen.
+#[test]
+fn broken_preferences_do_not_hide_an_earlier_cut() {
+    let mut shop = beside(&[BOX]);
+    let sheet = key(&shop.s);
+    let ticks = now(&shop.s).jobs;
+    earlier::new_sheet(&mut shop.s, &sheet).unwrap();
+    shop.rect("fox", [40.0, 45.0, 30.0, 30.0]);
+    let id = shop.s.jobs.submit(frozen(&shop.s));
+    let (number, info) = waits(&shop.s, id);
+    assert!(earlier_ones(&info).is_empty());
+    std::fs::write(shop.d.config.path().join("preferences.toml"), "theme = [").unwrap();
+    pick(&mut shop.s, &sheet, &ticks);
+    let (_, info) = asks_again(&shop.s, id, number);
+    assert_eq!(earlier_ones(&info), [ON_IT]);
+    shop.s.jobs.cancel(id);
 }
 
 /// The lines about earlier cuts are easy to notice in the start check.

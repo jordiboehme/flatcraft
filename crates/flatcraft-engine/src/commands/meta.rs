@@ -37,6 +37,15 @@ impl Unit {
     }
 }
 
+/// What a window field starts with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Start {
+    Number(f64),
+    /// The distance between objects of the settings
+    /// ([`crate::prefs::Preferences::object_distance`]).
+    ObjectDistance,
+}
+
 /// The label and unit of one parameter of one command.
 #[derive(Debug, Clone, Copy)]
 pub struct ParamMeta {
@@ -47,10 +56,9 @@ pub struct ParamMeta {
     pub unit: Unit,
     /// For an enum: each value with its plain label, in schema order.
     pub choices: &'static [(&'static str, &'static str)],
-    /// The number a window field starts with where the schema has no
-    /// default. The parameter's doc comment says it too, so agents read
-    /// the same number.
-    pub start: Option<f64>,
+    /// What a window field starts with where the schema has no default.
+    /// The parameter's doc comment says it too, so agents read the same.
+    pub start: Option<Start>,
     /// Another command's parameter this one is the same field as, in a
     /// card that runs either command (Move / Copy: `object.move` dx_mm is
     /// `object.duplicate` offset_mm[0]). The card shows that field once
@@ -77,7 +85,12 @@ const fn p(
 }
 
 const fn from(mut m: ParamMeta, start: f64) -> ParamMeta {
-    m.start = Some(start);
+    m.start = Some(Start::Number(start));
+    m
+}
+
+const fn apart(mut m: ParamMeta) -> ParamMeta {
+    m.start = Some(Start::ObjectDistance);
     m
 }
 
@@ -121,8 +134,8 @@ pub const PARAMS: &[ParamMeta] = &[
         3.0,
     ),
     from(p("object.copies", "count", "Copies", Unit::Count), 5.0),
-    from(p("object.copies", "gap_x_mm", "Spacing X", Unit::Mm), 5.0),
-    from(p("object.copies", "gap_y_mm", "Spacing Y", Unit::Mm), 5.0),
+    apart(p("object.copies", "gap_x_mm", "Spacing X", Unit::Mm)),
+    apart(p("object.copies", "gap_y_mm", "Spacing Y", Unit::Mm)),
     p("object.copies", "linked", "Linked copies", Unit::None),
     from(
         p("object.circular_copies", "count", "Instances", Unit::Count),
@@ -188,7 +201,11 @@ pub const PARAMS: &[ParamMeta] = &[
         "Cut the original too",
         Unit::None,
     ),
-    p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm),
+    apart(p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm)),
+    ParamMeta {
+        choices: FIT_CHOICES,
+        ..p("arrange.auto", "fit", "Fit", Unit::None)
+    },
     p("arrange.auto", "allow_turning", "Allow turning", Unit::None),
     ParamMeta {
         choices: LAYOUT_CHOICES,
@@ -202,7 +219,11 @@ pub const PARAMS: &[ParamMeta] = &[
         choices: DOWN_CHOICES,
         ..p("group.auto_arrange", "down", "Down", Unit::None)
     },
-    p("group.auto_arrange", "spacing_mm", "Spacing", Unit::Mm),
+    apart(p("group.auto_arrange", "spacing_mm", "Spacing", Unit::Mm)),
+    ParamMeta {
+        choices: FIT_CHOICES,
+        ..p("group.auto_arrange", "fit", "Fit", Unit::None)
+    },
     p(
         "group.auto_arrange",
         "allow_turning",
@@ -243,6 +264,14 @@ pub const PARAMS: &[ParamMeta] = &[
         p("group.set_auto_arrange", "spacing_mm", "Spacing", Unit::Mm),
         "group.auto_arrange",
         "spacing_mm",
+    ),
+    same(
+        ParamMeta {
+            choices: FIT_CHOICES,
+            ..p("group.set_auto_arrange", "fit", "Fit", Unit::None)
+        },
+        "group.auto_arrange",
+        "fit",
     ),
     same(
         p(
@@ -303,6 +332,9 @@ pub const SECTION_COMMANDS: &[&str] = &["group.auto_arrange", "group.set_auto_ar
 /// The Layout choices of an Auto-arrange group.
 const LAYOUT_CHOICES: &[(&str, &str)] = &[("pack", "Pack tight"), ("grid", "Grid")];
 
+/// What the objects are packed by, once and in an Auto-arrange group.
+const FIT_CHOICES: &[(&str, &str)] = &[("boxes", "By boxes"), ("shapes", "By shape")];
+
 /// The Across choices of an Auto-arrange group.
 const ACROSS_CHOICES: &[(&str, &str)] = &[
     ("left", "Left"),
@@ -344,13 +376,17 @@ pub fn canonical<'a>(command: &'a str, path: &'a str) -> (&'a str, &'a str) {
 /// the same field as, if any). `None` when there is neither: the centre
 /// of a circle (the selection's), Turn about (the window's Each object
 /// switch) the ends of an outline (by its corners)
-/// or its Fill holes (by its sources).
-pub fn start_value(command: &str, path: &str) -> Option<Value> {
+/// or its Fill holes (by its sources). `between_mm` is the distance between
+/// objects of the settings.
+pub fn start_value(command: &str, path: &str, between_mm: f64) -> Option<Value> {
     let (command, path) = canonical(command, path);
     if let Some(d) = param_info(command, path)?.default.filter(|d| !d.is_null()) {
         return Some(d);
     }
-    let n = meta(command, path)?.start?;
+    let n = match meta(command, path)?.start? {
+        Start::Number(n) => n,
+        Start::ObjectDistance => between_mm,
+    };
     Some(if n.fract() == 0.0 && n >= 0.0 {
         Value::from(n as u64)
     } else {

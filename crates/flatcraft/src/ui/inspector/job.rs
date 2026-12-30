@@ -27,8 +27,8 @@ use super::super::icons::Icon;
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
 use super::super::settings::{
-    ELEVEN, SHEET_KEPT_NO_WEEDING, TIPS_HEADING, WEED_BOX_OFF, WEED_LINES_OFF, WEEDING_HINT,
-    WEEDING_OFF, weed_lines_name,
+    ELEVEN, SHEET_KEPT_NO_WEEDING, TIPS_HEADING, WEED_BOX_OFF, WEED_BOXES_TOGETHER, WEED_LINES_OFF,
+    WEEDING_HINT, WEEDING_OFF, weed_lines_name,
 };
 use super::super::settings::{WEED_LINES_HINTS, set_name};
 use super::super::settings_window::strategy_name;
@@ -998,6 +998,9 @@ pub fn weeding_rows(
     out.add(v.map(|v| json!({ "box": v })), reset);
     weed_margin_row(ui, snap, pen, &mut out);
     weed_per_object_row(ui, snap, pen, &mut out);
+    if snap.weed_boxes_together && !sheet_kept {
+        blocks::note(ui, WEED_BOXES_TOGETHER, t.text_dim);
+    }
     let choices = WEED_LINES_HINTS.map(|(l, _)| (l, weed_lines_name(l).to_string()));
     let mut picked = None;
     let row = blocks::row_dimmed(
@@ -1176,6 +1179,9 @@ pub fn weeding_values(
     }
     weed_margin_row(ui, snap, pen, &mut out);
     weed_per_object_row(ui, snap, pen, &mut out);
+    if snap.weed_boxes_together && !sheet_kept {
+        blocks::note(ui, WEED_BOXES_TOGETHER, t.text_dim);
+    }
     weed_spacing_row(ui, snap, pen, &mut out);
     if pen.is_none() {
         out.push(actions, snap);

@@ -1492,7 +1492,7 @@ fn drawn(snap: &Snapshot, key: DrawnKey) -> Option<Drawn> {
                 && let Some(path) = layout::placed_outline(&face, &l, g)
             {
                 let mut ring: Vec<Point> = Vec::new();
-                kurbo::flatten(m * path, PREVIEW_TOLERANCE_MM, |e| match e {
+                flatcraft_path::flatten::lines(m * path, PREVIEW_TOLERANCE_MM, |e| match e {
                     kurbo::PathEl::MoveTo(p) => {
                         if ring.len() > 1 {
                             outlines.push(std::mem::take(&mut ring));

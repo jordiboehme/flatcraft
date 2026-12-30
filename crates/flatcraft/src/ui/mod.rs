@@ -28,8 +28,10 @@ pub mod earlier;
 pub mod export_dialog;
 pub(crate) mod file_looks;
 pub mod files;
+pub mod fit;
 pub mod fonts;
 pub mod frame;
+pub mod group_saving;
 pub mod groups;
 pub mod handwriting;
 pub mod help;
@@ -82,6 +84,7 @@ pub mod sends;
 pub mod settings;
 pub mod settings_handwriting;
 pub mod settings_window;
+pub mod shape_preview;
 pub mod shape_tool;
 pub mod simulate;
 pub mod start_check;
@@ -995,6 +998,8 @@ pub struct FlatCraftApp {
     pub revealer: Box<dyn files::Revealer>,
     /// `Preferences.hidden_tips` as this window last followed it.
     tips_seen: std::collections::BTreeSet<String>,
+    /// The distance between objects of the settings that the cards follow.
+    distance_seen: f64,
     /// The notice about the machines file, if one was shown.
     machines_notice: Option<machines_notice::Shown>,
     /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
@@ -1109,7 +1114,18 @@ impl FlatCraftApp {
     /// lets go of the data of jobs Recent does not show any more
     /// ([`sweep_recent_jobs`]) and of handwriting models nobody uses.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, colours, snapping, cards, panels, sections, tips, seen) = {
+        let (
+            theme,
+            rotate_each,
+            colours,
+            snapping,
+            cards,
+            panels,
+            sections,
+            tips,
+            seen,
+            distance_seen,
+        ) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
@@ -1121,6 +1137,7 @@ impl FlatCraftApp {
                 s.prefs.panel_sections.clone(),
                 s.prefs.hidden_tips.clone(),
                 s.last_simulator_send().map_or(0, |n| n.count),
+                s.prefs.object_distance(),
             )
         };
         sweep_recent_jobs(config_dir.clone());
@@ -1148,6 +1165,7 @@ impl FlatCraftApp {
             config_dir,
             ui,
             tips_seen: tips,
+            distance_seen,
             machines_notice: None,
             tokens,
             follows_system: theme == Theme::System,
@@ -2698,7 +2716,14 @@ impl FlatCraftApp {
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         // Also job.send and the job controls: the runner never runs under
         // the session lock.
-        if flatcraft_engine::unlocked::may_run_unlocked(command) {
+        if command == "arrange.auto" {
+            self.ui.prepare.shape_preview.take_back(doc_id);
+        }
+        let by_shape = command == "arrange.auto" && params["fit"] == "shapes";
+        if by_shape && self.long.has(command) {
+            return None;
+        }
+        if by_shape || flatcraft_engine::unlocked::may_run_unlocked(command) {
             // A second click on a split that runs: its design is gone when
             // the first one is done.
             if command == "object.split_by_colour" && self.long.has(command) {
@@ -2858,6 +2883,64 @@ impl FlatCraftApp {
         }
     }
 
+    /// Takes what Arrange once by shape worked out, starts what waits, and
+    /// stores it once OK is taken. Every frame calls it.
+    fn pump_shapes(&mut self, ctx: &egui::Context) {
+        let p = &mut self.ui.prepare;
+        if (p.panel.as_ref()).is_none_or(|p| p.kind != arrange::PanelKind::ArrangeOnce) {
+            if p.shape_preview.stop() {
+                self.toast(Toast::info(shape_preview::DROPPED));
+            }
+            return;
+        }
+        p.shape_preview.poll(ctx, &self.session);
+        let Some((ask, made, remember)) = p.shape_preview.taken() else {
+            return;
+        };
+        match made.and_then(|made| made.store(&self.session)) {
+            Ok(Some(reply)) => {
+                p.panel = None;
+                self.remember_packed(ask.doc_id, &ask.params, &reply);
+                let p = &mut self.ui.prepare;
+                p.panel_last.extend(remember.clone());
+                self.apply_one(ctx, Action::RememberCards(remember));
+                let active = lock(&self.session).doc().id();
+                if ask.doc_id == active {
+                    self.after_command("arrange.auto", &reply);
+                } else {
+                    // Another tab was picked in another workspace.
+                    self.landed_elsewhere("arrange.auto", ask.doc_id, &reply);
+                }
+            }
+            // Something changed since: once more, for the same OK.
+            Ok(None) => {
+                p.shape_preview.want(ask);
+                p.shape_preview.take(remember);
+                p.shape_preview.poll(ctx, &self.session);
+            }
+            Err(e) if e == flatcraft_engine::unlocked::closed("arrange.auto") => {
+                p.panel = None;
+                self.toast(Toast::warning(person_text(&e)));
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// Keeps what Arrange once with `params` packed by shape in `doc_id`.
+    fn remember_packed(&mut self, doc_id: u64, params: &Value, reply: &Value) {
+        let packed = {
+            let s = lock(&self.session);
+            let doc = s.doc_index(doc_id).map(|i| &s.docs[i].document);
+            doc.ok()
+                .and_then(|doc| shape_preview::Packed::of(doc, params, reply))
+        };
+        let all = &mut self.ui.prepare.packed_by_shape;
+        match packed {
+            Some(packed) => all.insert(doc_id, packed),
+            None => all.remove(&doc_id),
+        };
+    }
+
     /// Queues a long command and runs what is ready (see [`long`]).
     fn run_long(&mut self, job: long::LongJob) {
         self.long.push(job);
@@ -2987,6 +3070,14 @@ impl FlatCraftApp {
         // is not the active one when the person switched tabs meanwhile.
         let active = lock(&self.session).doc().id();
         let landed = v["doc_id"].as_u64();
+        if let long::Work::Command {
+            doc_id: Some(doc_id),
+            command: "arrange.auto",
+            params,
+        } = &job.work
+        {
+            self.remember_packed(*doc_id, params, &v);
+        }
         match job.then {
             long::Then::Command { doc_id } => match landed.or(doc_id) {
                 Some(d) if d != active => self.landed_elsewhere(command, d, &v),
@@ -4378,6 +4469,9 @@ impl FlatCraftApp {
             // Undo with a bridge line in progress drops its last point
             // and undoes no command.
             Action::Undo(doc_id) if bridge_tool::undo_point(&mut self.ui.prepare, doc_id) => {}
+            // An OK of Arrange once that waits is the last step: only that is
+            // taken back.
+            Action::Undo(doc_id) if self.ui.prepare.shape_preview.take_back(doc_id) => {}
             Action::Undo(doc_id) => {
                 // An empty stack is no error (the shortcut is always there;
                 // the macOS menu item dims).
@@ -4393,6 +4487,7 @@ impl FlatCraftApp {
                 }
             }
             Action::Redo(doc_id) => {
+                self.ui.prepare.shape_preview.take_back(doc_id);
                 // Like Undo: an empty stack is a note, not an error.
                 let nothing = {
                     let s = lock(&self.session);
@@ -6199,8 +6294,13 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let ctx = ui.ctx().clone();
     calc::note_keys(&ctx);
     let mut actions = Vec::new();
+    app.ui.prepare.end_nudge(&ctx, (app.clock)());
     let (active, open) = {
         let mut s = lock(&app.session);
+        // The groups by shape beside what the arrow keys moved arrange now.
+        if app.ui.prepare.nudge.is_none() {
+            s.settle_moves();
+        }
         // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();
@@ -6596,6 +6696,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         arrange::keep_or_close(&mut app.ui.prepare, snap);
         app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
     }
+    app.pump_shapes(&ctx);
     switcher::ribbon(
         ui,
         &mut frame::FrameCx {
@@ -6876,19 +6977,31 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(
                 id,
-                toasts::ToastAction::Undo {
+                ref action @ (toasts::ToastAction::Undo {
                     doc_id, revision, ..
                 }
                 | toasts::ToastAction::OwnPlaces {
                     doc_id, revision, ..
-                },
+                }),
             ) => {
+                // An OK of Arrange once that waits is the last step, as for
+                // Undo: only that is taken back, and the notice stays.
+                let is_undo = matches!(action, toasts::ToastAction::Undo { .. });
+                if is_undo && app.ui.prepare.shape_preview.take_back(doc_id) {
+                    ctx.request_repaint();
+                    continue;
+                }
                 // Only while nothing else changed: an agent's step may have
                 // landed since the frame drew the button.
                 let current = {
                     let s = lock(&app.session);
                     s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
                 };
+                // The own places come at the first click. An OK that waits was
+                // for the places before: the card stays and shows the new ones.
+                if !is_undo && current == Some(revision) {
+                    app.ui.prepare.shape_preview.take_back(doc_id);
+                }
                 let (mut again, mut places) = (None, Vec::new());
                 if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id)
                     && let Some(toasts::ToastAction::OwnPlaces {
@@ -7294,15 +7407,21 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
 /// warning about a broken preferences file as a toast.
 fn refresh_prefs(ctx: &egui::Context, app: &mut FlatCraftApp) {
     let now = (app.clock)();
-    let (theme, warning, tips) = {
+    let (theme, warning, tips, distance) = {
         let mut s = lock(&app.session);
         s.refresh_prefs(now);
         // Also after `Session::update_prefs` read back another window's.
         let tips = (s.prefs.hidden_tips != app.tips_seen).then(|| s.prefs.hidden_tips.clone());
         // A theme staged in the Settings window shows while it is open.
         let theme = app.ui.settings.preview_theme.unwrap_or(s.prefs.theme);
-        (theme, s.take_prefs_warning(), tips)
+        let change = (app.distance_seen, s.prefs.object_distance());
+        arrange::follow_distance(&mut app.ui.prepare, change, &s.prefs.tool_cards);
+        (theme, s.take_prefs_warning(), tips, change.1)
     };
+    let was = std::mem::replace(&mut app.distance_seen, distance);
+    if was != distance {
+        app.ui.jobs.together.follow_distance();
+    }
     if let Some(tips) = tips {
         follow_tips(ctx, app, tips);
     }
@@ -7475,6 +7594,7 @@ fn prepare_keys(
     // focus on Escape before this runs.
     if st.panel.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
         st.panel = None;
+        st.shape_preview.stop();
         return;
     }
     // Then Escape takes the Job panel shown over a selection back to the

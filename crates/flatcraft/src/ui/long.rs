@@ -1,5 +1,5 @@
 //! The window's long commands (import, trace, reload, relink, Split by
-//! colour, open, export, a send to the Simulator) on a worker thread, through the
+//! colour, Arrange once by shape, open, export, a send to the Simulator) on a worker thread, through the
 //! engine's unlocked path
 //! (`flatcraft_engine::unlocked`): the session lock is held only for the
 //! snapshot and the store, so the window keeps drawing and an agent keeps
@@ -29,7 +29,7 @@ use super::import_ask::is_project;
 pub const LONG_WAIT: Duration = Duration::from_millis(50);
 
 /// Why an action that starts a long command is dimmed while one runs.
-pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, split, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
+pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, split, arranging, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
 
 /// The hover card of the busy note.
 pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. The window keeps working meanwhile: you can look around, zoom and change things. Imports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
@@ -220,6 +220,7 @@ pub fn note(command: &str) -> &'static str {
         "object.retrace" => "Tracing...",
         "object.paste_data" => "Pasting...",
         "object.split_by_colour" => "Splitting by colour...",
+        "arrange.auto" => "Arranging...",
         "object.reload" => "Reading the files again...",
         "object.relink" => "Reading the file...",
         "document.export" => "Exporting...",
@@ -237,6 +238,7 @@ pub fn next_text(command: &str) -> &'static str {
         "object.retrace" => "tracing",
         "object.paste_data" => "pasting",
         "object.split_by_colour" => "splitting by colour",
+        "arrange.auto" => "arranging",
         "object.reload" => "reading the files again",
         "object.relink" => "reading the file",
         "document.export" => "exporting",

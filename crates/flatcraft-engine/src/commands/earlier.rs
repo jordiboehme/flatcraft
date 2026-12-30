@@ -115,7 +115,7 @@ fn shown(
         "mat_id": mat_id,
         "mat": mat,
         "on": !keys.is_empty() && set.is_some_and(|e| e.on),
-        "distance_mm": set.map(|e| e.distance_mm),
+        "distance_mm": set.map(|e| e.distance_mm.unwrap_or(s.prefs.object_distance())),
         "cannot": cannot,
         "sheets": sheets,
     })

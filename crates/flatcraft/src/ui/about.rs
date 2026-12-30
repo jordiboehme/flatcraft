@@ -456,7 +456,7 @@ fn wordmark() -> Vec<Vec<Point>> {
             path.apply_affine(kurbo::Affine::translate(WORDMARK_AT));
             let mut ring = Vec::new();
             // 0.05 banner units: well under a pixel of the dialog.
-            kurbo::flatten(path, 0.05, |el| match el {
+            flatcraft_path::flatten::lines(path, 0.05, |el| match el {
                 kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => ring.push(mm((p.x, p.y))),
                 kurbo::PathEl::ClosePath => {
                     if let Some(&first) = ring.first()

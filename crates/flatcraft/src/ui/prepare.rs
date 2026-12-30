@@ -8,7 +8,7 @@
 //! out as [`Action`]s that name the document they were made for.
 
 use crate::ui::metrics;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use flatcraft_core::nodes::Tree;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::{Media, MediaKind, PlotterProfile, PresetInfo};
 use flatcraft_engine::auto_group::copies;
+use flatcraft_engine::by_shape::Saved;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::cutlog::Here;
@@ -241,6 +242,24 @@ pub struct Nudge {
 /// Arrow-key presses closer than this join one undo step.
 pub const NUDGE_BURST: Duration = Duration::from_millis(500);
 
+impl PrepareState {
+    /// Ends the burst of arrow keys once none is held and the last press is
+    /// [`NUDGE_BURST`] ago, and wakes the window for that.
+    pub(crate) fn end_nudge(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(nudge) = &self.nudge else {
+            return;
+        };
+        let held = |i: &egui::InputState| super::help::NUDGE_KEYS.iter().any(|k| i.key_down(*k));
+        if ctx.input(held) {
+            return;
+        }
+        match NUDGE_BURST.checked_sub(now.saturating_duration_since(nudge.last)) {
+            Some(rest) if !rest.is_zero() => ctx.request_repaint_after(rest),
+            _ => self.nudge = None,
+        }
+    }
+}
+
 /// What the last check of linked files found, for one document.
 #[derive(Debug, Clone, Default)]
 pub struct SourceStatus {
@@ -453,6 +472,8 @@ pub struct PrepareState {
     pub snap_matches: Vec<flatcraft_engine::snapping::Match>,
     /// The burst of arrow-key nudges going on, if any.
     pub nudge: Option<Nudge>,
+    /// How many bursts there were; the last one has this number.
+    pub nudges: u64,
     /// A speed typed above the plotter's maximum (and clamped): the speed
     /// field says "These go to eleven." while that clamped value is still
     /// the document's speed override (see [`Eleven`]).
@@ -569,6 +590,12 @@ pub struct PrepareState {
     pub stencil_check: super::stencil_check::StencilCheck,
     /// The Offset card's preview, and its worker.
     pub offset_preview: super::offset_preview::OffsetPreview,
+    /// Arrange once by shape while its card is open, and its worker.
+    pub shape_preview: super::shape_preview::ShapePreview,
+    /// What Arrange once packed by shape last in each open project.
+    pub packed_by_shape: BTreeMap<u64, super::shape_preview::Packed>,
+    /// What the shown group by shape saves.
+    pub group_saving: super::group_saving::GroupSaving,
     /// The handwriting that is written now, and its worker.
     pub handwriting: super::handwriting::HandwritingState,
     /// What the canvas drew last frame (tests).
@@ -620,12 +647,12 @@ pub struct PrepareState {
     /// document and revision: read once per change, not every frame.
     pub elsewhere: Option<(u64, u64, Arc<Elsewhere>)>,
     /// What the frame tool of an Auto-copy group prepared for its source
-    /// when its drag began, for its document, source and revision: each
-    /// frame of the drag only counts the copies again (see
-    /// `Snapshot::copy_badge`).
+    /// when its drag began, for its document, source and revision and the
+    /// bits of the distance between objects: each frame of the drag only
+    /// counts the copies again (see `Snapshot::copy_badge`).
     /// `None` inside when the source has nothing to count (hidden or
     /// without a box), so that is not asked again every frame.
-    pub copy_prepared: Option<(u64, u64, u64, Option<FramePrepared>)>,
+    pub copy_prepared: Option<([u64; 4], Option<FramePrepared>)>,
 }
 
 /// The engine's `pass::Prepared` of a frame resize, shared.
@@ -788,6 +815,7 @@ impl Default for PrepareState {
             snap_cache: None,
             snap_matches: Vec::new(),
             nudge: None,
+            nudges: 0,
             speed_eleven: None,
             report: None,
             waiting_reports: Default::default(),
@@ -833,6 +861,9 @@ impl Default for PrepareState {
             cut_view: Default::default(),
             stencil_check: Default::default(),
             offset_preview: Default::default(),
+            shape_preview: Default::default(),
+            packed_by_shape: BTreeMap::new(),
+            group_saving: Default::default(),
             handwriting: Default::default(),
             canvas_drawn: Default::default(),
             all_steps_shown: false,
@@ -921,6 +952,8 @@ struct ShapeKey {
     /// The knife's tolerance and narrowest feature, as bits: slivers do
     /// not count for the bounds.
     knife: [u64; 2],
+    /// It has a line style other than cut: then slivers count.
+    styled: bool,
     /// It has shapes to edit, so the counts are built.
     editable: bool,
 }
@@ -937,6 +970,7 @@ impl ShapeKey {
             min_width,
         );
         key.editable = has_shapes(o);
+        key.styled = flatcraft_engine::line_styles::has_any(o);
         key
     }
 
@@ -962,6 +996,7 @@ impl ShapeKey {
                 min_width.tolerance_mm.to_bits(),
                 min_width.min_width_mm.to_bits(),
             ],
+            styled: false,
             editable: false,
         }
     }
@@ -1008,6 +1043,8 @@ pub struct ShapeInput {
     pub min_width: flatcraft_engine::cutgeom::Knife,
     /// The object's shape edits, with the last build.
     pub shapes: Option<flatcraft_core::shapes::ShapeEdits>,
+    /// It has a line style other than cut: the box then holds slivers too.
+    pub styled: bool,
     /// It can have shapes to edit (see `has_shapes`).
     pub editable: bool,
     /// The counts and ring map of the last shape built from the same
@@ -1026,6 +1063,7 @@ impl ShapeInput {
             cut: o.cut,
             min_width,
             shapes: o.shapes.clone(),
+            styled: flatcraft_engine::line_styles::has_any(o),
             editable: has_shapes(o),
             counted: None,
         }
@@ -1034,6 +1072,7 @@ impl ShapeInput {
     fn key(&self) -> ShapeKey {
         ShapeKey {
             editable: self.editable,
+            styled: self.styled,
             ..ShapeKey::placed(
                 &self.geometry,
                 &self.transform,
@@ -1059,6 +1098,10 @@ impl ShapeInput {
         );
         o.frame = self.frame;
         o.shapes = self.shapes.clone();
+        if self.styled {
+            // Which one is no matter to a box.
+            o.line_style = flatcraft_core::line_style::LineStyle::None;
+        }
         o
     }
 }
@@ -1341,10 +1384,8 @@ pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line
             *segments = 0;
             rings
         };
-        kurbo::flatten(
-            path.elements().iter().copied(),
-            DRAW_TOLERANCE_MM,
-            |el| match el {
+        flatcraft_path::flatten::lines(path.elements().iter().copied(), DRAW_TOLERANCE_MM, |el| {
+            match el {
                 kurbo::PathEl::MoveTo(pt) => {
                     if let Some(l) = current.take()
                         && l.points.len() > 1
@@ -1380,8 +1421,8 @@ pub(crate) fn placed_lines(paths: &[CutPath], affine: kurbo::Affine) -> Vec<Line
                     }
                 }
                 _ => {}
-            },
-        );
+            }
+        });
         if let Some(l) = current
             && l.points.len() > 1
         {
@@ -1830,10 +1871,20 @@ pub struct Snapshot {
     pub auto_reload: bool,
     /// The ribbon actions pinned as buttons (preference ids).
     pub ribbon_pins: Vec<String>,
+    /// The distance between objects of the settings, in mm.
+    pub object_distance_mm: f64,
     /// The spacing of the one-click Arrange once, in mm (preferences).
     pub auto_spacing_mm: f64,
     /// Whether the one-click Arrange once may turn objects (preferences).
     pub auto_turning: bool,
+    /// What the one-click Arrange once packs by (preferences).
+    pub auto_fit: flatcraft_core::auto_arrange::Fit,
+    /// By shape put objects so close that the weed boxes around each of them
+    /// run together ([`super::settings::WEED_BOXES_TOGETHER`]).
+    pub weed_boxes_together: bool,
+    /// The Arrange group by shape that is selected whole, and what it saves
+    /// against by boxes; no answer yet while it is worked out.
+    pub group_saved: Option<(u64, Option<Option<Saved>>)>,
     /// The width new bridges get, in mm (preferences, default 2).
     pub bridge_width_mm: f64,
     /// The shape the Shapes button starts: the one used last
@@ -3120,7 +3171,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         .map(|p| flatcraft_engine::auto_group::Place {
                             key: key(p.key),
                             at: p.at,
-                            turned: p.turned,
+                            turn_deg: p.turn_deg,
                         })
                         .collect(),
                     overflow: plan.arranged.overflow.into_iter().map(key).collect(),
@@ -3142,16 +3193,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         if let Some((tool_doc, src, frame)) = copy_live
             && tool_doc == doc_id
         {
-            let key = (doc_id, src, st.revision());
-            let fresh = !copy_prepared
-                .as_ref()
-                .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
+            // A new group takes the distance of the settings.
+            let spacing_mm = s.prefs.object_distance();
+            let key = [doc_id, src, st.revision(), spacing_mm.to_bits()];
+            let fresh = !copy_prepared.as_ref().is_some_and(|(was, _)| *was == key);
             if fresh {
-                let p = copies::prepare_source(&st.document, ObjectId(src), min_width, &around)
-                    .map(|p| FramePrepared(Arc::new(p)));
-                *copy_prepared = Some((key.0, key.1, key.2, p));
+                let source = ObjectId(src);
+                let p =
+                    copies::prepare_source(&st.document, source, min_width, &around, spacing_mm)
+                        .map(|p| FramePrepared(Arc::new(p)));
+                *copy_prepared = Some((key, p));
             }
-            if let Some((_, _, _, Some(p))) = copy_prepared.as_ref()
+            if let Some((_, Some(p))) = copy_prepared.as_ref()
                 && let Some(member) = p.0.members.first()
             {
                 let settings = flatcraft_core::auto_arrange::AutoArrange {
@@ -3159,6 +3212,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                         source: ObjectId(src),
                         count: None,
                     }),
+                    spacing_mm,
                     ..flatcraft_core::auto_arrange::AutoArrange::new(frame)
                 };
                 copy_badge = Some(copies::badge(&copies::plan(
@@ -3536,12 +3590,17 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             profile_problem,
             auto_reload: s.prefs.auto_reload,
             ribbon_pins: s.prefs.ribbon_pins.clone(),
-            auto_spacing_mm: arrange::remembered_spacing(&arrange::memory_from_prefs(
-                &s.prefs.tool_cards,
-            )),
+            object_distance_mm: s.prefs.object_distance(),
+            auto_spacing_mm: arrange::remembered_spacing(
+                &arrange::memory_from_prefs(&s.prefs.tool_cards),
+                s.prefs.object_distance(),
+            ),
             auto_turning: arrange::remembered_turning(&arrange::memory_from_prefs(
                 &s.prefs.tool_cards,
             )),
+            auto_fit: arrange::remembered_fit(&arrange::memory_from_prefs(&s.prefs.tool_cards)),
+            weed_boxes_together: false,
+            group_saved: None,
             bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
             shapes_last: super::shape_tool::last_kind(&s.prefs.tool_cards),
             bridge_chosen: bridge_chosen
@@ -3721,7 +3780,25 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         .collect();
     src.forget(&gone);
     snap.send_rest = app.send_rest(ctx, snap.doc_id);
+    let p = &mut app.ui.prepare;
+    p.packed_by_shape.retain(|id, _| open.contains(id));
+    let packed = p.packed_by_shape.get(&snap.doc_id);
+    snap.weed_boxes_together = packed.is_some_and(|p| p.weed_boxes_together(&snap));
+    p.group_saving.take();
+    snap.group_saved = by_shape_group(&snap).map(|g| {
+        let of = (snap.doc_id, g);
+        (g, p.group_saving.look(ctx, &app.session, of))
+    });
     snap
+}
+
+/// The group whose section shows, when it lies by shape.
+fn by_shape_group(snap: &Snapshot) -> Option<u64> {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    let g = super::auto_group::whole_alone(snap, &ids)?;
+    let node = snap.tree.group(flatcraft_core::document::ObjectId(g))?;
+    let a = node.auto_arrange.as_ref()?;
+    (a.by_shape() && a.why_boxes.is_none()).then_some(g)
 }
 
 // ---------------------------------------------------------------- sources
@@ -4254,6 +4331,7 @@ mod tests {
             cut: CutOptions::default(),
             min_width: Default::default(),
             shapes: None,
+            styled: false,
             editable: true,
             counted: None,
         };

@@ -350,6 +350,18 @@ fn touch(a: Rect, b: Rect) -> bool {
     a.x0 < b.x1 + g && b.x0 < a.x1 + g && a.y0 < b.y1 + g && b.y0 < a.y1 + g
 }
 
+/// Whether the weed boxes `margin` around the objects with the bounds `a` and
+/// `b` become one.
+pub fn is_one_box(a: Rect, b: Rect, margin: f64) -> bool {
+    touch(a.inflate(margin, margin), b.inflate(margin, margin))
+}
+
+/// Objects that lie farther than this from each other, in one direction at
+/// least, keep a weed box each, mm.
+pub fn own_box_from_mm(margin: f64) -> f64 {
+    2.0 * margin + MERGE_GAP_MM
+}
+
 /// Groups of objects whose boxes (`margin` around their bounds) touch
 /// ([`touch`], closer than [`MERGE_GAP_MM`] counts), merged until no two
 /// boxes touch: the bounds of each group. A merged box

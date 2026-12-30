@@ -491,7 +491,7 @@ fn flatten_path(path: &kurbo::BezPath, out: &mut Vec<PieceLine>) {
             out.push(l);
         }
     };
-    kurbo::flatten(
+    flatcraft_path::flatten::lines(
         path.elements().iter().copied(),
         DRAW_TOLERANCE_MM,
         |el| match el {

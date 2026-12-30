@@ -358,15 +358,21 @@ pub(crate) fn is_drawn(doc: &Document, o: &Object) -> bool {
 /// The box of what is cut or drawn of `o`. A pen draws every line as it is
 /// ([`crate::job::JobInput::for_step`]).
 pub(crate) fn drawn_bounds(doc: &Document, o: &Object, knife: Knife) -> Option<Rect> {
+    crate::cutgeom::cut_bounds(&drawn(doc, o), knife)
+}
+
+/// `o` with the lines that [`drawn_bounds`] has the box of.
+pub(crate) fn drawn<'a>(doc: &Document, o: &'a Object) -> std::borrow::Cow<'a, Object> {
+    use std::borrow::Cow;
     if !is_drawn(doc, o) {
-        return crate::cutgeom::cut_bounds(o, knife);
+        return Cow::Borrowed(o);
     }
     let cut = CutOptions {
         mode: CutMode::AllLines,
         ..o.cut
     };
     let lines = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, cut);
-    crate::cutgeom::cut_bounds(&lines, knife)
+    Cow::Owned(lines)
 }
 
 /// The blade steps of `doc` that cut something.

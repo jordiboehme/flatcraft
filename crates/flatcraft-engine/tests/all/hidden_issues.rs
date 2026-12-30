@@ -512,7 +512,8 @@ fn good_to_know_is_the_list_of_the_design() {
             "auto_copy_overflow",
             "too_many_dashes",
             "lines_cut_nowhere",
-            "on_earlier_cut"
+            "on_earlier_cut",
+            "points_left_out"
         ]
     );
 }

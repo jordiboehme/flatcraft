@@ -946,7 +946,7 @@ fn the_settings_of_another_window_count() {
     let other = |w: &mut Window, mm: f64| {
         let now = {
             let s = w.s.lock().unwrap();
-            let change = |p: &mut Preferences| p.cut_list_gap_mm = mm;
+            let change = |p: &mut Preferences| p.cut_list_gap_mm = Some(mm);
             let (now, written) = Preferences::update(w.dir.path(), &s.prefs, change);
             written.unwrap();
             now
@@ -1862,6 +1862,84 @@ fn pieces_that_cannot_be_given_back_are_not_tried_all_the_time() {
     mode(0o755);
     assert_eq!(tried, 1);
     assert_eq!(notes(&h, CLOSED), 0);
+}
+
+/// Changes the list of the window `h`, so that it learns it again.
+fn learn_again(h: &mut AppHarness, session: &SharedSession, note: &str) {
+    let f = |e: &mut Entry| e.job.steps[0].note = note.into();
+    assert!(flatcraft_engine::cut_list::change(session, &EntryId("rocket".into()), f).unwrap());
+    h.step();
+}
+
+/// The list changes while the pieces of a window that is gone are on their way
+/// back: they are given back once, not once more for each change.
+#[test]
+fn pieces_on_their_way_back_are_not_given_back_again() {
+    let mut w = window(MAT, CARD, &LARGE);
+    w.tick_all(&LARGE);
+    w.press(CUT);
+    waits_at_its_check(&mut w);
+    let other = another(w.dir.path());
+    let (mut h, _) = harness_with_clock(&w.dir, other.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Jobs;
+    h.run_plan();
+    let held = hold_writes(&mut h);
+    // Only a change of the list asks for the pieces.
+    app_mut(&mut h).ui.jobs.cut.checker.look_every = std::time::Duration::from_secs(600);
+    w.s.lock().unwrap().cut_list.end_run();
+    learn_again(&mut h, &other, "one");
+    learn_again(&mut h, &other, "two");
+    learn_again(&mut h, &other, "three");
+    assert_eq!(run_held(&held), 1);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(w.on_disk("Rocket").out.is_empty());
+    assert_eq!(told(&h, CLOSED), [format!("Rocket: {CLOSED}")]);
+    assert_eq!(held.lock().unwrap().len(), 0, "it tries it once more");
+}
+
+/// A change of the list that came while pieces were on their way back asked
+/// for nothing. When that try had nothing to do, or failed, the pieces still
+/// come back later.
+#[cfg(unix)]
+#[test]
+fn pieces_come_back_after_a_try_that_did_not_help() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for fails in [false, true] {
+        let mut w = window(MAT, CARD, &LARGE);
+        w.tick_all(&LARGE);
+        w.press(CUT);
+        waits_at_its_check(&mut w);
+        let other = another(w.dir.path());
+        let (mut h, _) = harness_with_clock(&w.dir, other.clone());
+        app_mut(&mut h).ui.workspace = Workspace::Jobs;
+        h.run_plan();
+        let threads = Arc::clone(&app(&h).ui.jobs.cut.writer.start);
+        let held = hold_writes(&mut h);
+        let cut = &mut app_mut(&mut h).ui.jobs.cut;
+        cut.checker.look_every = std::time::Duration::from_secs(600);
+        cut.checker.back_after = std::time::Duration::ZERO;
+        learn_again(&mut h, &other, "one");
+        learn_again(&mut h, &other, "two");
+        let folder = w.dir.path().join(store::DIR);
+        let mode =
+            |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+        if fails {
+            w.s.lock().unwrap().cut_list.end_run();
+            mode(0o555);
+        }
+        assert_eq!(run_held(&held), 1);
+        mode(0o755);
+        // The other window is there until the first try is over.
+        w.s.lock().unwrap().cut_list.end_run();
+        assert_eq!(w.on_disk("Rocket").out.len(), 1, "fails: {fails}");
+        let cut = &mut app_mut(&mut h).ui.jobs.cut;
+        cut.writer.start = threads;
+        cut.checker.look_every = std::time::Duration::ZERO;
+        step_until(&mut h, "the pieces are back", |h| notes(h, CLOSED) == 1);
+        assert!(w.on_disk("Rocket").out.is_empty(), "fails: {fails}");
+    }
 }
 
 /// Another process hangs with the lock of the list while FlatCraft closes:

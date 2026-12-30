@@ -19,14 +19,15 @@ use serde_json::{Value, json};
 
 use super::ahead::JobSheets;
 use super::{Ghosts, Look, OnMat, SheetKey, sheet};
+use crate::by_shape::Outlines;
 use crate::cut_list::sheet::Pick;
-use crate::cutgeom::Knife;
+use crate::cutgeom::{Knife, Traced};
 use crate::destination::Destination;
 use crate::mirror::{CutFlip, MirrorFacts, cut_flip};
 use crate::offset::links::{is_cut, left_out};
 use crate::placement::{Beside, EarlierCuts, FRAME_FIT_MM, keep_off, nearer};
 use crate::session::{CommandError, CutLogKey, DocState, Origin, Session};
-use crate::start::{clipped, drawn_bounds, is_drawn};
+use crate::start::{clipped, drawn, drawn_bounds, is_drawn};
 use flatcraft_path::align::{ALIGN_CLEAR_MM, OtherStep};
 use flatcraft_path::weed::merge_groups;
 
@@ -138,6 +139,24 @@ impl Known {
             log,
         }
     }
+
+    /// One that nothing was cut on.
+    #[cfg(test)]
+    pub(crate) fn nothing() -> Self {
+        let key = SheetKey {
+            machine: crate::machines::MachineId("m".into()),
+            mat_id: String::new(),
+            material_id: String::new(),
+            colour: None,
+        };
+        Self {
+            key,
+            ghosts: Ghosts::default(),
+            jobs: Vec::new(),
+            colour: None,
+            log: Default::default(),
+        }
+    }
 }
 
 /// Puts what was read into the session. Quick.
@@ -219,6 +238,17 @@ pub(super) fn needed(doc: &Document) -> impl Iterator<Item = &flatcraft_core::do
     (doc.job.steps.iter()).filter(move |s| s.id == active || used.contains(&s.id))
 }
 
+/// The sheets of the steps of `st` on which earlier jobs are ticked.
+pub(crate) fn sheets_with_cuts(s: &Session, st: &DocState) -> BTreeMap<StepId, SheetKey> {
+    let doc = &st.document;
+    let Some(at) = switched_on(s, st) else {
+        return BTreeMap::new();
+    };
+    let sheets = needed(doc).map(|step| (step.id, at.key(doc, step)));
+    let ticked = |(_, key): &(StepId, SheetKey)| !sheet(s, key).jobs.is_empty();
+    sheets.filter(ticked).collect()
+}
+
 // ------------------------------------------------------------- around the cuts
 
 /// What earlier cuts take on the sheets of a design.
@@ -237,6 +267,38 @@ pub struct Around {
     /// Which of `sheets` a step is cut from; none for a sheet where nothing
     /// is ticked.
     of: BTreeMap<StepId, usize>,
+}
+
+/// Which earlier cuts [`Around::of`] would go around, to see whether they
+/// changed: cheap to make and to compare.
+#[derive(Debug, Clone, Default)]
+pub struct Seen(Vec<(SheetKey, super::Sheet, Option<Arc<Known>>)>);
+
+impl Seen {
+    pub fn of(s: &Session, st: &DocState) -> Self {
+        let sheets = sheets_with_cuts(s, st).into_values();
+        Self(
+            sheets
+                .map(|key| {
+                    let ticks = sheet(s, &key);
+                    let known = current(s, &key, &ticks);
+                    (key, ticks, known)
+                })
+                .collect(),
+        )
+    }
+}
+
+impl PartialEq for Seen {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Option<Arc<Known>>, b: &Option<Arc<Known>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.0.len() == other.0.len()
+            && (self.0.iter().zip(&other.0))
+                .all(|(a, b)| a.0 == b.0 && a.1 == b.1 && same(&a.2, &b.2))
+    }
 }
 
 /// The objects of a design that are too near to an earlier cut, and what else
@@ -329,14 +391,43 @@ impl Around {
         }
     }
 
+    /// Which of the sheets the `steps` are cut from.
+    fn sheets_of(&self, steps: &BTreeSet<StepId>) -> BTreeSet<usize> {
+        let sheets = steps.iter().filter_map(|s| self.of.get(s).copied());
+        sheets.collect()
+    }
+
     /// The boxes on the sheets of `steps`.
     fn boxes(&self, steps: &BTreeSet<StepId>) -> Vec<Rect> {
-        let sheets: BTreeSet<usize> = steps
-            .iter()
-            .filter_map(|s| self.of.get(s).copied())
-            .collect();
+        let sheets = self.sheets_of(steps);
         let boxes = sheets.iter().flat_map(|i| &self.sheets[*i].ghosts.boxes);
         boxes.copied().collect()
+    }
+
+    /// The lines on the sheets of `steps`, piece by piece.
+    fn pieces(&self, steps: &BTreeSet<StepId>) -> Vec<Arc<Traced>> {
+        let sheets = self.sheets_of(steps);
+        let pieces = sheets.iter().flat_map(|i| &self.sheets[*i].ghosts.pieces);
+        pieces.cloned().collect()
+    }
+
+    /// The lines that the objects `ids` must keep clear of, as
+    /// [`Self::boxes_for`]. A sheet of which only boxes are known has those.
+    pub(crate) fn traced_for(&self, doc: &Document, ids: &[ObjectId]) -> Vec<Arc<Traced>> {
+        if self.sheets.is_empty() {
+            return Vec::new();
+        }
+        let sheets = self.sheets_of(&Kin::of(doc).steps(ids));
+        let of_sheet = |i: &usize| {
+            let ghosts = &self.sheets[*i].ghosts;
+            match ghosts.pieces.is_empty() {
+                true => (ghosts.boxes.iter())
+                    .map(|b| Arc::new(Traced::of_box(*b)))
+                    .collect(),
+                false => ghosts.pieces.clone(),
+            }
+        };
+        sheets.iter().flat_map(of_sheet).collect()
     }
 
     /// The boxes on the sheet of `step` as obstacles for a search that keeps
@@ -440,6 +531,7 @@ impl Around {
             let list = *lists.entry(sheets.collect()).or_insert(next);
             if list == next {
                 cuts.sheets.push(self.boxes(&steps));
+                cuts.pieces.push(self.pieces(&steps));
             }
             cuts.of.insert(unit, list);
         }
@@ -448,24 +540,41 @@ impl Around {
 
     /// What of the design is too near to an earlier cut as it is cut, and
     /// whose weeding is.
-    pub(crate) fn found(&self, doc: &Document, facts: &MirrorFacts, knife: Knife) -> Found {
+    /// `outlines` has the ones there are, so only what changed is measured.
+    pub(crate) fn found(
+        &self,
+        doc: &Document,
+        facts: &MirrorFacts,
+        with: (&Outlines, Knife),
+    ) -> Found {
+        let knife = with.1;
+        let nothing = Lines {
+            near: &|_, _, _| true,
+            beyond_mm: 0.0,
+        };
         if self.sheets.is_empty() {
-            return self.found_of(&[], &[], |_| None, 0.0);
+            return self.found_of((&[], &nothing), &[], |_| None);
         }
-        let lies = as_cut(doc, cut_flip(doc, facts, knife).as_ref(), knife);
+        let flip = cut_flip(doc, facts, knife);
+        let lies = as_cut(doc, flip.as_ref(), knife);
+        let near =
+            |around: &Self, id, step| near_as_cut(around, doc, (id, step), flip.as_ref(), with);
+        let lines = Lines {
+            near: &near,
+            beyond_mm: 0.0,
+        };
         let name = |id| doc.job.step(id).map(|s| s.name.clone());
-        self.found_of(&lies, &weeding(doc, &lies), name, 0.0)
+        self.found_of((&lies, &lines), &weeding(doc, &lies), name)
     }
 
     /// [`Around::found`] for what is cut at `lies` with the weeding `zones`,
-    /// in steps called `name`. The boxes may reach `beyond_mm` further than
-    /// what they stand for.
+    /// in steps called `name`. The boxes say what may be too near, the `lines`
+    /// whether it is.
     pub(super) fn found_of(
         &self,
-        lies: &[(ObjectId, StepId, Rect)],
+        (lies, lines): (&[(ObjectId, StepId, Rect)], &Lines),
         zones: &[Weeding],
         name: impl Fn(StepId) -> Option<String>,
-        beyond_mm: f64,
     ) -> Found {
         let mut found = Found {
             distance_mm: self.distance_mm,
@@ -474,7 +583,7 @@ impl Around {
             ..Default::default()
         };
         for (id, step, b) in lies {
-            if self.is_near(*step, *b, beyond_mm) {
+            if self.is_near(*step, *b, lines.beyond_mm) && (lines.near)(self, *id, *step) {
                 found.too_near.push(*id);
             }
         }
@@ -499,6 +608,30 @@ impl Around {
         self.ghosts(step).iter().any(|g| nearer(b, *g, distance))
     }
 
+    /// Whether the lines `own` come too near to a piece that was cut, or one of
+    /// the two lies in what the other encloses. How much further they reach than
+    /// what they stand for, and what they may be off, count as nearer.
+    pub(super) fn is_near_lines(
+        &self,
+        step: StepId,
+        own: &Traced,
+        [beyond_mm, off_mm]: [f64; 2],
+    ) -> bool {
+        let Some(b) = own.outline.bounds() else {
+            return true;
+        };
+        let sheet = self.of.get(&step).map(|i| &self.sheets[*i].ghosts.pieces);
+        sheet.into_iter().flatten().any(|piece| {
+            let gap = self.distance_mm + own.tolerance_mm + piece.tolerance_mm
+                - NEAR_SLACK_MM
+                - beyond_mm
+                - off_mm;
+            let there = piece.outline.bounds();
+            there.is_none_or(|there| nearer(b, there, gap))
+                && !own.outline.keeps_apart(&piece.outline, gap)
+        })
+    }
+
     /// Whether the line through `points` comes too near to an earlier cut. The
     /// line itself counts, not its box: a warm-up cut may go around a corner.
     pub(super) fn is_on_line(&self, step: StepId, points: &[Point]) -> bool {
@@ -521,8 +654,15 @@ impl Around {
 
     /// How far the whole design moves as one block to be clear of the
     /// earlier cuts of all its sheets. Weeding lines go with it.
-    fn shift(&self, doc: &Document, facts: &MirrorFacts, area: Rect, knife: Knife) -> Placed {
-        let found = self.found(doc, facts, knife);
+    fn shift(
+        &self,
+        doc: &Document,
+        facts: &MirrorFacts,
+        area: Rect,
+        with: (&Outlines, Knife),
+    ) -> Placed {
+        let found = self.found(doc, facts, with);
+        let knife = with.1;
         if found.too_near.is_empty() && found.weeding.is_empty() {
             return Placed::Free;
         }
@@ -575,6 +715,15 @@ impl Around {
         );
         spot.map_or(Placed::NoRoom, |p| Placed::Moved(p - block.origin()))
     }
+}
+
+/// The lines that a design or a job cuts, for [`Around::found_of`].
+pub(super) struct Lines<'a> {
+    /// Whether those of an object in a step are too near
+    /// ([`Around::is_near_lines`]). Without any its box counts, which is.
+    pub near: &'a dyn Fn(&Around, ObjectId, StepId) -> bool,
+    /// How much further the boxes may reach than what they stand for, mm.
+    pub beyond_mm: f64,
 }
 
 /// Where the alignment cut of a job may not go because of earlier cuts: the
@@ -745,6 +894,27 @@ pub(super) fn as_cut(
     lies
 }
 
+/// Whether the lines of the object `id` of `doc` come too near to the pieces of
+/// `around` where `flip` cuts them, as [`as_cut`] has their box. A bridge counts
+/// by its box.
+fn near_as_cut(
+    around: &Around,
+    doc: &Document,
+    (id, step): (ObjectId, StepId),
+    flip: Option<&CutFlip>,
+    (outlines, knife): (&Outlines, Knife),
+) -> bool {
+    let object = doc.get(id).filter(|o| o.bridge.is_none());
+    let (Some(o), Some(i)) = (object, around.of.get(&step)) else {
+        return true;
+    };
+    let flip = flip.and_then(|f| f.axes.get(&id)).copied();
+    let sheet = (&around.sheets[*i], around.distance_mm);
+    outlines.is_near((&drawn(doc, o), knife), flip, sheet, |own| {
+        around.is_near_lines(step, own, [0.0; 2])
+    })
+}
+
 /// The box each bridge of `doc` may cut in, between and beside the objects
 /// that are cut at `lies`. A pen draws without bridges.
 fn bridges(doc: &Document, lies: &[(ObjectId, StepId, Rect)]) -> Vec<(ObjectId, StepId, Rect)> {
@@ -889,7 +1059,8 @@ pub fn found(s: &Session, st: &DocState) -> Option<Found> {
     }
     let doc = &st.document;
     let knife = crate::commands::knife_for(&s.profiles, &doc.job.plotter_id);
-    Some(around.found(doc, &MirrorFacts::from_session(doc, s), knife))
+    let facts = MirrorFacts::from_session(doc, s);
+    Some(around.found(doc, &facts, (&s.outlines, knife)))
 }
 
 /// [`found`] for each sheet the design `st` is cut from, by what is ticked
@@ -909,14 +1080,23 @@ pub fn found_on_each(s: &Session, st: &DocState) -> Vec<(SheetKey, Found)> {
     }
     let knife = crate::commands::knife_for(&s.profiles, &doc.job.plotter_id);
     let facts = MirrorFacts::from_session(doc, s);
-    let lies = as_cut(doc, cut_flip(doc, &facts, knife).as_ref(), knife);
+    let flip = cut_flip(doc, &facts, knife);
+    let lies = as_cut(doc, flip.as_ref(), knife);
     let zones = weeding(doc, &lies);
+    let near = |around: &Around, id, step| {
+        let with = (&s.outlines, knife);
+        near_as_cut(around, doc, (id, step), flip.as_ref(), with)
+    };
+    let lines = Lines {
+        near: &near,
+        beyond_mm: 0.0,
+    };
     let name = |id| doc.job.step(id).map(|s| s.name.clone());
     let one = |(key, steps): (SheetKey, Vec<StepId>)| {
         let own = steps.into_iter().map(|step| (step, key.clone()));
         let known = |key: &SheetKey, ticks: &super::Sheet| current(s, key, ticks);
         let around = Around::over(own, |key| sheet(s, key), known);
-        let found = around.found_of(&lies, &zones, name, 0.0);
+        let found = around.found_of((&lies, &lines), &zones, name);
         (key, found)
     };
     steps.into_iter().map(one).collect()
@@ -1038,7 +1218,7 @@ pub fn may_read(id: &str) -> bool {
 }
 
 /// Whether the answer of the command `id` says how the design lies to the
-/// earlier cuts: those that place objects.
+/// earlier cuts: those that place objects or make them larger.
 fn answers(id: &str) -> bool {
     id.starts_with("arrange.")
         || id.starts_with("group.auto_")
@@ -1052,6 +1232,10 @@ fn answers(id: &str) -> bool {
                 | "object.move"
                 | "object.copies"
                 | "object.circular_copies"
+                | "object.text"
+                | "object.add_basic_shape"
+                | "object.scale"
+                | "object.offset"
                 | "tools.test_patterns"
                 | "materials.force_ladder"
         )
@@ -1118,7 +1302,8 @@ pub(crate) fn place_block(s: &Session) -> Result<Placed, CommandError> {
     let area = crate::commands::cutting_area(s)?;
     let doc = &s.doc().document;
     let facts = MirrorFacts::from_session(doc, s);
-    Ok(around.shift(doc, &facts, area, crate::commands::knife_of(s)))
+    let with = (&s.outlines, crate::commands::knife_of(s));
+    Ok(around.shift(doc, &facts, area, with))
 }
 
 // ------------------------------------------------------------------ the cut list

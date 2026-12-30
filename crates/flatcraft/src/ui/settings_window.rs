@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use egui::{
     Align, Color32, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
+use flatcraft_core::auto_arrange::SPACING_MM;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_engine::prefs::{
     JOBS_LIST_RANGE, JobsListLimit, PanelUser, Preferences, ROLL_START_GAP_MM, SNAP_DISTANCE_PX,
@@ -36,6 +37,7 @@ use super::profiles_window;
 use super::settings::set_name;
 use super::settings_handwriting as hand;
 use super::theme::{self, Tokens};
+use super::toasts::Toast;
 use super::tools::Setting;
 use super::{Action, FlatCraftApp, fonts, help, lock};
 
@@ -272,13 +274,20 @@ const fn hint_row(
     }
 }
 
+/// The default distance between objects, in Arranging.
+pub const OBJECT_DISTANCE: &str = "Distance between objects";
+pub const OBJECT_DISTANCE_CARD: &str = "The room FlatCraft leaves between objects when it arranges them. 5 mm is enough to cut the pieces apart with scissors. Large pieces, for example signs, are easier to handle with 20 mm. With 0 the pieces touch. A new number counts everywhere again, also where you typed another one. Groups you already have keep theirs. 5 mm by default.";
+
+/// The setting is stored, the file of the machines could not be.
+pub const CUTS_DID_NOT_FOLLOW: &str = "The new distance between objects is saved, but the distance to earlier cuts stayed as it was. You can change it under \"Place next to earlier cuts\".";
+
 /// The default distance on a roll, in Rolls.
 pub const ROLL_GAP: &str = "Distance from the edge on a roll";
 pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves between the edge of the roll and the first cut. 0 starts right where the knife waits. A few millimetres help the knife to start cleanly and forgive a crooked edge. A project can have its own distance in Prepare. 5 mm by default.";
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 42] = [
+pub const ROWS: [Row; 43] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
@@ -516,6 +525,14 @@ pub const ROWS: [Row; 42] = [
         "order quality fast outlines last travel strategy",
     ),
     pref(
+        "object_distance_mm",
+        Page::Cutting,
+        "Arranging",
+        OBJECT_DISTANCE,
+        Card::Text(OBJECT_DISTANCE_CARD),
+        "spacing gap room apart arrange layout group copies import side by side cut list earlier cuts signs",
+    ),
+    pref(
         "roll_start_gap_mm",
         Page::Cutting,
         "Rolls",
@@ -705,6 +722,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
+        "object_distance_mm" => to.object_distance_mm = from.object_distance_mm,
         "roll_start_gap_mm" => to.roll_start_gap_mm = from.roll_start_gap_mm,
         "handwriting" => to.handwriting.clone_from(&from.handwriting),
         "snap" => to.snap.distance_px = from.snap.distance_px,
@@ -757,6 +775,9 @@ pub fn merge(draft: &Preferences, base: &Preferences, into: &mut Preferences) {
             // Hand by hand: one that another window added is no less there.
             into.handwriting
                 .merge(&draft.handwriting, &base.handwriting);
+        } else if f == "object_distance_mm" {
+            // What was typed elsewhere goes with the old one.
+            into.set_object_distance(draft.object_distance_mm);
         } else {
             copy_field(f, draft, into);
         }
@@ -1124,6 +1145,9 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     if st.failed.is_some() {
         return false;
     }
+    let not_followed = differs("object_distance_mm", &draft, &base)
+        .then(|| flatcraft_engine::earlier::follow_setting(&mut lock(&app.session)).err())
+        .flatten();
     if differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
     }
@@ -1146,6 +1170,9 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     app.tokens = Tokens::for_theme(fresh.theme, ctx.system_theme());
     app.follows_system = fresh.theme == Theme::System;
     theme::apply(ctx, &app.tokens, app.follows_system);
+    if let Some(why) = not_followed {
+        app.toast(Toast::warning(CUTS_DID_NOT_FOLLOW).with_detail(why));
+    }
     true
 }
 
@@ -1713,10 +1740,45 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     options: &[(T, &str)],
     dimmed: Option<(T, &str)>,
 ) -> bool {
+    let options: Vec<_> = options
+        .iter()
+        .map(|(v, label)| {
+            let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+            (*v, *label, hint, why)
+        })
+        .collect();
+    let (_, focused) = segments_of(ui, t, name, value, &options, Some(name));
+    focused
+}
+
+/// [`segments`] whose options each have a card of their own, titled with the
+/// option: its value, its label, its card, and why it cannot be picked now.
+/// Gives the response of all of them together too.
+pub(crate) fn segments_with<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    value: &mut T,
+    options: &[(T, &str, &str, Option<&str>)],
+) -> (egui::Response, bool) {
+    let out = segments_of(ui, t, name, value, options, None);
+    out.0
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::RadioGroup, true, name));
+    out
+}
+
+fn segments_of<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    t: &Tokens,
+    name: &str,
+    value: &mut T,
+    options: &[(T, &str, &str, Option<&str>)],
+    title: Option<&str>,
+) -> (egui::Response, bool) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, label)| {
+        .map(|(_, label, ..)| {
             ui.painter()
                 .layout_no_wrap(label.to_string(), font.clone(), t.text)
                 .size()
@@ -1725,14 +1787,14 @@ pub(crate) fn segments<T: Copy + PartialEq>(
         })
         .collect();
     let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
+    let (rect, all) = ui.allocate_exact_size(vec2(total, metrics::CONTROL), Sense::hover());
     let mut x = rect.left();
     let mut focused = false;
     let mut ring = None;
-    for (i, ((v, label), w)) in options.iter().zip(&widths).enumerate() {
+    for (i, ((v, label, hint, why), w)) in options.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         x += w;
-        let why = dimmed.filter(|(d, _)| d == v).map(|(_, why)| why);
+        let why = *why;
         let sense = match why {
             Some(_) => Sense::hover(),
             None => Sense::click(),
@@ -1772,7 +1834,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             font.clone()
         };
         paint(ui, r.center(), egui::Align2::CENTER_CENTER, label, f, ink);
-        super::groups::card(&resp, name, hint, why, false);
+        super::groups::card(&resp, title.unwrap_or(label), hint, why, false);
         if resp.clicked() {
             *value = *v;
         }
@@ -1792,7 +1854,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             egui::StrokeKind::Inside,
         );
     }
-    focused
+    (all, focused)
 }
 
 /// A checkbox per hint that can be switched off, on = it shows, in two
@@ -2164,6 +2226,17 @@ fn cutting(
             &t,
             "New documents start with these. An open document keeps its own.",
         );
+    });
+    section(ui, cx, "Arranging", |ui, cx| {
+        row_ui(ui, cx, "object_distance_mm", |ui| {
+            let (lo, hi) = (*SPACING_MM.start(), *SPACING_MM.end());
+            let field = flatcraft_core::numexpr::Field::length().range(lo, hi);
+            let spec = calc::Number::new(field).unit("mm");
+            let salt = ("flatcraft-settings", OBJECT_DISTANCE);
+            let (r, _) = calc::number(ui, salt, true, &mut d.object_distance_mm, &spec);
+            set_name(ui, &r, OBJECT_DISTANCE);
+            Some(r)
+        });
     });
     section(ui, cx, "Rolls", |ui, cx| {
         row_ui(ui, cx, "roll_start_gap_mm", |ui| {
@@ -2637,7 +2710,8 @@ mod tests {
             offer_save: false,
             last_save_folder: None,
             roll_start_gap_mm: 12.0,
-            cut_list_gap_mm: 12.0,
+            object_distance_mm: 12.0,
+            cut_list_gap_mm: Some(12.0),
             cut_list_turn: false,
             handwriting: own_hand(),
         };

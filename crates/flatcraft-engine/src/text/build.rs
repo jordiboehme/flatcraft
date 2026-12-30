@@ -577,7 +577,7 @@ fn stroke_lines(face: &Face, l: &Layout) -> Vec<Contour> {
             };
             // Curves followed to FLATTEN_MM at this size, as outlines are.
             let mut flat = BezPath::new();
-            kurbo::flatten(
+            flatcraft_path::flatten::lines(
                 path.elements().iter().copied(),
                 FLATTEN_MM / l.scale,
                 |el| {
@@ -648,7 +648,7 @@ fn flatten(path: &kurbo::BezPath, out: &mut Vec<Contour>) {
         }
     }
     let mut c: Contour = Vec::new();
-    kurbo::flatten(path.elements().iter().copied(), FLATTEN_MM, |el| match el {
+    flatcraft_path::flatten::lines(path.elements().iter().copied(), FLATTEN_MM, |el| match el {
         PathEl::MoveTo(p) => {
             finish(&mut c, out);
             c.push([p.x, p.y]);

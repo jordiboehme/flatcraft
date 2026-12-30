@@ -353,7 +353,7 @@ fn values_out_of_range_are_refused() {
         ),
         (
             "cut_list.cut_together",
-            json!({ "entries": [one], "gap_mm": f64::INFINITY }),
+            json!({ "entries": [one], "gap_mm": "5" }),
             "from 0 to 100",
         ),
     ] {
@@ -696,7 +696,7 @@ fn the_preferences_stay() {
     // The gap of the call is the one that counts: two pieces side by side.
     let width = |gap: Value| {
         let mut p = json!({ "entries": [{ "id": id, "count": 2 }], "allow_turning": false });
-        if !gap.is_null() {
+        if gap != "none" {
             p["gap_mm"] = gap;
         }
         let made = desk.agent("cut_list.cut_together", p);
@@ -705,12 +705,17 @@ fn the_preferences_stay() {
         desk.agent("jobs.cancel", job);
         size
     };
-    assert_eq!(width(Value::Null), json!([85.0, 20.0]), "5 mm");
+    assert_eq!(width(json!("none")), json!([85.0, 20.0]), "5 mm");
+    assert_eq!(width(Value::Null), json!([85.0, 20.0]), "null is none");
     assert_eq!(width(json!(30)), json!([110.0, 20.0]));
     assert_eq!(width(json!(0)), json!([80.0, 20.0]));
     assert_eq!(desk.lock().prefs, loaded);
     let path = desk.d.config.path().join("preferences.toml");
     assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    // Without one it is the distance between objects of the settings.
+    desk.lock().prefs.object_distance_mm = 20.0;
+    assert_eq!(width(Value::Null), json!([100.0, 20.0]), "20 mm");
+    assert_eq!(width(json!(0)), json!([80.0, 20.0]));
 }
 
 /// The slow part of each command runs without the session lock.

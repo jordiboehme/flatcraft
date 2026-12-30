@@ -2,7 +2,7 @@
 //! a unit per parameter (`commands::meta`), with the type, the default
 //! and the range read from the command's schema.
 
-use flatcraft_engine::commands::meta::{self, ParamKind, Unit};
+use flatcraft_engine::commands::meta::{self, ParamKind, Start, Unit};
 use flatcraft_engine::registry;
 
 #[test]
@@ -103,15 +103,19 @@ fn every_field_has_one_start_value() {
             );
             assert_eq!(meta::param_info(c, p).unwrap().max, info.max);
             assert_eq!(
-                meta::start_value(m.command, m.path),
-                meta::start_value(c, p)
+                meta::start_value(m.command, m.path, 7.5),
+                meta::start_value(c, p, 7.5)
             );
             continue;
         }
         match (schema, m.start) {
             (Some(_), Some(_)) => panic!("{what}: two start values"),
             (Some(_), None) => {}
-            (None, Some(n)) => assert!(
+            (None, Some(Start::ObjectDistance)) => assert!(
+                info.description.contains("the distance set in Settings"),
+                "{what}: the doc comment does not say where it starts"
+            ),
+            (None, Some(Start::Number(n))) => assert!(
                 info.description
                     .contains(&format!("The window starts with {n}.")),
                 "{what}: the doc comment does not say it starts with {n}"
@@ -127,12 +131,33 @@ fn every_field_has_one_start_value() {
         }
     }
     assert_eq!(
-        meta::start_value("object.move", "dx_mm"),
+        meta::start_value("object.move", "dx_mm", 7.5),
         Some(serde_json::json!(10.0))
     );
     assert_eq!(
-        meta::start_value("object.move", "dy_mm"),
-        meta::start_value("object.duplicate", "offset_mm[1]")
+        meta::start_value("object.move", "dy_mm", 7.5),
+        meta::start_value("object.duplicate", "offset_mm[1]", 7.5)
+    );
+    // The fields of a distance between objects start with that of the
+    // settings.
+    let starts = |c: &str, p: &str| meta::start_value(c, p, 7.5);
+    for key in flatcraft_engine::prefs::DISTANCE_CARDS {
+        let (c, p) = key.split_once(' ').unwrap();
+        assert_eq!(starts(c, p), Some(serde_json::json!(7.5)), "{key}");
+    }
+    let of_settings = meta::PARAMS.iter().filter(|m| {
+        m.start == Some(Start::ObjectDistance) && !meta::SECTION_COMMANDS.contains(&m.command)
+    });
+    let keys: Vec<String> = of_settings
+        .map(|m| format!("{} {}", m.command, m.path))
+        .collect();
+    let mut known = flatcraft_engine::prefs::DISTANCE_CARDS.map(str::to_string);
+    known.sort();
+    let mut sorted = keys.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted, known,
+        "every card's distance is reset with the setting"
     );
 }
 
@@ -211,7 +236,10 @@ fn fields_come_in_card_order() {
 fn types_and_defaults_come_from_the_schema() {
     let i = meta::param_info("arrange.auto", "spacing_mm").unwrap();
     assert_eq!(i.kind, ParamKind::Number);
-    assert_eq!(i.default, Some(serde_json::json!(5.0)));
+    // The settings say it.
+    assert_eq!(i.default, None);
+    let i = meta::param_info("object.auto_bridges", "width_mm").unwrap();
+    assert!(i.default.is_some_and(|d| d.is_number()));
     let i = meta::param_info("object.copies", "layout.grid.columns").unwrap();
     assert_eq!(i.kind, ParamKind::Integer);
     let i = meta::param_info("object.circular_copies", "rotate_copies").unwrap();
@@ -294,7 +322,7 @@ fn the_auto_arrange_params_have_labels_and_choices() {
     assert_eq!(range("group.auto_arrange"), (Some(0.0), Some(100.0)));
     assert_eq!(range("group.set_auto_arrange"), (Some(0.0), Some(100.0)));
     assert_eq!(
-        meta::start_value("group.set_auto_arrange", "layout"),
+        meta::start_value("group.set_auto_arrange", "layout", 5.0),
         Some(serde_json::json!("pack"))
     );
     for c in meta::SECTION_COMMANDS {

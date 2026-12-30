@@ -244,12 +244,14 @@ pub fn badge(plan: &CopyPlan) -> String {
 /// The input of the window's frame tool for a new Auto-copy group of
 /// `source` (an object or a plain group): the source's one layout member
 /// and, as obstacles, every visible object but the source's objects and
-/// outlines of them, and `earlier` cuts. `None` when the source is hidden or has no box.
+/// outlines of them, and `earlier` cuts, `spacing_mm` away. `None` when the
+/// source is hidden or has no box.
 pub fn prepare_source(
     doc: &Document,
     source: ObjectId,
     knife: Knife,
     earlier: &Around,
+    spacing_mm: f64,
 ) -> Option<Prepared> {
     let objects = doc.tree().leaves_of(source);
     let unit = Unit {
@@ -258,9 +260,7 @@ pub fn prepare_source(
         objects: objects.clone(),
     };
     let member = pass::member(doc, &unit, false, knife)?;
-    // A new group has this spacing.
-    let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
-    let earlier = earlier.obstacles_for(doc, &objects, spacing);
+    let earlier = earlier.obstacles_for(doc, &objects, spacing_mm);
     let inside: BTreeSet<ObjectId> = objects.into_iter().collect();
     let mut obstacles = pass::obstacles_except(doc, &inside, knife, None);
     obstacles.extend(earlier);
