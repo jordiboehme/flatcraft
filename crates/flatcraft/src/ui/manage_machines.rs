@@ -431,6 +431,10 @@ pub(crate) enum Do {
     NewBlade(MachineId, Option<String>),
     /// The blade choice, or "It is in the machine" for a tool.
     PickBlade(MachineId, String),
+    /// The answer to "Which blade is in your ...?"
+    Blade(MachineId, super::blade_question::Answer),
+    /// What was picked in the list of blades for the blade in the machine.
+    PickNamed(MachineId, super::machines::blade_picker::Pick),
     OpenAddTool(MachineId),
     SelectTool(MachineId, String),
     /// What was typed for a value of a tool, and whether Enter stored it.
@@ -1706,6 +1710,8 @@ impl FlatCraftApp {
                 }
                 Do::SaveFor(id) => self.save_for(&id),
                 Do::Format(id, preset) => self.pick_format(&id, &preset),
+                Do::Blade(id, answer) => self.answer_blade(&id, answer),
+                Do::PickNamed(id, picked) => self.pick_named(&id, picked),
                 Do::OpenAddTool(id) => self.open_add_tool(&id),
                 Do::SelectTool(id, tool) => self.ui.manage.tool = Some((id, tool)),
                 Do::ChangeTool(id, tool, field, text, enter) => {

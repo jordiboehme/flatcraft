@@ -58,6 +58,7 @@ use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::jobs::check::in_colour;
 use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Change, Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::machine_tools::BladeOfJob;
 use flatcraft_engine::recall::{StepNow, StepRecall, blade_differs, use_params};
 use flatcraft_engine::save_offer::{JobOffer, job_offer};
 use flatcraft_engine::session::CommandError;
@@ -323,6 +324,10 @@ pub struct StartCheck {
     /// The mark of the job's machine (Eject, an end not seen, a reset),
     /// with its line and button on the card; set every frame.
     pub(crate) mark: Option<super::machines_panel::Marked>,
+    /// What to say about the blade: nobody told FlatCraft which one it is,
+    /// or it was told after the job was made; set every frame in Jobs, only to
+    /// show it.
+    pub(crate) blade: Option<BladeOfJob>,
     /// The save area: the person's design has no file or unsaved changes
     /// (only at the check of the first step, with "Offer to save" on).
     pub offer: Option<OfferState>,
@@ -433,6 +438,7 @@ impl StartCheck {
             ticked: [false; 4],
             hold: None,
             mark: None,
+            blade: None,
             offer: None,
             look: None,
             changed: false,
@@ -1232,6 +1238,10 @@ pub(crate) fn body(
             egui::Label::new(RichText::new(Change::line(&c.machine_changes)).color(t.text)).wrap(),
         );
     }
+    if let Some(blade) = &open.blade {
+        space(ui);
+        ui.add(egui::Label::new(RichText::new(blade.line()).color(t.warn_text)).wrap());
+    }
     // The lines about the blade or pen first, easy to notice: values set
     // for another blade can spoil the cut. No frame, so "Do this now" stays
     // the loudest.
@@ -1844,6 +1854,10 @@ impl super::FlatCraftApp {
             let job_saving = runner.is_saving(job) || self.saver.saving_for(job);
             let saver_busy = self.saver.busy() && !self.saver.saving_for(job);
             let mark = self.card_mark(&runner, job);
+            let blade = runner
+                .frozen(job)
+                .and_then(|j| super::lock(&self.session).blade_of_job(&j));
+            self.ui.start_check.cards[i].blade = blade;
             // The design may have changed or been saved since the card was
             // built (the person went to edit it): the save area follows,
             // and keeps what the person typed while it offers the same.
@@ -2063,6 +2077,12 @@ impl super::FlatCraftApp {
         reason: &CheckReason,
         lines: &[String],
     ) {
+        // Asked now: the card can be of a frame long ago, when a save ends
+        // away from Jobs.
+        let asked = runner.frozen(job).filter(|frozen| {
+            let blade = super::lock(&self.session).blade_of_job(frozen);
+            matches!(blade, Some(BladeOfJob::NotKnown { .. }))
+        });
         let started = if lines.is_empty() {
             runner.start_if(job, number, step_index, reason, Origin::User, false)
         } else {
@@ -2071,7 +2091,12 @@ impl super::FlatCraftApp {
         match started {
             // Gone at once: no second press reaches it before the next
             // look at the runner.
-            Ok(()) => self.ui.start_check.cards.retain(|c| c.job != job),
+            Ok(()) => {
+                self.ui.start_check.cards.retain(|c| c.job != job);
+                if let Some(frozen) = asked {
+                    self.blade_passed_by(&frozen.machine);
+                }
+            }
             // The job waits at another check than the one shown: show that
             // one, with its quiet moment.
             Err(CommandError::Refused(why)) if why == OTHER_CHECK => {

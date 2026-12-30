@@ -2544,7 +2544,7 @@ impl Setting {
                 "Curves are cut as many short straight lines. This is how far those lines may stray from the true curve, in millimetres. Smaller is smoother but sends more points. Filled shapes thinner than this are not cut."
             }
             Setting::FcValue => {
-                "The number FlatCraft sends to the plotter (the FC command) so its firmware steers the blade around corners. 18 is the usual value for the standard blade; 0 turns it off. FlatCraft accepts 0 to 100."
+                "The number FlatCraft sends to the plotter (the FC command) so its firmware steers the blade around corners. 18 is the usual value for the standard blade; 0 turns it off. FlatCraft accepts 0 to 99, and a stored 100 stays."
             }
             Setting::HostOffset => {
                 "How far the blade tip trails behind the centre of the holder, in millimetres, for Host compensation (FlatCraft steers the blade itself). FlatCraft steers with this value. The simulator uses the blade offset, your real blade; when the two differ, the job says so."

@@ -1,0 +1,9 @@
+# GCC, manuals of the Puma IV (p. 92) and the Jaguar II (p. 7).
+id = "gcc-green-cap"
+name = "GCC green cap"
+maker = "GCC"
+suits = "thick material"
+angle_deg = 60.0
+offset_mm = 0.50
+shank_mm = 2.0
+note = "The 60° blade with a blue cap has another offset."

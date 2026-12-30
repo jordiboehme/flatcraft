@@ -159,7 +159,8 @@ Notes on FC:
 - One source calls the FC value a "blade diameter": 18 units = 0.9 mm. How this relates to the
   physical blade offset of about 0.3 mm is not settled. [1] K
 - FlatCraft default is `FC18`. FlatCraft refuses FC values outside 0-100 (FlatCraft choice
-  (provisional)).
+  (provisional)). A new value in a preset goes up to 99, because newer models are reported to
+  ignore 100 (`research/blade-offsets.md`). A stored 100 is still sent. [1]
 
 ## 4. Status replies
 

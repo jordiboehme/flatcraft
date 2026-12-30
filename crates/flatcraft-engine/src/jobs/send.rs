@@ -780,7 +780,10 @@ impl Sent {
     /// (`Object::cut_alone`): not an undo step, but a change to save, so a
     /// reopened project keeps the test out of the full send. A job run
     /// again touches no document. Returns the reply.
-    pub fn land(self, s: &mut Session) -> Value {
+    pub fn land(mut self, s: &mut Session) -> Value {
+        if let Some(id) = self.value["job_id"].as_u64() {
+            s.tell_blade(JobId(id), &mut self.value);
+        }
         let Some(index) = self.doc_id.and_then(|id| s.doc_index(id).ok()) else {
             return self.value;
         };

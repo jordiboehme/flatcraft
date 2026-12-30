@@ -1,0 +1,9 @@
+# Graphtec, CE8000 Cutter Blade Manual: 18 steps of 0.025 mm. The CE6000 has 19.
+# Its angles are counted in two ways, so there is none here.
+id = "graphtec-cb09"
+name = "Graphtec CB09"
+maker = "Graphtec"
+suits = "blue holder"
+offset_mm = 0.45
+shank_mm = 0.9
+note = "All CB09 blades have this offset, whatever their angle."

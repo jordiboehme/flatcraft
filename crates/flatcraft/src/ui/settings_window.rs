@@ -47,7 +47,7 @@ pub const RESTORE_GENERAL: &str = "Puts the settings of this page back to how a 
 /// The button that turns every hint on again.
 pub const SHOW_ALL: &str = "Show all hints";
 /// Its card.
-pub const SHOW_ALL_CARD: &str = "Turns every hint of this list on again. Apply or OK stores it.";
+pub const SHOW_ALL_CARD: &str = "Turns every hint of this list on again, and asks again about every machine whose blade is still not known. Apply or OK stores it.";
 /// Why it is dimmed.
 pub const ALL_SHOWN: &str = "Every hint is on already.";
 /// The line under the hint checkboxes.
@@ -278,7 +278,7 @@ pub const ROLL_GAP_CARD: &str = "How much room Start at the origin leaves betwee
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 41] = [
+pub const ROWS: [Row; 42] = [
     hint_row(
         super::materials::TEST_CUT_TIP,
         "Start with a test cut",
@@ -296,6 +296,12 @@ pub const ROWS: [Row; 41] = [
         "How a blade angle is counted",
         "A line in Add a tool under a blade angle you type. It says that the angle is counted from the material, so 60° is the steep blade.",
         "tip angle blade tool hint hide hidden show again",
+    ),
+    hint_row(
+        flatcraft_engine::machine_tools::BLADE_TIP,
+        super::blade_question::HINT_LABEL,
+        super::blade_question::HINT_CARD,
+        "tip blade angle 45 60 degrees which machine question ask hint hide hidden show again",
     ),
     hint_row(
         "hint.strokes_cut_once",
@@ -835,13 +841,18 @@ pub struct SettingsState {
     /// Agents may start no jobs here, and the file still says they may.
     agents_off: bool,
     focus_search: bool,
+    /// "Show all hints" was clicked: the store also asks again about the
+    /// machines whose blade is not known.
+    ask_blades: bool,
+    /// There is such a machine, and its question was put away.
+    blades_left: bool,
 }
 
 impl SettingsState {
     /// Whether staged preferences wait for Apply or OK.
     pub fn dirty(&self) -> bool {
         match (&self.draft, &self.base) {
-            (Some(d), Some(b)) => fields().any(|f| differs(f, d, b)),
+            (Some(d), Some(b)) => self.ask_blades || fields().any(|f| differs(f, d, b)),
             _ => false,
         }
     }
@@ -969,6 +980,8 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
             base.allow_agent_cuts = s.prefs.allow_agent_cuts;
         }
         st.agents_off = s.agents_off_not_stored();
+        st.blades_left = s.blade_questions_left();
+        st.ask_blades &= st.blades_left;
     }
     if let Some(end) = end
         && (st.handwriting).take(end, &mut draft.handwriting, env.samples)
@@ -978,7 +991,7 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     st.handwriting.next(ctx, &env, &draft.handwriting);
     let checking = st.handwriting.checking();
     st.base = Some(base.clone());
-    let dirty = fields().any(|f| differs(f, &draft, &base));
+    let dirty = st.ask_blades || fields().any(|f| differs(f, &draft, &base));
     if !dirty {
         st.failed = None;
     }
@@ -1098,10 +1111,13 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     }
     let (result, fresh) = {
         let mut s = lock(&app.session);
-        let result = s.store_prefs(|p| {
+        let mut result = s.store_prefs(|p| {
             merge(&draft, &base, p);
             (st.handwriting).keep_picked(&draft.handwriting, &mut p.handwriting);
         });
+        if result.is_ok() && st.ask_blades {
+            result = s.ask_blades_again();
+        }
         (result, s.prefs.clone())
     };
     st.failed = result.err().map(|e| store_failed(&e));
@@ -1111,6 +1127,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) -> bool {
     if differs("jobs_list", &draft, &base) {
         super::sweep_recent_jobs(app.config_dir.clone());
     }
+    st.ask_blades = false;
     // The stored list keeps the models that were added, and the removed
     // ones are not needed any more.
     st.handwriting.applied();
@@ -1455,6 +1472,10 @@ pub(super) struct Cx<'a> {
     dirty: bool,
     /// [`SettingsState::agents_off`].
     agents_off: bool,
+    /// [`SettingsState::blades_left`], and not staged yet.
+    blades_left: bool,
+    /// [`SettingsState::ask_blades`].
+    ask_blades: &'a mut bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1487,10 +1508,13 @@ fn page_ui(
     // A permission that only waits to be stored is no change of the person:
     // it stays off without this window, too.
     let waits = |f: &str| f == "allow_agent_cuts" && st.agents_off && !draft.allow_agent_cuts;
-    let dirty = base.is_some_and(|b| fields().any(|f| differs(f, draft, b) && !waits(f)));
+    let dirty =
+        st.ask_blades || base.is_some_and(|b| fields().any(|f| differs(f, draft, b) && !waits(f)));
     let mut cx = Cx {
         dirty,
         agents_off: st.agents_off,
+        blades_left: st.blades_left && !st.ask_blades,
+        ask_blades: &mut st.ask_blades,
         t,
         page,
         lit,
@@ -1805,18 +1829,23 @@ fn hints(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
         });
     }
     ui.add_space(metrics::SPACE_4);
+    let blades_left = cx.blades_left;
+    let mut asks = false;
     hint_line(ui, cx, "show_all_hints", None, |ui| {
         let off = d
             .hidden_tips
             .iter()
-            .any(|id| super::inspector::hide::known(id));
+            .any(|id| super::inspector::hide::known(id))
+            || blades_left;
         let b = ui.add_enabled(off, egui::Button::new(SHOW_ALL));
         let why = (!off).then_some(ALL_SHOWN);
         super::groups::card(&b, SHOW_ALL, SHOW_ALL_CARD, why, false);
         if b.clicked() {
             show_all(&mut d.hidden_tips);
+            asks = blades_left;
         }
     });
+    *cx.ask_blades |= asks;
     ui.add_space(metrics::SPACE_8);
     hint_line(ui, cx, "", None, |ui| {
         ui.add(egui::Label::new(RichText::new(WARNINGS_NOTE).color(t.text_dim)).wrap());

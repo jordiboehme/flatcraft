@@ -795,6 +795,51 @@ fn saved_as_a_file_equals_sent() {
     }
 }
 
+/// Two designs in one job, and only its second step cuts with the blade
+/// nobody named: an agent reads that at every step.
+#[test]
+fn an_agent_reads_that_a_blade_of_a_joined_job_is_not_known() {
+    let d = dirs();
+    let s = session(&d);
+    let mut shop = Shop::on(d, s, JINKA, "roll");
+    let new = NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.23,
+        numbered_cap: false,
+        name: "Known".into(),
+    };
+    let known = shop.s.add_tool(&shop.kitchen, new, None).unwrap();
+    let first = (shop.s.machines.get(&shop.kitchen).unwrap())
+        .blade_tool()
+        .unwrap()
+        .id
+        .clone();
+    let picks = ["Rocket", "Fox"].map(|name| {
+        shop.empty("roll");
+        shop.run("steps.set", json!({ "id": 1, "tool_id": known }));
+        values(&mut shop, &json!(1));
+        shop.rect("base", [30.0, 40.0, 20.0, 20.0]);
+        let step = shop.run("steps.add", json!({}))["id"].clone();
+        shop.run("steps.set", json!({ "id": step, "tool_id": first }));
+        values(&mut shop, &step);
+        let top = shop.rect("top", [35.0, 45.0, 8.0, 5.0]);
+        shop.run("object.set_step", json!({ "ids": [top], "step": step }));
+        shop.pick(name, 2)
+    });
+    let sheet = shop.join(&picks, PLAIN);
+    let b = Bench::of(shop, JINKA);
+    let id = b.queue(&sheet).unwrap();
+    b.lock().jobs.clone().wait_placed(id).unwrap();
+    let job = b.lock().jobs.frozen(id).unwrap();
+    let tools: Vec<_> = job.steps.iter().map(|s| s.tool_id.clone()).collect();
+    assert_eq!(tools, [Some(known), Some(first)]);
+    let params = json!({ "id": id });
+    let read = unlocked::execute(&b.s, "jobs.get", params, Origin::Agent).unwrap();
+    let line = read["check"]["info"][0].as_str().unwrap();
+    let says = "FlatCraft does not know which blade is in your Kitchen.";
+    assert!(line.starts_with(says), "{line}");
+}
+
 #[test]
 fn run_it_again() {
     let (b, sheet) = cameo(2);

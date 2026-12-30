@@ -15,16 +15,19 @@ use crate::ui::metrics;
 use egui::{Color32, Response, RichText, Sense, Ui, vec2};
 use flatcraft_core::names::plain_letters;
 use flatcraft_core::numexpr::{Field, Kind as NumKind};
+use flatcraft_device::gpgl::command::FC_MAX;
 use flatcraft_device::profile::MAX_SIZE_MM;
 use flatcraft_device::{
     GpglDialect, Grid, HPGL_SPEED_RANGE, HpglVariant, KnifeCompensation, Media, MediaField,
     MediaKind, NoCornerSpeed, PlotterProfile, PresetInfo, Protocol, RingDirection, TransportSpec,
 };
 
+use flatcraft_engine::machine_tools::half_of_blade_size;
 use flatcraft_engine::machines;
 
 use super::calc::{self, Number};
 use super::inspector::blocks;
+use super::machines::blade_picker::size_hint;
 use super::machines::save_bar::{Asked, Bar, Way};
 use super::machines::uses::{EXPORT_NO_VALUES, Uses};
 use super::machines::values::{self, Group, MatValue, Part, Value};
@@ -2145,7 +2148,9 @@ fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Optio
     match p.knife_compensation {
         KnifeCompensation::Firmware { mut fc } => {
             f.row(ui, "FC value", Value::Fc, Setting::FcValue, p, |ui, p| {
-                let r = int(ui, true, &mut fc);
+                let salt = ui.next_auto_id();
+                let field = Field::plain().range(0.0, FC_MAX.into());
+                let r = number(ui, salt, true, &mut fc, &Number::new(field));
                 p.knife_compensation = KnifeCompensation::Firmware { fc };
                 r
             });
@@ -2175,6 +2180,22 @@ fn knife(ui: &mut Ui, f: &PlotterForm<'_>, p: &mut PlotterProfile, unused: Optio
                     num(ui, on, offset(p).unwrap_or(&mut 0.0), 3, NumKind::Length)
                 },
             );
+            let half = (offset(p).copied()).filter(|_| unused.is_none());
+            match half.and_then(|mm| half_of_blade_size(p, mm)) {
+                Some(half) => {
+                    ui.horizontal_top(|ui| {
+                        label_cell(ui, "", None);
+                        ui.vertical(|ui| {
+                            if size_hint(ui, f.t, half)
+                                && let Some(mm) = offset(p)
+                            {
+                                *mm = half;
+                            }
+                        });
+                    });
+                }
+                None => ui.skip_ahead_auto_ids(1),
+            }
             f.row(
                 ui,
                 "Pivot threshold (deg)",

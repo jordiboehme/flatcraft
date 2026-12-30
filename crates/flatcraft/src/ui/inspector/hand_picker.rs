@@ -9,7 +9,7 @@
 //! Keys: the list opens at the hand it shows; Up, Down, Home and End go
 //! through it, Enter picks, Escape closes it.
 
-use egui::{EventFilter, Id, Key, Rect, Response, Sense, Ui, vec2};
+use egui::{EventFilter, Id, Rect, Response, Sense, Ui, vec2};
 use flatcraft_core::handwriting::HandRef;
 use flatcraft_engine::handwriting::Ready;
 use flatcraft_engine::handwriting::hands::{HandId, HandNow, Hands};
@@ -133,7 +133,7 @@ fn body(
     let to = if just_opened {
         Some(hands.iter().position(is_current).unwrap_or(0))
     } else {
-        at.and_then(|at| next(ui, at, ids.len()))
+        at.and_then(|at| picker::next(ui, at, ids.len()))
     };
     if let Some(id) = to.and_then(|to| ids.get(to)) {
         ui.memory_mut(|m| m.request_focus(*id));
@@ -148,23 +148,6 @@ fn body(
         ui.memory_mut(|m| m.set_focus_lock_filter(ids[at], filter));
     }
     picked
-}
-
-/// Where a key goes from the row `at` of `n`.
-fn next(ui: &Ui, at: usize, n: usize) -> Option<usize> {
-    let pressed = |key| ui.input(|i| i.key_pressed(key));
-    let to = if pressed(Key::ArrowDown) {
-        (at + 1).min(n - 1)
-    } else if pressed(Key::ArrowUp) {
-        at.saturating_sub(1)
-    } else if pressed(Key::Home) {
-        0
-    } else if pressed(Key::End) {
-        n - 1
-    } else {
-        at
-    };
-    (to != at).then_some(to)
 }
 
 /// The name and the sample of `hand` in its row. They are only painted, so

@@ -25,6 +25,7 @@ use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::cutlog::Here;
 use flatcraft_engine::destination::Goes;
 use flatcraft_engine::job::JobInput;
+use flatcraft_engine::machine_tools::{BladeQuestion, JOB_RUNS};
 use flatcraft_engine::machines::MachineId;
 use flatcraft_engine::start::{OnRoll, Stay};
 use flatcraft_materials::MaterialProfile;
@@ -1785,6 +1786,12 @@ pub struct Snapshot {
     /// The blade or pen of the active step: what to pick from and what to
     /// say about it.
     pub tool: super::step_tool::ToolFacts,
+    /// "Which blade is in your ...?", while it is open for the blade of the
+    /// active step, and why its answers wait.
+    pub blade_question: Option<(BladeQuestion, Option<&'static str>)>,
+    /// The steps whose blade has its own offset, by their id, with the
+    /// machine and that blade: the offset in the preset does not count there.
+    pub own_offsets: Vec<(u32, flatcraft_engine::machines::MachineId, String)>,
     /// FlatCraft's suggestion for the same: the Job card's second line,
     /// whose values [`Snapshot::material_default`] holds without a
     /// setting.
@@ -2951,6 +2958,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let tool = goes_to.as_ref().map_or_else(Default::default, |to| {
             super::step_tool::ToolFacts::of(&s, active_step, to, sent_elsewhere)
         });
+        let blade_question = goes_to.as_ref().and_then(|to| {
+            let q = s.blade_question_of_step(active_step, &to.plotter, to.machine_id())?;
+            let cuts = s.jobs.cutting_on(&q.machine) || sent_elsewhere.contains(&q.machine);
+            Some((q, cuts.then_some(JOB_RUNS)))
+        });
+        let own_offsets = goes_to.as_ref().map_or_else(Vec::new, |to| {
+            let blade = |step| s.blade_with_own_offset(step, &to.plotter, to.machine_id());
+            let steps = st.document.job.steps.iter();
+            steps
+                .filter_map(|step| blade(step).map(|(m, tool)| (step.id.0, m, tool)))
+                .collect()
+        });
         let mat_warning = mat_warning.flatten();
         let trace_source_changed = trace.as_mut().is_some_and(|d| {
             d.doc_id == st.id()
@@ -3495,6 +3514,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             blade: job_lines.blade,
             unsettled,
             tool,
+            blade_question,
+            own_offsets,
             suggestion: job_lines.suggestion,
             type_hint: job_lines.type_hint,
             machine: job_lines.machine,

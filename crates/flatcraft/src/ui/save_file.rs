@@ -229,8 +229,10 @@ fn missing(job: &FrozenJob, files: usize) -> Vec<String> {
 }
 
 /// The note after `saved`: what was saved, which files go on the same
-/// sheet, and what did not work. It stays until the person closes it.
-fn note(job: &FrozenJob, saved: &Saved) -> Toast {
+/// sheet, and what did not work. It stays until the person closes it. With
+/// `blade`, the line about a blade nobody named and the way to it, the note
+/// itself shows the file.
+fn note(job: &FrozenJob, saved: &Saved, blade: Option<(String, ToastAction)>) -> Toast {
     let first = &saved.files[0];
     let mut lines = Vec::new();
     let title = match saved.files.len() {
@@ -247,6 +249,8 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
         lines.push(NOT_KEPT.to_string());
     }
     lines.extend(saved.design_not_kept.clone());
+    let (line, set_blade) = blade.unzip();
+    lines.extend(line);
     let mut toast = match &saved.log_error {
         Some(e) => {
             lines.push(e.clone());
@@ -257,10 +261,13 @@ fn note(job: &FrozenJob, saved: &Saved) -> Toast {
     if !lines.is_empty() {
         toast = toast.with_detail(lines.join("\n"));
     }
-    toast.with_action(ToastAction::ShowFile {
-        file: first.clone(),
-        card: super::toasts::SHOW_SAVED_CARD.to_string(),
-    })
+    match set_blade {
+        Some(set) => toast.with_action(set).with_reveal(first.clone()),
+        None => toast.with_action(ToastAction::ShowFile {
+            file: first.clone(),
+            card: super::toasts::SHOW_SAVED_CARD.to_string(),
+        }),
+    }
 }
 
 impl FlatCraftApp {
@@ -391,7 +398,8 @@ impl FlatCraftApp {
                 match answer {
                     Ok(w) => {
                         self.file_save.saved += 1;
-                        self.toast(note(&w.job, &w.saved));
+                        let blade = self.saved_passed_by(&w.job);
+                        self.toast(note(&w.job, &w.saved, blade));
                         if quit {
                             self.close_window(ctx);
                         }

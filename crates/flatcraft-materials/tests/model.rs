@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use flatcraft_materials::Database;
 use flatcraft_materials::facts::{Band, CutIntent};
+use flatcraft_materials::{Database, Materials};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tree")
@@ -55,28 +55,43 @@ fn the_shipped_tree_loads() {
     assert!(db.blades.contains_key("silhouette-ratchet"));
 }
 
-/// An offset of a blade needs a value the knife can have, the plotters it
-/// is for and its source.
+/// An offset of a blade needs a value the knife can have and the plotters it
+/// is for.
 #[test]
-fn a_blade_offset_needs_its_source() {
-    let blade = |angle: &str, profiles: &str, mm: &str, source: &str| {
+fn a_blade_offset_needs_a_value_and_its_plotters() {
+    let blade = |angle: &str, profiles: &str, mm: &str| {
         let text = format!(
-            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\nsource = \"{source}\"\n"
+            "id = \"b\"\nname = \"B\"\nangle_deg = {angle}\n[[offsets]]\nprofiles = [{profiles}]\noffset_mm = {mm}\n"
         );
         load(&[MANIFEST, ("blades/b.toml", &text)])
     };
-    let db = blade("60.0", "\"m\"", "0.23", "A manual.").unwrap();
+    let db = blade("60.0", "\"m\"", "0.23").unwrap();
     assert_eq!(db.blades["b"].angle_deg, Some(60.0));
     assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
-    for (angle, profiles, mm, source) in [
-        ("0.0", "\"m\"", "0.23", "A manual."),
-        ("60.0", "", "0.23", "A manual."),
-        ("60.0", "\"m\"", "0.0", "A manual."),
-        ("60.0", "\"m\"", "2.1", "A manual."),
-        ("60.0", "\"m\"", "nan", "A manual."),
-        ("60.0", "\"m\"", "0.23", " "),
+    for (angle, profiles, mm) in [
+        ("0.0", "\"m\"", "0.23"),
+        ("60.0", "", "0.23"),
+        ("60.0", "\"m\"", "0.0"),
+        ("60.0", "\"m\"", "2.1"),
+        ("60.0", "\"m\"", "nan"),
     ] {
-        assert!(blade(angle, profiles, mm, source).is_err(), "{mm} {source}");
+        assert!(
+            blade(angle, profiles, mm).is_err(),
+            "{angle} {profiles} {mm}"
+        );
+    }
+}
+
+/// 0.5.0 wanted a `source` line for each offset. A file with one still loads,
+/// whatever it says.
+#[test]
+fn a_blade_file_with_a_source_still_loads() {
+    for source in ["A manual.", " "] {
+        let text = format!(
+            "id = \"b\"\nname = \"B\"\nangle_deg = 60.0\n[[offsets]]\nprofiles = [\"m\"]\noffset_mm = 0.23\nsource = \"{source}\"\n"
+        );
+        let db = load(&[MANIFEST, ("blades/b.toml", &text)]).unwrap();
+        assert_eq!(db.blades["b"].offsets[0].offset_mm, 0.23);
     }
 }
 
@@ -289,4 +304,86 @@ fn corner_mode_reads_the_documented_toml_form() {
     );
     let t: T = toml::from_str("corner_mode = \"Arc\"").unwrap();
     assert_eq!(t.corner_mode, CornerModeSpec::Arc);
+}
+
+/// Every blade to pick by name, value for value as the report on blade
+/// offsets has it (docs/protocol/research/blade-offsets.md, "Blades to pick
+/// by name").
+#[test]
+fn the_blades_to_pick_by_name_are_those_of_the_report() {
+    let db = Database::shipped();
+    let all = Materials::new(vec![db], Default::default());
+    let named: Vec<_> = (all.named_blades())
+        .map(|b| {
+            (
+                b.name.as_str(),
+                b.angle_deg,
+                b.offset_mm.unwrap(),
+                b.shank_mm,
+            )
+        })
+        .collect();
+    let report = [
+        ("GCC black cap", Some(50.0), 0.175, Some(2.0)),
+        ("GCC green cap", Some(60.0), 0.5, Some(2.0)),
+        ("Graphtec CB09", None, 0.45, Some(0.9)),
+        ("Graphtec CB15U", None, 0.75, Some(1.5)),
+        ("Mimaki SPB-0001", None, 0.3, Some(1.5)),
+        ("Mimaki SPB-0003", None, 0.15, Some(1.5)),
+        ("Mimaki SPB-0005", None, 0.75, Some(1.5)),
+        ("Mimaki SPB-0006", None, 0.75, Some(1.5)),
+        ("Mimaki SPB-0030", None, 0.3, Some(1.5)),
+        // The numbers of the packet come first.
+        ("Roland ZEC-U3017", Some(45.0), 0.175, Some(2.0)),
+        ("Roland ZEC-U3050", Some(60.0), 0.5, Some(2.0)),
+        ("Roland ZEC-U3075", Some(60.0), 0.75, Some(2.0)),
+        ("Roland ZEC-U3100", Some(60.0), 1.0, Some(2.0)),
+        ("Roland 30° replacement blade", Some(30.0), 0.25, Some(2.0)),
+        ("Roland 35° blade", Some(35.0), 0.25, Some(2.0)),
+        ("Roland 45° blade", Some(45.0), 0.25, Some(2.0)),
+        ("Roland 60° replacement blade", Some(60.0), 0.25, Some(2.0)),
+        ("Siser 45° blade", Some(45.0), 0.25, None),
+        ("Siser 60° blade", Some(60.0), 0.25, None),
+        ("Summa 391-231", Some(60.0), 0.5, Some(1.5)),
+        ("Summa 391-358", Some(55.0), 0.9, Some(2.0)),
+        ("Summa red cap", Some(36.0), 0.43, Some(1.5)),
+    ];
+    assert_eq!(named, report);
+    for b in all.named_blades() {
+        let text = [Some(&b.name), b.suits.as_ref(), b.note.as_ref()];
+        for t in text.into_iter().flatten() {
+            // No source, and no name of a trade mark as a sign.
+            for word in ["manual", "http", "guide", "source", "®", "™", "\u{2014}"] {
+                assert!(!t.to_lowercase().contains(word), "{}: {t}", b.id);
+            }
+        }
+        assert!(b.suits.as_ref().unwrap().len() <= 24, "{}", b.id);
+    }
+    // They say nothing about a blade that is only an angle.
+    assert!(all.named_blades().all(|b| b.offsets.is_empty()));
+}
+
+/// A blade to pick by name needs its offset and what it is for.
+#[test]
+fn a_named_blade_is_whole() {
+    let blade = |more: &str| {
+        let text = format!("id = \"b\"\nname = \"Acme X1\"\n{more}");
+        load(&[MANIFEST, ("blades/b.toml", &text)])
+    };
+    let whole = "maker = \"Acme\"\noffset_mm = 0.5\nsuits = \"card\"\n";
+    assert_eq!(blade(whole).unwrap().blades["b"].offset_mm, Some(0.5));
+    assert!(blade("").unwrap().blades["b"].maker.is_none());
+    for wrong in [
+        "offset_mm = 0.5\n",
+        "note = \"n\"\n",
+        "maker = \"Acme\"\nsuits = \"card\"\n",
+        "maker = \"Acme\"\noffset_mm = 0.5\n",
+        "maker = \"Acme\"\noffset_mm = 0.0\nsuits = \"card\"\n",
+        "maker = \"Acme\"\noffset_mm = 2.5\nsuits = \"card\"\n",
+        "maker = \"Other\"\noffset_mm = 0.5\nsuits = \"card\"\n",
+        "maker = \"Acme\"\noffset_mm = 0.5\nsuits = \"card\"\nshank_mm = 0.0\n",
+        "maker = \"Acme\"\noffset_mm = 0.5\nsuits = \"card\"\n[[offsets]]\nprofiles = [\"m\"]\noffset_mm = 0.5\n",
+    ] {
+        assert!(blade(wrong).is_err(), "{wrong}");
+    }
 }

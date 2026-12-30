@@ -1,0 +1,9 @@
+# Graphtec, CE8000 Cutter Blade Manual: 30 steps of 0.025 mm. Other models have 28
+# to 31. Its angles are counted in two ways, so there is none here.
+id = "graphtec-cb15u"
+name = "Graphtec CB15U"
+maker = "Graphtec"
+suits = "red holder"
+offset_mm = 0.75
+shank_mm = 1.5
+note = "The CB15U-K30 has this offset too. The CB15UB for small letters has another one."

@@ -10,6 +10,7 @@
 //! [`super::profiles_window`].
 
 pub mod bar;
+pub mod blade_picker;
 pub mod designs;
 pub mod list;
 pub mod roll;
