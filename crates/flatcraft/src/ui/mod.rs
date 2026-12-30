@@ -6181,6 +6181,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let ctx = ui.ctx().clone();
     calc::note_keys(&ctx);
     let mut actions = Vec::new();
+    app.ui.prepare.end_nudge(&ctx, (app.clock)());
     let (active, open) = {
         let mut s = lock(&app.session);
         // A preset edit in Machines may change the knife: Auto-arrange

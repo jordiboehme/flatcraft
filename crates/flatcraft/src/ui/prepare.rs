@@ -240,6 +240,24 @@ pub struct Nudge {
 /// Arrow-key presses closer than this join one undo step.
 pub const NUDGE_BURST: Duration = Duration::from_millis(500);
 
+impl PrepareState {
+    /// Ends the burst of arrow keys once none is held and the last press is
+    /// [`NUDGE_BURST`] ago, and wakes the window for that.
+    pub(crate) fn end_nudge(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(nudge) = &self.nudge else {
+            return;
+        };
+        let held = |i: &egui::InputState| super::help::NUDGE_KEYS.iter().any(|k| i.key_down(*k));
+        if ctx.input(held) {
+            return;
+        }
+        match NUDGE_BURST.checked_sub(now.saturating_duration_since(nudge.last)) {
+            Some(rest) if !rest.is_zero() => ctx.request_repaint_after(rest),
+            _ => self.nudge = None,
+        }
+    }
+}
+
 /// What the last check of linked files found, for one document.
 #[derive(Debug, Clone, Default)]
 pub struct SourceStatus {
@@ -452,6 +470,8 @@ pub struct PrepareState {
     pub snap_matches: Vec<flatcraft_engine::snapping::Match>,
     /// The burst of arrow-key nudges going on, if any.
     pub nudge: Option<Nudge>,
+    /// How many bursts there were; the last one has this number.
+    pub nudges: u64,
     /// A speed typed above the plotter's maximum (and clamped): the speed
     /// field says "These go to eleven." while that clamped value is still
     /// the document's speed override (see [`Eleven`]).
@@ -788,6 +808,7 @@ impl Default for PrepareState {
             snap_cache: None,
             snap_matches: Vec::new(),
             nudge: None,
+            nudges: 0,
             speed_eleven: None,
             report: None,
             waiting_reports: Default::default(),

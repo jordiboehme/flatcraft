@@ -4295,8 +4295,10 @@ pub(crate) fn nudge_keys(
         {
             n.burst
         }
-        Some(n) => n.burst + 1,
-        None => 1,
+        _ => {
+            st.nudges += 1;
+            st.nudges
+        }
     };
     st.nudge = Some(Nudge {
         doc_id: snap.doc_id,
