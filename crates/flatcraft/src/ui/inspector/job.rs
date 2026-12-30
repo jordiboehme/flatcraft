@@ -11,7 +11,9 @@ use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::{Value, json};
 
 use flatcraft_device::PlotterProfile;
-use flatcraft_engine::materials::{CutValues, NO_NUMBERED_CAP, set_by_hand, step_depth};
+use flatcraft_engine::materials::{
+    CutValues, NO_NUMBERED_CAP, force_of, set_by_hand, speed_of, step_depth,
+};
 use flatcraft_engine::step_tools::UnsettledValues;
 use flatcraft_materials::setting::{Setting as YourSetting, SettingState};
 use flatcraft_materials::suggest::{Suggestion, lower_standard_higher};
@@ -515,17 +517,17 @@ fn values(
             };
             let speed = held(CutValue::Speed);
             let force = held(CutValue::Force);
-            // A picked pen's values are compared with the pen's.
+            // A pen's values are compared with the pen's.
             let pen = snap.tool.pen_values.as_ref();
-            let speed_of = pen.and_then(|p| p.1).unwrap_or(m.speed);
-            let force_of = pen.and_then(|p| p.2).unwrap_or(m.force);
-            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != speed_of))
-                || (force.is_none() && step.force.is_some_and(|v| v != force_of))
+            let own_speed = pen.and_then(|p| p.1).unwrap_or(m.speed);
+            let own_force = pen.and_then(|p| p.2).unwrap_or(m.force);
+            let changed = (speed.is_none() && step.speed.is_some_and(|v| v != own_speed))
+                || (force.is_none() && step.force.is_some_and(|v| v != own_force))
                 || (step.tool != Tool::Pen && step.passes.is_some_and(|v| v != base.passes));
             let mut s = format!(
                 "Speed {} · Force {} · {}",
-                speed.unwrap_or_else(|| step.speed.unwrap_or(m.speed).to_string()),
-                force.unwrap_or_else(|| step.force.unwrap_or(m.force).to_string()),
+                speed.unwrap_or_else(|| speed_of(step, m).to_string()),
+                force.unwrap_or_else(|| force_of(step, m).to_string()),
                 passes_word(now_values(snap, m).passes)
             );
             if changed {
@@ -610,13 +612,6 @@ fn values(
                     });
                     continue;
                 }
-                // Unset, the field shows what the step cuts with: for
-                // passes that is its own pool's value.
-                let value = match (set, which) {
-                    (Some(v), _) => v,
-                    (None, Override::Passes) => material.passes,
-                    (None, _) => base,
-                };
                 // A picked pen's speed and force are compared with the
                 // pen's.
                 let pen = snap.tool.pen_values.as_ref().and_then(|p| {
@@ -629,7 +624,20 @@ fn values(
                 });
                 let (label_of, against) =
                     pen.unwrap_or_else(|| (format!("the material {}", material.name), base));
+                // Unset, the field shows what the step cuts with: for
+                // passes that is its own pool's value.
+                let value = match (set, which) {
+                    (Some(v), _) => v,
+                    (None, Override::Passes) => material.passes,
+                    (None, Override::Speed) => u32::from(speed_of(step, material)),
+                    (None, Override::Force) => u32::from(force_of(step, material)),
+                };
                 let changed = set.is_some_and(|v| v != against);
+                let back = match which {
+                    Override::Passes => None,
+                    _ => u8::try_from(against).ok(),
+                };
+                let back = snap.tool.reset_to(step, back);
                 let source = SourceValue {
                     label: label_of,
                     value: against.to_string(),
@@ -638,7 +646,7 @@ fn values(
                     reset: Action::run(
                         snap.doc_id,
                         "job.set_overrides",
-                        with_step(snap, json!({ override_key(which): null })),
+                        with_step(snap, json!({ override_key(which): back })),
                     ),
                 };
                 let setting = match which {
@@ -1408,9 +1416,12 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         return;
     };
     let from = format!("It comes from the material {}.", m.name);
-    let depth = m
-        .blade_depth
-        .map_or_else(|| "Not known yet".to_string(), |d| d.to_string());
+    let depth_card = format!("{} {from}", Setting::BladeDepthHint.card());
+    let (depth, depth_card) = match m.blade_depth {
+        _ if m.no_cap => ("No numbered cap".to_string(), NO_NUMBERED_CAP.to_string()),
+        Some(d) => (d.to_string(), depth_card),
+        None => ("Not known yet".to_string(), depth_card),
+    };
     blocks::labels(
         ui,
         &[
@@ -1420,12 +1431,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
             "Corner mode",
         ],
     );
-    blocks::value_row(
-        ui,
-        "Blade depth",
-        &format!("{} {from}", Setting::BladeDepthHint.card()),
-        &depth,
-    );
+    blocks::value_row(ui, "Blade depth", &depth_card, &depth);
     blocks::value_row(
         ui,
         "Overcut",
@@ -1501,7 +1507,7 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .filter(|_| m.source != ValueSource::NoMachine);
     let lsh_why = pen.or(sug.is_none().then_some(NO_SUGGESTION_WHY));
     let force_range = snap.plotter.as_ref().map_or([1, 33], |p| p.force_range);
-    let now = step.force.unwrap_or(m.force);
+    let now = force_of(step, m);
     ui.add_space(metrics::SPACE_4);
     blocks::buttons_line(ui, |ui| {
         let lsh = sug.map(|s| lower_standard_higher(s, force_range));
@@ -1572,8 +1578,8 @@ fn job_buttons(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
 fn now_values(snap: &Snapshot, m: &flatcraft_materials::MaterialProfile) -> CutValues {
     let step = snap.step();
     CutValues {
-        speed: step.speed.unwrap_or(m.speed),
-        force: step.force.unwrap_or(m.force),
+        speed: speed_of(step, m),
+        force: force_of(step, m),
         passes: match step.tool {
             Tool::Pen => 1,
             Tool::Blade => step.passes.unwrap_or(m.passes),
@@ -1728,6 +1734,8 @@ fn card_line(ui: &mut Ui, text: &str, ink: egui::Color32, title: &str, card: &st
 /// The material's lines on the Job card and in the Prepare bar's Material
 /// list, for a cutter FlatCraft drives (an export shows none):
 ///
+/// - what to set on the panel of a cutter that takes no force from
+///   FlatCraft, quiet, and nothing else there;
 /// - "Your setting: ..." while the step cuts with it, or "This job: ...
 ///   (set by hand)" when its values differ from it (from the suggestion
 ///   without a setting), with "Back to my setting" ("Back to the
@@ -1747,10 +1755,14 @@ pub fn material_lines(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Ve
     // The tool first: it says why the values are what they are. Without a
     // line about it, the card stands as it did.
     let tool_lines = snap.tool.has_lines() || snap.tool.pen_line.is_some();
-    if tool_lines || m.source != ValueSource::NoMachine {
+    if tool_lines || m.source != ValueSource::NoMachine || snap.panel.is_some() {
         ui.add_space(metrics::SPACE_4);
     }
     super::super::step_tool::lines(ui, snap, t, actions);
+    if let Some(line) = &snap.panel {
+        let (title, card) = flatcraft_engine::materials::panel_card(line);
+        card_line(ui, line, t.text_dim, title, card);
+    }
     if m.source == ValueSource::NoMachine {
         return;
     }

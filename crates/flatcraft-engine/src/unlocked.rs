@@ -320,7 +320,10 @@ fn execute_on(
         };
         // Read from the file, off the lock.
         let allow = crate::commands::jobs::agent_cuts_now(&config_dir, origin, id);
-        return crate::commands::jobs::control(&runner, id, params, origin, allow, adopted);
+        let mut reply =
+            crate::commands::jobs::control(&runner, id, params, origin, allow, adopted)?;
+        crate::commands::jobs::tell_blade(&lock(session), &mut reply);
+        return Ok(reply);
     }
     if id == "journal.note" {
         // The target and, for a job of this session or one in the cut

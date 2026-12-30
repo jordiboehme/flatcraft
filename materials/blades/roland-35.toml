@@ -1,0 +1,9 @@
+# Roland, Cutter Blade Reference Guide 2.0, February 2024.
+id = "roland-35"
+name = "Roland 35° blade"
+maker = "Roland"
+suits = "vinyl"
+angle_deg = 35.0
+offset_mm = 0.25
+shank_mm = 2.0
+note = "The ZEC-U5032 and the ZEC-U5022 are blades of this kind."

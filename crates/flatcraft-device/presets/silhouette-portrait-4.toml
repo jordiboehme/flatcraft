@@ -15,6 +15,7 @@ ring_direction = "ccw"
 # The blade trails by 0.45 mm; how small a detail may be counts from 0.25 mm.
 blade_offset_mm = 0.45
 detail_offset_mm = 0.25
+material_machine = "silhouette-portrait-4"
 speed_range = [1, 30]
 force_range = [1, 33]
 passes_range = [1, 20]

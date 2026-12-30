@@ -7,6 +7,7 @@ pub mod arrange;
 pub mod attention;
 pub mod auto_group;
 pub mod autosave;
+pub mod blade_question;
 pub mod bridge_preview;
 pub mod bridge_tool;
 pub mod calc;
@@ -540,6 +541,12 @@ pub enum Action {
         doc_id: u64,
         step: u32,
     },
+    /// What the person answered to "Which blade is in your ...?"
+    /// ([`blade_question::Answer`]).
+    Blade {
+        machine: flatcraft_engine::machines::MachineId,
+        answer: blade_question::Answer,
+    },
     /// "Add step" in the Objects panel: `steps.add` after the step `after`,
     /// then `steps.show` makes the new step active, so new objects go
     /// into it. An agent's `steps.add` leaves the active step alone.
@@ -728,6 +735,11 @@ pub enum Action {
     /// Open this plotter in Machines, in the presets (the reading guide
     /// of a test sheet, for the blade offset, the scale and the mirror).
     EditPlotter(String),
+    /// Go to Machines with this blade of this machine open at its offset.
+    ShowBlade {
+        machine: flatcraft_engine::machines::MachineId,
+        tool: String,
+    },
     /// Send this document's job (`job.send`, as the person) to the
     /// plotter `plotter_id`, the one the button or the menu item named.
     /// When the document's plotter is another one by then (an agent
@@ -4491,6 +4503,7 @@ impl FlatCraftApp {
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
             Action::EditPlotter(id) => self.show_preset(id),
+            Action::ShowBlade { machine, tool } => self.show_blade(&machine, tool),
             Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
                     self.run_on(doc_id, "tools.test_patterns", json!({}));
@@ -4653,6 +4666,7 @@ impl FlatCraftApp {
                     self.toast(Toast::warning(why));
                 }
             }
+            Action::Blade { machine, answer } => self.answer_blade(&machine, answer),
             Action::ShowRecipes => self.open_recipes(),
             Action::SaveSetting {
                 material,
@@ -5609,6 +5623,15 @@ impl FlatCraftApp {
         if let Some(e) = result["cut_log_error"].as_str() {
             self.toast(Toast::error(e.to_string()));
         }
+        let blade_line = result["job_id"]
+            .as_u64()
+            .and_then(|id| self.file_passed_by(flatcraft_engine::jobs::JobId(id)));
+        let wrote = |note: Toast, wrote: String| match blade_line {
+            Some((line, set)) => note
+                .with_detail(format!("{wrote}\n{line}"))
+                .with_action(set),
+            None => note.with_detail(wrote),
+        };
         // The one-tap rating on the end note of a cut on a plotter, never
         // after File Output. "How did it go?" no longer opens by itself.
         let rating = result["cut_log_entry"].as_str().and_then(|id| {
@@ -5647,11 +5670,8 @@ impl FlatCraftApp {
             return;
         };
         if punch {
-            self.toast(
-                Toast::success(PUNCH_IT)
-                    .with_detail(first.display().to_string())
-                    .with_reveal(first),
-            );
+            let note = wrote(Toast::success(PUNCH_IT), first.display().to_string());
+            self.toast(note.with_reveal(first));
             return;
         }
         let names: Vec<String> = files.iter().map(|f| display_name(f)).collect();
@@ -5659,11 +5679,9 @@ impl FlatCraftApp {
             .parent()
             .map(|d| d.display().to_string())
             .unwrap_or_default();
-        self.toast(
-            Toast::success(format!("Sent! {quote}"))
-                .with_detail(format!("Wrote {} to {dir}", names.join(", ")))
-                .with_reveal(first),
-        );
+        let note = Toast::success(format!("Sent! {quote}"));
+        let note = wrote(note, format!("Wrote {} to {dir}", names.join(", ")));
+        self.toast(note.with_reveal(first));
     }
 
     /// Shows the end note `note` with its one-tap rating. One rating note
@@ -6921,6 +6939,22 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
             toasts::Event::Action(id, toasts::ToastAction::ToolBack { machine, was, .. }) => {
                 app.put_tool_back(id, &machine, *was);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::BladeBack { machine, set }) => {
+                app.take_blade_back(id, &machine, &set);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::ChangeBlade { machine, tool }) => {
+                app.change_blade(id, &machine, tool);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::PickBlade { machine }) => {
+                app.pick_blade_of(id, &machine);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(id, toasts::ToastAction::AskBlade { machine }) => {
+                app.ask_blade_again(id, &machine);
                 ctx.request_repaint();
             }
             toasts::Event::Action(id, back @ toasts::ToastAction::PresetBack { .. }) => {

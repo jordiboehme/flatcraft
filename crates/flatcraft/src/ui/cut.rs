@@ -2205,6 +2205,15 @@ fn recall_card(
 fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     mirror_cards(ui, snap, &t, actions);
+    if let Some((q, why)) = &snap.blade_question {
+        if let Some(answer) = super::blade_question::show(ui, &t, q, *why) {
+            actions.push(Action::Blade {
+                machine: q.machine.clone(),
+                answer,
+            });
+        }
+        ui.add_space(metrics::SPACE_8);
+    }
     if snap.tool.has_lines() {
         super::step_tool::lines(ui, snap, &t, actions);
         ui.add_space(metrics::SPACE_8);
@@ -2272,11 +2281,19 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
             "Opens your material in Materials: your setting and what FlatCraft suggests. Try another {name} for this step in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
+        let what = if setting == GuideSetting::KnifeCompensation {
+            ": who corrects the corners, FlatCraft or the plotter"
+        } else {
+            ""
+        };
         format!(
-            "Opens the preset of your plotter in Machines, where you change its {name}. Change one value at a time and cut the test again."
+            "Opens the preset of your plotter in Machines, where you change its {name}{what}. Change one value at a time and cut the test again."
         )
     }
 }
+
+/// The card of the button for the blade offset when the blade has its own.
+pub const OWN_OFFSET_CARD: &str = "Opens your blade in Machines, where you change its blade offset. This blade has its own offset, so the one in the preset does not count. Change one value at a time and cut the test again.";
 
 /// Why that button is dimmed: the job has no such preset.
 fn guide_link_why(
@@ -2347,6 +2364,9 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
     // A link to a material setting opens the material the sheet is cut
     // in, which need not be the active step's.
     let material = sheet_material(snap, sheet_step);
+    let step = sheet_step.and_then(|s| snap.job.step(flatcraft_core::document::StepId(s)));
+    let tool = step.map_or_else(Default::default, |s| s.tool);
+    let own_offset = (snap.own_offsets.iter()).find(|(s, ..)| Some(*s) == sheet_step);
     let summary = format!("{} tests", tests.len());
     blocks::section(
         ui,
@@ -2367,7 +2387,12 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                 );
                 super::groups::card(&r, &heading, test.look, None, false);
                 blocks::note(ui, test.look, t.text_dim);
-                for (i, line) in test.lines.iter().enumerate() {
+                let plotter = snap.plotter.as_ref();
+                if let Some(note) = test.note_on(plotter, tool) {
+                    ui.add_space(metrics::SPACE_4);
+                    blocks::note(ui, note, t.text);
+                }
+                for (i, line) in test.lines_on(plotter, tool).iter().enumerate() {
                     ui.add_space(metrics::SPACE_4);
                     ui.add(
                         egui::Label::new(
@@ -2384,14 +2409,25 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
                             ui.add_enabled(why.is_none(), egui::Button::new(&label).small())
                         })
                         .inner;
-                    super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
+                    let blade = own_offset.filter(|_| line.setting == GuideSetting::BladeOffset);
+                    let card = match blade {
+                        Some(_) => OWN_OFFSET_CARD.to_string(),
+                        None => guide_link_card(line.setting),
+                    };
+                    super::groups::card(&r, &label, &card, why, false);
                     if r.clicked() {
                         // A material setting opens the material in
-                        // Materials, a plotter setting the plotter.
+                        // Materials, a plotter setting the plotter, and the
+                        // blade offset the blade that has its own.
                         let target = if line.setting.in_material() {
                             material
                                 .clone()
                                 .map(|id| Action::OpenMaterials { select: Some(id) })
+                        } else if let Some((_, machine, tool)) = blade {
+                            Some(Action::ShowBlade {
+                                machine: machine.clone(),
+                                tool: tool.clone(),
+                            })
                         } else {
                             snap.plotter
                                 .as_ref()

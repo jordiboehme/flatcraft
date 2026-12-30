@@ -152,6 +152,7 @@ fn plain(source: ObsSource, own: bool, w: f64) -> Observation {
         speed_mm_s: None,
         result: CutResult::Worked,
         weight: w,
+        age_days: 0.0,
         own,
         source,
         raw: cut(8, CutResult::Worked),

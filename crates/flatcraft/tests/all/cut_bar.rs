@@ -199,6 +199,34 @@ fn blade_shows_only_without_auto_blade() {
     assert_eq!(app(&h).ui.cut.plan.as_ref().map(|p| p.is_ok()), Some(true));
 }
 
+/// A blade without a cap with numbers has no depth to show: that of an HPGL
+/// cutter.
+#[test]
+fn an_hpgl_cutter_shows_no_blade_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let m = common::held::add_machine(&s, "jinka-xl-pro-721", "Garage", None);
+    run(&s, "job.set_plotter", json!({ "id": "jinka-xl-pro-721" }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    assert!(h.query_by_label("Blade").is_none());
+    // With two blades it is the list to pick one from, by their names.
+    let new = flatcraft_engine::machine_tools::NewTool::Blade {
+        angle_deg: 60.0,
+        offset_mm: 0.38,
+        numbered_cap: false,
+        name: "Sixty".into(),
+    };
+    s.lock().unwrap().add_tool(&m, new, Some(45.0)).unwrap();
+    h.run_plan();
+    h.run_plan();
+    let blade = h.get_by_role_and_label(Role::ComboBox, "Blade");
+    let shown = blade.accesskit_node().value().unwrap_or_default();
+    assert!(shown.starts_with("45° blade"), "{shown}");
+    assert!(!shown.contains("set to"), "{shown}");
+}
+
 /// The shapes painted on the canvas last frame.
 fn canvas_shapes(h: &AppHarness) -> Vec<egui::Shape> {
     let c = app(h).ui.cut.canvas_rect;
@@ -1141,6 +1169,13 @@ fn show_switches_wait_for_the_first_plan() {
 #[test]
 fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
     let (_d, s, mut h) = cut_with_square();
+    // A material that is not at the top speed already.
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "adhesive-vinyl-permanent" }),
+    );
+    h.run_plan();
     type_into(&mut h, "Speed", "99");
     let top = s
         .lock()
@@ -1160,6 +1195,23 @@ fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
     wait(&mut h, "the eleven note", |h| {
         h.query_by_label(flatcraft::ui::settings::ELEVEN).is_some()
     });
+}
+
+/// A pen without a speed of its own draws at that of a new pen step, not at
+/// the one its material is cut with: the note about the clamped speed goes.
+#[test]
+fn the_note_of_a_clamped_speed_goes_with_the_speed_of_a_pen() {
+    let (_d, s, mut h) = cut_with_square();
+    // It is cut at the top speed.
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    run(&s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    h.run_plan();
+    type_into(&mut h, "Speed", "99");
+    assert!(app(&h).ui.prepare.speed_eleven.is_some());
+    run(&s, "job.set_overrides", json!({ "speed": null }));
+    h.run_plan();
+    assert_eq!(s.lock().unwrap().doc().document.job.primary().speed, None);
+    assert!(app(&h).ui.prepare.speed_eleven.is_none());
 }
 
 #[test]

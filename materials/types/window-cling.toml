@@ -2,7 +2,9 @@
 # check them with a test cut first.
 # Found: blade 1 to 2, force 8 to 14, speed 5 to 8, low pressure because it
 # stretches.
-# Picked: blade 1, force 8, speed 5.
+# Picked: blade 2, force 14, speed 8, the plotter maker's own value. No list
+# names the Portrait 3 and 4 (a careful guess there, the same values) and
+# the Cameo 5 models (FlatCraft works out a careful guess).
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S10: https://www.printablepress.com/vinyl-cutting-blade-settings-guide/
@@ -22,8 +24,8 @@ tips = "Cling side up, backing down. It stretches, so weed slowly and keep the p
 [[start]]
 machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
-blade_depth = 1
-speed = 5
-force = 8
+blade_depth = 2
+speed = 8
+force = 14
 passes = 1
-source = "docs/materials.md: gentle end of the range"
+source = "docs/materials.md: the plotter maker's own value"

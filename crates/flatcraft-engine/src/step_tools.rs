@@ -308,7 +308,7 @@ fn a_blade(angle_deg: f64) -> String {
 }
 
 /// The offset FlatCraft steers the blade with on `plotter`.
-fn steered_mm(plotter: &PlotterProfile) -> Option<f64> {
+pub(crate) fn steered_mm(plotter: &PlotterProfile) -> Option<f64> {
     match plotter.knife_compensation {
         KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
         _ => None,

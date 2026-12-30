@@ -473,6 +473,8 @@ fn start_check_of(step: usize) -> flatcraft_engine::jobs::state::Check {
         force: 18,
         passes: 1,
         tool: flatcraft_engine::jobs::state::ToolLine::Pen { name: None },
+        panel: None,
+        names_tool: true,
         hand_actions: Vec::new(),
         machine_changes: Vec::new(),
         note: String::new(),

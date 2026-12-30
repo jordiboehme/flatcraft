@@ -1,0 +1,11 @@
+# Roland, Cutter Blade Reference Guide 2.0, February 2024. Its drawings
+# show 40 degrees for the ZEC-U5025 and the ZEC-U1005, which the guide of 2017
+# sells as 45.
+id = "roland-45"
+name = "Roland 45° blade"
+maker = "Roland"
+suits = "vinyl"
+angle_deg = 45.0
+offset_mm = 0.25
+shank_mm = 2.0
+note = "The ZEC-U5025 and the ZEC-U1005 are sold under this angle."

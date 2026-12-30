@@ -780,7 +780,10 @@ impl Sent {
     /// (`Object::cut_alone`): not an undo step, but a change to save, so a
     /// reopened project keeps the test out of the full send. A job run
     /// again touches no document. Returns the reply.
-    pub fn land(self, s: &mut Session) -> Value {
+    pub fn land(mut self, s: &mut Session) -> Value {
+        if let Some(id) = self.value["job_id"].as_u64() {
+            s.tell_blade(JobId(id), &mut self.value);
+        }
         let Some(index) = self.doc_id.and_then(|id| s.doc_index(id).ok()) else {
             return self.value;
         };
@@ -806,7 +809,8 @@ impl Sent {
 }
 
 /// What a job sends, summed over its steps: `bytes_sent`, `toolpaths`,
-/// `cut_mm`, `travel_mm` and `warnings`.
+/// `cut_mm`, `travel_mm` and `warnings`, and `panel` for a cutter whose panel
+/// sets the force.
 pub(crate) fn numbers(job: &FrozenJob) -> Value {
     let mut bytes = 0;
     let (mut toolpaths, mut cut_mm, mut travel_mm) = (0, 0.0, 0.0);
@@ -820,13 +824,34 @@ pub(crate) fn numbers(job: &FrozenJob) -> Value {
         cut_mm += s.summary.cut_mm;
         travel_mm += s.summary.travel_mm;
     }
-    json!({
+    let mut v = json!({
         "bytes_sent": bytes,
         "toolpaths": toolpaths,
         "cut_mm": cut_mm,
         "travel_mm": travel_mm,
         "warnings": job.warnings_with(&job.earlier.said),
-    })
+    });
+    let panel = panel_lines(job);
+    if !panel.is_empty() {
+        v["panel"] = json!(panel);
+    }
+    v
+}
+
+/// What to set on the panel of the cutter for `job`: the one line of all its
+/// steps, or one for each step with the step's name in front when they
+/// differ.
+fn panel_lines(job: &FrozenJob) -> Vec<String> {
+    let lines = || (job.steps.iter()).filter_map(|s| Some((s, s.panel.as_deref()?)));
+    let Some((_, first)) = lines().next() else {
+        return Vec::new();
+    };
+    if lines().all(|(_, line)| line == first) {
+        return vec![first.to_string()];
+    }
+    lines()
+        .map(|(s, line)| format!("{}: {line}", s.step.name))
+        .collect()
 }
 
 /// The name of a job state: preparing, queued, waiting, running, paused,

@@ -199,6 +199,9 @@ pub struct JobSummary {
 /// file's length and modification time.
 pub(crate) type CutLogKey = (u64, Option<u64>, Option<std::time::SystemTime>);
 
+/// The cut log as read, with the key and the revision of the presets then.
+type CutLogRead = ((CutLogKey, u64), Arc<crate::cutlog::CutLog>);
+
 /// Media new documents start on when the plotter lists it (see
 /// [`Session::default_media`]).
 pub const DEFAULT_MEDIA: &str = "mat-12x12";
@@ -1045,7 +1048,7 @@ pub struct Session {
     simulator_sends: std::collections::VecDeque<SimulatorSendNote>,
     /// The cut log as read at a revision and file stamp (see
     /// [`Session::cut_log`]).
-    cut_log_cache: Mutex<Option<(CutLogKey, Arc<crate::cutlog::CutLog>)>>,
+    cut_log_cache: Mutex<Option<CutLogRead>>,
     /// The material database: the shipped tree and the own layer, with the
     /// suggestions asked for so far.
     pub materials: crate::materials::MaterialsState,
@@ -2028,13 +2031,17 @@ impl Session {
             .cut_log_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The presets say which model a result without one is of.
+        let read_at = (key, self.profiles.revision());
         if let Some((k, log)) = cache.as_ref()
-            && *k == key
+            && *k == read_at
         {
             return (key, log.clone());
         }
-        let log = Arc::new(crate::cutlog::read(&self.config_dir));
-        *cache = Some((key, log.clone()));
+        let mut log = crate::cutlog::read(&self.config_dir);
+        log.name_models(|e| self.model_of_result(e));
+        let log = Arc::new(log);
+        *cache = Some((read_at, log.clone()));
         (key, log)
     }
 

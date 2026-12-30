@@ -583,7 +583,7 @@ fn a_new_result_line_makes_the_last_simulation_stale() {
     run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
     run(&mut s, "job.set_plotter", json!({ "id": SIM }));
     run(&mut s, "job.simulate", json!({}));
-    assert_eq!(s.last_sim().unwrap().job.settings.force, 10);
+    assert_eq!(s.last_sim().unwrap().job.settings.force, 15);
     worked(&d, &cameo, 14);
     assert!(s.last_sim().is_none(), "the cut values changed");
     run(&mut s, "job.simulate", json!({}));

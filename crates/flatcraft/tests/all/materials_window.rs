@@ -450,15 +450,15 @@ fn units_switch_shows_grams_and_mm_s() {
     open(&mut h);
     search(&mut h, "copy");
     let cell = |h: &AppHarness| st(h).cell_text("copy-paper", Column::Suggests).unwrap();
-    assert_eq!(cell(&h), "5 · 10 · 1");
+    assert_eq!(cell(&h), "10 · 15 · 1");
     // The machine's numbers are named after its model.
     in_window(&h, Role::Button, "Cameo 2");
     in_window(&h, Role::Button, text::GRAMS).click();
     h.run_plan();
-    assert_eq!(cell(&h), "50 mm/s · 70 g · 1");
+    assert_eq!(cell(&h), "100 mm/s · 105 g · 1");
     in_window(&h, Role::Button, "Cameo 2").click();
     h.run_plan();
-    assert_eq!(cell(&h), "5 · 10 · 1");
+    assert_eq!(cell(&h), "10 · 15 · 1");
 }
 
 /// Adds a machine of the export preset `preset` and returns it.
@@ -890,6 +890,11 @@ fn save_setting(s: &SharedSession, material: &str, force: u8) {
 
 /// A result of copy paper at `force` that went `through`.
 fn add_paper(s: &SharedSession, force: u8, through: Through) {
+    add_paper_at(s, None, force, through);
+}
+
+/// As [`add_paper`], with the blade cap at `cap`.
+fn add_paper_at(s: &SharedSession, cap: Option<u8>, force: u8, through: Through) {
     let machine = file_output(s);
     s.lock()
         .unwrap()
@@ -897,7 +902,7 @@ fn add_paper(s: &SharedSession, force: u8, through: Through) {
             material: "copy-paper".into(),
             machine,
             blade: None,
-            blade_depth: None,
+            blade_depth: cap,
             speed: 5,
             force,
             passes: 1,
@@ -1288,6 +1293,7 @@ fn narrow_it_down_is_dimmed_until_a_rated_wide_ladder() {
     ));
     // Each reason has its own card.
     let whys = [
+        NarrowWhy::NoMachine,
         NarrowWhy::NoData,
         NarrowWhy::NoRatedLadder,
         NarrowWhy::RangeNarrow,
@@ -1317,6 +1323,47 @@ fn narrow_it_down_is_dimmed_until_a_rated_wide_ladder() {
         .find(|o| o.step == last.id)
         .unwrap();
     assert_eq!(o.test_pattern.as_ref().unwrap().ladder.step, 1);
+}
+
+/// The range line of copy paper after `ratings` (force, how it went).
+fn range_line(ratings: &[(u8, Through)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    for (force, through) in ratings {
+        add_paper_at(&s, Some(2), *force, *through);
+    }
+    let mut h = tall(&dir, &s);
+    open(&mut h);
+    pick(&mut h, "copy-paper");
+    let value = |n: egui_kittest::Node| n.accesskit_node().value().unwrap_or_default();
+    let mut lines: Vec<String> = ["Works ", "No working range"]
+        .iter()
+        .flat_map(|t| h.query_all_by_label_contains(t).map(value))
+        .filter(|l| l.starts_with("Works ") || l.starts_with("No working range"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    lines.remove(0)
+}
+
+/// One good cut disagrees with nothing: the range shows the force that
+/// worked, and nothing says that the cuts do not agree.
+#[test]
+fn one_good_cut_never_disagrees() {
+    for force in [1, 3, 5] {
+        let line = range_line(&[(force, Through::Yes)]);
+        assert_eq!(line, format!("Works at about {force}."));
+    }
+    assert_eq!(
+        range_line(&[(9, Through::Yes)]),
+        "Works from about 9 to 23."
+    );
+    assert_eq!(
+        range_line(&[(33, Through::Yes)]),
+        "Works from about 12 to 33."
+    );
+    // One that did not go through disagrees with nothing, too.
+    let line = range_line(&[(33, Through::No)]);
+    assert_eq!(line, "No working range yet: too few cuts so far.");
 }
 
 #[test]
@@ -1548,11 +1595,13 @@ fn every_detail_action_has_its_card() {
         text::SAVE_CUT_HINT,
         text::CUT_OTHER_BLADE,
         text::CUT_OLD_BLADE,
+        text::NARROW_NO_MACHINE,
         text::NARROW_NO_DATA,
         text::NARROW_NO_LADDER,
         text::NARROW_RANGE_NARROW,
         text::NARROW_EDGE_DONE,
         text::NO_RANGE,
+        text::NO_RANGE_YET,
         engine_materials::LADDER_NEEDS_MACHINE,
         engine_materials::BUILT_IN,
         engine_materials::ALREADY_YOURS,
@@ -2889,6 +2938,15 @@ fn save_as_my_setting_is_dimmed_for_a_material_with_no_data() {
         text::SAVE_SETTING,
         flatcraft_engine::materials::NOTHING_TO_SAVE
     ));
+    // The machine is fine: "Narrow it down" says what is missing.
+    assert!(disabled_button(&h, text::NARROW));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        text::NARROW,
+        text::NARROW_NO_DATA
+    ));
+    assert!(!text::NARROW_NO_DATA.contains("Pick a machine"));
 }
 
 // ------------------------------------------------- the card walk (Task 10)
@@ -3153,6 +3211,10 @@ fn every_control_in_the_window_has_a_card() {
     import_square(&s);
     set_material(&s, "copy-paper");
     common::materials::own_cuts(&s);
+    // Another vinyl cut that worked, so the suggestion lies between two and
+    // its mark on none.
+    let good = Some(engine_materials::Backing::No);
+    common::materials::add(&s, common::materials::VINYL_651, 1, 11, Through::Yes, good);
     // A rated wide ladder: Narrow it down and the squares' Save as my
     // setting show; the job it was sent with has a design step too.
     rated_wide_ladder(&s);
@@ -4588,7 +4650,7 @@ fn a_value_an_agent_set_meanwhile_is_never_taken() {
                     json!({ "id": last, "objects": "delete" }),
                 );
             }
-            run_cmd(&s, "job.set_overrides", json!({ "force": 10 }));
+            run_cmd(&s, "job.set_overrides", json!({ "force": 20 }));
             let mut h = tall(&dir, &s);
             go(&mut h, Workspace::Prepare);
             open(&mut h);

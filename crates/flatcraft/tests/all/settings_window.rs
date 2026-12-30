@@ -54,6 +54,7 @@ const REACHABLE: [(&str, &[&str]); 42] = [
     ("job.test_cut", &["Start with a test cut"]),
     ("plan.last_good", &["Different from your last good cut"]),
     ("tools.blade_angle", &["How a blade angle is counted"]),
+    ("tools.which_blade", &["Which blade is in the machine"]),
     ("hint.strokes_cut_once", &["Strokes cut once"]),
     ("hint.objects_overlap", &["Objects overlap"]),
     ("hint.group_objects_close", &["Close objects in a group"]),

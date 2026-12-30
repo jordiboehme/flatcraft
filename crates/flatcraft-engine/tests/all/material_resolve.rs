@@ -99,7 +99,7 @@ fn without_cuts_the_suggestion_is_the_start_value() {
         .unwrap();
     assert_eq!(
         (p.speed, p.force, p.passes, p.blade_depth, p.source),
-        (5, 10, 1, Some(2), ValueSource::Suggestion)
+        (10, 15, 1, Some(2), ValueSource::Suggestion)
     );
     assert_eq!(p.id, "copy-paper");
     assert_eq!(p.name, "Copy paper");
@@ -114,27 +114,25 @@ fn your_setting_wins_over_the_suggestion() {
     let d = dirs();
     let s = session(&d);
     let m = machine(&s);
+    // Two that worked: the newer one is the setting, and the suggestion
+    // lies between them.
     append_lines(
         &d,
-        &[result_line(
-            "r1",
-            &m.0,
-            14,
-            "worked",
-            "2026-12-01T10:00:00Z",
-        )],
+        &[
+            result_line("r0", &m.0, 14, "worked", "2026-11-30T10:00:00Z"),
+            result_line("r1", &m.0, 10, "worked", "2026-12-01T10:00:00Z"),
+        ],
     );
     let cameo = plotter(&s, CAMEO);
     let p = s
         .resolve_material(&step("copy-paper"), &cameo, Some(&m))
         .unwrap();
-    assert_eq!((p.force, p.speed, p.passes), (14, 5, 1));
+    assert_eq!((p.force, p.speed, p.passes), (10, 5, 1));
     assert_eq!(p.blade_depth, Some(2));
     assert_eq!(p.source, ValueSource::Setting);
     assert_eq!(p.source.word(), "your setting");
     let sug = s.suggestion("copy-paper", Some(&m), &cameo, None).unwrap();
-    assert_ne!(sug.force, 14, "{sug:?}");
-    assert!(sug.force < 14, "the start prior keeps it below: {sug:?}");
+    assert!(sug.force > 10, "the start prior keeps it above: {sug:?}");
 }
 
 #[test]
@@ -144,13 +142,10 @@ fn a_changed_database_and_new_reports_never_move_your_setting() {
     let m = machine(&s);
     append_lines(
         &d,
-        &[result_line(
-            "r1",
-            &m.0,
-            14,
-            "worked",
-            "2026-12-01T10:00:00Z",
-        )],
+        &[
+            result_line("r0", &m.0, 8, "worked", "2026-11-30T10:00:00Z"),
+            result_line("r1", &m.0, 14, "worked", "2026-12-01T10:00:00Z"),
+        ],
     );
     let cameo = plotter(&s, CAMEO);
     let before = s.suggestion("copy-paper", Some(&m), &cameo, None).unwrap();
@@ -160,8 +155,8 @@ fn a_changed_database_and_new_reports_never_move_your_setting() {
     copy_dir(&shipped_tree(), tree.path());
     let paper = tree.path().join("types/copy-paper.toml");
     let text = std::fs::read_to_string(&paper).unwrap();
-    assert!(text.contains("force = 10"));
-    std::fs::write(&paper, text.replace("force = 10", "force = 6")).unwrap();
+    assert!(text.contains("force = 15"));
+    std::fs::write(&paper, text.replace("force = 15", "force = 6")).unwrap();
     let reports = tree.path().join("reports/_type/copy-paper");
     std::fs::create_dir_all(&reports).unwrap();
     for n in ["a", "b", "c", "d", "e"] {
@@ -207,7 +202,7 @@ fn the_step_pool_key_follows_blade_setting_and_passes() {
     // Blade 3's own pool, starting from the start value.
     assert_eq!(
         (p.speed, p.force, p.passes, p.blade_depth, p.source),
-        (5, 10, 1, Some(3), ValueSource::Suggestion)
+        (10, 15, 1, Some(3), ValueSource::Suggestion)
     );
 
     let mut two_passes = step("copy-paper");
@@ -217,7 +212,7 @@ fn the_step_pool_key_follows_blade_setting_and_passes() {
         p.note.as_deref(),
         Some("No cuts with 2 passes yet. This is FlatCraft's first guess for 2 passes.")
     );
-    assert_eq!((p.force, p.passes, p.blade_depth), (10, 2, Some(2)));
+    assert_eq!((p.force, p.passes, p.blade_depth), (15, 2, Some(2)));
 
     // The start value's own pool needs no note.
     let mut blade_2 = step("copy-paper");
@@ -237,7 +232,7 @@ fn simulator_and_file_output_use_the_cameo_2_mapping() {
         (p.speed, p.force, p.passes, p.blade_depth, p.source)
     };
     let cameo = values(CAMEO);
-    assert_eq!(cameo, (5, 10, 1, Some(2), ValueSource::Suggestion));
+    assert_eq!(cameo, (10, 15, 1, Some(2), ValueSource::Suggestion));
     assert_eq!(values("simulator:silhouette-cameo-2"), cameo);
     assert_eq!(values("file-output-gpgl-cameo2"), cameo);
 }
@@ -288,7 +283,7 @@ fn unknown_id_and_type_fall_back_to_the_default_material() {
         p.note.as_deref(),
         Some("Glitter card is not on this computer. Using Copy paper instead.")
     );
-    assert_eq!((p.force, p.source), (10, ValueSource::Suggestion));
+    assert_eq!((p.force, p.source), (15, ValueSource::Suggestion));
 }
 
 #[test]
@@ -320,7 +315,7 @@ fn a_result_line_bumps_the_cache() {
     let s = session(&d);
     let cameo = plotter(&s, CAMEO);
     let first = s.suggestion("copy-paper", None, &cameo, None).unwrap();
-    assert_eq!(first.force, 10);
+    assert_eq!(first.force, 15);
     assert_eq!(first.counts.total, 0);
     // Another FlatCraft writes a result line: too deep at 10.
     append_lines(
@@ -335,7 +330,7 @@ fn a_result_line_bumps_the_cache() {
     );
     let second = s.suggestion("copy-paper", None, &cameo, None).unwrap();
     assert_eq!(second.counts.total, 1);
-    assert!(second.force < 10, "{second:?}");
+    assert!(second.force < 15, "{second:?}");
 }
 
 #[test]
@@ -372,7 +367,10 @@ fn no_data_resolves_with_the_range_lows() {
         )
     );
     assert_eq!(p.note.as_deref(), Some(NO_DATA));
-    assert_eq!(NO_DATA, "No data yet. Every legend starts with a test cut.");
+    assert_eq!(
+        NO_DATA,
+        "No data yet for this material. Cut a force ladder to find its force, or type a force for the step."
+    );
 }
 
 #[test]
@@ -380,7 +378,7 @@ fn a_step_pool_without_data_starts_from_the_start_value_not_another_setting() {
     let d = dirs();
     let s = session(&d);
     let m = machine(&s);
-    // Your setting at blade 1, well away from the start value (blade 2, 10).
+    // Your setting at blade 1, well away from the start value (blade 2, 15).
     append_lines(
         &d,
         &[result_line_at(
@@ -406,7 +404,7 @@ fn a_step_pool_without_data_starts_from_the_start_value_not_another_setting() {
     let p = s.resolve_material(&blade_3, &cameo, Some(&m)).unwrap();
     assert_eq!(
         (p.speed, p.force, p.passes, p.blade_depth, p.source),
-        (5, 10, 1, Some(3), ValueSource::Suggestion)
+        (10, 15, 1, Some(3), ValueSource::Suggestion)
     );
     assert_eq!(
         p.note.as_deref(),
@@ -503,7 +501,7 @@ fn the_job_card_lines_read_the_material_on_its_own() {
         flatcraft_materials::setting::SettingState::None
     ));
     let sug = lines.suggestion.clone().unwrap();
-    assert_eq!((sug.speed, sug.force, sug.passes), (5, 10, 1));
+    assert_eq!((sug.speed, sug.force, sug.passes), (10, 15, 1));
     assert_eq!(lines.type_hint, None);
     append_lines(
         &d,

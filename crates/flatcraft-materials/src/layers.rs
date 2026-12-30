@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::database::Database;
 use crate::facts::{Band, CornerModeSpec, CutIntent, MatTack, MaterialGroup};
-use crate::model::{Blade, FactsOverride, MachineFile, ProductFile, Start, TypeFile};
+use crate::model::{Blade, FactsOverride, MachineFile, Panel, ProductFile, Start, TypeFile};
 use crate::own::{OwnLayer, slug};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -169,6 +169,21 @@ impl Materials {
         })
     }
 
+    /// What to set on the panel of a cutter with the plotter profile
+    /// `profile`, for the type `type_id`.
+    pub fn panel_of(&self, type_id: &str, profile: &str) -> Option<&Panel> {
+        let is_for = |p: &&Panel| p.profiles.iter().any(|id| id == profile);
+        self.find_type(type_id)?.0.panel.iter().find(is_for)
+    }
+
+    /// True for a plotter profile whose force is set on its panel in grams:
+    /// one that a shipped type has panel values for.
+    pub fn has_panel(&self, profile: &str) -> bool {
+        let types = self.read_only.iter().flat_map(|d| d.types.values());
+        let mut named = types.flat_map(|t| &t.panel).flat_map(|p| &p.profiles);
+        named.any(|id| id == profile)
+    }
+
     /// A type or a product by id. A product whose type is gone is not found.
     pub fn material_ref(&self, id: &str) -> Option<MaterialRef> {
         if let Some((p, own)) = self.find_product(id) {
@@ -251,6 +266,12 @@ impl Materials {
             .collect()
     }
 
+    /// The start values among `starts` that count on `machine`
+    /// ([`crate::starts::starts_on`]).
+    pub fn starts_on(&self, machine: &MachineFile, starts: &[Start]) -> Vec<Start> {
+        crate::starts::starts_on(machine, |id| self.machine(id), starts)
+    }
+
     pub fn machine(&self, id: &str) -> Option<&MachineFile> {
         self.read_only.iter().rev().find_map(|d| d.machines.get(id))
     }
@@ -266,6 +287,15 @@ impl Materials {
             all.extend(d.blades.iter().map(|(id, b)| (id.as_str(), b)));
         }
         all.into_values()
+    }
+
+    /// The blades to pick by name, by maker and then by name. Those with a
+    /// number of their maker come before those that are called by an angle:
+    /// the number is what stands on the packet.
+    pub fn named_blades(&self) -> impl Iterator<Item = &Blade> {
+        let mut named: Vec<&Blade> = self.blades().filter(|b| b.maker.is_some()).collect();
+        named.sort_by_key(|b| (&b.maker, b.name.contains('°'), &b.name));
+        named.into_iter()
     }
 
     /// The id cuts and projects count for: the shipped id of a linked own

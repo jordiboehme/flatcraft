@@ -128,7 +128,8 @@ fn brand_of(f: &NewMaterial) -> String {
 }
 
 /// The own type `id` with `t`'s group and facts, `facts` over them, and a
-/// copy of `t`'s starting values.
+/// copy of `t`'s starting values. It has nothing for a panel: 0.5.0 would not
+/// load the file.
 fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) -> TypeFile {
     let mut f = t.facts.clone();
     f.overlay(facts);
@@ -150,6 +151,7 @@ fn own_type(id: String, name: String, t: &MaterialRef, facts: &FactsOverride) ->
         reverse_alternate_passes: f.reverse_alternate_passes,
         tips: f.tips,
         start: t.start.clone(),
+        panel: Vec::new(),
     }
 }
 

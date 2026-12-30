@@ -29,7 +29,7 @@ use flatcraft_engine::jobs::{FrozenJob, JobId, JobState, Payload, StepState, Tra
 use flatcraft_engine::journal::{self, EndKind, Filter, Sort};
 use flatcraft_engine::machine_tools::NewTool;
 use flatcraft_engine::machines::{Machine, MachineId, Machines, blade_cut_m};
-use flatcraft_engine::materials::recent_materials;
+use flatcraft_engine::materials::{NO_PANEL_VALUE, recent_materials};
 use flatcraft_engine::mirror::CHOOSE_FIRST;
 use flatcraft_engine::registry;
 use flatcraft_engine::save_file::{
@@ -1496,9 +1496,9 @@ fn an_agent_saves_without_being_allowed_to_cut() {
         r["files"],
         json!([
             { "path": files[0], "step_id": 1, "step": "Step 1", "material": material,
-              "material_colour": "#D02020", "tool": "blade", "tool_name": null },
+              "panel": NO_PANEL_VALUE, "material_colour": "#D02020", "tool": "blade", "tool_name": null },
             { "path": files[1], "step_id": pen, "step": "Eyes", "material": material,
-              "material_colour": null, "tool": "pen", "tool_name": null },
+              "panel": null, "material_colour": null, "tool": "pen", "tool_name": null },
         ])
     );
     assert!(files[0].to_str().unwrap().contains("fox_1_red-"));

@@ -2,7 +2,7 @@
 //!
 //! Every check runs before any byte is built, so an error never leaves partial output.
 
-use super::command::{FC_RANGE, MAT_CODES, MAX_DRAW_POINTS, force_range, speed_range};
+use super::command::{MAT_CODES, MAX_DRAW_POINTS, check_fc, force_range, speed_range};
 use super::decode::render_raw;
 use super::quantize::to_device_f64;
 use super::{DevPoint, EmitError, GpglCommand, Tb50Mode};
@@ -232,14 +232,7 @@ pub fn emit_job_ending(
         });
     }
     let fc = check_compensation(plotter.knife_compensation, geometry)?;
-    if !(FC_RANGE[0]..=FC_RANGE[1]).contains(&fc) {
-        return Err(EmitError::OutOfRange {
-            field: "fc",
-            value: fc.into(),
-            min: FC_RANGE[0].into(),
-            max: FC_RANGE[1].into(),
-        });
-    }
+    check_fc(fc)?;
     let media = plotter
         .media
         .iter()

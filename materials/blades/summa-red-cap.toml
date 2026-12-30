@@ -1,0 +1,8 @@
+# Airmark and Sollex, blade sheets for Summa. No sheet of Summa itself was found.
+id = "summa-red-cap"
+name = "Summa red cap"
+maker = "Summa"
+suits = "standard blade"
+angle_deg = 36.0
+offset_mm = 0.43
+shank_mm = 1.5

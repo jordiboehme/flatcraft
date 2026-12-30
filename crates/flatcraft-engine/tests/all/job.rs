@@ -184,8 +184,8 @@ fn preview_summarises_and_stores_last_job() {
     let listing = r["listing"].as_array().unwrap();
     assert!(!listing.is_empty() && listing.len() <= 200);
     assert_eq!(listing.last().unwrap()["command"], "H");
-    assert_eq!(r["settings"]["speed"], 5);
-    assert_eq!(r["settings"]["force"], 10);
+    assert_eq!(r["settings"]["speed"], 10);
+    assert_eq!(r["settings"]["force"], 15);
     assert_eq!(r["settings"]["passes"], 1);
     let last = s.doc().last_job().unwrap();
     assert!(last.sent.is_none());
@@ -1401,11 +1401,11 @@ mod materials_db {
         // Nothing cut yet: the start value, as a suggestion.
         let job = frozen(&s, &machine);
         let st = &job.steps[0];
-        assert_eq!((st.speed, st.force, st.passes), (5, 10, 1));
+        assert_eq!((st.speed, st.force, st.passes), (10, 15, 1));
         assert_eq!(st.source, ValueSource::Suggestion);
         assert_eq!(st.blade_depth, Some(2));
         let preview = run(&mut s, "job.preview", json!({}));
-        assert_eq!(preview["settings"]["force"], 10, "{preview}");
+        assert_eq!(preview["settings"]["force"], 15, "{preview}");
         // A cut that worked on another machine is no setting of this one.
         append(&d, &result_line("copy-paper", "m-other", 2, 14));
         assert_eq!(

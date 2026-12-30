@@ -31,6 +31,10 @@ pub const MAT_CODES: [u8; 5] = [0, 1, 2, 8, 9];
 pub const ACCELERATIONS: [u8; 2] = [0, 3];
 /// FlatCraft's FC limit until captures say more (gpgl.md section 3, notes on FC).
 pub const FC_RANGE: [u16; 2] = [0, 100];
+/// The largest FC value to give: newer plotters ignore 100 and more
+/// (`docs/protocol/research/blade-offsets.md`). A stored 100 still loads, shows
+/// and is sent.
+pub const FC_MAX: u16 = 99;
 /// At most this many points in one `D` command (gpgl.md section 9).
 pub const MAX_DRAW_POINTS: usize = 16;
 
@@ -186,6 +190,19 @@ fn check_range(field: &'static str, value: i64, min: i64, max: i64) -> Result<()
     Ok(())
 }
 
+/// Refuses an FC value outside [`FC_RANGE`], and says up to which one to give.
+pub(super) fn check_fc(fc: u16) -> Result<(), EmitError> {
+    if (FC_RANGE[0]..=FC_RANGE[1]).contains(&fc) {
+        return Ok(());
+    }
+    Err(EmitError::OutOfRange {
+        field: "fc",
+        value: fc.into(),
+        min: FC_RANGE[0].into(),
+        max: FC_MAX.into(),
+    })
+}
+
 fn check_point(p: &DevPoint) -> Result<(), EmitError> {
     // Negative numbers are never emitted (gpgl.md section 2).
     check_range("y", p.y.into(), 0, i32::MAX.into())?;
@@ -231,7 +248,7 @@ impl GpglCommand {
                 }
             }
             GpglCommand::BladeOffset(fc) => {
-                check_range("fc", (*fc).into(), FC_RANGE[0].into(), FC_RANGE[1].into())?;
+                check_fc(*fc)?;
                 if tool {
                     format!("FC{fc},1,1").into_bytes()
                 } else {

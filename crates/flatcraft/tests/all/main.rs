@@ -11,6 +11,7 @@ mod auto_group;
 mod autosave;
 mod basic_shapes;
 mod beside_the_roll;
+mod blade_question;
 mod bridges;
 mod by_shape_window;
 mod calc_fields;

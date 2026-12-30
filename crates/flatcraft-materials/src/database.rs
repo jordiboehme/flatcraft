@@ -1,13 +1,13 @@
 //! One read-only material tree: the shipped one, a fixture or a directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 
 use crate::SCHEMA;
-use crate::model::{Blade, MachineFile, Manifest, ProductFile, Start, TypeFile};
+use crate::model::{Blade, MachineFile, Manifest, Panel, ProductFile, Start, TypeFile};
 use crate::record::ResultRecord;
 use crate::validate::{DataError, check_axis, check_facts, check_id, check_text};
 
@@ -192,13 +192,14 @@ impl Database {
                                 format!("offset_mm goes above 0 and up to {MAX_HOST_OFFSET_MM}"),
                             ));
                         }
-                        if o.profiles.is_empty() || o.source.trim().is_empty() {
+                        if o.profiles.is_empty() {
                             return Err(DataError::new(
                                 path,
-                                "an offset needs its plotter profiles and its source",
+                                "an offset needs its plotter profiles",
                             ));
                         }
                     }
+                    check_named(path, &b)?;
                     db.blades.insert(b.id.clone(), b);
                 }
                 ["machines", _] => {
@@ -455,6 +456,78 @@ impl Database {
         Ok(())
     }
 
+    /// Checks start values: each for its machine, and for every machine that
+    /// takes it over or works its own out from it.
+    fn check_starts(&self, path: &str, starts: &[Start]) -> Result<(), DataError> {
+        for s in starts {
+            self.check_start(path, s)?;
+        }
+        for m in self.machines.values().filter(|m| m.starts_of().is_some()) {
+            for s in crate::starts::starts_on(m, |id| self.machines.get(id), starts) {
+                self.check_start(path, &s)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks what to set on a panel: real numbers, each for some plotter
+    /// profile, and no profile twice.
+    fn check_panel(path: &str, panel: &[Panel]) -> Result<(), DataError> {
+        let wrong = |text: String| Err(DataError::new(path, format!("panel: {text}")));
+        let mut seen = BTreeSet::new();
+        for p in panel {
+            if p.profiles.is_empty() {
+                return wrong("profiles is empty".into());
+            }
+            if let Some(twice) = p.profiles.iter().find(|id| !seen.insert(id.as_str())) {
+                return wrong(format!("the plotter profile \"{twice}\" is there twice"));
+            }
+            for (name, v) in [
+                ("force_g", p.force_g),
+                ("speed_mm_s", p.speed_mm_s),
+                ("blade_out_mm", p.blade_out_mm),
+            ] {
+                if !(v.is_finite() && v > 0.0) {
+                    return wrong(format!("{name} must be above 0"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks where the machine `m` takes its start values from: one machine
+    /// that is there, in a row that ends.
+    fn check_starts_of(&self, m: &MachineFile) -> Result<(), DataError> {
+        let wrong = |text: String| Err(DataError::new(format!("machines/{}.toml", m.id), text));
+        if m.starts_like.is_some() && m.starts_from.is_some() {
+            return wrong("starts_like and starts_from: only one of them".into());
+        }
+        let word = match m.starts_from {
+            Some(_) => "starts_from",
+            None => "starts_like",
+        };
+        let Some(from) = m.starts_of() else {
+            return Ok(());
+        };
+        let Some(first) = self.machines.get(from) else {
+            return wrong(format!("{word}: the machine \"{from}\" does not exist"));
+        };
+        if m.force.is_none() || first.force.is_none() {
+            return wrong(format!("{word}: both machines need a [force]"));
+        }
+        let mut seen = vec![m.id.as_str()];
+        let mut at = Some(from);
+        while let Some(id) = at {
+            if seen.contains(&id) {
+                seen.push(id);
+                return wrong(format!("{word}: a circle: {}", seen.join(", ")));
+            }
+            seen.push(id);
+            at = self.machines.get(id).and_then(MachineFile::starts_of);
+        }
+        Ok(())
+    }
+
     fn check_references(&self) -> Result<(), DataError> {
         for (id, m) in &self.machines {
             let path = format!("machines/{id}.toml");
@@ -467,11 +540,13 @@ impl Database {
                 }
             }
         }
+        for m in self.machines.values() {
+            self.check_starts_of(m)?;
+        }
         for (id, t) in &self.types {
             let path = format!("types/{id}.toml");
-            t.start
-                .iter()
-                .try_for_each(|s| self.check_start(&path, s))?;
+            self.check_starts(&path, &t.start)?;
+            Self::check_panel(&path, &t.panel)?;
         }
         for (id, p) in &self.products {
             let path = format!("products/{id}.toml");
@@ -489,9 +564,7 @@ impl Database {
                     format!("based_on: the product \"{b}\" does not exist"),
                 ));
             }
-            p.start
-                .iter()
-                .try_for_each(|s| self.check_start(&path, s))?;
+            self.check_starts(&path, &p.start)?;
         }
         Ok(())
     }
@@ -509,4 +582,34 @@ impl Database {
             })
             .clone()
     }
+}
+
+/// A blade to pick by name has its offset and says what it is for; any other
+/// has none of the values of one.
+fn check_named(path: &str, b: &Blade) -> Result<(), DataError> {
+    let wrong = |why: String| Err(DataError::new(path, why));
+    let Some(maker) = &b.maker else {
+        if b.offset_mm.is_some() || b.suits.is_some() || b.shank_mm.is_some() || b.note.is_some() {
+            return wrong("offset_mm, suits, shank_mm and note need a maker".into());
+        }
+        return Ok(());
+    };
+    if !b.name.starts_with(maker.as_str()) || maker.trim().is_empty() {
+        return wrong("the name of a blade starts with its maker".into());
+    }
+    if !b.offsets.is_empty() {
+        return wrong("a blade with a maker has one offset_mm and no offsets".into());
+    }
+    if !(b.offset_mm).is_some_and(|mm| mm > 0.0 && mm <= MAX_HOST_OFFSET_MM) {
+        return wrong(format!(
+            "a blade with a maker needs an offset_mm above 0 and up to {MAX_HOST_OFFSET_MM}"
+        ));
+    }
+    if b.shank_mm.is_some_and(|mm| !(mm > 0.0 && mm.is_finite())) {
+        return wrong("shank_mm goes above 0".into());
+    }
+    if b.suits.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return wrong("a blade with a maker says what it suits".into());
+    }
+    Ok(())
 }

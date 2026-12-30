@@ -431,12 +431,18 @@ pub(crate) enum Do {
     NewBlade(MachineId, Option<String>),
     /// The blade choice, or "It is in the machine" for a tool.
     PickBlade(MachineId, String),
+    /// The answer to "Which blade is in your ...?"
+    Blade(MachineId, super::blade_question::Answer),
+    /// What was picked in the list of blades for the blade in the machine.
+    PickNamed(MachineId, super::machines::blade_picker::Pick),
     OpenAddTool(MachineId),
     SelectTool(MachineId, String),
     /// What was typed for a value of a tool, and whether Enter stored it.
     ChangeTool(MachineId, String, ToolField, String, bool),
     /// Whether a blade has a cap with numbers.
     SetCap(MachineId, String, bool),
+    /// The one blade of a machine without a list has a cap with numbers.
+    CapOfTheBlade(MachineId),
     RemoveTool(MachineId, String),
     /// Opens a web page (the plotter form of the issue tracker).
     OpenUrl(String),
@@ -1706,6 +1712,8 @@ impl FlatCraftApp {
                 }
                 Do::SaveFor(id) => self.save_for(&id),
                 Do::Format(id, preset) => self.pick_format(&id, &preset),
+                Do::Blade(id, answer) => self.answer_blade(&id, answer),
+                Do::PickNamed(id, picked) => self.pick_named(&id, picked),
                 Do::OpenAddTool(id) => self.open_add_tool(&id),
                 Do::SelectTool(id, tool) => self.ui.manage.tool = Some((id, tool)),
                 Do::ChangeTool(id, tool, field, text, enter) => {
@@ -1716,6 +1724,13 @@ impl FlatCraftApp {
                     let done = lock(&self.session).change_tool(&id, &tool, change);
                     if let Err(e) = done {
                         self.toast(Toast::error(e));
+                    }
+                }
+                Do::CapOfTheBlade(id) => {
+                    let done = lock(&self.session).give_the_blade_a_cap(&id);
+                    match done {
+                        Ok(tool) => self.ui.manage.tool = Some((id, tool)),
+                        Err(e) => self.toast(Toast::error(e)),
                     }
                 }
                 Do::RemoveTool(id, tool) => self.remove_tool(&id, &tool),

@@ -1,10 +1,29 @@
-# The offset is from one distributor's manual of the XL Pro and the XL Pro 2
-# (docs/protocol/research/jinka.md, "Vendor knife offset and overcut").
+# The sources of the offsets are in docs/protocol/research/blade-offsets.md.
+# FlatCraft does not show them. An offset is never calculated from the angle.
 id = "blade-60"
 name = "60° blade"
 angle_deg = 60.0
 
+# One distributor's manuals of the XL Pro line.
 [[offsets]]
 profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351"]
 offset_mm = 0.23
-source = "From the manual of the Jinka XL Pro."
+
+# The upper end of the 0.25 to 0.35 in Skycut's manuals of 2021 and 2023. Those
+# of 2020 say about 0.4.
+[[offsets]]
+profiles = ["skycut-makercraft"]
+offset_mm = 0.35
+
+# USCutter's blade page, Siser and one blade of GCC. Blades for thick material
+# often have 0.50.
+[[offsets]]
+profiles = [
+  "uscutter-mh-mk2",
+  "vevor-sk-720t",
+  "vevor-eh-720ts",
+  "file-output-hpgl",
+  "file-output-hpgl-lines",
+  "file-output-hpgl-pen-select",
+]
+offset_mm = 0.25

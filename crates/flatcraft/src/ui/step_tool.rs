@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use egui::{RichText, Ui};
 use flatcraft_core::document::{Step, Tool};
 use flatcraft_device::Protocol;
+use flatcraft_engine::commands::steps::{PEN_FORCE, PEN_SPEED};
 use flatcraft_engine::destination::Destination;
 use flatcraft_engine::machine_tools::{JOB_RUNS, MachineTool};
 use flatcraft_engine::machines::MachineId;
@@ -91,8 +92,9 @@ pub struct ToolFacts {
     /// "Your setting: force 14, set for the 45° blade", and its card.
     pub other_values: Option<(String, String)>,
     pub pen_line: Option<PenLine>,
-    /// The picked pen, by name, with the speed and force it has: what the
-    /// values of its step are compared with.
+    /// The picked pen, by name, with the speed and force it has, or without
+    /// one what a new pen step starts with: what the values of a pen step are
+    /// compared with, never with the material's.
     pub pen_values: Option<(String, Option<u8>, Option<u8>)>,
     /// Why "Keep for this pen" is dimmed.
     keep_why: Option<&'static str>,
@@ -108,13 +110,24 @@ impl ToolFacts {
     /// machines another window sends to.
     pub fn of(s: &Session, step: &Step, to: &Destination, elsewhere: &HashSet<MachineId>) -> Self {
         let (plotter, machine) = (&to.plotter, to.machine_id());
-        let Some(m) = s.machine_for_step(plotter, machine) else {
-            return Self::default();
-        };
-        if m.tools.is_empty() || matches!(plotter.protocol, Protocol::Export { .. }) {
+        if matches!(plotter.protocol, Protocol::Export { .. }) {
             return Self::default();
         }
         let pen = step.tool == Tool::Pen;
+        let new_pen = (pen && step.tool_id.is_none()).then(|| {
+            let of_a_new_step = "a new pen step".to_string();
+            (of_a_new_step, Some(PEN_SPEED), Some(PEN_FORCE))
+        });
+        let bare = |pen_values| Self {
+            pen_values,
+            ..Self::default()
+        };
+        let Some(m) = s.machine_for_step(plotter, machine) else {
+            return bare(new_pen);
+        };
+        if m.tools.is_empty() {
+            return bare(new_pen);
+        }
         let used = s.tool_of(step, plotter, machine);
         // The cap setting a job of the step with the blade `id` has.
         let cap = |id: &str| {
@@ -247,6 +260,7 @@ impl ToolFacts {
             let (speed, force) = tool.pen_values(plotter);
             (tool.name.clone(), speed, force)
         });
+        let pen_values = pen_values.or(new_pen);
         let pen_line = picked_pen.map(|tool| {
                 let (speed, force) = tool.pen_values(plotter);
                 let off = |step: Option<u8>, pen: Option<u8>| {
@@ -295,6 +309,16 @@ impl ToolFacts {
             pen_line,
             pen_values,
             keep_why: runs.then_some(JOB_RUNS),
+        }
+    }
+
+    /// What the arrow of a changed speed or force sets: nothing, so the
+    /// material or the picked pen gives the value, and for a pen step without
+    /// a picked pen the value `new` of a new one.
+    pub fn reset_to(&self, step: &Step, new: Option<u8>) -> serde_json::Value {
+        match new.filter(|_| step.tool == Tool::Pen && step.tool_id.is_none()) {
+            Some(v) => serde_json::json!(v),
+            None => serde_json::Value::Null,
         }
     }
 

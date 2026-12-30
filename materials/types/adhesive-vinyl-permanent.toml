@@ -2,7 +2,9 @@
 # check them with a test cut first.
 # Found: blade 1 to 2, force 8 to 15, speed 5. Most sources give blade 1 and
 # force 8 to 11.
-# Picked: blade 1, force 8, speed 5. The gentle end of where most agree.
+# Picked: blade 1, force 10, speed 5, the plotter maker's own value and
+# inside the range of the others. On the Cameo 5 models force 8, the gentle
+# end: they press up to 300 g instead of 210 g.
 # Sources (docs/materials.md):
 #   S1: https://www.silhouette101.com/archives/materials-guide
 #   S4: https://www.gmcrafts.co.uk/silhouette-cameo-4-cut-settings/
@@ -29,6 +31,23 @@ machine = "silhouette-cameo-2"
 blade = "silhouette-ratchet"
 blade_depth = 1
 speed = 5
+force = 10
+passes = 1
+source = "docs/materials.md: the plotter maker's own value"
+
+[[start]]
+machine = "silhouette-cameo-5"
+blade = "silhouette-ratchet"
+blade_depth = 1
+speed = 5
 force = 8
 passes = 1
-source = "docs/materials.md: gentle end of where most public sources agree"
+source = "docs/materials.md: the gentle end, this model presses harder"
+
+# What to set on the panel of a cutter that takes no force from FlatCraft: a
+# first value for a test cut (docs/materials.md).
+[[panel]]
+profiles = ["jinka-xl-pro-721", "jinka-xl-pro-1351", "vevor-sk-720t", "vevor-eh-720ts", "uscutter-mh-mk2"]
+force_g = 70
+speed_mm_s = 200
+blade_out_mm = 0.15
