@@ -24,7 +24,7 @@ For a step, FlatCraft looks for values in this order:
 
 1. Your setting: the values of your newest cut that worked, for that material on that machine. A cut becomes your setting when you tap Worked on the note after the cut, or answer "How did it go?" with "Yes, all the way" and "No, or a faint line". Your setting always wins over the database. A new app version with new data never moves it. Only a newer cut of yours, of the same material on the same machine, ends it: one rated too shallow at the setting's force or above, or too deep at its force or below. "Something else went wrong" never ends your setting.
 2. FlatCraft's suggestion: what all rated cuts say for that material (your own cuts, the reports shipped with the app, and the starting value of the type). With no cuts at all it is the starting value of the type. The suggestion stays visible next to your setting, so you can always see what FlatCraft would pick.
-3. Nothing: a material that has no values for this machine yet. FlatCraft does not invent a force. Set the speed and force by hand for the step, or cut a force ladder first.
+3. Nothing: a material of your own without any starting value and without rated cuts. FlatCraft does not invent a force. Cut a force ladder to find it, or type a force for the step.
 
 Speed, force and passes set on the step itself win over all of them, for that step only. Values sent to a plotter are always kept inside the plotter's own ranges, and the card says so when it clipped one.
 
@@ -87,7 +87,7 @@ After the cut, "How did it go?" shows the ladder as a grid: one row per square, 
 2. Where the sources agree, take that value. Where the plotter's maker names a value of its own and the others do not speak against it, take that one.
 3. Where they disagree, take the gentler end of the range most sources share: less blade and less force. A cut that does not go through costs one more pass; a cut that goes too deep scores the mat and dulls the blade. A single value far below or above all the others does not set the start.
 4. For speed, take the speed the plotter's maker suggests. When corners or small details tear, go slower.
-5. Every plotter model gets its own value. Where I found nothing solid for a model there is no value: FlatCraft says "No data yet" and makes none up from another model.
+5. Every plotter model gets its own value. Where no list names a model it gets a careful guess, and the table marks it.
 6. Overcut stays at FlatCraft's default of 0.5 mm, and track enhancing stays off (it is for long material fed without a mat).
 
 ## The types
@@ -113,28 +113,30 @@ None of these values was checked on a real cut yet. Glitter and flock iron-on ar
 
 The starting values of the Silhouette plotters, as blade / speed / force / passes. The blade is the manual ratchet blade.
 
-| Id | Cameo 1, 2, 3, Portrait 1 | Cameo 4, 4 Plus, 4 Pro | Portrait 3, 4 | Cameo 5, 5 Alpha, 5 Alpha Plus, Pro MK-II |
-|---|---|---|---|---|
-| `adhesive-vinyl-permanent` | 1/5/10/1 | 1/5/10/1 | 1/5/10/1 | 1/5/8/1 |
-| `adhesive-vinyl-removable` | 1/5/10/1 | 1/5/10/1 | 1/5/10/1 | 1/5/8/1 |
-| `heat-transfer-vinyl` | 2/8/4/1 | 2/8/4/1 | 2/8/4/1 | 2/8/4/1 |
-| `heat-transfer-vinyl-glitter` | 3/4/18/1 | 3/4/18/1 | - | 3/4/11/1 |
-| `heat-transfer-vinyl-flock` | 2/4/14/1 | 2/4/14/1 | - | - |
-| `sticker-paper` | 2/8/14/1 | 2/8/14/1 | 2/8/14/1 | - |
-| `copy-paper` | 2/10/15/1 | 2/10/15/1 | 2/10/15/1 | - |
-| `cardstock-light` | 3/4/20/1 | 3/4/20/1 | 3/4/20/1 | - |
-| `cardstock-heavy` | 7/2/33/1 | 7/2/33/1 | - | - |
-| `kraft-paper` | 3/3/20/1 | 3/3/20/1 | - | - |
-| `vellum` | 1/6/19/1 | 1/6/19/1 | - | - |
-| `stencil-film` | 1/5/4/1 | 1/5/4/1 | - | - |
-| `window-cling` | 2/8/14/1 | 2/8/14/1 | - | - |
-| `magnet-sheet-thin` | 4/1/30/1 | 4/1/15/1 | 4/1/25/1 | - |
+| Id | Cameo 1, 2, 3, Portrait 1 | Cameo 4, 4 Plus, 4 Pro | Portrait 3, 4 | Cameo 5, Pro MK-II | 5 Alpha, 5 Alpha Plus |
+|---|---|---|---|---|---|
+| `adhesive-vinyl-permanent` | 1/5/10/1 | 1/5/10/1 | 1/5/10/1 | 1/5/8/1 | 1/5/9/1 (g) |
+| `adhesive-vinyl-removable` | 1/5/10/1 | 1/5/10/1 | 1/5/10/1 | 1/5/8/1 | 1/5/9/1 (g) |
+| `heat-transfer-vinyl` | 2/8/4/1 | 2/8/4/1 | 2/8/4/1 | 2/8/4/1 | 2/8/4/1 (g) |
+| `heat-transfer-vinyl-glitter` | 3/4/18/1 | 3/4/18/1 | 3/4/18/1 (g) | 3/4/11/1 | 3/4/13/1 (g) |
+| `heat-transfer-vinyl-flock` | 2/4/14/1 | 2/4/14/1 | 2/4/14/1 (g) | 2/4/9/1 (g) | 2/4/10/1 (g) |
+| `sticker-paper` | 2/8/14/1 | 2/8/14/1 | 2/8/14/1 | 2/8/9/1 (g) | 2/8/10/1 (g) |
+| `copy-paper` | 2/10/15/1 | 2/10/15/1 | 2/10/15/1 | 2/10/10/1 (g) | 2/10/12/1 (g) |
+| `cardstock-light` | 3/4/20/1 | 3/4/20/1 | 3/4/20/1 | 3/4/14/1 (g) | 3/4/16/1 (g) |
+| `cardstock-heavy` | 7/2/33/1 | 7/2/33/1 | 7/2/33/1 (g) | 7/2/23/1 (g) | 7/2/27/1 (g) |
+| `kraft-paper` | 3/3/20/1 | 3/3/20/1 | 3/3/20/1 (g) | 3/3/14/1 (g) | 3/3/16/1 (g) |
+| `vellum` | 1/6/19/1 | 1/6/19/1 | 1/6/19/1 (g) | 1/6/13/1 (g) | 1/6/15/1 (g) |
+| `stencil-film` | 1/5/4/1 | 1/5/4/1 | 1/5/4/1 (g) | 1/5/4/1 (g) | 1/5/4/1 (g) |
+| `window-cling` | 2/8/14/1 | 2/8/14/1 | 2/8/14/1 (g) | 2/8/9/1 (g) | 2/8/10/1 (g) |
+| `magnet-sheet-thin` | 4/1/30/1 | 4/1/15/1 | 4/1/25/1 | 4/1/15/1 (g) | 4/1/18/1 (g) |
 
-"-" means that I found nothing solid for that model. FlatCraft shows "No data yet" there: start with a force ladder, or set speed and force by hand for the step.
+"(g)" is a careful guess: no list names that model. On the Portrait 3 and 4 it is the number of the Cameo 4, which presses the same. On the newer Cameos FlatCraft works it out, so that the blade presses about as hard as on the model before, never harder: the Cameo 5 and the Pro MK-II from the Cameo 4, and the Alpha models from the Cameo 5. Force and speed are rounded down to a whole step. The card in the app says "Worked out from the Cameo 4." The guesses for stencil film and magnet sheets on the Cameo 5 are picked by hand.
 
-The plotters press differently. Force 33 is about 210 g on the Cameo 4 and Portrait models and about 300 g on the Cameo 5 and the Pro MK-II, and on the Alpha models the scale goes to 40 for the same 300 g. So a number of one group is not simply right on another one. Speed is the same on all of them: the number is centimetres per second.
+A material of your own often has a starting value for one plotter only. FlatCraft works it out for the other Silhouettes in the same way. It never does that for a cutter whose panel sets the force.
 
-These values are new in 0.6.0. Up to 0.5.0 only the Cameo 2 had any, and some of them were too weak or slower than they had to be. What you know does not move: "Your setting", values you typed on a step and your own kinds of material keep their numbers. When you rated a cut of a type with an older FlatCraft, its suggestion still stands on the old starting value, and only your next cuts move it.
+The plotters press differently. Force 33 is about 210 g on the Cameo 4 models and the Portrait 3 and 4 and about 300 g on the Cameo 5 and the Pro MK-II, and on the Alpha models the scale goes to 40 for the same 300 g. So a number of one group is not simply right on another one. Speed is the same on all of them: the number is centimetres per second.
+
+These values are new in 0.6.0. Up to 0.5.0 only the Cameo 2 had any, and some of them were too weak or slower than they had to be. What you know does not move: "Your setting", your rated cuts, values you typed on a step and your own kinds of material keep their numbers. FlatCraft's suggestion stands on the rated cuts and the starting value together, so for a material you rated without a setting it may move a little with the better start.
 
 The "Start with a test cut" hint shows for every material that has no cut in the cut log on this computer. Any send counts, a file export too.
 
@@ -169,72 +171,72 @@ The source numbers (S1 and so on) point to the list at the end.
 - Found: blade 3 to 5, force 11 to 33, speed 4 to 5 (S1, S2, S4, S10). The manufacturer's guide says force 33 at blade 3; two shop charts say 18 to 21 at blade 4; one automatic-blade row says 11.
 - Picked: blade 3, force 18, speed 4. The gentle end of the middle group. Glitter is the toughest iron-on: expect to raise the force after the test cut.
 - Cameo 5 models: force 11, what a dealer prints for the Cameo 4 and 5 together (S17).
-- Portrait 3 and 4: the one list I found is at the top of the scale (S5), far from all the others, so no value.
+- Portrait 3 and 4: the one list I found is at the top of the scale (S5), far from all the others, so I start with the value of the Cameo 4.
 - Least certain: the sources are far apart (force 11 to 33), so this is one of the two least certain types. Do the test cut.
 
 ### `heat-transfer-vinyl-flock` - Heat transfer vinyl (flock)
 
 - Found: blade 2 to 4, force 14 to 33, speed 4 to 5, one or two passes (S1, S2, S4, S10, S11).
 - Picked: blade 2, force 14, speed 4, one pass. Blade 2 is the gentle end of the blade range; if the flock does not come free, turn the blade to 3 before you raise the force much.
-- Portrait 3 and 4, Cameo 5 models: nothing solid found, so no value.
+- Portrait 3 and 4, Cameo 5 models: no list names them. On the Portrait 3 and 4 the same values, on the Cameo 5 models FlatCraft works out a careful guess.
 - Least certain: the sources are far apart (force 14 to 33, one or two passes), so this is one of the two least certain types. Do the test cut.
 
 ### `sticker-paper` - Sticker paper
 
 - Found for a cut through the sticker layer only (a kiss cut): blade 2 to 3, force 14 to 20, speed 4 to 8 (S7, S8, S15). The manufacturer's value (blade 3, force 33, two passes) is for cutting through the whole sheet, so it does not count here.
 - Picked: blade 2, force 14, speed 8, the plotter maker's own value for a kiss cut (speed 4 up to 0.5.0).
-- Cameo 5 models: nothing solid found, so no value.
+- Cameo 5 models: no list names them, FlatCraft works out a careful guess.
 
 ### `copy-paper` - Copy paper
 
 - Found: blade 2 to 3, force 15 for slightly heavier office paper, speed 5 to 10 (S6, S11); the plotter's maker says thin paper needs a low force (S12).
 - Picked: blade 2, force 15, speed 10, the plotter maker's own value. It was force 10 and speed 5 up to 0.5.0, which was too weak.
-- Cameo 5 models: nothing solid found, so no value.
+- Cameo 5 models: no list names them, FlatCraft works out a careful guess.
 
 ### `cardstock-light` - Cardstock (light, about 160-200 g/m2)
 
 - Found: blade 3 to 6, force 10 to 29, speed 3 to 10 (S1, S4, S6, S7, S9, S11). A reader with this plotter model says its software suggests blade 3 for card (S7).
 - Picked: blade 3, force 20, speed 4, the plotter maker's own value, in the middle of what readers use (force 14 to 24). It was force 10 and speed 3 up to 0.5.0, which was too weak.
-- Cameo 5 models: nothing solid found, so no value.
+- Cameo 5 models: no list names them, FlatCraft works out a careful guess.
 
 ### `cardstock-heavy` - Cardstock (heavy, about 250-300 g/m2)
 
 - Found: blade 7, force 33, speed 1 to 3, one or two passes (S6, S13, S14).
 - Picked: blade 7, force 33, speed 2, one pass. Every source is at the top of the force scale and blade 7. Two of three sources add a second pass; I start with one, as rule 3 says, and the tip says to send the cut again without moving the mat when a corner still hangs on.
-- Portrait 3 and 4, Cameo 5 models: nothing solid found, so no value.
+- Portrait 3 and 4, Cameo 5 models: no list names them. On the Portrait 3 and 4 the same values, on the Cameo 5 models FlatCraft works out a careful guess.
 - Mat: strong, so the stiff sheet does not shift (S16).
 
 ### `kraft-paper` - Kraft paper
 
 - Found: blade 3, force 20 to 30, speed 3 (S1, S8).
 - Picked: blade 3, force 20, speed 3.
-- Portrait 3 and 4, Cameo 5 models: nothing solid found, so no value.
+- Portrait 3 and 4, Cameo 5 models: no list names them. On the Portrait 3 and 4 the same values, on the Cameo 5 models FlatCraft works out a careful guess.
 
 ### `vellum` - Vellum
 
 - Found: blade 1, force 19, speed 6 (S1); paper cutters slow down for vellum (S7); paper wants blade 2 to 3 (S11).
 - Picked: blade 1, force 19, speed 6, the plotter maker's own value (speed 3 up to 0.5.0). When vellum cracks along curves, lower the speed.
-- Portrait 3 and 4, Cameo 5 models: nothing solid found, so no value.
+- Portrait 3 and 4, Cameo 5 models: no list names them. On the Portrait 3 and 4 the same values, on the Cameo 5 models FlatCraft works out a careful guess.
 
 ### `stencil-film` - Stencil and masking film
 
 - Found for adhesive stencil film on a liner: blade 1 to 2, force 4 to 10, speed 5 to 8 (S1, S4, S5, S9).
 - Picked: blade 1, force 4, speed 5. The gentle end: thin masking film is the softest film here.
-- Portrait 3 and 4, Cameo 5 models: nothing solid found, so no value.
+- Portrait 3 and 4, Cameo 5 models: no list names them. The same values are a careful guess: the force is low already.
 - Thick reusable stencil sheets without a liner are a different material: sources give blade 3 to 6, force 10 to 33, slow (S1, S9). Make your own material from this one for those.
 
 ### `window-cling` - Window cling
 
 - Found: blade 1 to 2, force 8 to 14, speed 5 to 8, low pressure because it stretches (S1, S10).
 - Picked: blade 2, force 14, speed 8, the plotter maker's own value (blade 1, force 8 and speed 5 up to 0.5.0).
-- Portrait 3 and 4, Cameo 5 models: nothing solid found, so no value.
+- Portrait 3 and 4, Cameo 5 models: no list names them. On the Portrait 3 and 4 the same values, on the Cameo 5 models FlatCraft works out a careful guess.
 
 ### `magnet-sheet-thin` - Printable magnet sheet (thin)
 
 - Can this plotter cut it? Yes, for thin printable sheets of about 0.3 mm: the sources give blade 4 to 6 and force 15 to 33 (S1, S4), inside the blade's 10 steps and the force scale. Thicker sheets (0.5 mm and more) need more than the manual blade and the top force give, so they are left out.
 - Found: blade 4, force 15 to 30, speed 1 to 5 (S1, S4); an adhesive-backed magnet sheet needs blade 6, force 33 and two passes (S1).
 - Picked: blade 4, force 30, speed 1, one pass, the plotter maker's own value (force 24 up to 0.5.0). The tip says to add a pass instead of more force.
-- Cameo 4 models: force 15 (S4). Portrait 3 and 4: force 25 (S5). One shop prints both. Cameo 5 models: nothing solid found, so no value.
+- Cameo 4 models: force 15 (S4). Portrait 3 and 4: force 25 (S5). One shop prints both. Cameo 5 models: no list names them, force 15 is a careful guess.
 - Backing: none. A printable magnet sheet is one layer, so a loose middle falls out like with card.
 
 ## Mat tack
