@@ -89,6 +89,7 @@ pub fn suggestion_at(
         force: force.as_ref(),
         speed: speed.as_ref(),
         key: &key,
+        model: &machine.id,
         machine_name: machine.short_name(),
     })
 }

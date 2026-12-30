@@ -114,15 +114,14 @@ fn your_setting_wins_over_the_suggestion() {
     let d = dirs();
     let s = session(&d);
     let m = machine(&s);
+    // Two that worked: the newer one is the setting, and the suggestion
+    // lies between them.
     append_lines(
         &d,
-        &[result_line(
-            "r1",
-            &m.0,
-            10,
-            "worked",
-            "2026-12-01T10:00:00Z",
-        )],
+        &[
+            result_line("r0", &m.0, 14, "worked", "2026-11-30T10:00:00Z"),
+            result_line("r1", &m.0, 10, "worked", "2026-12-01T10:00:00Z"),
+        ],
     );
     let cameo = plotter(&s, CAMEO);
     let p = s
@@ -143,13 +142,10 @@ fn a_changed_database_and_new_reports_never_move_your_setting() {
     let m = machine(&s);
     append_lines(
         &d,
-        &[result_line(
-            "r1",
-            &m.0,
-            14,
-            "worked",
-            "2026-12-01T10:00:00Z",
-        )],
+        &[
+            result_line("r0", &m.0, 8, "worked", "2026-11-30T10:00:00Z"),
+            result_line("r1", &m.0, 14, "worked", "2026-12-01T10:00:00Z"),
+        ],
     );
     let cameo = plotter(&s, CAMEO);
     let before = s.suggestion("copy-paper", Some(&m), &cameo, None).unwrap();

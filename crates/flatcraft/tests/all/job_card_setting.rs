@@ -257,11 +257,14 @@ fn use_this_sets_the_overrides_and_a_worked_rating_makes_it_the_setting() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
-    save_setting(&s, "copy-paper", 16, Some(2));
+    // Two that worked: the setting is the newer one, the suggestion lies
+    // between them.
+    save_setting(&s, "copy-paper", 14, Some(2));
+    save_setting(&s, "copy-paper", 18, Some(2));
     let mut h = tall(&dir, &s);
     job_panel(&mut h, &s);
     let sug = suggestion(&s);
-    assert_ne!(sug.force, 16);
+    assert_ne!(sug.force, 18);
     let before = undo_steps(&s);
     press(&mut h, text::USE_THIS);
     let step = active_step(&s);

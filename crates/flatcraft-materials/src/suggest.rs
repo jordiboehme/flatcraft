@@ -77,6 +77,8 @@ pub struct SuggestInput<'a> {
     pub force: Option<&'a Mapping>,
     pub speed: Option<&'a Mapping>,
     pub key: &'a PoolKey,
+    /// The machine model the suggestion is for.
+    pub model: &'a str,
     /// The machine's short name ("Cameo 2"), for the based-on line.
     pub machine_name: &'a str,
 }
@@ -85,10 +87,58 @@ fn rated(o: &Observation) -> bool {
     !o.hidden && o.weight > 0.0 && o.result != CutResult::Other
 }
 
-/// The lowest-cost candidate; ties go to the lower one.
-fn argmin(post: &Posterior, xs: &[f64]) -> usize {
-    let mut best = (0, f64::INFINITY);
-    for (i, &x) in xs.iter().enumerate() {
+/// What the person's own ratings leave of the forces of a machine, as places
+/// in its list of forces, both ends included.
+struct OwnBounds {
+    /// Where the suggestion may lie.
+    force: (usize, usize),
+    /// Above the highest force that did not go through and below the lowest
+    /// that went too deep: where the working range may lie.
+    range: (usize, usize),
+}
+
+/// The bounds `own` sets on the forces `xs` (ln grams, rising):
+///
+/// - below the lowest force rated too deep;
+/// - above the highest force rated not through;
+/// - when something was rated good, from the lowest to the highest good
+///   force, which lies inside the two others.
+///
+/// Ratings that contradict each other (not through at or above a force that
+/// worked or went too deep, too deep at or below one that worked) set no
+/// bound: the fit weighs them.
+fn own_bounds(own: &[&Observation], xs: &[f64]) -> OwnBounds {
+    const NOISE: f64 = 1e-9;
+    let last = xs.len() - 1;
+    let of = |r: CutResult| own.iter().filter(move |o| o.result == r).map(|o| o.x);
+    let lowest = |r| of(r).fold(f64::INFINITY, f64::min);
+    let highest = |r| of(r).fold(f64::NEG_INFINITY, f64::max);
+    let (deep, shallow) = (lowest(CutResult::TooDeep), highest(CutResult::TooShallow));
+    let good = (lowest(CutResult::Worked), highest(CutResult::Worked));
+    let shallow_holds = shallow < good.0.min(deep) - NOISE;
+    let deep_holds = deep > good.1.max(shallow) + NOISE;
+
+    // The end of the machine when no force is beyond.
+    let above = |x: f64| xs.iter().position(|v| *v > x + NOISE).unwrap_or(last);
+    let below = |x: f64| xs.iter().rposition(|v| *v < x - NOISE).unwrap_or(0);
+    let lo = if shallow_holds { above(shallow) } else { 0 };
+    let hi = if deep_holds { below(deep) } else { last };
+    // Two forces next to each other: one of the two.
+    let range = (lo.min(hi), hi.max(lo));
+    let worked = good.0 <= good.1 && shallow_holds && deep_holds;
+    let force = if worked {
+        let (a, b) = (above(good.0 - 2.0 * NOISE), below(good.1 + 2.0 * NOISE));
+        (a.min(b), a.max(b))
+    } else {
+        range
+    };
+    OwnBounds { force, range }
+}
+
+/// The lowest-cost candidate from `from` to `to`; ties go to the lower one.
+fn argmin(post: &Posterior, xs: &[f64], (from, to): (usize, usize)) -> usize {
+    let mut best = (from, f64::INFINITY);
+    for (i, &x) in xs.iter().enumerate().take(to + 1).skip(from) {
         let c = post.cost(x);
         if c < best.1 - 1e-12 {
             best = (i, c);
@@ -181,20 +231,77 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
         None
     };
 
-    let (force, range, grams, width, t, clip, unit_of) = match input.force {
+    let start_mm_s = |s: &Start| input.speed.map(|m| m.forward(f64::from(s.speed)).value);
+    let (speed, speed_mm_s) = match guard {
+        Some(s) => (s.speed, start_mm_s(s)),
+        None => {
+            let worked = |o: &&&Observation| o.result == CutResult::Worked;
+            match input.speed {
+                Some(m) => {
+                    let mm_s = |pick: &dyn Fn(&&&Observation) -> bool| {
+                        weighted_median(
+                            rated_cuts
+                                .iter()
+                                .filter(|o| pick(o))
+                                .filter_map(|o| o.speed_mm_s.map(|v| (v, o.weight)))
+                                .collect(),
+                        )
+                    };
+                    let v = mm_s(&worked)
+                        .or_else(|| input.start.and_then(start_mm_s))
+                        .or_else(|| mm_s(&|_| true));
+                    (v.map_or(m.range[0], |v| m.unit_floor(v)), v)
+                }
+                None => {
+                    let raw = |pick: &dyn Fn(&&&Observation) -> bool| {
+                        weighted_median(
+                            rated_cuts
+                                .iter()
+                                .filter(|o| pick(o))
+                                .map(|o| (f64::from(o.raw.speed), o.weight))
+                                .collect(),
+                        )
+                    };
+                    let v = input
+                        .start
+                        .map(|s| f64::from(s.speed))
+                        .or_else(|| raw(&worked))
+                        .or_else(|| raw(&|_| true))
+                        .unwrap_or(1.0);
+                    (v as u8, None)
+                }
+            }
+        }
+    };
+
+    let (force, range, shown_range, grams, width, t, clip, unit_of) = match input.force {
         Some(m) => {
             let [lo, hi] = m.range;
             let g = |u: u8| m.forward(f64::from(u)).value;
             let xs: Vec<f64> = (lo..=hi).map(|u| g(u).ln()).collect();
+            // The fit takes no notice of the speed, so only what the person
+            // cut on this model at the speed of the suggestion sets bounds.
+            let own: Vec<&Observation> = rated_cuts
+                .iter()
+                .filter(|o| o.own && o.machine == input.model && o.raw.speed == speed)
+                .copied()
+                .collect();
+            let bounds = own_bounds(&own, &xs);
             let best = match guard {
                 Some(s) => usize::from(s.force.clamp(lo, hi) - lo),
-                None => argmin(&post, &xs),
+                None => argmin(&post, &xs, bounds.force),
             };
             let run = walk(&post, &xs, best);
             let (a, b) = run.unwrap_or((best, best));
             let unit = |i: usize| lo + i as u8;
             let u = unit(best);
             let range = (unit(a), unit(b));
+            // No force the person rated too deep or not through reads as a
+            // working one. How sure the suggestion is comes from the fit.
+            let shown_range = (
+                unit(a.max(bounds.range.0).min(best)),
+                unit(b.min(bounds.range.1).max(best)),
+            );
             let half = T_UNITS / 2;
             let t = (T_REL * g(u))
                 .max(g(u.saturating_add(half).min(hi)) - g(u.saturating_sub(half).max(lo)));
@@ -219,6 +326,7 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
             (
                 u,
                 range,
+                shown_range,
                 g(u),
                 run.map_or(f64::INFINITY, |_| g(range.1) - g(range.0)),
                 t,
@@ -232,12 +340,13 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
             let (lo, hi) = (axis[0], axis[axis.len() - 1]);
             let steps = ((hi - lo) / FREE_STEP).floor() as usize;
             let xs: Vec<f64> = (0..=steps).map(|s| lo + s as f64 * FREE_STEP).collect();
-            let best = argmin(&post, &xs);
+            let best = argmin(&post, &xs, (0, xs.len() - 1));
             let run = walk(&post, &xs, best);
             let force = input.start.map_or(0, |s| s.force);
             let grams = xs[best].exp();
             (
                 force,
+                (force, force),
                 (force, force),
                 grams,
                 run.map_or(f64::INFINITY, |(a, b)| xs[b].exp() - xs[a].exp()),
@@ -291,55 +400,12 @@ pub fn suggest(input: &SuggestInput) -> Option<Suggestion> {
         }
     };
 
-    let start_mm_s = |s: &Start| input.speed.map(|m| m.forward(f64::from(s.speed)).value);
-    let (speed, speed_mm_s) = match guard {
-        Some(s) => (s.speed, start_mm_s(s)),
-        None => {
-            let worked = |o: &&&Observation| o.result == CutResult::Worked;
-            match input.speed {
-                Some(m) => {
-                    let mm_s = |pick: &dyn Fn(&&&Observation) -> bool| {
-                        weighted_median(
-                            rated_cuts
-                                .iter()
-                                .filter(|o| pick(o))
-                                .filter_map(|o| o.speed_mm_s.map(|v| (v, o.weight)))
-                                .collect(),
-                        )
-                    };
-                    let v = mm_s(&worked)
-                        .or_else(|| input.start.and_then(start_mm_s))
-                        .or_else(|| mm_s(&|_| true));
-                    (v.map_or(m.range[0], |v| m.unit_floor(v)), v)
-                }
-                None => {
-                    let raw = |pick: &dyn Fn(&&&Observation) -> bool| {
-                        weighted_median(
-                            rated_cuts
-                                .iter()
-                                .filter(|o| pick(o))
-                                .map(|o| (f64::from(o.raw.speed), o.weight))
-                                .collect(),
-                        )
-                    };
-                    let v = input
-                        .start
-                        .map(|s| f64::from(s.speed))
-                        .or_else(|| raw(&worked))
-                        .or_else(|| raw(&|_| true))
-                        .unwrap_or(1.0);
-                    (v as u8, None)
-                }
-            }
-        }
-    };
-
     Some(Suggestion {
         speed,
         force,
         passes: input.key.passes,
         blade_depth: input.key.depth,
-        range,
+        range: shown_range,
         grams,
         speed_mm_s,
         confidence,

@@ -2031,15 +2031,17 @@ fn use_those_is_dimmed_between_steps() {
         g.use_transports(Box::new(Instantly));
         let job = &mut g.doc_mut().document.job;
         let material = job.primary().material_id.clone();
-        job.steps.push(flatcraft_core::document::Step::new(
+        let mut second = flatcraft_core::document::Step::new(
             flatcraft_core::document::StepId(2),
             "Second",
             material,
-        ));
+        );
+        // Not the force of the good cut.
+        second.force = Some(18);
+        job.steps.push(second);
         common::square_in_step(&mut g, 2);
     }
     set_step(&s, json!({ "speed": 3, "passes": 1 }));
-    // Step 2 cuts at the material's force: not the good cut's.
     good_cut(dir.path(), "good", "test-machine", 14, 1, json!({}));
     let (mut h, clock) = sent(&dir, &s, "Send to Workbench test");
     press(&mut h, "Start cutting");

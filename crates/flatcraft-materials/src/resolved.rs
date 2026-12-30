@@ -454,6 +454,7 @@ fn suggest_with(
         force: force.as_ref(),
         speed: speed.as_ref(),
         key,
+        model: &input.machine.id,
         machine_name: input.machine.short_name(),
     })
 }

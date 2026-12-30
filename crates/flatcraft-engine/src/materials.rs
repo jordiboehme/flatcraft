@@ -228,7 +228,7 @@ pub fn invented_values(step: &Step, m: &MaterialProfile) -> bool {
 const CAP_NUMBERS: [u8; 2] = [1, 10];
 
 /// Why "Save as my setting" is dimmed while [`invented_values`] holds.
-pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a test or a force ladder first, or type the force that works in the cut values.";
+pub const NOTHING_TO_SAVE: &str = "FlatCraft knows nothing about this material on this machine yet, so there are no values to save. Cut a force ladder first, or type the force that works in the cut values.";
 
 /// Why a step takes no cap setting while FlatCraft knows of no numbered cap
 /// on its blade ([`Session::numbered_cap`]).

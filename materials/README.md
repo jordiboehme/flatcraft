@@ -21,11 +21,11 @@ FlatCraft stores what you set, and translates when it reads. A cut is saved with
 A `[[start]]` in a type or product is for one machine and in its own numbers. It always wins on that machine. A machine without one gets its value from the machine that its file names:
 
 - `starts_like = "silhouette-cameo-2"`: the same numbers. For models that press alike.
-- `starts_from = "silhouette-cameo-4"`: the numbers worked out. The force goes through the grams of both machines and the speed through mm/s. Both are rounded down to a whole step and stay inside the range of the machine, so the cut never presses harder than on the machine it comes from. Blade depth and passes stay. The card in the app says "Worked out from the Cameo 4."
+- `starts_from = "silhouette-cameo-4"`: the numbers worked out. The force goes through the grams of both machines and the speed through mm/s. Both are rounded down to a whole step and stay inside the range of the machine, so the cut never presses harder than on the machine it comes from, except at force 1, the lowest there is. Blade depth and passes stay. The card in the app says "Worked out from the Cameo 4."
 
 A machine file has one of the two, or none. The machine it names may take its values from another one itself: the Cameo 5 Alpha from the Cameo 5, that one from the Cameo 4, and that one like the Cameo 2. The data check refuses an unknown name and a circle.
 
-A material you made yourself often has a starting value for one plotter only. When the row above finds nothing, that value is worked out for the others in the same way.
+A material you made yourself often has a starting value for one plotter only. When the row above finds nothing, that value is worked out for the others in the same way. When it has values for several plotters, the one that presses the least is taken.
 
 Both machines need a `[force]` table. A cutter whose panel sets the force has none, so nothing is worked out for it.
 
@@ -34,6 +34,8 @@ Every plotter model has a file of its own, also when the numbers are the same, b
 ## The two edges and the suggestion
 
 Every rated cut says one of three things: too shallow (it did not cut through), worked, or too deep (it cut into the backing or the mat). From these cuts FlatCraft finds two edges on the force scale: the force where the cut starts to go through, and the force where it starts to go too deep. The suggestion is the force with the lowest expected cost. A cut that goes too deep counts twice as bad as one that is too shallow, because a shallow cut costs one more pass, while a deep cut scores the mat and dulls the blade. So with data the suggestion leans a little shallow. The working range is the stretch around it where a cut has a good chance to work.
+
+The suggestion never goes against your own cuts on the same model with the same blade depth and speed. It stays below the lowest force you rated too deep and above the highest force that did not cut through. When a cut worked, it stays between the lowest and the highest force that worked. When your ratings contradict each other (the same force worked and did not cut through), all cuts are weighed together.
 
 With no cuts at all, the suggestion is the starting value of the type, and FlatCraft calls it a "Starting guess". More rated cuts move it, and the confidence word grows with them.
 

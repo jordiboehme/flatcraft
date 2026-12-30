@@ -3574,16 +3574,11 @@ fn the_line_follows_the_default_material() {
         vinyl.as_deref(),
         Some("Force 10 (last good: 5), speed 5 (last good: 3)")
     );
-    // The light cardstock cuts at speed 3 (the good cut's), and another
-    // force.
+    // For the light cardstock the good cut counts as its own: FlatCraft
+    // suggests what worked, so nothing differs.
     s.lock().unwrap().prefs.default_material = "cardstock-light".into();
     h.run_plan();
-    let card = line(&h);
-    assert!(
-        card.as_deref()
-            .is_some_and(|l| l.starts_with("Force ") && !l.contains("speed")),
-        "the line follows the default material: {card:?}"
-    );
+    assert_eq!(line(&h), None, "the line follows the default material");
 }
 
 /// Waits for the start check card of the held window: the job waits in

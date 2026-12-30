@@ -151,6 +151,7 @@ fn run(p: &Pool, prior: &Prior, s: Option<&Start>) -> Option<Suggestion> {
         force: Some(&f),
         speed: Some(&v),
         key: &k,
+        model: CAMEO,
         machine_name: "Cameo 2",
     })
 }
@@ -378,7 +379,11 @@ fn a_product_of_a_well_measured_type_stays_near_it_with_two_cuts() {
             .take(n)
             .map(|&(f, r)| obs(f, r, 1.0))
             .collect();
-        force_of(&pool(cuts), &prior, None)
+        // The fit alone: a suggestion also keeps to the person's ratings.
+        let fit = Posterior::compute(&cuts, &prior);
+        (1u8..=33)
+            .min_by(|a, b| cost_at(&fit, *a).total_cmp(&cost_at(&fit, *b)))
+            .unwrap()
     };
     let (f2, f20) = (with(2), with(20));
     assert!(
@@ -386,6 +391,24 @@ fn a_product_of_a_well_measured_type_stays_near_it_with_two_cuts() {
         "type {type_force}, f2 {f2}, f20 {f20}"
     );
     assert!(f2.abs_diff(type_force) <= 2, "type {type_force}, f2 {f2}");
+}
+
+/// A cut binds the suggestion only when it is the person's own, on the same
+/// model and at the speed of the suggestion. A light one shows it: the fit
+/// alone stays at the start.
+#[test]
+fn only_an_own_cut_of_the_same_model_and_speed_binds() {
+    let force = |o: Observation| force_of(&pool(vec![o]), &prior_at(10), Some(&start(10)));
+    let deep = || obs(10, CutResult::TooDeep, 0.01);
+    assert!(force(deep()) < 10);
+    let mut slower = deep();
+    slower.raw.speed = 3;
+    let mut elsewhere = deep();
+    elsewhere.machine = PLOTTER.into();
+    let theirs = report(10, CutResult::TooDeep, 0.01, "r/1");
+    for o in [slower, elsewhere, theirs] {
+        assert_eq!(force(o.clone()), 10, "{o:?}");
+    }
 }
 
 #[test]

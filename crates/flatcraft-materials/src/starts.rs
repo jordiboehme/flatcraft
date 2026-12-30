@@ -16,8 +16,9 @@ const SLACK: f64 = 0.01;
 /// 1. those made for it;
 /// 2. else those of the machine it names, taken over or worked out, which may
 ///    have them from another machine itself;
-/// 3. else those of the first machine with a force scale that has any, worked
-///    out: a material of the person's own has them for one plotter only.
+/// 3. else those of the machine with a force scale whose value presses the
+///    least, worked out: a material of the person's own has them for the
+///    plotters it was made on.
 ///
 /// They are all of `machine` then. Without a force scale (a cutter whose panel
 /// sets the force) only its own count. `find` gives a machine by its id.
@@ -44,10 +45,16 @@ pub fn starts_on<'a>(
         found = of(next);
     }
     if found.is_empty() {
+        let grams = |s: &Start| {
+            let m = find(&s.machine)?;
+            let map = Mapping::force(m.force.as_ref()?).ok()?;
+            Some((m, map.forward(f64::from(s.force)).value))
+        };
         let from = starts
             .iter()
-            .filter_map(|s| find(&s.machine))
-            .find(|m| m.force.is_some());
+            .filter_map(grams)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(m, _)| m);
         return from.map_or_else(Vec::new, |from| {
             let there = of(from);
             there

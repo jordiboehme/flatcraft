@@ -17,7 +17,7 @@ use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_materials::record::CutResult;
 use flatcraft_materials::resolved::NO_DATA;
 use flatcraft_materials::setting::SettingState;
-use flatcraft_materials::suggest::Confidence;
+use flatcraft_materials::suggest::{Confidence, Suggestion};
 use flatcraft_materials::{MaterialProfile, ValueSource};
 use serde_json::{Value, json};
 
@@ -723,4 +723,129 @@ fn old_cuts_of_a_switched_machine_are_of_the_old_model() {
     assert_eq!(models, [CAMEO_4, ""]);
     let detail = materials::detail(&s, PAPER, Some(&m)).unwrap();
     assert!(matches!(detail.setting, SettingState::None));
+}
+
+/// The suggestion for `material` on a Cameo 2 after ladder squares at the
+/// given speed and force.
+fn after_a_ladder(material: &str, cap: u8, squares: &[((u8, u8), &str)]) -> Suggestion {
+    let d = dirs();
+    let (_, m) = with_machine(&d, CAMEO_2);
+    let is = json!({ "blade_depth": cap });
+    let lines: Vec<Value> = (squares.iter().enumerate())
+        .map(|(i, (values, result))| {
+            let id = format!("r{i}");
+            rated(&is, (&id, &m.0, material), "ladder", *values, result)
+        })
+        .collect();
+    write_log(&d, &lines);
+    let s = again(&d);
+    let p = plotter(&s, CAMEO_2);
+    let shown = s.suggestion(material, Some(&m), &p, None).unwrap();
+    // The job cuts with it, and it lies in the range it names.
+    let cut = s.resolve_material(&step(material), &p, Some(&m)).unwrap();
+    assert_eq!((cut.speed, cut.force), (shown.speed, shown.force));
+    assert!((shown.range.0..=shown.range.1).contains(&shown.force));
+    assert_eq!(shown.counts.own, squares.len());
+    shown
+}
+
+/// The person's own ratings win over the start value and the fit.
+#[test]
+fn a_suggestion_never_goes_against_your_own_ratings() {
+    let card = |force, result| after_a_ladder("cardstock-light", 3, &[((4, force), result)]);
+    let paper = |force, result| after_a_ladder(PAPER, 2, &[((10, force), result)]);
+    assert_eq!(card(12, "worked").force, 12);
+    let deep = card(12, "too_deep");
+    assert!(deep.force <= 11 && deep.range.1 <= 11, "{deep:?}");
+    assert!(paper(11, "too_deep").force <= 10);
+    let shallow = paper(10, "too_shallow");
+    assert!(shallow.force >= 11 && shallow.range.0 >= 11, "{shallow:?}");
+    // The start value is 15: shallow above it moves the suggestion up.
+    assert!(paper(17, "too_shallow").force >= 18);
+    // Nothing below force 1, nothing above 33.
+    assert_eq!(paper(1, "too_deep").force, 1);
+    assert_eq!(paper(33, "too_shallow").force, 33);
+    // Without a rating: the start value.
+    assert_eq!(after_a_ladder("cardstock-light", 3, &[]).force, 20);
+    assert_eq!(after_a_ladder(PAPER, 2, &[]).force, 15);
+}
+
+/// Several ratings bound it together, and what contradicts itself is left to
+/// the fit.
+#[test]
+fn several_ratings_of_yours_bound_the_suggestion_together() {
+    let paper = |squares: &[(u8, &str)]| {
+        let at_ten: Vec<_> = squares.iter().map(|(f, r)| ((10, *f), *r)).collect();
+        after_a_ladder(PAPER, 2, &at_ten).force
+    };
+    assert_eq!(paper(&[(8, "too_shallow"), (10, "too_deep")]), 9);
+    let next_to_each_other = paper(&[(9, "too_shallow"), (10, "too_deep")]);
+    assert!([9, 10].contains(&next_to_each_other));
+    // A good one is closer than the two others.
+    assert_eq!(
+        paper(&[(8, "too_shallow"), (10, "worked"), (14, "too_deep")]),
+        10
+    );
+    let good = paper(&[(9, "worked"), (11, "worked")]);
+    assert!((9..=11).contains(&good), "{good}");
+    // Good at 12 and not through at 12: more force, as the line of the
+    // ended setting says. What does not contradict still holds.
+    assert!(paper(&[(12, "worked"), (12, "too_shallow")]) > 12);
+    let below = paper(&[(12, "worked"), (12, "too_shallow"), (14, "too_deep")]);
+    assert!(below < 14, "{below}");
+    // Too deep at 9 and not through at 12 cannot both be true.
+    let fit = paper(&[(9, "too_deep"), (12, "too_shallow")]);
+    assert!((1..=33).contains(&fit), "{fit}");
+}
+
+/// An own material with values for several plotters and none in the row of
+/// this one: the one that presses the least is worked out, wherever it
+/// stands in the file. Force 9 of a Cameo 5 is less than 12 of an Alpha.
+#[test]
+fn the_gentlest_of_several_starts_is_worked_out() {
+    for starts in [
+        [(CAMEO_5, 20, 9), (ALPHA, 20, 12)],
+        [(ALPHA, 20, 12), (CAMEO_5, 20, 9)],
+    ] {
+        let both = dirs();
+        own_paper(&both, &starts);
+        let one = dirs();
+        own_paper(&one, &[(CAMEO_5, 20, 9)]);
+        let value = |d: &Dirs| {
+            let s = session(d);
+            let got = s.resolve_material(&step(OWN), &plotter(&s, CAMEO_4), None);
+            cell(&got.unwrap())
+        };
+        assert_eq!(value(&both), value(&one));
+    }
+}
+
+/// A product of the person's own with a value of its own has that one worked
+/// out, also where its type has a written value.
+#[test]
+fn an_own_products_value_wins_over_the_types_written_one() {
+    let d = dirs();
+    let dir = d.config.path().join(flatcraft_materials::own::OWN_DIR);
+    std::fs::create_dir_all(dir.join("products")).unwrap();
+    std::fs::write(
+        dir.join("products/own-foil.toml"),
+        format!("id = \"own-foil\"\ntype = \"{VINYL}\"\nbrand = \"\"\nproduct = \"My foil\"\n\n[[start]]\nmachine = \"{CAMEO_2}\"\nblade = \"{RATCHET}\"\nblade_depth = 1\nspeed = 5\nforce = 20\npasses = 1\nsource = \"mine\"\n"),
+    )
+    .unwrap();
+    let s = session(&d);
+    // The type has 8 written for the Cameo 5.
+    let of = |id: &str| {
+        let got = s.resolve_material(&step(id), &plotter(&s, CAMEO_5), None);
+        cell(&got.unwrap())
+    };
+    assert_eq!(of(VINYL), v(1, 5, 8));
+    assert_eq!(of("own-foil"), v(1, 5, 14));
+}
+
+/// "Save as my setting" names what works for a material without values.
+#[test]
+fn nothing_to_save_names_what_works() {
+    let why = materials::NOTHING_TO_SAVE;
+    assert!(why.contains("force ladder") && why.contains("type the force"));
+    assert!(!why.contains("Cut a test"), "that one is refused: {why}");
 }

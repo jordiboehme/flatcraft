@@ -3164,6 +3164,10 @@ fn every_control_in_the_window_has_a_card() {
     import_square(&s);
     set_material(&s, "copy-paper");
     common::materials::own_cuts(&s);
+    // Another vinyl cut that worked, so the suggestion lies between two and
+    // its mark on none.
+    let good = Some(engine_materials::Backing::No);
+    common::materials::add(&s, common::materials::VINYL_651, 1, 11, Through::Yes, good);
     // A rated wide ladder: Narrow it down and the squares' Save as my
     // setting show; the job it was sent with has a design step too.
     rated_wide_ladder(&s);
