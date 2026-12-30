@@ -6446,7 +6446,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         let events = std::mem::take(&mut app.injected);
         ctx.input_mut(|i| i.events.extend(events));
     }
-    dropped_files(&ctx, &mut actions);
+    if dropped_files(&ctx, modal_dialog_open(&app.ui), &mut actions) {
+        app.toast(Toast::warning(DROP_LATER));
+    }
     let focus_event = |want: bool| {
         ctx.input(|i| {
             i.raw
@@ -7477,8 +7479,10 @@ fn follow_tips(
 }
 
 /// Files dropped on the window this frame become one action; while files
-/// hover over the window, a hint says what dropping does.
-fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
+/// hover over the window, a hint says what dropping does. While a dialog is
+/// open (`modal`) they would go into the design behind it: none is taken, and
+/// the answer is true when there were some.
+fn dropped_files(ctx: &egui::Context, modal: bool, actions: &mut Vec<Action>) -> bool {
     let (dropped, hovering) = ctx.input(|i| {
         let dropped: Vec<PathBuf> = i
             .raw
@@ -7488,7 +7492,8 @@ fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
             .collect();
         (dropped, !i.raw.hovered_files.is_empty())
     });
-    if !dropped.is_empty() {
+    let refused = modal && !dropped.is_empty();
+    if !dropped.is_empty() && !modal {
         actions.push(Action::Dropped(dropped));
     }
     if hovering {
@@ -7501,13 +7506,18 @@ fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
         // The window is dark under it in both themes.
         let ink = Tokens::dark().text;
         let font = fonts::medium(metrics::TEXT_DISPLAY);
-        let mut job = egui::text::LayoutJob::simple(DROP_HINT.into(), font, ink, f32::INFINITY);
+        let hint = if modal { DROP_LATER } else { DROP_HINT };
+        let mut job = egui::text::LayoutJob::simple(hint.into(), font, ink, f32::INFINITY);
         job.halign = egui::Align::Center;
         let galley = painter.layout_job(job);
         let top = rect.center().y - galley.size().y / 2.0;
         painter.galley(egui::pos2(rect.center().x, top), galley, ink);
     }
+    refused
 }
+
+/// Files were dropped, or are held, over an open dialog.
+pub const DROP_LATER: &str = "Close the open window first, then drop the files again.";
 
 /// What the window says while files are held over it.
 const DROP_HINT: &str =
