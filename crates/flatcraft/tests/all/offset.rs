@@ -1354,12 +1354,16 @@ fn every_row_of_the_outline_section_has_its_card_in_plain_words() {
     for (label, card) in section::rows() {
         assert!(!card.contains("object."), "{label}: {card}");
         assert!(!card.contains('\u{2014}'), "{label}: {card}");
-        let before = h.query_all_by_label_contains(&card).count();
+        let before = h
+            .query_all_by_label_contains(&flatcraft::ui::groups::full(&card))
+            .count();
         h.get_by_label(label).hover();
         h.run_plan();
         h.run_plan();
         assert!(
-            h.query_all_by_label_contains(&card).count() > before,
+            h.query_all_by_label_contains(&flatcraft::ui::groups::full(&card))
+                .count()
+                > before,
             "{label} shows no card"
         );
         h.hover_at(egui::pos2(1.0, 1.0));
@@ -1379,6 +1383,7 @@ fn every_row_of_the_outline_section_has_its_card_in_plain_words() {
 /// Whether hovering the widget labelled `label` shows a card that holds
 /// `text`.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     let before = h.query_all_by_label_contains(text).count();
     h.get_by_label(label).hover();
     h.run_plan();

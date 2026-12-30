@@ -48,7 +48,7 @@ pub const TITLE: &str = "Handwriting";
 pub const NAME: &str = "Handwriting section";
 
 /// The section's hover card.
-pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it writes them. Change what you like, then press Apply: until then nothing changes on the mat. Each Apply is one step to undo.";
+pub const SECTION_CARD: &str = "The words FlatCraft writes by hand and how it writes them. Nothing changes on the mat until you press Apply.\nEach Apply is one step to undo.";
 
 /// The labels of the section's rows, in their order.
 pub const ROWS: [&str; 6] = [WORDS, HAND, "Size", "Line spacing", "Align", NEATNESS];
@@ -78,24 +78,24 @@ pub const STOP_OWN: &str = "Stop writing";
 
 /// The rows' cards.
 pub const WORDS_CARD: &str = "The words to write. Enter starts a new line, FlatCraft never breaks one for you. Nothing changes on the mat until you press Apply.";
-pub const SIZE_CARD: &str = "The height of a capital letter. New words keep it, so the writing gets longer or shorter. A new Size makes all letters larger or smaller, and the point where the first line starts stays in place.";
+pub const SIZE_CARD: &str = "The height of a capital letter. A new Size makes all letters larger or smaller.\nNew words keep it, so the writing gets longer or shorter. The point where the first line starts stays in place.";
 pub const LINE_SPACING_CARD: &str = "How far the lines are apart. 1.0 is two letter heights. The letters stay the same, they only move.";
-pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the starting point. That side stays in place when the words get longer or shorter.";
+pub const ALIGN_CARD: &str = "Left, Centre or Right: which side of the lines is at the starting point. It stays in place when the words get longer.";
 pub const NEATNESS_CARD: &str = "How careful the hand is. Wild is lively and harder to read, neat is calm and even. A new value writes all lines again.";
 
 /// The label of the row with the hand.
 pub const HAND: &str = "Hand";
-pub const HAND_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font. Nothing changes before you press Apply, then the hand writes all lines anew, and one Undo brings the old ones back.";
+pub const HAND_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font.\nNothing changes before you press Apply, then the hand writes all lines anew, and one Undo brings the old ones back.";
 /// The same for a new handwriting, which has no old lines.
-pub const HAND_NEW_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font. Nothing is written before you press Apply. The hand you wrote with last is picked at the start.";
+pub const HAND_NEW_CARD: &str = "A hand is a way of writing that a small network learned from one person. Pick one like a font.\nNothing is written before you press Apply. The hand you wrote with last is picked at the start.";
 /// What the row says when the hand is not in the list.
 pub const NOT_ON_THIS_COMPUTER: &str = "{name} (not on this computer)";
 pub const NOT_KNOWN_NAME: &str = "Not known";
 /// The line under the row then, and the card.
 pub const NOT_HERE: &str = "This hand is not on this computer. The lines keep their look.";
-pub const NOT_HERE_CARD: &str = "Another computer has the hand that wrote these lines, or it was removed here. The lines keep their look, and you can still change their size, spacing and side. For new words add the hand in Settings, or pick another one.";
+pub const NOT_HERE_CARD: &str = "The hand that wrote these lines is not here. The lines keep their look. For new words add it in Settings, or pick another one.\nAnother computer has it, or it was removed here. You can still change the size, spacing and side of the lines.";
 pub const NOT_KNOWN: &str = "Nobody noted which hand wrote these lines. They keep their look.";
-pub const NOT_KNOWN_CARD: &str = "These lines are from before FlatCraft kept the hand of each handwriting, and no hand on this computer fits them for sure. They keep their look, and you can still change their size, spacing and side. For new words pick a hand.";
+pub const NOT_KNOWN_CARD: &str = "No hand on this computer fits these lines for sure. They keep their look. For new words pick a hand.\nThey are from before FlatCraft kept the hand of each handwriting. You can still change their size, spacing and side.";
 
 /// The same for a hand that wrote nothing here yet: it was picked, or a new
 /// handwriting began with it.
@@ -110,15 +110,15 @@ pub const TAKE_BACK_CARD: &str = "Forgets only this hand. Your words and the oth
 /// Several handwritings at once: only their hand can be picked.
 pub const SEVERAL_CARD: &str = "Gives all selected handwritings the same hand. To change the words or the size, select one alone.";
 pub const SEVERAL_NOTE: &str = "Select one alone to change its words.";
-pub const APPLY_SEVERAL_CARD: &str = "Writes the selected handwritings anew with the hand you picked. It takes a few seconds for each line, and nothing changes on the mat before all of it is written. One Undo brings the old ones back.";
+pub const APPLY_SEVERAL_CARD: &str = "Writes the selected handwritings anew with the hand you picked. One Undo brings the old ones back.\nIt takes a few seconds for each line, and nothing changes on the mat before all of it is written.";
 pub const DISCARD_SEVERAL_CARD: &str = "Forgets the hand you picked here. Words you typed stay.";
 /// Why Apply is dimmed for several.
 pub const NOTHING_PICKED: &str = "Nothing changed yet. Pick another hand first.";
 
 /// The buttons' cards.
-pub const APPLY_CARD: &str = "Writes what you changed. Only lines with new words are written again, the others keep their strokes. It takes a few seconds for each line, and you can go on working.";
+pub const APPLY_CARD: &str = "Writes what you changed. Only lines with new words are written again, the others keep their strokes.\nIt takes a few seconds for each line, and you can go on working.";
 /// The same when the hand or the neatness changes.
-pub const APPLY_ALL_CARD: &str = "Writes what you changed. Another hand or another Neatness writes all lines anew. It takes a few seconds for each line, and you can go on working. One Undo brings the old lines back.";
+pub const APPLY_ALL_CARD: &str = "Writes what you changed. Another hand or another Neatness writes all lines anew.\nIt takes a few seconds for each line, and you can go on working. One Undo brings the old lines back.";
 /// The same for a new handwriting.
 pub const APPLY_NEW_CARD: &str =
     "Writes your words by hand. It takes a few seconds for each line, and you can go on working.";
@@ -127,7 +127,7 @@ pub const STOP_CARD: &str = "Stops writing. The old writing comes back, your wor
 /// The same for a new handwriting, which has no old writing.
 pub const STOP_NEW_CARD: &str = "Stops writing. Your words stay here.";
 pub const STOP_AGENT_CARD: &str = "Stops the agent's writing. Nothing changes on the mat.";
-pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. One handwriting is written at a time, so yours waits until this one is done. Stop ends it, and nothing changes on the mat.";
+pub const AGENT_CARD: &str = "An AI agent writes by hand in one of your projects. Yours waits until this one is done.\nOne handwriting is written at a time. Stop ends it, and nothing changes on the mat.";
 pub const CONVERT_CARD: &str = "Turns the handwriting into plain strokes you can edit one by one. The words cannot be changed after that.";
 
 pub const DISCARD_CARD: &str = "Forgets what you changed here and shows the writing as it is.";
@@ -171,12 +171,12 @@ pub const OUTLINE_ONLY: &str =
 /// The object itself is cut with a knife; the card says all of it.
 pub const PEN_ONLY: &str = "Made for a pen, but its step cuts with a blade. Move it into a step with a pen, or use Offset to cut the words out of vinyl.";
 /// The way to a pen, in the card of [`PEN_ONLY`].
-pub const PEN_HOW: &str = "To write with a pen: right-click the handwriting, then Move to step, New step. Click on the empty mat and set Tool to Pen in the Job card.";
+pub const PEN_HOW: &str = "\nTo write with a pen, right-click it, then Move to step, New step. Click on the empty mat and set Tool to Pen in the Job card.";
 /// [`PEN_ONLY`] while the project has one step: the Tool row of the Job
 /// card makes it a pen step.
 pub const PEN_ONLY_ONE_STEP: &str = "Made for a pen, but its step cuts with a blade. Click on the empty mat and set Tool to Pen in the Job card, or move it into a new step with a pen. To cut the words out of vinyl, use Offset.";
 /// The way to a pen with one step, in the card of [`PEN_ONLY_ONE_STEP`].
-pub const PEN_HOW_ONE_STEP: &str = "To write with a pen: click on the empty mat and set Tool to Pen in the Job card. That draws everything in the step. To keep other things cut, right-click the handwriting, then Move to step, New step, and set that step's Tool to Pen.";
+pub const PEN_HOW_ONE_STEP: &str = "\nFor a pen, click on the empty mat and set Tool to Pen in the Job card. That draws everything in the step; to keep other things cut, move it to a new step first.";
 /// More was typed or pasted than the field takes.
 pub const PASTE_CUT: &str =
     "The field holds at most 20000 characters. The end of what you added is missing.";
@@ -518,7 +518,7 @@ fn body(
             _ => None,
         };
         if let Some(how) = how {
-            let all = format!("{FOR_A_PEN} {how} {VINYL_NEEDS_OFFSET}");
+            let all = format!("{FOR_A_PEN}{how} {VINYL_NEEDS_OFFSET}");
             groups::card(&r, TITLE, &all, None, false);
         }
     }

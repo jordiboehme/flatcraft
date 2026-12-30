@@ -2638,7 +2638,7 @@ pub fn roll_used_line(len_mm: f64) -> String {
 }
 
 /// What an uncalibrated mat means, in the mat's card.
-pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe. That is plenty of room for most designs.";
+pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe.";
 
 /// Why Link copies is dimmed for a linked outline.
 pub const OUTLINE_NO_LINK: &str = "An outline follows its original, so it never becomes a linked copy. Select only the originals to link them.";
@@ -2646,7 +2646,7 @@ pub const OUTLINE_NO_LINK: &str = "An outline follows its original, so it never 
 /// The warning when an object reaches into that 5 mm band.
 pub const INSET_BAND_WARNING: &str = "Too close to the edge of an uncalibrated mat";
 /// Its card.
-pub const INSET_BAND_CARD: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid. Something reaches into that strip, which is marked on the mat: move it 5 mm in from the grid's edge. Position and size in the ribbon, or a drag, does it.";
+pub const INSET_BAND_CARD: &str = "Something reaches into the 5 mm strip at the edge of the printed grid. Move it 5 mm in from the grid's edge.\nThis mat is not calibrated yet, so FlatCraft keeps every cut out of that strip, which is marked on the mat. Position and size in the ribbon, or a drag, moves it.";
 
 /// The mat `m` as the canvas draws it, in app mm (0,0 the grid's 0,0).
 pub fn media_rect(m: &Media) -> kurbo::Rect {
@@ -4014,7 +4014,7 @@ pub fn canvas_view(
 /// The body of the question before a reload of objects with shape edits.
 pub const RELOAD_ASK_BODY: &str = "You changed shapes inside it. FlatCraft keeps your changes on every shape it finds again in the new file. A shape that changed too much goes back to how the file has it. Undo brings everything back.";
 /// The card of its Reload button.
-pub const RELOAD_ASK_HINT: &str = "Read the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them. Undo takes the whole reload back.";
+pub const RELOAD_ASK_HINT: &str = "Reads the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them.\nUndo takes the whole reload back.";
 /// The card of its Not now button.
 pub const RELOAD_NOT_NOW_HINT: &str = "Keep everything as it is. You can reload it later.";
 

@@ -2329,7 +2329,7 @@ fn go_to_prepare_is_pinned_at_the_foot_of_layout() {
     let text = job::GO_TO_PREPARE_CARD;
     assert_eq!(
         text,
-        "Check the cut and send it: Prepare shows the cut order, the machine and the Send button. Cmd+3 (Ctrl+3 on Windows and Linux) does the same."
+        "Check the cut and send it: Prepare shows the cut order, the machine and the Send button.\nCmd+3 (Ctrl+3 on Windows and Linux) does the same."
     );
     assert!(!text.contains('\u{2014}'), "{text}");
     assert!(text.contains("Cmd+3"), "{text}");

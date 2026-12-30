@@ -1457,6 +1457,7 @@ fn field_text(h: &AppHarness, f: fn(&flatcraft::ui::prepare::Fields) -> &String)
 /// The inspector's Shapes line shares its name with the chevron of the
 /// ribbon's Shapes button: a line, not a button, is the one meant then.
 fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     let nodes: Vec<_> = h.query_all_by_label(label).collect();
     let node = if nodes.len() > 1 {
         nodes

@@ -577,6 +577,7 @@ fn square_handles(h: &AppHarness) -> usize {
 
 /// Hovers `label` and tells whether a card with `text` shows.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     let before = h.query_all_by_label_contains(text).count();
     h.get_by_label(label).hover();
     h.run_plan();

@@ -54,7 +54,11 @@ fn the_roll_width_row_shows_only_on_a_roll() {
     h.get_by_label(job::ROLL_WIDTH).hover();
     h.run_plan();
     let card = job::roll_width_card(304.8);
-    assert!(h.query_by_label_contains(&card).is_some(), "{card}");
+    assert!(
+        h.query_by_label_contains(&flatcraft::ui::groups::full(&card))
+            .is_some(),
+        "{card}"
+    );
 }
 
 #[test]

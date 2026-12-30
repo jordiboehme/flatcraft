@@ -31,7 +31,7 @@ use super::{Action, metrics};
 pub const EDIT_SHAPES: &str = "Edit shapes";
 
 /// Its card for a basic shape.
-pub const EDIT_SHAPES_BASIC_CARD: &str = "Go inside this shape and work on its lines one by one: set a line style, or move lines to another step. Its lines stay where its settings put them; Convert to paths unlocks moving, resizing, turning and hiding single lines. Esc brings you back out. Also: double-click the shape, or press Enter.";
+pub const EDIT_SHAPES_BASIC_CARD: &str = "Go inside this shape and work on its lines one by one: set a line style, or move lines to another step.\nConvert to paths unlocks moving, resizing, turning and hiding single lines. Esc brings you back out. Also: double-click the shape, or press Enter.";
 
 /// The card of Edit shapes for `ids`: [`EDIT_SHAPES_BASIC_CARD`] for one
 /// basic shape, else [`EDIT_SHAPES_CARD`].
@@ -43,7 +43,7 @@ pub fn edit_shapes_card(snap: &Snapshot, ids: &[u64]) -> &'static str {
 }
 
 /// The card of Edit shapes for an object that is not a basic shape.
-pub const EDIT_SHAPES_CARD: &str = "Go inside this object and work on its shapes one by one: move, resize, turn or hide a shape, or a single hole. The object stays one object, with its settings and linked copies. Esc brings you back out. Also: double-click the object, or press Enter.";
+pub const EDIT_SHAPES_CARD: &str = "Go inside this object and work on its shapes one by one: move, resize, turn or hide a shape, or a single hole.\nThe object stays one object, with its settings and linked copies. Esc brings you back out. Also: double-click the object, or press Enter.";
 
 /// Why Edit shapes waits: not exactly one object selected.
 pub const EDIT_SEVERAL: &str = "Select one object to edit its shapes.";
@@ -62,7 +62,7 @@ pub const EDIT_INSIDE: &str =
 
 /// The name of Break apart, and its card.
 pub const BREAK_APART: &str = "Break apart";
-pub const BREAK_APART_CARD: &str = "Split this design into separate objects, one per shape, kept together in a new group. Holes stay with their shape, so the cut does not change. The parts are plain shapes: they no longer follow the picture or file. Hidden shapes are left out. Divide and conquer!";
+pub const BREAK_APART_CARD: &str = "Splits this design into separate objects, one per shape, kept together in a new group. They no longer follow the picture or file.\nHoles stay with their shape, so the cut does not change. Hidden shapes are left out. Divide and conquer!";
 
 /// Why Break apart is dimmed when no reason with a name fits (the cards
 /// show [`break_apart_why`]).
@@ -73,7 +73,7 @@ pub const BREAK_SELECT: &str = "Select the objects to break apart first.";
 
 /// The name of Split by colour, and its card.
 pub const SPLIT_BY_COLOUR: &str = "Split by colour";
-pub const SPLIT_BY_COLOUR_CARD: &str = "Makes one step per colour of an imported design, so you load one sheet or pen after the other. Each step keeps the settings you have now and knows its colour. A shape under another colour stays whole, like stickers on top of each other. The parts no longer follow the file.";
+pub const SPLIT_BY_COLOUR_CARD: &str = "Makes one step per colour of an imported design, so you load one sheet after the other. The parts no longer follow the file.\nEach step keeps the settings you have now and knows its colour. A shape under another colour stays whole, like stickers on top of each other.";
 
 /// Why Split by colour waits with nothing selected.
 pub const SPLIT_SELECT: &str = "Select the design to split by colour first.";
@@ -137,10 +137,10 @@ pub const PICK_FIRST: &str =
 pub const DELETE_INSIDE: &str = "Inside an object: hide the picked shapes. They are not cut, and Show all on the banner brings them back.";
 
 /// The card of Rotate -90 inside an object.
-pub const ROTATE_LEFT_INSIDE: &str = "Inside an object: a quarter turn anticlockwise of the picked shapes, about the middle of their box. With Each object on, every shape turns about its own centre.";
+pub const ROTATE_LEFT_INSIDE: &str = "Inside an object: a quarter turn anticlockwise of the picked shapes, about the middle of their box.\nWith Each object on, every shape turns about its own centre.";
 
 /// The card of Rotate +90 inside an object.
-pub const ROTATE_RIGHT_INSIDE: &str = "Inside an object: a quarter turn clockwise of the picked shapes, about the middle of their box. With Each object on, every shape turns about its own centre.";
+pub const ROTATE_RIGHT_INSIDE: &str = "Inside an object: a quarter turn clockwise of the picked shapes, about the middle of their box.\nWith Each object on, every shape turns about its own centre.";
 
 /// Why Each object waits inside an object with one shape picked.
 pub const EACH_ONE_SHAPE: &str =

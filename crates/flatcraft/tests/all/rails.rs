@@ -287,7 +287,7 @@ fn no_room_for_the_warm_up_cut_is_a_fact_and_no_warning() {
     assert!(!has(&h, quiet), "no hint card");
     assert!(h.query_by_label(WARM_UP).is_some());
     hover(&mut h, NO_WARM_UP);
-    assert!(has(&h, NO_WARM_UP_CARD));
+    assert!(has(&h, &flatcraft::ui::groups::full(NO_WARM_UP_CARD)));
 
     // The simulation says it quietly too, and counts no hint.
     let ctx = h.ctx.clone();
@@ -304,7 +304,7 @@ fn no_room_for_the_warm_up_cut_is_a_fact_and_no_warning() {
     assert!(h.query_by_label(NO_WARM_UP).is_none());
     // The arc for a blade offset of 0.45 mm.
     hover(&mut h, "6.0 mm");
-    assert!(has(&h, WARM_UP_CARD));
+    assert!(has(&h, &flatcraft::ui::groups::full(WARM_UP_CARD)));
 
     // The simulation has the same name for it.
     let ctx = h.ctx.clone();

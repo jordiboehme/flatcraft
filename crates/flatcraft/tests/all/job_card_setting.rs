@@ -120,6 +120,7 @@ fn line_starting(h: &AppHarness, text: &str) -> bool {
 /// Hovers the node `role` named `name`, and tells whether a shown text
 /// contains `text`; then moves the pointer away.
 fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.get_by_role_and_label(role, name).scroll_to_me();
     h.run_plan();
     h.get_by_role_and_label(role, name).hover();

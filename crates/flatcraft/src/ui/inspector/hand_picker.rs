@@ -27,7 +27,7 @@ use super::{blocks, picker};
 /// The card of a row.
 const ROW_CARD: &str = "Writes with this hand. Nothing changes on the mat before you press Apply.";
 /// The card of the way to Settings.
-const ADD_CARD: &str = "Opens the page Handwriting in Settings. There you add a hand from a file: your own from Notedown, Gargot or Ductus, or one a friend gave you. Words you typed here stay.";
+const ADD_CARD: &str = "Opens the page Handwriting in Settings, where you add a hand from a file. Words you typed here stay.\nThe file is your own from Notedown, Gargot or Ductus, or one a friend gave you.";
 /// The column of the names.
 const NAME_W: f32 = 96.0;
 

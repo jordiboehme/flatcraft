@@ -819,6 +819,7 @@ fn press(h: &mut AppHarness, name: &str) {
 /// Hovers the node `role` named `name` and tells whether a shown text
 /// contains `text`; then moves the pointer away.
 fn card_says(h: &mut AppHarness, role: Role, name: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     in_window(h, role, name).scroll_to_me();
     h.run_plan();
     in_window(h, role, name).hover();

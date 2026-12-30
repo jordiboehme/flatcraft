@@ -137,7 +137,7 @@ pub const PLAN_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 pub const PLANNING: &str = "Planning...";
 
 /// The hover card of the note and of a value that waits for the plan.
-pub const PLANNING_CARD: &str = "FlatCraft is working out the cut for your latest change: the order, the knife moves and the weeding. The faded lines are the plan before it. Everything else in the window keeps working meanwhile.";
+pub const PLANNING_CARD: &str = "FlatCraft is working out the cut for your latest change. Everything else in the window keeps working meanwhile.\nIt plans the order, the knife moves and the weeding. The faded lines are the plan before it.";
 
 /// Why Send is dimmed while the plan is built.
 pub const PLANNING_SEND: &str =
@@ -1546,7 +1546,7 @@ pub const LEGEND_CARD: &str =
 pub const NO_PLAN: &str =
     "No plan yet. Once there is something to cut, its paths and lengths show up here.";
 /// The card of that line.
-pub const NO_PLAN_CARD: &str = "Details lists the plan of the cut: how many paths, how far the knife cuts and how far it travels, and what the lines on the mat mean. It fills in as soon as the job has something to cut.";
+pub const NO_PLAN_CARD: &str = "Details fills in as soon as the job has something to cut.\nIt lists the plan of the cut: how many paths, how far the knife cuts and how far it travels, and what the lines on the mat mean.";
 
 /// The names of the plan rows, in order.
 const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel length"];
@@ -1554,7 +1554,7 @@ const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel lengt
 /// The cards of the plan rows, in the order of [`PLAN_ROWS`].
 const PLAN_ROW_CARDS: [&str; 4] = [
     "How many paths the knife cuts, weed paths included.",
-    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Prepare bar's Weeding group.",
+    "The weed box and weed lines in the cut, counted in Paths too.\nThey are dashed blue on the mat and cut after the design. Change them in the Prepare bar's Weeding group.",
     "How far the knife cuts with the blade down.",
     "How far the head moves with the blade up, between cuts.",
 ];
@@ -1590,13 +1590,13 @@ fn plan_texts(snap: &Snapshot) -> [(&'static str, &'static str); 4] {
 /// the blade, with or without such a cut.
 pub const WARM_UP: &str = "Warm-up cut";
 /// Its card.
-pub const WARM_UP_CARD: &str = "A short cut in the waste, the part you throw away, right before the first shape. It is a small curve, so the tip of the blade turns the right way before the real work starts, wherever it pointed. The larger the offset of the blade, the larger the curve. In a tight spot it is a short straight cut. It counts in Cut length, but not in Paths.";
+pub const WARM_UP_CARD: &str = "A short cut in the waste right before the first shape, so the tip of the blade turns the right way first.\nThe waste is the part you throw away. A larger blade offset makes a larger curve; a tight spot gets a short straight cut. It counts in Cut length, but not in Paths.";
 /// The value of that row when there is no such cut.
 pub const NO_WARM_UP: &str = "no free spot";
-/// What its card adds then.
-pub const NO_WARM_UP_CARD: &str = "This time there is no free spot near the first shape. The job is fine without it, only the first corner may get a tiny tail. To get one, leave some free space beside the first shape. Objects that are hidden, skipped or in another step take up space too, because they may be cut already.";
+/// Its card then.
+pub const NO_WARM_UP_CARD: &str = "No free spot for this cut near the first shape. The job is fine, only the first corner may get a tiny tail.\nThe cut turns the tip of the blade in the waste first. To get one, leave space beside the first shape. Hidden or skipped objects and other steps count too: they may be cut already.";
 /// The same when only the earlier cuts on the sheet are in the way.
-pub const NO_WARM_UP_EARLIER_CARD: &str = "This time the earlier cuts on the sheet leave no free spot near the first shape. The job is fine without it, only the first corner may get a tiny tail. To get one, place the design a bit farther away from them.";
+pub const NO_WARM_UP_EARLIER_CARD: &str = "Earlier cuts on the sheet leave no free spot for this cut. The job is fine, only the first corner may get a tiny tail.\nThe cut turns the tip of the blade in the waste before the first shape. To get one, place the design a bit farther away from the earlier cuts.";
 /// The same in one line, for the simulation.
 pub const NO_WARM_UP_LINE: &str = "No free spot for a warm-up cut.";
 
@@ -1613,7 +1613,7 @@ fn warm_up_row(ui: &mut Ui, job: Option<&JobResult>, snap: &Snapshot) {
     match job.plan.alignment {
         Alignment::NotAsked => {}
         Alignment::NoRoom => {
-            blocks::data_row(ui, WARM_UP, &no_warm_up_card(job), NO_WARM_UP, None);
+            blocks::data_row(ui, WARM_UP, no_warm_up_card(job), NO_WARM_UP, None);
         }
         Alignment::Cut => {
             let cut = job
@@ -1630,12 +1630,11 @@ fn warm_up_row(ui: &mut Ui, job: Option<&JobResult>, snap: &Snapshot) {
     }
 }
 
-fn no_warm_up_card(job: &JobResult) -> String {
-    let why = match job.earlier_cuts_in_the_way() {
+fn no_warm_up_card(job: &JobResult) -> &'static str {
+    match job.earlier_cuts_in_the_way() {
         true => NO_WARM_UP_EARLIER_CARD,
         false => NO_WARM_UP_CARD,
-    };
-    crate::ui::groups::with_note(WARM_UP_CARD, &format!(" {why}"))
+    }
 }
 
 /// The simulation's line when there was no room for the alignment cut.
@@ -1645,7 +1644,7 @@ pub(super) fn no_warm_up_line(ui: &mut Ui, job: &JobResult, t: &Tokens) -> bool 
         return false;
     }
     let r = blocks::status_line(ui, NO_WARM_UP_LINE, t.text_dim);
-    super::groups::card(&r, WARM_UP, &no_warm_up_card(job), None, false);
+    super::groups::card(&r, WARM_UP, no_warm_up_card(job), None, false);
     true
 }
 
@@ -1722,17 +1721,17 @@ pub fn step_pick_label(name: &str) -> String {
 pub const TOTAL_TIME: &str = "Total time";
 
 /// The card of a row of the step picker.
-pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Prepare bar changes. Each step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
+pub const STEP_PICK_CARD: &str = "Shows the plan of this step on the mat and in this panel, and makes it the step the Prepare bar changes.\nEach step cuts only its own objects, with its own material and settings. The time is an estimate for this step alone.";
 
 /// The card of the total time row.
-pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plotter: every step, one after the other, without the pauses where you change something. It is an estimate from a rough speed model until the plotter is measured.";
+pub const TOTAL_TIME_CARD: &str = "About how long the whole job takes on the plotter, without the pauses where you change something.\nIt is every step, one after the other: an estimate from a rough speed model until the plotter is measured.";
 
 /// Why a step has no time: it has nothing to cut.
 pub const NOTHING_TIME_CARD: &str =
     "This step has no time: it has nothing to send. Pick it to see why.";
 
 /// Why a step has no time: its plan has a problem.
-pub const FAILED_TIME_CARD: &str = "This step's plan has a problem, so it has no time and the job cannot go out yet. Pick it: its cards say what to do.";
+pub const FAILED_TIME_CARD: &str = "This step's plan has a problem, so the job cannot go out yet. Pick it: its cards say what to do.";
 
 /// The time of a step whose plan has a problem.
 pub const FAILED_TIME: &str = "Problem";
@@ -1895,11 +1894,11 @@ pub const BACK_TO_JOB_CARD: &str =
 /// The quiet quality check's card: its title and hover card, its text,
 /// its text while the latest change is checked, and its button.
 pub const QUALITY_TITLE: &str = "Quality check";
-pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter preset), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
+pub const QUALITY_CARD: &str = "FlatCraft checks with a model of the knife where the blade tip really goes. This card shows only when something looks off.\nA drag knife's tip trails a little behind the head, so a corner can come out short. Nothing is checked when the plotter steers the blade itself. It never stops you: you can still send.";
 pub const QUALITY_CHECKING: &str = "Checking your latest change...";
 pub const QUALITY_SOMETHING: &str = "The simulation found something worth a look";
 pub const SHOW_IN_SIMULATOR: &str = "Show in Simulator";
-pub const SHOW_IN_SIMULATOR_CARD: &str = "Opens the simulation of this job right here: the grade, the worst spots (click one to zoom in) and the cut orders side by side. Nothing changes and nothing is cut. Back to the job or Esc returns.";
+pub const SHOW_IN_SIMULATOR_CARD: &str = "Opens the simulation of this job right here. Nothing changes and nothing is cut.\nYou see the grade, the worst spots (click one to zoom in) and the cut orders side by side. Back to the job or Esc returns.";
 
 /// The quality card's text for `n` worst spots: "The simulation found 2
 /// spots worth a look".
@@ -1957,7 +1956,7 @@ fn quality_card(
 }
 
 /// The card of the simulation view's heading.
-pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife. A drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. Green is on your line, amber close, red off. Compare the cut orders here, so you spot a torn corner before your vinyl does.";
+pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife, so you spot a torn corner before your vinyl does.\nA drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. Green is on your line, amber close, red off. Compare the cut orders here.";
 
 /// The Plan panel: its heading with the collapse button, the hints and the
 /// folded Details in a scroll area, and the Send button with its reason
@@ -2027,7 +2026,7 @@ pub(crate) fn cut_panel(
 
 /// Why the plotter-only parts of the Plan panel (the plan's numbers, the
 /// order and the simulation) are dimmed for an export machine.
-pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut, the order and the knife moves itself, so FlatCraft has no plotter plan to show here.";
+pub const EXPORT_NO_PLAN: &str = "This machine writes a file. The other cutting software plans the cut and the knife moves itself, so FlatCraft has no plan to show here.";
 
 /// The title of the card that says what an export machine writes.
 pub const EXPORT_TITLE: &str = "Written as a file";
@@ -2067,7 +2066,7 @@ pub const MIRROR_TITLE: &str = "Mirror";
 /// The question card's line on an export machine.
 pub const MIRROR_EXPORT_NOTE: &str = "This machine writes a file for another app, and the file is written the right way round. Your answer is what to set in that app before you cut.";
 /// The card of that title.
-pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, lies face down on the mat, so its cut must be flipped left to right to read right once ironed on. The Layout canvas stays the right way round: only the cut is flipped. The Prepare bar's Mirror group changes the answer any time.";
+pub const MIRROR_TITLE_CARD: &str = "Material cut from the back, like iron-on vinyl, must be cut flipped left to right, so it reads right once ironed on.\nIt lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped. The Prepare bar's Mirror group changes the answer any time.";
 
 /// The answers to the mirror question, the usual one first: each with its
 /// button and what that one's card says.
@@ -2254,7 +2253,7 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
 /// The id of the "How to read this test" section.
 pub const GUIDE_SECTION: &str = "cut.guide";
 /// The card of that section.
-pub const GUIDE_CARD: &str = "Shows when the job holds a FlatCraft test pattern. It lists every test by its number and name: what it looks like, what to look at, and which setting to change in which direction.";
+pub const GUIDE_CARD: &str = "Tells you how to read the FlatCraft test pattern in this job.\nIt lists every test by its number and name: what it looks like, what to look at, and which setting to change in which direction.";
 
 /// The heading of one test in the guide: "1 Peel test".
 pub fn guide_heading(t: &GuideTest) -> String {
@@ -2278,22 +2277,22 @@ pub fn guide_link_card(setting: GuideSetting) -> String {
         )
     } else if setting.in_material() {
         format!(
-            "Opens your material in Materials: your setting and what FlatCraft suggests. Try another {name} for this step in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
+            "Opens your material in Materials: your setting and what FlatCraft suggests.\nTry another {name} for this step in the Material group of the Prepare bar, in small steps, and cut the test again. Rate the cut that works, and it becomes your setting."
         )
     } else {
         let what = if setting == GuideSetting::KnifeCompensation {
-            ": who corrects the corners, FlatCraft or the plotter"
+            ": who corrects the corners, FlatCraft or the plotter.\n"
         } else {
-            ""
+            ". "
         };
         format!(
-            "Opens the preset of your plotter in Machines, where you change its {name}{what}. Change one value at a time and cut the test again."
+            "Opens the preset of your plotter in Machines, where you change its {name}{what}Change one value at a time and cut the test again."
         )
     }
 }
 
 /// The card of the button for the blade offset when the blade has its own.
-pub const OWN_OFFSET_CARD: &str = "Opens your blade in Machines, where you change its blade offset. This blade has its own offset, so the one in the preset does not count. Change one value at a time and cut the test again.";
+pub const OWN_OFFSET_CARD: &str = "Opens your blade in Machines, where you change its blade offset. The one in the preset does not count for this blade.\nChange one value at a time and cut the test again.";
 
 /// Why that button is dimmed: the job has no such preset.
 fn guide_link_why(
@@ -2654,7 +2653,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 // ---------------------------------------------------------------- send
 
 /// The card of the Send button.
-pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
+pub const SEND_CARD: &str = "Sends this job to the machine named on the button.\nA plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
 /// Why Send is dimmed when something is missing.
 pub const NO_PLOTTER: &str = "Pick a machine first, in the Prepare bar.";
@@ -3175,10 +3174,10 @@ pub const SIMULATOR_WHOLE: &str = "The simulator plays the whole job. Pick a mac
 
 /// The card of Send selected only while nothing is selected (its reason,
 /// [`NOTHING_SELECTED`], says what to do).
-pub const CUT_SELECTED_NONE_CARD: &str = "Sends only what you selected in Layout, once. Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send.";
+pub const CUT_SELECTED_NONE_CARD: &str = "Sends only what you selected in Layout, once.\nSkip stays as it is on every object. A test pattern sent this way is left out of your next full Send.";
 
 /// What that card adds while the whole job is too large for the roll.
-pub const CUT_SELECTED_ALONE: &str = "The whole job is too large for the roll, so this part starts at the origin on its own. Other parts will not line up with it.";
+pub const CUT_SELECTED_ALONE: &str = "The whole job is too large for the roll, so this part starts at the origin. Other parts will not line up with it.";
 
 /// The card of Send selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
@@ -3200,7 +3199,7 @@ pub fn cut_selected_card(names: &[String]) -> String {
     };
     let listed = crate::ui::groups::kept(&listed);
     format!(
-        "Sends only what you selected in Layout, once: {count} ({listed}). Skip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
+        "Sends only what you selected in Layout, once: {count} ({listed}).\nSkip stays as it is on every object. A test pattern sent this way is left out of your next full Send."
     )
 }
 
@@ -3554,7 +3553,7 @@ pub const LEGEND_PEN_TRAVEL: (&str, &str) = (
 );
 pub const LEGEND_WEED: (&str, &str) = (
     "Weed box and lines",
-    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Prepare bar's Weeding group.",
+    "Dashed blue lines are extra cuts through the waste only, so it peels off easily after the cut.\nThey are the weed box and weed lines. Change them in the Prepare bar's Weeding group.",
 );
 pub const LEGEND_TRAVEL: (&str, &str) = (
     "Travel",
@@ -3563,11 +3562,11 @@ pub const LEGEND_TRAVEL: (&str, &str) = (
 
 pub const LEGEND_KEPT: (&str, &str) = (
     "Kept",
-    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil. The blade never starts or overshoots in it. Each object's Keep setting in Layout decides what is kept.",
+    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil.\nThe blade never starts or overshoots in it. Each object's Keep setting in Layout decides what is kept.",
 );
 pub const LEGEND_WASTE: (&str, &str) = (
     "Waste",
-    "Hatched areas are waste: the part you throw away after cutting. Lead-ins, the short moves that turn the blade before a cut, and weed lines only go here.",
+    "Hatched areas are waste: the part you throw away after cutting.\nLead-ins, the short moves that turn the blade before a cut, and weed lines only go here.",
 );
 
 /// Why the weed row of the legend and the weed path count are dimmed.
@@ -4334,7 +4333,7 @@ pub const START_LINE: &str = "Start of the roll";
 /// The words where the machine does not say where the roll comes from.
 pub const START_LINE_UNKNOWN: &str = "The cut starts here";
 /// The card of the start line when the job lies elsewhere than in Layout.
-pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your job there, so it lies elsewhere than in Layout. Turn off Start at the origin beside the Mat to cut it where Layout shows it.";
+pub const MOVED_CARD: &str = "The cut starts at the dot. FlatCraft moved your job there, so it lies elsewhere than in Layout.\nTurn off Start at the origin beside the Mat to cut it where Layout shows it.";
 /// The card of the start line when the job lies as in Layout.
 pub const NOT_MOVED_CARD: &str =
     "The cut starts at the dot. Your job is cut where Layout shows it.";

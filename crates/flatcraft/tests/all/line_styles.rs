@@ -131,6 +131,7 @@ fn value(h: &mut AppHarness, label: &str) -> String {
 
 /// Whether hovering the row `label` of the inspector shows `text`.
 fn hover_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     let before = h.query_all_by_label_contains(text).count();

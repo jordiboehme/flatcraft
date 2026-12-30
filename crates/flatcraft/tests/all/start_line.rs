@@ -137,6 +137,7 @@ fn line(h: &mut AppHarness) -> (f64, Point) {
 }
 
 fn card_of(h: &mut AppHarness, name: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
     h.get_by_label(name).hover();
@@ -1201,7 +1202,11 @@ fn the_band_has_the_card_and_shows_only_in_prepare() {
         let at = band(&h).0.expect("a band").center();
         h.event(egui::Event::PointerMoved(at));
         h.run_plan();
-        assert!(h.query_by_label_contains(MOVED_CARD).is_some(), "{id}");
+        assert!(
+            h.query_by_label_contains(&flatcraft::ui::groups::full(MOVED_CARD))
+                .is_some(),
+            "{id}"
+        );
         switch(&mut h, &s, json!({ "on": false }));
         assert!(band(&h).0.is_some(), "with the switch off too");
         layout(&mut h);

@@ -3630,7 +3630,9 @@ fn the_check_of_a_cutter_with_a_panel_says_what_to_set() {
     h.get_by_label(line).hover();
     h.run_plan();
     h.run_plan();
-    h.get_by_label(flatcraft_engine::materials::NO_PANEL_VALUE_CARD);
+    h.get_by_label(&flatcraft::ui::groups::full(
+        flatcraft_engine::materials::NO_PANEL_VALUE_CARD,
+    ));
 }
 
 /// A blade of an HPGL cutter has no cap with numbers: no row asks to turn one.

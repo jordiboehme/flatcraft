@@ -541,10 +541,13 @@ fn tests_of(s: &flatcraft_mcp::SharedSession, id: u64) -> std::collections::BTre
 /// Hovers the node `role` named `label` and tells whether a shown text
 /// contains `text`; then moves the pointer away.
 fn card_says(h: &mut common::AppHarness, role: Role, label: &str, text: &str) -> bool {
+    // The state of the section stands between the short part and the rest.
+    let (short, rest) = flatcraft::ui::groups::parts(text);
     h.get_by_role_and_label(role, label).hover();
     h.run_plan();
     h.run_plan();
-    let found = h.query_all_by_label_contains(text).next().is_some();
+    let shows = |t: &str| h.query_all_by_label_contains(t).next().is_some();
+    let found = shows(short) && rest.is_none_or(shows);
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     found

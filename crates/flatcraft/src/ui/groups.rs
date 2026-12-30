@@ -108,6 +108,21 @@ pub fn with_note(text: &str, note: &str) -> String {
     }
 }
 
+/// The most words a short part has. A text of so many words has no rest.
+pub const SHORT_WORDS: usize = 25;
+
+/// `text` with the sentence `more` at its end: in the rest, or behind a
+/// text without one while both together are short.
+pub fn with_more(text: &str, more: &str) -> String {
+    let words = |t: &str| t.split_whitespace().count();
+    let all_short = parts(text).1.is_none() && words(text) + words(more) <= SHORT_WORDS;
+    let between = match parts(text).1.is_some() || all_short {
+        true => ' ',
+        false => '\n',
+    };
+    format!("{text}{between}{more}")
+}
+
 /// Where a card opens.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
@@ -267,6 +282,22 @@ pub fn set_always_full(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(always_full_id(), on));
 }
 
+/// Every card of the window with its title and its text, the open ones and
+/// the others, for the test that counts their words.
+pub type CardLog = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<(String, String)>>>;
+
+fn card_log_id() -> Id {
+    Id::unique("flatcraft-cards-log")
+}
+
+/// Collects the cards from now on. Only a test asks for it.
+#[doc(hidden)]
+pub fn log_cards(ctx: &egui::Context) -> CardLog {
+    let log = CardLog::default();
+    ctx.data_mut(|d| d.insert_temp(card_log_id(), log.clone()));
+    log
+}
+
 /// The one way a hover card is drawn. A text with a rest starts with its
 /// short part and grows after [`metrics::CARD_GROWS_AFTER_S`]: the full text
 /// chooses the place, and the short one starts at the same corner, so nothing
@@ -282,6 +313,10 @@ fn show_card(
     mut extra: impl FnMut(&mut Ui),
 ) {
     let ctx = &resp.ctx;
+    if let Some(log) = ctx.data(|d| d.get_temp::<CardLog>(card_log_id())) {
+        let card = (title.to_string(), text.to_string());
+        log.lock().unwrap_or_else(|e| e.into_inner()).insert(card);
+    }
     let room = |style: &egui::Style| match side {
         // No wider than the tile, with the gap on both sides.
         Side::Inside => {

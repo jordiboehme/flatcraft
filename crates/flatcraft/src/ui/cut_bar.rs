@@ -132,14 +132,14 @@ impl BarGroup {
                 "The machine this job goes to and the mat the material sits on. Click for where the job goes."
             }
             BarGroup::Material => {
-                "What you cut and how hard: the material, its speed, force and passes. Click for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
+                "What you cut and how hard: the material, its speed, force and passes.\nClick for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
             }
             BarGroup::Mirror => MIRROR_CARD,
             BarGroup::CutOrder => {
                 "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
             }
             BarGroup::Weeding => {
-                "Extra cuts through the waste, so it peels off in small pieces after cutting (that is weeding): a box around your design and lines across the waste. Click for the box margin, one box per object and the line spacing."
+                "Extra cuts through the waste, so it peels off in small pieces after cutting (that is weeding).\nThey are a box around your design and lines across the waste. Click for the box margin, one box per object and the line spacing."
             }
             BarGroup::Show => {
                 "What the mat shows of the planned cut. It changes nothing in the cut itself. Click for the same switches with their names."
@@ -496,7 +496,7 @@ fn grid(ui: &mut Ui, mode: Mode, id: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// The machine's card in the bar.
-pub const MACHINE_CARD: &str = "Where this job goes: a plotter that cuts it, File Output that writes it as a file, an export for another program's cutting software, or a Simulator that plays it without cutting anything. The machine's plotter sets the speed and force ranges and the mats. Pick \"Add\" for a kind you have no machine of yet.";
+pub const MACHINE_CARD: &str = "Where this job goes: to a plotter that cuts it, into a file, or to a Simulator that plays it without cutting anything.\nThe machine's plotter sets the speed and force ranges and the mats. An export writes a file for another program's cutting software. Pick \"Add\" for a kind you have no machine of yet.";
 
 /// The heading of the simulators in the machine list.
 pub const SIMULATORS: &str = "SIMULATORS";
@@ -505,10 +505,10 @@ pub const SIMULATORS: &str = "SIMULATORS";
 pub const YOUR_MACHINES: &str = "YOUR MACHINES";
 
 /// The card of the simulators' heading.
-const SIMULATORS_CARD: &str = "A simulator plays the job of the plotter it is named after, with that plotter's ranges and settings. Nothing is cut and no file is written. There is one for every plotter model among your machines.";
+const SIMULATORS_CARD: &str = "A simulator plays the job of the plotter it is named after. Nothing is cut and no file is written.\nIt has that plotter's ranges and settings. There is one for every plotter model among your machines.";
 
 /// The card of the kinds to add.
-pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one and FlatCraft adds a machine of that kind and picks it for this job. You can rename it later.";
+pub const ADD_CARD: &str = "Kinds of machine you have none of yet. Pick one to add it and use it for this job. You can rename it later.";
 
 /// The switch beside the Mat, only on a roll.
 pub const START: &str = "Start at the origin";
@@ -522,7 +522,7 @@ pub const START_GAP: &str = "Distance from the edge";
 /// Its card; `default` is the distance of Settings ("5 mm").
 pub fn start_gap_card(default: &str) -> String {
     format!(
-        "How much room stays between the edge of the roll and the first cut. Empty takes {default}, your default from Settings > Jobs. 0 starts right at the origin. More room only goes along the feed."
+        "How much room stays between the edge of the roll and the first cut.\nEmpty takes {default}, your default from Settings > Jobs. 0 starts right at the origin. More room only goes along the feed."
     )
 }
 
@@ -1058,7 +1058,7 @@ pub fn machine_list(
                     groups::card(
                         &r,
                         &p.name,
-                        "Plays this job as that plotter would cut it: nothing is cut and no file is written. Handy to check the cut before the real thing.",
+                        "Plays this job as that plotter would cut it. Nothing is cut and no file is written. Handy to check the cut first.",
                         None,
                         true,
                     );
@@ -1185,10 +1185,10 @@ pub fn pen_why(snap: &Snapshot) -> Option<&'static str> {
 }
 
 /// The card of the Blade line while it shows the material's suggestion.
-pub const BLADE_CARD: &str = "How deep to set the blade by hand on this plotter, as the material suggests. Turn the blade's cap to this number before you cut. It comes from the material: your setting, else FlatCraft's suggestion. To use another depth for one step, set the step's blade setting in Layout; Materials shows the material's values with each blade setting.";
+pub const BLADE_CARD: &str = "How deep to set the blade by hand, as the material suggests. Turn the blade's cap to this number before you cut.\nIt is your setting for the material, else FlatCraft's suggestion. For another depth in one step, set the step's blade setting in Layout. Materials shows the material's values with each blade setting.";
 
 /// The card of the Blade line while it shows the step's own setting.
-pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand on this plotter for this step. Turn the blade's cap to this number before you cut. This step has its own blade setting; change it in Layout, in the step's settings, or pick From the material there.";
+pub const BLADE_STEP_CARD: &str = "How deep to set the blade by hand for this step. Turn the blade's cap to this number before you cut.\nThis step has its own blade setting; change it in Layout, in the step's settings, or pick From the material there.";
 
 /// The card of the Blade line: whose number it shows.
 pub fn blade_card(snap: &Snapshot) -> &'static str {
@@ -1549,11 +1549,11 @@ pub fn bar_number(
 // ---------------------------------------------------------------- mirror
 
 /// The Mirror group's card.
-pub const MIRROR_CARD: &str = "How the cut is mirrored (flipped left to right) for material cut from the back, like iron-on vinyl, which lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
+pub const MIRROR_CARD: &str = "Mirrors the cut (flips it left to right) for material cut from the back, like iron-on vinyl.\nSuch material lies face down on the mat. The Layout canvas stays the right way round: only the cut is flipped, as you see in the cut preview here. Click for what the job's materials need.";
 
 /// The Mirror group's card on an export machine: its file is written the
 /// right way round.
-pub const MIRROR_EXPORT_CARD: &str = "How material cut from the back, like iron-on vinyl, is mirrored (flipped left to right). This machine writes a file for another app, and the file is written the right way round: turn on Mirror in that app before you cut. The Layout canvas stays the right way round.";
+pub const MIRROR_EXPORT_CARD: &str = "This machine writes the file the right way round: for iron-on vinyl and the like, turn on Mirror in the other app before you cut.\nMaterial cut from the back must be cut mirrored (flipped left to right). The Layout canvas stays the right way round.";
 
 /// True when the snapshot's machine writes a file for another app.
 fn exports(snap: &Snapshot) -> bool {
@@ -1585,11 +1585,11 @@ pub const MIRROR_EACH_GROUP: &str = "Each group in place";
 pub const MIRROR_USUAL: &str = "Whole layout (usual)";
 
 /// The card of Off.
-pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it on the Layout canvas. Use it for material cut face up, or when you mirrored the design by hand.";
+pub const MIRROR_OFF_CARD: &str = "Cuts the design as you see it in Layout. Use it for material cut face up, or when you mirrored the design by hand.";
 /// The card of Whole layout.
-pub const MIRROR_LAYOUT_CARD: &str = "Flips the whole cut left to right across its middle, so it reads right once ironed on. Layers of several steps keep their places to each other. The usual choice.";
+pub const MIRROR_LAYOUT_CARD: &str = "Flips the whole cut left to right across its middle, so it reads right once ironed on. The usual choice.\nLayers of several steps keep their places to each other.";
 /// The card of Each group in place.
-pub const MIRROR_EACH_GROUP_CARD: &str = "Flips each group, and each object in no group, across its own middle, so each stays where it is. Use it when the pieces go on separate scraps of material.";
+pub const MIRROR_EACH_GROUP_CARD: &str = "Flips each group, and each object in no group, across its own middle, so each stays where it is.\nUse it when the pieces go on separate scraps of material.";
 
 /// One choice of the Mirror group: the answer, the button, its icon and
 /// its card.
@@ -1991,12 +1991,12 @@ const SWITCHES: [Switch; 6] = [
     Switch {
         name: SHOW_NAMES[3],
         icon: WEED_PATHS_ICON,
-        card: "Shows the weed box and weed lines on the mat, dashed blue: extra cuts through the waste so it peels off easily. This switch only shows or hides them here and never changes the cut. Turn weeding on or off in the Weeding group.",
+        card: "Shows the weed box and weed lines on the mat, dashed blue. This switch never changes the cut.\nThey are extra cuts through the waste, so it peels off easily. Turn weeding on or off in the Weeding group.",
     },
     Switch {
         name: SHOW_NAMES[4],
         icon: Icon::Layers,
-        card: "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting in Layout decides it.",
+        card: super::tools::KEPT_WASTE_CARD,
     },
     Switch {
         name: SHOW_NAMES[5],
@@ -2144,7 +2144,7 @@ pub const EDIT_MATERIAL: &str = "Open in Materials...";
 pub fn edit_material_card(name: &str) -> String {
     let name = crate::ui::groups::kept(name);
     format!(
-        "Opens {name} in Materials: your setting, what FlatCraft suggests and how sure it is, its tips and your notes. Make your own copy there to change its facts."
+        "Opens {name} in Materials: your setting, what FlatCraft suggests and how sure it is, its tips and your notes.\nMake your own copy there to change its facts."
     )
 }
 
@@ -2481,7 +2481,7 @@ pub fn export_software(vendor: &str) -> Option<&'static str> {
 }
 
 /// The card of a value an export machine does not use.
-pub const EXPORT_CARD: &str = "This machine writes a file for another program's cutting software. FlatCraft exports only the shapes, so the material and its speed, force and passes do not change the file.";
+pub const EXPORT_CARD: &str = "This machine writes a file for another program's cutting software. The material and its speed, force and passes do not change the file.";
 
 /// A cut value an HPGL machine may leave to the cutter's panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

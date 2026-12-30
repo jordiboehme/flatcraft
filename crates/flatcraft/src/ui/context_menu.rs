@@ -277,7 +277,7 @@ impl Item {
                 "Copies the full path of the design file this object was imported from."
             }
             Item::UnlinkFile => {
-                "Forget the file these objects were imported from. The objects stay as they are; FlatCraft no longer watches the file or reads it again. One step to undo."
+                "Forgets the file these objects were imported from. FlatCraft no longer watches it or reads it again.\nThe objects stay as they are. One step to undo."
             }
             Item::SelectAll => "Select every visible object on the mat.",
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
@@ -437,7 +437,7 @@ const CUT: &str = "Cut";
 /// The submenu of the object menu with Paste in place and the kinds of
 /// "Paste as...".
 pub const PASTE_SPECIAL: &str = "Paste special";
-pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the objects were, or as one kind of thing from the clipboard, like the PDF instead of the SVG, or the words without their font.";
+pub const PASTE_SPECIAL_CARD: &str = "More ways to paste: exactly where the objects were, or as one kind of thing from the clipboard.\nLike the PDF instead of the SVG, or the words without their font.";
 
 /// The submenu of the object menu with the rotate and mirror rows, as
 /// Object > Transform in the menu bar.
@@ -464,24 +464,24 @@ pub const SOURCE_FILE_CARD: &str = "The file these objects were imported from: r
 /// The submenu of the object menu with Move to step and Project into
 /// step.
 pub const STEP: &str = "Step";
-pub const STEP_CARD: &str = "Steps are cut one after the other, each with its own tool, material and settings, like layers. Move the objects into another step, or put a live copy of them there.";
+pub const STEP_CARD: &str = "Moves the objects into another step, or puts a live copy of them there.\nSteps are cut one after the other, each with its own tool, material and settings, like layers.";
 /// The submenu of the other steps that moves the objects.
 pub const MOVE_TO_STEP: &str = "Move to step";
-pub const MOVE_TO_STEP_CARD: &str = "Moves the objects into another step, so they are cut with that step's tool, material and settings. Use it when a part needs the pen, or a deeper cut after a pause.";
+pub const MOVE_TO_STEP_CARD: &str = "Moves the objects into another step, so they are cut with that step's tool, material and settings.\nUse it when a part needs the pen, or a deeper cut after a pause.";
 /// The submenu of the other steps that projects the objects.
 pub const PROJECT_INTO_STEP: &str = "Project into step";
-pub const PROJECT_INTO_STEP_CARD: &str = "Puts a live copy of the objects into another step. The copy follows its original when it moves, turns or changes shape. Use it when one shape is needed twice, like a sticker: kiss cut the art first, then cut around it deeper.";
+pub const PROJECT_INTO_STEP_CARD: &str = "Puts a live copy of the objects into another step. The copy follows its original when it moves, turns or changes shape.\nUse it when one shape is needed twice, like a sticker: kiss cut the art first, then cut around it deeper.";
 /// The row of both submenus that makes a new step.
 pub const NEW_STEP: &str = "New step";
-pub const NEW_STEP_MOVE_CARD: &str = "Adds a step after the active one, makes it active and moves the objects into it. The new step starts with the active step's material and settings.";
-pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes it active and puts a live copy of the objects into it. The originals stay where they are.";
+pub const NEW_STEP_MOVE_CARD: &str = "Adds a step after the active one, makes it active and moves the objects into it.\nThe new step starts with the active step's material and settings.";
+pub const NEW_STEP_PROJECT_CARD: &str = "Adds a step after the active one, makes it active and puts a live copy of the objects into it.\nThe originals stay where they are.";
 /// The card of a step row of Move to step.
 pub const MOVE_TO_CARD: &str = "Moves the objects into this step. They are cut with its tool, material and settings, in its turn.";
 /// The card of a step row of Project into step.
 pub const PROJECT_INTO_CARD: &str = "Puts a live copy of the objects into this step. The copy follows its original; its cut settings are its own.";
 /// The row of the Step submenu that makes projections plain objects.
 pub const DETACH_PROJECTION: &str = "Detach from original";
-pub const DETACH_PROJECTION_CARD: &str = "Makes the selected projections plain objects. They keep their shape, place and settings, but no longer follow their original. Use it when the copy in this step should go its own way. One step to undo.";
+pub const DETACH_PROJECTION_CARD: &str = "Makes the selected projections plain objects. They keep their shape, place and settings, but no longer follow their original.\nUse it when the copy in this step should go its own way. One step to undo.";
 /// Why Detach from original is dimmed.
 pub const NO_PROJECTION: &str = "None of the selected objects is a projection. Select a projection (the one with the link mark in the Objects list) first.";
 

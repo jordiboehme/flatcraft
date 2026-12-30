@@ -29,7 +29,7 @@ use super::theme::Tokens;
 use super::tools::Act;
 
 /// The hover card of the Auto-arrange group action.
-pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. The frame snaps to the grid and to other objects while you draw it. Add, remove or resize one and the others make room, all by themselves. Tetris that plays itself.";
+pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. Add, remove or resize one and the others make room.\nThe frame snaps to the grid and to other objects while you draw it. Tetris that plays itself.";
 
 /// What the canvas says while it waits for the frame.
 pub const FRAME_PROMPT: &str =
@@ -47,10 +47,10 @@ pub const MIXED_DRAG: &str = "Nothing moved: the drag held objects of an Auto-ar
 pub const GROUP_TITLE: &str = "Auto-arrange group";
 
 /// The hover card over an Auto-arrange group on the canvas.
-pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame to give them more or less room.";
+pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame for more or less room.";
 
 /// The hover card of the Auto-copy group action.
-pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit. The frame snaps to the grid and to other objects while you draw it. Resize the frame and copies come and go. Change one and they all follow. A sticker press in a box.";
+pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit.\nResize the frame and copies come and go. Change one and they all follow. The frame snaps to the grid and to other objects while you draw it. A sticker press in a box.";
 
 /// What the canvas says while it waits for the frame of an Auto-copy
 /// group.
@@ -62,7 +62,7 @@ pub const COPY_FRAME_HANDLE_CARD: &str =
 
 /// The hover card over an Auto-copy group on the canvas and in the
 /// layers list.
-pub const COPY_GROUP_CARD: &str = "This group fills its dashed frame with linked copies of one object or group. Drag a handle of the frame for more or fewer, or set a count in the inspector.";
+pub const COPY_GROUP_CARD: &str = "This group fills its dashed frame with linked copies of one object or group.\nDrag a handle of the frame for more or fewer, or set a count in the inspector.";
 
 /// What a toast says when a drag held copies of an Auto-copy group
 /// together with other objects: nothing moved.
@@ -72,10 +72,10 @@ pub const COPY_MIXED_DRAG: &str = "Nothing moved: the drag held copies of an Aut
 pub const MAKE_PLAIN_LABEL: &str = "Turn into a normal group";
 
 /// The hover card of "Turn into a normal group".
-pub const MAKE_PLAIN_CARD: &str = "Keeps the objects where they are and stops arranging or copying them: the group becomes a normal group. Use it when the layout is right and you want to fine-tune single pieces.";
+pub const MAKE_PLAIN_CARD: &str = "Keeps the objects where they are and stops arranging or copying them: the group becomes a normal group.\nUse it when the layout is right and you want to fine-tune single pieces.";
 
 /// The hover card of "Turn into a normal group" for an Auto-copy group.
-pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Copies that wait under the frame stay there and are cut again. A group that holds only the original becomes the original on its own. Use it when the layout is right and you want to fine-tune single copies.";
+pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Copies that wait under the frame are cut again.\nThey stay where they are, too. A group that holds only the original becomes the original on its own. Use it when the layout is right and you want to fine-tune single copies.";
 
 /// The kind of group `g`; `None` when it is no auto group.
 pub fn kind_of(snap: &Snapshot, g: u64) -> Option<Kind> {
@@ -540,7 +540,8 @@ pub fn link_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
 }
 
 /// What the scale fields and handles say for one object inside a copy.
-pub const COPY_CENTRE_NOTE: &str = "Inside a copy of an Auto-copy group, the object always changes about its own centre, so every copy follows.";
+pub const COPY_CENTRE_NOTE: &str =
+    "Inside an Auto-copy group the object changes about its centre, so every copy follows.";
 
 /// The objects `ids` pick inside a group copy of an Auto-copy group they
 /// do not hold whole (not a whole copy).

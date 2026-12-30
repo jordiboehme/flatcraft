@@ -62,6 +62,7 @@ pub fn good_cut(
 
 /// True when hovering the first `label` shows a card with `text`.
 pub fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let text = &flatcraft::ui::groups::full(text);
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     let before = h.query_all_by_label_contains(text).count();

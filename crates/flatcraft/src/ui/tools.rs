@@ -64,7 +64,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Files",
         icon: Icon::FolderOpen,
-        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), PDF and Illustrator files, DXF files (the drawing format CAD programs save), pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
+        description: "Brings designs and pictures onto the mat, and saves your design as a file.\nIt reads SVG, PDF, Illustrator and DXF files (CAD programs save those). A picture gets traced into cut lines. An imported object stays linked to its file: change the file in another app, then Reload reads it again.",
         fold: fold(6, Some(11)),
     },
     GroupDef {
@@ -80,7 +80,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Edit",
         icon: Icon::Pencil,
-        description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. Edit shapes goes inside a design to work on one shape. Break apart splits designs into separate objects, one per shape. Cut, Copy and Paste carry objects through the clipboard, also to another project tab. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
+        description: "Pick what to work on, then copy, outline, edit or remove it.\nEdit shapes goes inside a design to work on one shape. Break apart makes separate objects, one per shape. A drag on the empty mat draws a box with Select and a free shape with Lasso. Undo takes back any step.",
         fold: fold(5, Some(7)),
     },
     GroupDef {
@@ -88,7 +88,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Position and size",
         icon: Icon::Scale,
-        description: "Where the selection sits on the mat and how big it is, in millimetres, or its scale in percent. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back.",
+        description: "Where the selection sits on the mat and how big it is, in millimetres, or its scale in percent.\nType a number, then press Tab or Enter or click elsewhere. Esc puts the old value back.",
         fold: fold(4, None),
     },
     GroupDef {
@@ -96,7 +96,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Transform",
         icon: Icon::Transform,
-        description: "Move, turn and flip the selection by exact amounts; scale it in the Position and size fields. The Each object switch decides how scale, rotate and mirror work on several objects: each on its own (scale from its own top-left corner, rotate and mirror about its own centre), or the selection as one piece. Moving always moves the selection as one piece. Pin the ones you use most to the ribbon.",
+        description: "Move, turn and flip the selection by exact amounts.\nTo scale it, use the Position and size fields. The Each object switch decides if several objects scale, turn and flip each on its own or as one piece. Moving always moves them as one piece. Pin what you use most to the ribbon.",
         fold: fold(3, Some(8)),
     },
     GroupDef {
@@ -104,7 +104,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::Layout,
         title: "Arrange",
         icon: Icon::Arrange,
-        description: "Line objects up, space them evenly, pack them onto the cutting area, or group them so they act as one. Pin the ones you use most to the ribbon.",
+        description: "Line objects up, space them evenly, pack them onto the cutting area, or group them so they act as one.\nPin the ones you use most to the ribbon.",
         fold: fold(1, Some(2)),
     },
     GroupDef {
@@ -128,7 +128,7 @@ pub const GROUPS: [GroupDef; 9] = [
         tab: RibbonTab::View,
         title: "Panels",
         icon: Icon::Panels,
-        description: "Show or hide the side panels to make room for the mat. The Debug panel lives in Prepare now, at the right end of its bar.",
+        description: "Show or hide the side panels to make room for the mat.\nThe Debug panel lives in Prepare now, at the right end of its bar.",
         fold: fold(1, Some(2)),
     },
 ];
@@ -456,7 +456,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Import,
         G::Files,
         Big,
-        "Bring a design or a picture onto the mat. A design is an SVG file (the drawing format most design apps save), a PDF, an Illustrator file or a DXF file (the drawing format CAD programs save). A picture gets traced into cut lines. You can pick several files at once. When a PDF or an Illustrator file has several pages, a window asks which ones you want. When a DXF file does not say if it is in millimetres or inches, a window asks how big the drawing is.",
+        "Brings a design or a picture onto the mat. A picture gets traced into cut lines.\nDesigns are SVG files (most design apps save them), PDF, Illustrator or DXF files (CAD programs save them). You can pick several at once. A window asks when a file has several pages, or when a DXF file names no unit.",
     ),
     tool(
         "trace",
@@ -644,7 +644,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::Offset,
             G::Edit,
             Big,
-            "Draw a new outline at a set distance around the selection: outside for a sticker border, inside to slim it down, or both sides for a band. A line gets a thickness instead: handwriting or a centre line text becomes a shape you can cut. The outline follows its original until you detach it. (Not the blade offset: that one lives in your plotter's settings.) Make it so!",
+            "Draws a new outline at a set distance around the selection, like the border of a sticker.\nOutside, inside to slim it down, or both for a band. A line gets a thickness: handwriting becomes a shape. The outline follows its original until you detach it. The blade offset is something else: that one is in your plotter's settings.",
         ),
         "Offset",
     ),
@@ -691,7 +691,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::CutToClipboard,
         G::Edit,
         Small,
-        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. Nothing is sent to the plotter. Undo brings it back.",
+        "Takes the selection off the mat and onto the clipboard, to paste here or in another project tab. Nothing is sent to the plotter.\nOther apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. Undo brings it back.",
     ),
     tool(
         "copy",
@@ -700,7 +700,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::CopyToClipboard,
         G::Edit,
         Small,
-        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. Other apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. The original stays put.",
+        "Keeps a copy of the selection on the clipboard. Paste it here or in another project tab.\nOther apps get its cut lines too, as SVG, PDF and a picture, and the words of a text or handwriting. The original stays put.",
     ),
     tool(
         "paste",
@@ -709,7 +709,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Bring in what you copied or cut, where it was or a step aside. From another app: shapes (SVG or PDF) at true size in their place on the page, a picture turned into cut lines, words as text in the middle of the view. Inside a group you opened it joins that group (an Auto-arrange group places it). A file copied in Finder lands like a drop on the mat, not in the group.",
+        "Brings in what you copied or cut, in place or a step aside.\nShapes from another app (SVG or PDF) come at true size, pictures are turned into cut lines, words become text. It joins a group you opened; an Auto-arrange group places it. A file copied in Finder lands like a drop on the mat, not in the group.",
     ),
     tool(
         "paste_in_place",
@@ -718,7 +718,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Paste exactly where the objects were, even on top of the originals. Handy to move a piece to the same spot in another project tab. Shapes from another app keep their place on the page too. A picture or words copied in another app have no place here yet, so they land in the middle of the view, like Paste. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
+        "Pastes exactly where the objects were, even on top of the originals.\nHandy to move a piece to the same spot in another project tab. Shapes from another app keep their place on the page. Pictures and words land in the middle of the view. It joins a group you opened; an Auto-arrange group places it.",
     ),
     tool(
         "paste_here",
@@ -727,7 +727,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Paste with the top-left corner of the objects at the spot you right-clicked. Shapes, pictures and words from other apps land there too. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
+        "Pastes with the top-left corner of the objects at the spot you right-clicked.\nShapes, pictures and words from other apps land there too. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
     ),
     tool(
         "delete",
@@ -860,7 +860,7 @@ pub const TOOLS: [Tool; 71] = [
         Area,
         "Align centre",
         Icon::AlignCentreArea,
-        "Moves the selection to the middle of the cutting area, from left to right. The cutting area is the part of the mat the blade can reach.",
+        "Moves the selection to the middle of the cutting area, from left to right.\nThe cutting area is the part of the mat the blade can reach.",
     ),
     align(
         "align.right.area",
@@ -884,7 +884,7 @@ pub const TOOLS: [Tool; 71] = [
         Area,
         "Align middle",
         Icon::AlignMiddleArea,
-        "Moves the selection to the middle of the cutting area, from top to bottom. The cutting area is the part of the mat the blade can reach.",
+        "Moves the selection to the middle of the cutting area, from top to bottom.\nThe cutting area is the part of the mat the blade can reach.",
     ),
     align(
         "align.bottom.area",
@@ -925,7 +925,7 @@ pub const TOOLS: [Tool; 71] = [
         Icon::Arrange,
         G::Arrange,
         Big,
-        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap and the Fit you last chose in its card: the small arrow on its right opens it. Want them to stay arranged? Make an Auto-arrange group.",
+        "Packs the selected objects onto the cutting area, Tetris style, in one click. Nothing selected: it packs every visible object.\nEverything else stays where it is. The small arrow on its right opens a card with the gap and the Fit. Want them to stay arranged? Make an Auto-arrange group.",
     ),
     labelled(
         tool(
@@ -935,7 +935,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::ArrangeOncePanel,
             G::Arrange,
             Big,
-            "Packs the selected objects onto the cutting area, Tetris style, with the gap you choose. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. A preview shows where they land. On the ribbon it is the small arrow on the right of Arrange once.",
+            "Packs the selected objects onto the cutting area, Tetris style, with the gap you choose. A preview shows where they land.\nEverything else stays where it is, and the packed objects fit around it. Nothing selected: it packs every visible object. On the ribbon it is the small arrow on the right of Arrange once.",
         ),
         // No button of its own: it is the chevron part of the Auto
         // arrange split button (`groups::split_button`), named by its card.
@@ -949,7 +949,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::Group,
             G::Arrange,
             Small,
-            "Put the selected objects together so they act as one: one click selects them all, and they move, turn, line up and get packed as one piece. Each keeps its own cut settings. Double-click a member to change it alone. Like the Fellowship: many members, one quest.",
+            "Puts the selected objects together so they act as one: one click selects them all, and they move and turn as one piece.\nThey also line up and get packed as one. Each keeps its own cut settings. Double-click a member to change it alone. Like the Fellowship: many members, one quest.",
         ),
         Section::Group,
     ),
@@ -961,7 +961,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::Ungroup,
             G::Arrange,
             Small,
-            "Take the selected group apart: its members stay where they are and act on their own again. A group inside it stays a group. With members picked inside a group (double-click), only those leave it.",
+            "Takes the selected group apart: its members stay where they are and act on their own again.\nA group inside it stays a group. With members picked inside a group (double-click), only those leave it.",
         ),
         Section::Group,
     ),
@@ -1009,7 +1009,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::BringToFront,
             G::Arrange,
             Small,
-            "Put the selection in front of every other object. Front and back matter where objects overlap: the canvas draws the front one on top, and an object behind in Visible outline is not cut where the front one covers it. A group moves as one.",
+            "Puts the selection in front of every other object.\nFront and back matter where objects overlap: the canvas draws the front one on top, and an object behind in Visible outline is not cut where the front one covers it. A group moves as one.",
         ),
         Section::Order,
     ),
@@ -1021,7 +1021,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::BringForward,
             G::Arrange,
             Small,
-            "Move the selection one step toward the front: in front of the next object, or of the next whole group. Inside a group it steps among the group's members only. Use it to sort a few overlapping layers, one step at a time.",
+            "Moves the selection one step toward the front: in front of the next object, or of the next whole group.\nInside a group it steps among the group's members only. Use it to sort a few overlapping layers, one step at a time.",
         ),
         Section::Order,
     ),
@@ -1033,7 +1033,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::SendBackward,
             G::Arrange,
             Small,
-            "Move the selection one step toward the back: behind the object, or the whole group, right behind it. Inside a group it steps among the group's members only.",
+            "Moves the selection one step toward the back: behind the object, or the whole group, right behind it.\nInside a group it steps among the group's members only.",
         ),
         Section::Order,
     ),
@@ -1093,7 +1093,7 @@ pub const TOOLS: [Tool; 71] = [
             Icon::Layers,
             G::Show,
             Big,
-            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Prepare workspace shows it too, with its own switch on the Prepare bar. It needs a job that can be planned.",
+            KEPT_WASTE_CARD,
         ),
         "Kept & waste",
     ),
@@ -1899,7 +1899,11 @@ fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
 
 /// The card of the "Material colours" switch, in the ribbon and in
 /// Settings.
-pub const MATERIAL_COLOURS_CARD: &str = "Shows each step's shapes in the colour of the sheet it is made from, so a design made of several coloured sheets looks like the finished piece. Handy for multicolour designs. Turn it off when a fill hides shapes under it, or when a light sheet is hard to see on a light mat. Set a step's colour in the Object and Job panel, or in the Material list in Prepare; a step without one stays as it is. It never changes the job.";
+pub const MATERIAL_COLOURS_CARD: &str = "Shows each step's shapes in the colour of the sheet it is made from, so the design looks like the finished piece.\nTurn it off when a fill hides shapes or a light sheet is hard to see. Set a step's colour in the Object and Job panel; a step without one stays as it is. The job never changes.";
+
+/// The card of the switch "Show kept and waste", on the ribbon and on the
+/// Prepare bar.
+pub const KEPT_WASTE_CARD: &str = "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch.\nEach object's Keep setting in Layout decides it: a sticker keeps its shape, a stencil keeps the sheet. Layout and Prepare have a switch of their own. It needs a job that can be planned.";
 
 /// Why "Material colours" is dimmed while "Pick what stays" is on.
 pub const COLOURS_WHILE_PICKING: &str = "You are picking what stays, and a fill would hide what is kept and what is waste. Click a part or press Esc to end picking, and the colours come back.";
@@ -1962,7 +1966,7 @@ pub fn ungroup_plan(
 }
 
 /// The card of Ungroup when it takes members out of their group.
-pub const RELEASE_CARD: &str = "Take the picked members out of their group: they stay where they are and act on their own again. The rest of the group stays together. A group left with one member is no group.";
+pub const RELEASE_CARD: &str = "Takes the picked members out of their group: they stay where they are and act on their own again.\nThe rest of the group stays together. A group left with one member is no group.";
 
 /// The `object.text_to_paths` of Convert to paths on `ids` (the
 /// ribbon, the context menu, the Object menu, the Text section and the
@@ -1972,7 +1976,7 @@ pub fn convert_to_paths_action(doc_id: u64, ids: &[u64]) -> Action {
 }
 
 /// The card of Convert to paths in the ribbon and the menus.
-pub const CONVERT_CARD: &str = "Turns a text, handwriting or a shape into plain shapes. You can then edit them one by one, but no longer change the words or the shape's settings. Undo brings them back.";
+pub const CONVERT_CARD: &str = "Turns a text, handwriting or a shape into plain shapes. You can then no longer change the words or the shape's settings.\nUse it to edit the shapes one by one. Undo brings the words and settings back.";
 
 /// Why Convert to paths is dimmed without a text, handwriting or a basic
 /// shape.
@@ -2378,25 +2382,25 @@ impl Setting {
     pub fn card(self) -> &'static str {
         match self {
             Setting::PositionX => {
-                "How far the left edge of the selection is from the 0 of the grid printed on the mat, in millimetres. Type a number to move the selection there. It counts when you leave the field (Tab, Enter or a click elsewhere); Esc puts the old value back."
+                "How far the left edge of the selection is from the 0 of the grid printed on the mat, in millimetres.\nType a number to move the selection there. It counts when you leave the field (Tab, Enter or a click elsewhere); Esc puts the old value back."
             }
             Setting::PositionY => {
-                "How far the top edge of the selection is from the 0 of the grid printed on the mat, in millimetres (down is more). Type a number to move the selection there. It counts when you leave the field (Tab, Enter or a click elsewhere); Esc puts the old value back."
+                "How far the top edge of the selection is from the 0 of the grid printed on the mat, in millimetres (down is more).\nType a number to move the selection there. It counts when you leave the field (Tab, Enter or a click elsewhere); Esc puts the old value back."
             }
             Setting::Width => {
-                "The width of the selection in millimetres. The top-left corner stays where it is. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
+                "The width of the selection in millimetres. The top-left corner stays where it is.\nType a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
             }
             Setting::Height => {
-                "The height of the selection in millimetres. The top-left corner stays where it is. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
+                "The height of the selection in millimetres. The top-left corner stays where it is.\nType a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
             }
             Setting::ScalePercent => {
-                "Scale the selection: 200 makes it twice as big, 50 half as big. The top-left corner stays where it is. Type a number, then press Tab or Enter or click elsewhere. With Each object on, every object grows or shrinks from its own top-left corner."
+                "Scales the selection: 200 makes it twice, 50 half as big. The top-left corner stays where it is.\nType a number, then press Tab or Enter or click elsewhere. With Each object on, every object grows or shrinks from its own top-left corner."
             }
             Setting::KeepAspect => {
-                "The lock on the bracket beside W and H. Click the lock or the bracket. Closed: width and height change together, so the shape does not get squashed, in the fields and with the handles on the mat. Open: change one without the other. Hold Shift while you drag a handle to get the opposite for that drag."
+                "Closed, width and height change together, so the shape does not get squashed. Open, you change one without the other.\nIt counts in the fields and with the handles on the mat. Click the lock or the bracket beside W and H. Hold Shift while you drag a handle to get the opposite for that drag."
             }
             Setting::KeepAspectLinked => {
-                "The lock on the bracket beside W and H. Click the lock or the bracket. Closed: width and height change together, so the shape does not get squashed, in the fields and with the handles on the mat. Open: change one without the other. Hold Shift while you drag a handle to get the opposite for that drag. Linked copies share one shape: stretching one stretches every copy along its own sides, so a copy turned by 90 degrees stretches the other way on the mat. Unlink copies first if they should not follow."
+                "Closed, width and height change together. Open, you change one without the other. Stretching one linked copy stretches every copy.\nEach copy stretches along its own sides, so one turned by 90 degrees stretches the other way on the mat. Unlink copies first if they should not follow. Hold Shift while you drag a handle to get the opposite."
             }
             Setting::ScaleHandle => HANDLE_CARD.as_str(),
             Setting::RotateZone => ROTATE_CARD.as_str(),
@@ -2404,13 +2408,13 @@ impl Setting {
             Setting::LassoTool => LASSO_CARD.as_str(),
             Setting::Angle => ANGLE_CARD.as_str(),
             Setting::EachObject => {
-                "Separate shapes (on): the Rotate and Mirror buttons and the % field work on each selected object, the % field from its own top-left corner and the others about its own centre. One dashed frame (off): the selection moves as one piece, like Voltron. A group always counts as one object and turns about its own centre. The Angle field sets the angle of each object on its own, and a group turns as one piece to its own angle. Turning by hand on the mat always turns the selection as one piece."
+                "On: the selected objects turn, flip and scale each on its own. Off: the selection moves as one piece, like Voltron.\nEach turns about its own centre and scales from its own top-left corner. A group counts as one object. The Angle field always turns each object on its own. Turning by hand always turns all as one piece."
             }
             Setting::Search => {
                 "Type a few letters of what you want to do, then pick it from the list or press Enter."
             }
             Setting::CutMode => {
-                "Which lines the knife or the pen follows. Object outlines goes around every shape you see, holes included. All lines follows every line as drawn. Merged outline welds overlapping objects into one piece (they need the same Keep choice, and the weld belongs to the object furthest back). Visible outline leaves out what objects in front cover, so a shared edge is done once. Hover a choice in the list to read more."
+                "Which lines the knife or the pen follows.\nObject outlines goes around every shape you see, holes included. All lines follows every line as drawn. Merged outline makes one piece of overlapping objects with the same Keep; it belongs to the one furthest back. Visible outline leaves out what objects in front cover."
             }
             Setting::Strokes => {
                 "How a drawn line (a stroke) is cut. Centre line cuts along its middle. Outline cuts around its thickness. Auto picks one for each line."
@@ -2425,16 +2429,16 @@ impl Setting {
                 "How often the plotter cuts each line. Thick material may need 2 or 3 passes."
             }
             Setting::ReverseAlternatePasses => {
-                "Cuts every second pass the other way round, which can help with thick or fibrous material. With it on, closed shapes lift the blade between passes, because the blade cannot turn around while it is down. With it off, closed shapes are cut in one go, round and round without lifting."
+                "Cuts every second pass the other way round, which can help with thick or fibrous material.\nOn, closed shapes lift the blade between passes, because the blade cannot turn around while it is down. Off, closed shapes are cut in one go, round and round without lifting."
             }
             Setting::Overcut => {
                 "Overcut: the blade cuts a little past the start, so the shape closes cleanly and the piece comes off the mat."
             }
             Setting::BladeOffset => {
-                "Blade offset: the tip of a drag blade trails behind the centre of the holder by this much. With Host compensation FlatCraft steers around corners to make up for it."
+                "How far the tip of a drag blade trails behind the centre of the holder.\nWith Host compensation FlatCraft steers around corners to make up for it."
             }
             Setting::CornerSpeed => {
-                "FlatCraft slows down before sharp corners and tight curves and speeds up again after them, so the trailing tip of a drag blade has more time to turn. It is meant for small text, stars and other shapes with many corners. Careful cutting takes longer. It never goes faster than the speed you set, and at the plotter's lowest speed there is nothing left to slow down. A pen always draws at one speed."
+                "Slows down before sharp corners and tight curves, so the trailing tip of a drag blade has more time to turn.\nMeant for small text, stars and other shapes with many corners. The cut takes longer. It never goes faster than the speed you set. At the lowest speed nothing changes. A pen always draws at one speed."
             }
             Setting::Keep => {
                 "What you keep after cutting, so the blade starts and turns only in the waste.\nThe waste is what you pull off and throw away. Pieces keeps the cut shapes, like stickers. Stencil keeps the sheet with the holes. Both keeps both sides, like a puzzle."
@@ -2443,7 +2447,7 @@ impl Setting {
                 "Tracing turns the picture into black and white first. Pixels darker than this become cut shapes."
             }
             Setting::AutoThreshold => {
-                "Let FlatCraft pick the threshold: it counts the dark and the light pixels and splits them where they separate best (this is called Otsu's method). A good start for most pictures."
+                "Let FlatCraft pick the threshold. A good start for most pictures.\nIt counts the dark and the light pixels and splits them where they separate best (this is called Otsu's method)."
             }
             Setting::Invert => "Cut the light parts instead of the dark ones.",
             Setting::Despeckle => {
@@ -2465,34 +2469,34 @@ impl Setting {
                 "Who steers the blade around corners. Firmware lets the plotter do it, Host lets FlatCraft do it, None cuts the plain lines."
             }
             Setting::MirrorX => {
-                "Flips the x axis: x runs from the far edge of the mat instead of the near one, and on a roll from the far edge of the roll width on the Job card. Turn it on only when this plotter counts x the other way round (without it, its cuts come out mirrored left to right). The Cameo 2 leaves it off. Not sure? Cut a small F and look at it from the front of the cutter. Upside down, but readable when you turn it: change where the roll comes from, in Machines. Backwards: change Mirror x."
+                "Flips the cut left to right. Turn it on only when this plotter counts x the other way round. Off on the Cameo 2.\nA roll (Job card) flips across its width. Not sure? Cut a small F and look from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines."
             }
             Setting::MirrorY => {
-                "Flips the y axis: y runs from the far end of the mat instead of the start, and on a roll from the end of the part your design uses of the roll you set on the Job card. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off. Not sure? Cut a small F and look at it from the front of the cutter. Upside down, but readable when you turn it: change where the roll comes from, in Machines. Backwards: change Mirror x."
+                "Flips the cut top to bottom. Turn it on only when this plotter counts y the other way round. Off on the Cameo 2.\nA roll (Job card) flips in the used part. Not sure? Cut a small F and look from the cutter's front. Backwards: change Mirror x. Only upside down: change where the roll comes from, in Machines."
             }
             Setting::TrackEnhancingSupport => {
-                "Steady feed: says whether this plotter has track enhancing, a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. A material can only use it when this is on."
+                "Says whether this plotter has track enhancing, which is meant to help long or heavy material run straight.\nIt is a mode for the feed rollers, the rubber wheels that move the mat or sheet. A material can only use Steady feed when this is on."
             }
             Setting::RegistrationMarks => {
-                "Says whether this plotter can find registration marks: small printed marks near the corners of a sheet that the plotter's light sensor looks for, so it can cut around a picture you printed. FlatCraft does not use registration marks yet, so this changes nothing today."
+                "Says whether this plotter can find registration marks. FlatCraft does not use them yet, so this changes nothing today.\nThey are small printed marks near the corners of a sheet. The plotter's light sensor looks for them, so it can cut around a picture you printed."
             }
             Setting::AutoBlade => {
-                "Says whether this plotter sets the blade depth by itself (an auto blade). Without one, like on the Cameo 2, you turn the blade cap by hand to set the depth. FlatCraft does not use this yet, so this changes nothing today."
+                "Says whether this plotter sets the blade depth by itself (an auto blade). FlatCraft does not use this yet, so this changes nothing today.\nWithout one, like on the Cameo 2, you turn the blade cap by hand to set the depth."
             }
             Setting::Calibrated => {
-                "Turn this on once you know the grid values above match this mat exactly. While it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe."
+                "Turn this on once you know the grid values above match this mat exactly.\nWhile it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe."
             }
             Setting::HiddenMat => {
-                "Hides this built-in mat from the mat lists, so you only see the mats you own. Untick it to bring the mat back. A mat in use cannot be hidden: that is a mat an open document cuts on, or the mat new documents start on."
+                "Hides this built-in mat from the mat lists, so you only see the mats you own.\nUntick it to bring the mat back. A mat in use cannot be hidden: that is a mat an open document cuts on, or the mat new documents start on."
             }
             Setting::TrackEnhancing => {
-                "Steady feed turns on track enhancing for this material: a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. It only works when the plotter's own Steady feed box is on too."
+                "Steady feed is meant to help long or heavy material run straight.\nIt turns on track enhancing, a mode for the feed rollers (the rubber wheels that move the mat or sheet). It only works when the plotter's own Steady feed box is on too."
             }
             Setting::Backing => {
-                "The material sits on a backing sheet, like vinyl. Small loose parts stay on it until you lift them with transfer tape. Vinyl, sticker paper and masking film sit on a backing sheet; copy paper and cardstock do not, so there the middle of a stencil's O falls out."
+                "The material sits on a backing sheet, like vinyl. Small loose parts stay on it until you lift them with transfer tape.\nVinyl, sticker paper and masking film sit on a backing sheet; copy paper and cardstock do not, so there the middle of a stencil's O falls out."
             }
             Setting::CutFromBack => {
-                "The material is cut from the back: it lies face down on the mat, like iron-on vinyl with its shiny carrier side down. Its cut must be mirrored (flipped left to right) so the design reads right once it is ironed on. With this on, the Prepare workspace asks how to mirror the cut. It mirrors nothing by itself, and the Layout canvas stays the right way round."
+                "For material that is cut face down, like iron-on vinyl. Prepare then asks how to mirror the cut: this box alone mirrors nothing.\nThe shiny carrier side lies on the mat, so the cut must be flipped left to right to read right once it is ironed on. The Layout canvas stays the right way round."
             }
             Setting::PresetName => {
                 "The name this preset shows in the lists, so you can find it again. It does not change the cut."
@@ -2504,71 +2508,71 @@ impl Setting {
                 "The model name of this plotter, for your own reference. It does not change the cut."
             }
             Setting::Protocol => {
-                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An HPGL preset writes HPGL into a file. An export preset speaks none: it writes an SVG or DXF file that Cricut Design Space, Silhouette Studio or ScanNCut can open, and it cuts there."
+                "The command language the plotter understands.\nGPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An HPGL preset writes HPGL into a file. An export preset writes an SVG or DXF file for Cricut Design Space, Silhouette Studio or ScanNCut, and it cuts there."
             }
             Setting::HpglForm => {
-                "How the HPGL file is laid out. Plain is what most cutters read. With pen select adds SP1 at the start and SP0 at the end, for cutters that wait for a tool. One command per line puts every command on its own line, for cheap cutters that mix up long lines."
+                "How the HPGL file is laid out. Plain is what most cutters read.\nWith pen select adds SP1 at the start and SP0 at the end, for cutters that wait for a tool. One command per line puts every command on its own line, for cheap cutters that mix up long lines."
             }
             Setting::HpglSpeed => {
-                "Send speed (VS) puts a speed into the file. The number is in your cutter's own unit (cm/s or mm/s, see its manual), 1 to 1000. Off, the cutter uses the speed on its panel."
+                "Puts a speed (VS) into the file. Off, the cutter uses the speed on its panel.\nThe number is in your cutter's own unit (cm/s or mm/s, see its manual), 1 to 1000."
             }
             Setting::Dialect => {
-                "Which family of GPGL this plotter speaks. Cameo 1 and 2 share one; the Cameo 3 has its own, with a mat code and a tool number in its commands; the Cameo 4 line (also the Cameo 5, the Pro MK-II and the Portrait 3 and 4) has another one with its own values. Pick the one of your machine: the wrong one sends commands it does not understand."
+                "Which kind of GPGL, the language of Silhouette plotters, this one speaks. The wrong one sends commands it does not understand.\nPick the one of your machine: Cameo 1 and 2 share one, the Cameo 3 has its own, and the Cameo 4 line has another one (also the Cameo 5, the Pro MK-II and the Portrait 3 and 4)."
             }
             Setting::Transport => {
-                "How jobs reach the plotter. USB sends them down the cable: the plotter must be plugged in and switched on, and FlatCraft finds it by the USB ids below. File writes each job into a folder as files, so you can look at it or send it yourself."
+                "How jobs reach the plotter: through the USB cable, or as files in a folder.\nWith USB the plotter must be plugged in and switched on, and FlatCraft finds it by the USB ids below. File writes each job into a folder, so you can look at it or send it yourself."
             }
             Setting::UsbVendorId => {
-                "The number a USB device uses to say who made it (the vendor id), in hex. The Cameo 2 uses 0x0B4D. Change it only for another plotter model."
+                "The number a USB device uses to say who made it (the vendor id), in hex. Change it only for another plotter model.\nThe Cameo 2 uses 0x0B4D."
             }
             Setting::UsbProductId => {
-                "The number a USB device uses to say which model it is (the product id), in hex. The Cameo 2 uses 0x112B. Change it only for another plotter model."
+                "The number a USB device uses to say which model it is (the product id), in hex. Change it only for another plotter model.\nThe Cameo 2 uses 0x112B."
             }
             Setting::FileExtension => {
                 "The ending of the job file names File Output writes, for example gpgl. The readable listing gets .txt added after it."
             }
             Setting::UnitsPerMm => {
-                "How many plotter steps make one millimetre. The Cameo 2 uses 20. Change it only for another plotter model. For small size errors, use Scale x and Scale y."
+                "How many plotter steps make one millimetre. Change it only for another plotter model.\nThe Cameo 2 uses 20. For small size errors, use Scale x and Scale y."
             }
             Setting::ScaleX => {
-                "Stretches every cut along x (across the carriage) by this factor: 1 is true size, 1.01 is 1 % longer. Change it when a measured test cut is a little too long or too short that way."
+                "Stretches every cut along x (across the carriage) by this factor: 1 is true size, 1.01 is 1 % longer.\nChange it when a measured test cut is a little too long or too short that way."
             }
             Setting::ScaleY => {
-                "Stretches every cut along y (the direction the mat feeds) by this factor: 1 is true size, 1.01 is 1 % longer. Change it when a measured test cut is a little too long or too short that way."
+                "Stretches every cut along y (the direction the mat feeds) by this factor: 1 is true size, 1.01 is 1 % longer.\nChange it when a measured test cut is a little too long or too short that way."
             }
             Setting::SpeedRange => {
-                "The lowest or highest speed this plotter accepts. A material or job asking for a speed outside it is refused. The Cameo 2 takes 1 to 10."
+                "The lowest or highest speed this plotter accepts. A material or job asking for a speed outside it is refused.\nThe Cameo 2 takes 1 to 10."
             }
             Setting::ForceRange => {
-                "The lowest or highest force this plotter accepts. A material or job asking for a force outside it is refused. The Cameo 2 takes 1 to 33."
+                "The lowest or highest force this plotter accepts. A material or job asking for a force outside it is refused.\nThe Cameo 2 takes 1 to 33."
             }
             Setting::PassesRange => {
-                "The fewest or most passes this plotter allows. A material or job asking for a number outside it is refused. The Cameo 2 allows 1 to 20."
+                "The fewest or most passes this plotter allows. A material or job asking for a number outside it is refused.\nThe Cameo 2 allows 1 to 20."
             }
             Setting::FlattenTolerance => {
-                "Curves are cut as many short straight lines. This is how far those lines may stray from the true curve, in millimetres. Smaller is smoother but sends more points. Filled shapes thinner than this are not cut."
+                "How far the cut may stray from a true curve, in millimetres. Filled shapes thinner than this are not cut.\nCurves are cut as many short straight lines. Smaller is smoother but sends more points."
             }
             Setting::FcValue => {
-                "The number FlatCraft sends to the plotter (the FC command) so its firmware steers the blade around corners. 18 is the usual value for the standard blade; 0 turns it off. FlatCraft accepts 0 to 99, and a stored 100 stays."
+                "The number FlatCraft sends to the plotter, so the plotter itself steers the blade around corners. 0 turns it off.\nIt is the FC command, and 18 is the usual value for the standard blade. FlatCraft accepts 0 to 99, and a stored 100 stays."
             }
             Setting::HostOffset => {
-                "How far the blade tip trails behind the centre of the holder, in millimetres, for Host compensation (FlatCraft steers the blade itself). FlatCraft steers with this value. The simulator uses the blade offset, your real blade; when the two differ, the job says so."
+                "How far the blade tip trails behind the centre of the holder, in millimetres. With Host compensation FlatCraft steers the blade with this value.\nThe simulator uses the blade offset, your real blade; when the two differ, the job says so."
             }
             Setting::PivotThreshold => {
-                "For Host compensation: at a corner that turns more than this many degrees, the blade swivels before the next line. 0 swivels at every corner. The Fast cut strategy uses at least 0.5 degrees."
+                "At a corner that turns more than this many degrees, the blade swivels before the next line. 0 swivels at every corner.\nIt counts for Host compensation. The Fast cut strategy uses at least 0.5 degrees."
             }
             Setting::RingDirection => {
-                "Which way round the blade cuts closed shapes (rings, like a circle or the outline of a letter), as you see them on the canvas: counter-clockwise (against the hands of a clock) or clockwise. A drag blade trails behind its holder, so cutting every ring the same way gives the same kind of corner everywhere. Counter-clockwise is the usual choice. Change it only when test cuts come out cleaner the other way. It only changes the order of the points, never the shape."
+                "Which way round the blade cuts closed shapes, like a circle or the outline of a letter, as you see them on the canvas.\nCounter-clockwise (against the hands of a clock) is the usual choice. All the same way gives the same corners everywhere. Change it only when test cuts come out cleaner. It never changes the shape."
             }
             Setting::CornerMode => {
-                "What the blade does at a sharp corner when FlatCraft steers it (Host knife compensation). Turn in place (an arc, also called swivel): the blade stays down and turns on the spot around the corner point. Fine for vinyl and thin paper. Lift and overshoot: the blade cuts a little past the corner, lifts, and starts the next line fresh. Thick or dense material like heavy card holds a buried blade so tight that it turns badly, and this gives cleaner corners there. FlatCraft only overshoots where the extra cut lands in the waste, and curves are never lifted. With Firmware compensation the plotter handles corners itself, so this changes nothing there."
+                "What the blade does at a sharp corner: turn on the spot, or cut a little past it and lift.\nTurn in place is fine for vinyl and thin paper. Lift and overshoot gives cleaner corners in thick material like heavy card. The extra cut lands in the waste. It counts only when FlatCraft steers the blade (Host knife compensation)."
             }
             Setting::CornerOvershoot => {
-                "For Lift and overshoot: how far the blade cuts past a sharp corner before it lifts, in millimetres. The overshoot is the small extra cut beyond the corner; it makes sure the corner is cut through. 0.1 mm is the usual value. It always lands in the waste."
+                "For Lift and overshoot: how far the blade cuts past a sharp corner before it lifts, in millimetres.\nThe small extra cut makes sure the corner is cut through. 0.1 mm is the usual value. It always lands in the waste."
             }
             Setting::MatName => "The name this mat shows in the mat lists.",
             Setting::MatKind => {
-                "Mat is a sticky cutting mat with a printed grid. No mat is material fed in on its own; FlatCraft then cuts it in bands from front to back, so the rollers never pull it back by more than a band."
+                "Mat is a sticky cutting mat with a printed grid. No mat is material fed in on its own.\nWithout a mat FlatCraft cuts in bands from front to back, so the rollers never pull the material back by more than a band."
             }
             Setting::MatWidth => {
                 "The real width of the whole mat or sheet, edge to edge, in millimetres. Measure it with a ruler."
@@ -2577,10 +2581,10 @@ impl Setting {
                 "The real length of the whole mat or sheet, edge to edge, in millimetres. Measure it with a ruler."
             }
             Setting::GridOriginX => {
-                "Where the printed grid starts on the mat, from its left edge, in millimetres. FlatCraft's 0,0 is the grid's 0,0, so a wrong value moves every cut."
+                "Where the printed grid starts on the mat, from its left edge, in millimetres. A wrong value moves every cut.\nFlatCraft's 0,0 is the grid's 0,0."
             }
             Setting::GridOriginY => {
-                "Where the printed grid starts on the mat, from its top edge, in millimetres. FlatCraft's 0,0 is the grid's 0,0, so a wrong value moves every cut."
+                "Where the printed grid starts on the mat, from its top edge, in millimetres. A wrong value moves every cut.\nFlatCraft's 0,0 is the grid's 0,0."
             }
             Setting::GridWidth => {
                 "The width of the printed grid, in millimetres. Cuts stay inside the grid, 5 mm inside while the mat is not calibrated."
@@ -2589,74 +2593,74 @@ impl Setting {
                 "The height of the printed grid, in millimetres. Cuts stay inside the grid, 5 mm inside while the mat is not calibrated."
             }
             Setting::MatColour => {
-                "The colour FlatCraft paints this mat in on screen, so it looks like yours. Use default follows the mat colour from Settings > Appearance, which differs for the light and the dark theme. Pick Custom when this mat has its own look, for example a green cutting mat. It does not change the cut."
+                "The colour FlatCraft paints this mat in on screen, so it looks like yours. It does not change the cut.\nUse default follows the mat colour from Settings > Appearance, which differs for the light and the dark theme. Pick Custom when this mat has its own look, for example a green cutting mat."
             }
             Setting::MatColourHex => {
-                "The mat colour as a hex code, like #336699: two digits each for red, green and blue. Type one to change the colour. Dimmed while the mat uses the default colour."
+                "The mat colour as a hex code, like #336699. Type one to change the colour.\nTwo digits each stand for red, green and blue. It is dimmed while the mat uses the default colour."
             }
             Setting::BladeDepthHint => {
-                "A note on how far to set a manual blade for this material, for example 3. The job settings show it as a reminder; FlatCraft does not send it to the plotter."
+                "A note on how far to set a manual blade for this material, for example 3.\nThe job settings show it as a reminder; FlatCraft does not send it to the plotter."
             }
             Setting::WeedBox => {
-                "Weeding means peeling away the vinyl you do not need, so only your design stays on the backing. The weed box is a rectangle cut around the whole design: the waste outside it stays on the sheet for the next job, and the waste inside comes off in one go. Turn it on for stickers, decals and iron-on vinyl."
+                "Cuts a rectangle around the whole design, so the waste inside it comes off in one go. Good for stickers, decals and iron-on vinyl.\nWeeding means peeling away the vinyl you do not need, so only your design stays on the backing. The waste outside the box stays on the sheet for the next job."
             }
             Setting::WeedMargin => {
-                "How far the weed box stays from the design, in millimetres. A few millimetres give you an edge to grab when you start peeling. It is at least 1 mm, so the box never touches the design. It also sets how far the weed lines reach past the design, even with the box off."
+                "How far the weed box stays from the design, in millimetres.\nA few millimetres give you an edge to grab. At least 1 mm, so the box never touches the design. The weed lines reach as far past the design, even with the box off."
             }
             Setting::WeedPerObject => {
-                "One weed box around each object instead of one around everything. Handy when the objects lie far apart: each one is weeded on its own and less waste is lifted. Boxes that would overlap, touch another object or come closer than 5 mm to each other become one box, so no thin strip is left between two cuts. A group counts as one object and gets one box."
+                "One weed box around each object instead of one around everything. Handy when the objects lie far apart.\nLess waste is lifted. Boxes that would overlap, touch another object or come closer than 5 mm to each other become one box, so no thin strip is left. A group counts as one object and gets one box."
             }
             Setting::WeedLines => {
-                "Weed lines are straight cuts through the waste, so a big area of waste comes off in strips instead of one sheet that tears and sticks to itself. Lines run across the waste around your design, up to the weed box margin; with one box per object, only inside the boxes. They stop more than 1 mm before every cut of the design and never cut inside a shape: letters keep their insides, weed those by hand. Horizontal lines run across the mat, vertical lines along it, and Both makes a grid."
+                "Straight cuts through the waste, so a big area comes off in strips instead of one sheet that tears.\nThey stop before every cut of the design and never cut inside a shape: weed the insides of letters by hand. Horizontal lines run across the mat, vertical lines along it, and Both makes a grid."
             }
             Setting::WeedSpacing => {
                 "The distance between weed lines, in millimetres. Smaller gives smaller strips that are easier to peel, but more cutting. 20 mm suits most vinyl."
             }
             Setting::Snap => SNAP_CARD.as_str(),
             Setting::SnapTo => {
-                "Pick what Snap lines things up with: the grid, the centres or edges of other objects, equal gaps, equal sizes and the edges of the cutting area."
+                "Pick what Snap lines things up with: the grid, centres or edges of other objects, equal gaps, equal sizes or edges of the cutting area."
             }
             Setting::SnapGrid => {
-                "Lines the edges and the middle of what you drag up with the grid printed on the mat, every 10 mm. Good for placing things by the numbers on your real mat. Zoomed far out, the grid lines sit too close to pull, so zoom in to snap to them."
+                "Lines the edges and the middle of what you drag up with the grid printed on the mat, every 10 mm.\nGood for placing things by the numbers on your real mat. Zoomed far out, the grid lines sit too close to pull, so zoom in to snap to them."
             }
             Setting::SnapObjectCentres => {
                 "Lines what you drag up with the middle of other objects, across or down. Good for centring a tag under a title."
             }
             Setting::SnapObjectEdges => {
-                "Lines what you drag up with the edges of other objects: left, right, top and bottom. Good for rows of stickers that start on one line."
+                "Lines what you drag up with the edges of other objects: left, right, top and bottom.\nGood for rows of stickers that start on one line."
             }
             Setting::SnapMatEdges => {
                 "Lines what you drag up with the edges of the cutting area, the part of the mat the blade can reach."
             }
             Setting::SnapEqualSpacing => {
-                "When you move something into a row or a column, it stops where the gap to its neighbour is as wide as a gap that is already there, or right in the middle between two neighbours. Small marks show the equal gaps and their width in mm. Good for a row of tags with the same space between them."
+                "What you drag stops where its gap is as wide as one that is already there, or in the middle between two neighbours.\nSmall marks show the equal gaps and their width in mm. Good for a row of tags with the same space between them."
             }
             Setting::SnapMatchingSizes => {
-                "When you resize, the side you drag stops where the width or the height is the same as another object's. Small marks show both sizes. Good for making a set of labels the same size by hand."
+                "When you resize, the side you drag stops where the width or the height is the same as another object's.\nSmall marks show both sizes. Good for making a set of labels the same size by hand."
             }
             Setting::SnapDistance => {
-                "How close, in screen pixels, a dragged edge or centre has to come to a line before it snaps onto it. Pixels on the screen, not millimetres, so it feels the same at every zoom. Bigger catches sooner, smaller lets you place closer to a line without snapping. 8 is the default."
+                "How close a dragged edge or centre has to come to a line before it snaps onto it, in screen pixels.\nIt feels the same at every zoom. Bigger catches sooner, smaller lets you place closer to a line without snapping. 8 is the default."
             }
             Setting::ShapeHidden => super::inspector::shape::HIDDEN_CARD,
             Setting::ShapeReset => super::inspector::shape::RESET_CARD,
             Setting::ShapesEdited => super::inspector::shape::SHAPES_EDITED_CARD,
             Setting::MaterialGroup => {
-                "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Whether the cut is mirrored comes from Cut from the back, not from the group."
+                "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other.\nWhether the cut is mirrored comes from Cut from the back, not from the group."
             }
             Setting::MatTack => {
-                "The mat this material likes. Tack is how sticky the cutting mat is: light for thin paper and vellum, so it comes off without tearing; standard for vinyl and most card; strong for heavy card and stiff sheets that would shift. Only a recommendation: FlatCraft shows it and never sends it."
+                "The mat this material likes. Only a recommendation: FlatCraft shows it and never sends it.\nTack is how sticky the cutting mat is: light for thin paper and vellum, so it comes off without tearing; standard for vinyl and most card; strong for heavy card and stiff sheets that would shift."
             }
             Setting::PresetTips => {
-                "Tips that come with this built-in material: which side goes up, and how to weed. A preset made from it keeps them. Write your own experience in the notes below."
+                "Tips that come with this built-in material: which side goes up, and how to weed.\nA preset made from it keeps them. Write your own experience in the notes below."
             }
             Setting::PresetNotes => {
-                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked. On a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
+                "Your own notes on this preset: what worked, what to watch out for. The job settings show them whenever this preset is picked.\nOn a built-in preset they are kept in your own settings folder, so the preset itself stays as it ships. Agents can read them but never change them."
             }
             Setting::AddOverride => {
-                "Pick a plotter to give this material its own speed, force, passes, overcut or corner mode on that plotter only. Everything you leave alone keeps the material's value."
+                "Pick a plotter to give this material its own speed, force, passes, overcut or corner mode on that plotter only.\nEverything you leave alone keeps the material's value."
             }
             Setting::OverrideSet => {
-                "Tick this to use a different value with this one plotter. While it is ticked, the value next to it counts for that plotter; untick it and the material's own value applies again."
+                "Tick this to use a different value with this one plotter.\nWhile it is ticked, the value next to it counts for that plotter; untick it and the material's own value applies again."
             }
         }
     }
@@ -2673,7 +2677,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.move",
         "dx_mm",
-        "How far the selection moves to the right. A minus number moves it to the left. With Copy on, each copy sits this far from the one before.",
+        "How far the selection moves to the right. A minus number moves it to the left.\nWith Copy on, each copy sits this far from the one before.",
     ),
     (
         "object.move",
@@ -2708,7 +2712,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.rotate",
         "about",
-        "As one group: the selection turns about its common centre, like Voltron, so the layout turns with it. Each about its own centre: every object spins where it is. OK also sets the Each object switch on the ribbon.",
+        "As one group turns the selection about its common centre, like Voltron. Each about its own centre spins every object where it is.\nOK also sets the Each object switch on the ribbon.",
     ),
     (
         "object.copies",
@@ -2738,7 +2742,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.copies",
         "linked",
-        "One design, many bodies, like the Clone Army: the copies share the source, the cut options, the keep mode and the scale. Each keeps its own place, rotation and mirror.",
+        "The copies share the source, the cut options, the keep mode and the scale: one design, many bodies, like the Clone Army.\nEach keeps its own place, rotation and mirror.",
     ),
     (
         "object.circular_copies",
@@ -2748,7 +2752,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.circular_copies",
         "total_deg",
-        "How far around the circle the copies spread. Only a full turn (360 deg) shares them out evenly. A smaller angle puts the last copy at the end of the arc.",
+        "How far around the circle the copies spread. Only a full turn (360 deg) shares them out evenly.\nA smaller angle puts the last copy at the end of the arc.",
     ),
     (
         "pattern.circular",
@@ -2788,37 +2792,37 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.offset",
         "side",
-        "Where the new outline goes. Outside: around the outside, a bit bigger: a sticker border or a backing piece. Inside: inside the edge, a bit smaller: thinner letters or an inset. Thin parts can disappear. Both sides: two cuts, one outside and one inside: a band that follows the edge, like a frame.",
+        "Where the new outline goes. Outside is a bit bigger, inside a bit smaller. Inside, thin parts can disappear.\nOutside makes a sticker border or a backing piece, inside thinner letters or an inset. Both sides makes two cuts: a band that follows the edge, like a frame.",
     ),
     (
         "object.offset",
         "corners",
-        "Round turns corners into smooth arcs, kind to the blade and easy to peel. Sharp keeps them pointed like the original; a very sharp tip is cut off flat so it does not shoot out. Round is the safe bet for stickers.",
+        "Round turns corners into smooth arcs, the safe bet for stickers. Sharp keeps them pointed like the original.\nRound is kind to the blade and easy to peel. With Sharp, a very sharp tip is cut off flat so it does not shoot out.",
     ),
     (
         "object.offset",
         "ends",
-        "How the thick line looks where the line ends. Round ends like a felt pen, Square goes past the end with corners, Flat stops exactly where the line stops.",
+        "How the thick line looks where the line ends.\nRound ends like a felt pen, Square goes past the end with corners, Flat stops exactly where the line stops.",
     ),
     (
         "object.offset",
         "fill_holes",
-        "Ignores the holes of the original, like the middle of an O, so the outline goes only around the outside. Keep it on for stickers that peel off in one piece.",
+        "Ignores the holes of the original, like the middle of an O, so the outline goes only around the outside.\nKeep it on for stickers that peel off in one piece.",
     ),
     (
         "object.offset",
         "one_outline",
-        "One outline around everything selected instead of one per object. Pieces closer than twice the distance merge into one shape. Use it for a design made of several pieces that should become one sticker. Together we stand.",
+        "One outline around everything selected instead of one per object.\nPieces closer than twice the distance merge into one shape. Use it for a design made of several pieces that should become one sticker.",
     ),
     (
         "object.offset",
         "cut_original",
-        "Off: only the outline is cut, and the original shows greyed out as a guide. On: the original is cut too, inside its outline. Later a pen can draw the original while the blade cuts the outline; for now the blade cuts both.",
+        "Off: only the outline is cut, and the original shows greyed out as a guide. On: the original is cut too, inside its outline.\nPut the original into a step with a pen, and the pen draws it while the blade cuts the outline.",
     ),
     (
         "arrange.auto",
         "spacing_mm",
-        "The gap left between packed objects, and between them and the objects that stay. 0 lets them touch. A pinned Arrange once uses it too. It starts with \"Distance between objects\" in Settings.",
+        "The gap left between packed objects, and between them and the objects that stay. 0 lets them touch.\nA pinned Arrange once uses it too. It starts with \"Distance between objects\" in Settings.",
     ),
     (
         "arrange.auto",
@@ -2828,7 +2832,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "arrange.auto",
         "allow_turning",
-        "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
+        "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction.\nThat is wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
     ),
     (
         "object.auto_bridges",
@@ -2838,22 +2842,22 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.auto_bridges",
         "direction",
-        "Which way the bridges run. Shortest takes the shortest way across the cut. Horizontal and Vertical run straight across or down, through the middle of each part, for a tidy stencil look.",
+        "Which way the bridges run.\nShortest takes the shortest way across the cut. Horizontal and Vertical run straight across or down, through the middle of each part, for a tidy stencil look.",
     ),
     (
         "object.auto_bridges",
         "per_island",
-        "How many bridges hold each part that would fall out. 1 is enough to keep it. 2 (on opposite sides) keeps it flat and steady when you paint over the stencil.",
+        "How many bridges hold each part that would fall out. 1 is enough to keep it.\n2 (on opposite sides) keeps it flat and steady when you paint over the stencil.",
     ),
     (
         "object.auto_bridges",
         "join_pieces",
-        "Treats separate pieces as parts to hold too: every piece but the largest gets bridged to the rest, so cut-out letters come off the mat as one word. Starts on when every selected object is kept as Pieces.",
+        "Holds separate pieces too: every piece but the largest gets bridged to the rest, so cut-out letters come off the mat as one word.\nIt starts on when every selected object is kept as Pieces.",
     ),
     (
         "object.auto_bridges",
         "replace",
-        "Deletes the bridges Auto bridges made before on these objects and puts the new ones in their place. Bridges you drew or changed by hand always stay. Turn it off to add the new ones next to the old.",
+        "Deletes the bridges Auto bridges made before on these objects and puts the new ones in their place.\nBridges you drew or changed by hand always stay. Turn it off to add the new ones next to the old.",
     ),
     (
         "group.auto_arrange",
@@ -2863,17 +2867,17 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "group.auto_arrange",
         "across",
-        "Where each row sits in the frame: at the left, in the middle, at the right, or spread from edge to edge. With Spread the last of several rows starts at the left, like the last line of a paragraph. A single row of two or more objects is spread too.",
+        "Where each row sits in the frame: at the left, in the middle, at the right, or spread from edge to edge.\nWith Spread the last of several rows starts at the left, like the last line of a paragraph. A single row of two or more objects is spread too.",
     ),
     (
         "group.auto_arrange",
         "down",
-        "Where the rows sit in the frame: at the top, in the middle, at the bottom, or spread from top to bottom (a single row stays at the top). Inside a row the objects line up the same way: at the top, in the middle or at the bottom. With Spread they line up at the top.",
+        "Where the rows sit in the frame: at the top, in the middle, at the bottom, or spread from top to bottom.\nInside a row the objects line up the same way, with Spread at the top. A single row stays at the top with Spread.",
     ),
     (
         "group.auto_arrange",
         "spacing_mm",
-        "The gap between the objects, and from other objects on the mat when Arrange around others is on. 0 lets them touch. A new group starts with \"Distance between objects\" in Settings, a group you already have keeps its own.",
+        "The gap between the objects, and from other objects on the mat when Arrange around others is on. 0 lets them touch.\nA new group starts with \"Distance between objects\" in Settings, a group you already have keeps its own.",
     ),
     (
         "group.auto_arrange",
@@ -2883,7 +2887,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "group.auto_arrange",
         "allow_turning",
-        "Lets the group turn objects by 90 degrees when that fits more of them. Switch it off for material with a direction, like wood grain, a pattern or holographic vinyl.",
+        "Lets the group turn objects by 90 degrees when that fits more of them.\nSwitch it off for material with a direction, like wood grain, a pattern or holographic vinyl.",
     ),
     (
         "group.auto_arrange",
