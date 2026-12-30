@@ -137,4 +137,6 @@ pub struct ShapePacking<K> {
     /// How many whole passes were done. With 0 the work was not enough for
     /// even one: nothing is placed, and `did_not_fit` tells nothing.
     pub passes: usize,
+    /// The work ended before all the passes were done.
+    pub ran_out: bool,
 }

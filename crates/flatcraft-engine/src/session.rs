@@ -12,6 +12,7 @@ const TOO_LARGE: &str = "That would put an object more than 1 km from the mat, o
 /// A command result whose linked copies no longer match (a bug).
 const LINKS_DRIFTED: &str = "That would make linked copies differ from each other, so nothing was changed. This is a bug, please report it.";
 
+use flatcraft_core::auto_arrange::AutoArrange;
 use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, ObjectId, StepId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
@@ -21,9 +22,11 @@ use flatcraft_import::text::library::FontLibrary;
 use kurbo::Rect;
 use thiserror::Error;
 
+use crate::auto_group::shapes::Shaping;
 use crate::cut_list::CutList;
-use crate::cutgeom::CutGeometry;
+use crate::cutgeom::{CutGeometry, Knife};
 use crate::destination::Goes;
+use crate::earlier::around::Around;
 use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
@@ -245,6 +248,9 @@ pub struct DocState {
     bounds_cache: HashMap<ObjectId, BoundsEntry>,
     /// The burst of coalescing moves whose undo step is the newest one.
     burst: Option<Burst>,
+    /// The groups by shape that wait for the end of a run of moves
+    /// ([`Session::settle_moves`]).
+    waiting: Option<Waiting>,
     /// The cut geometry last built for this document, with its key (see
     /// [`DocState::cut_geometry`]). Behind a lock so a reader that holds
     /// the session only for reading can fill it.
@@ -277,6 +283,25 @@ pub struct CacheKey {
     pub material_id: String,
     pub tol: f64,
     pub min_width_mm: f64,
+}
+
+/// Groups by shape that something was moved beside, step by step.
+#[derive(Debug, Clone)]
+struct Waiting {
+    /// What moves, see [`run_of_moves`].
+    run: String,
+    groups: Vec<ObjectId>,
+}
+
+/// The run of moves that a command of the window goes on with: it moves the
+/// same things under one `coalesce_key`, as the arrow keys do. `None` for
+/// everything else, and for an agent, who reads the answer of every move.
+fn run_of_moves(id: &str, params: &serde_json::Value, origin: Origin) -> Option<String> {
+    let moves = origin == Origin::User && matches!(id, "object.move" | "shape.move");
+    let key = params.get("coalesce_key").filter(|key| key.is_string());
+    key.filter(|_| moves)?;
+    let what = ["coalesce_key", "ids", "id", "shapes"].map(|name| params.get(name));
+    Some(format!("{id} {what:?}"))
 }
 
 /// A run of `object.move` calls with one `coalesce_key` that share one
@@ -319,7 +344,7 @@ struct BoundsEntry {
 }
 
 impl BoundsKey {
-    fn of(o: &Object, min_width: crate::cutgeom::Knife) -> Self {
+    fn of(o: &Object, min_width: Knife) -> Self {
         Self {
             geometry: Arc::as_ptr(&o.geometry) as usize,
             transform: o.transform,
@@ -360,6 +385,7 @@ impl Clone for DocState {
             revision: self.revision,
             bounds_cache: self.bounds_cache.clone(),
             burst: self.burst.clone(),
+            waiting: self.waiting.clone(),
             cut_cache: Mutex::new(self.cut_cache_entry()),
             sheet_cache: Mutex::default(),
         }
@@ -392,6 +418,7 @@ impl DocState {
             revision: 0,
             bounds_cache: HashMap::new(),
             burst: None,
+            waiting: None,
             cut_cache: Mutex::default(),
             sheet_cache: Mutex::default(),
         }
@@ -502,7 +529,7 @@ impl DocState {
     /// knife whose narrowest feature is `min_width`. Only objects whose
     /// geometry, transform or cut options (or the width) changed since the
     /// last call are computed again.
-    pub fn placed_bounds_all(&mut self, min_width: crate::cutgeom::Knife) -> Vec<Option<Rect>> {
+    pub fn placed_bounds_all(&mut self, min_width: Knife) -> Vec<Option<Rect>> {
         let cache = &mut self.bounds_cache;
         let objects = &self.document.objects;
         let alive: std::collections::HashSet<_> = objects.iter().map(|o| o.id).collect();
@@ -658,6 +685,7 @@ impl DocState {
             revision: self.revision,
             bounds_cache: self.bounds_cache.clone(),
             burst: None,
+            waiting: None,
             cut_cache: Mutex::new(self.cut_cache_entry()),
             sheet_cache: Mutex::default(),
         }
@@ -998,6 +1026,9 @@ pub struct Session {
     /// The [`ProfileStore::revision`] the last
     /// [`Session::refresh_arrangements`] saw.
     arranged_profiles: u64,
+    /// The materials it saw: their revision and the default one. They say what
+    /// is cut the other way round.
+    arranged_materials: (u64, String),
     /// The newest finished sends to the simulator, oldest first, at most
     /// [`SIMULATOR_SENDS_KEPT`].
     simulator_sends: std::collections::VecDeque<SimulatorSendNote>,
@@ -1044,6 +1075,8 @@ pub struct Session {
     pub(crate) earlier_call: Option<Arc<crate::earlier::around::Named>>,
     /// The outlines of shapes that were packed by shape.
     pub(crate) outlines: crate::by_shape::Outlines,
+    /// What the groups by shape took of their work in the command that runs.
+    pub(crate) shape_spent: crate::auto_group::shapes::Spent,
     /// What stops the command that runs in this scratch session.
     pub(crate) pace: Option<Arc<crate::handwriting::Pace>>,
     /// Tests only: runs in the compute step of every command that runs off
@@ -1190,6 +1223,7 @@ impl Session {
         let arranged_profiles = profiles.revision();
         let profiles_dir = profiles.user_dir().to_path_buf();
         let materials = crate::materials::MaterialsState::load(&config_dir);
+        let arranged_materials = (materials.revision, prefs.default_material.clone());
         let (machines, unread) = Machines::load_reporting(&config_dir);
         let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
         machines_watch.started_with(&config_dir, unread.as_ref());
@@ -1230,6 +1264,7 @@ impl Session {
             save_gate: Arc::default(),
             cut_log_rev: 0,
             arranged_profiles,
+            arranged_materials,
             machine_picks: Default::default(),
             machine_keeps: Default::default(),
             goes: Default::default(),
@@ -1248,6 +1283,7 @@ impl Session {
             earlier_known: Vec::new(),
             earlier_call: None,
             outlines: Default::default(),
+            shape_spent: Default::default(),
             pace: None,
             unlocked_hook: None,
         };
@@ -1312,6 +1348,7 @@ impl Session {
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
             arranged_profiles: self.profiles.revision(),
+            arranged_materials: self.arranged_materials.clone(),
             simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
             materials: self.materials.clone(),
@@ -1327,6 +1364,7 @@ impl Session {
             earlier_known: self.earlier_known.clone(),
             earlier_call: self.earlier_call.clone(),
             outlines: self.outlines.clone(),
+            shape_spent: Default::default(),
             pace: None,
             unlocked_hook: None,
         }
@@ -2327,53 +2365,114 @@ impl Session {
     /// Arranges the Auto-arrange groups of every open document again after
     /// a preset edit in Settings, which is no command: the knife of a
     /// plotter may have changed, so every group's member boxes may have.
-    /// Does nothing while the presets are as the last call saw them. A
+    /// The same for an edit of a material: what is cut from the back may be
+    /// mirrored now, and the groups by shape look at that.
+    /// Does nothing while both are as the last call saw them. A
     /// document that changes gets one undo step and is marked as changed.
     /// Returns true when anything changed. Only the window calls it, once
     /// per frame; undo, redo, open and new never do, so they never record
     /// a step or clear redo.
     pub fn refresh_arrangements(&mut self) -> bool {
         let revision = self.profiles.revision();
-        if revision == self.arranged_profiles {
+        let knife_changed = revision != self.arranged_profiles;
+        let (seen, default) = &self.arranged_materials;
+        let materials_changed =
+            *seen != self.materials.revision || *default != self.prefs.default_material;
+        if !(knife_changed || materials_changed) {
             return false;
         }
+        self.settle_moves();
         self.arranged_profiles = revision;
+        self.arranged_materials = (self.materials.revision, self.prefs.default_material.clone());
         let mut changed = false;
         for index in 0..self.docs.len() {
-            let document = &self.docs[index].document;
-            if !document.groups.iter().any(|g| g.auto_arrange.is_some()) {
+            let asks = |a: &AutoArrange| knife_changed || a.by_shape();
+            let mut groups = self.docs[index].document.groups.iter();
+            if !groups.any(|g| g.auto_arrange.as_ref().is_some_and(asks)) {
                 continue;
             }
-            let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
-            let earlier = crate::earlier::around::Around::of(self, &self.docs[index]);
-            let shaping = crate::auto_group::shapes::Shaping::of(self, document);
+            let before = self.arrange_again(index, |document, before, knife, earlier, with| {
+                with.job_changed = true;
+                crate::auto_group::pass::run(document, before, knife, knife_changed, earlier, with);
+            });
+            let Some(before) = before else {
+                continue;
+            };
             let state = &mut self.docs[index];
-            let before = state.document.clone();
-            let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
-            let seed = state.cached_cut_geometry();
-            let document = &mut state.document;
-            // A panic leaves the document as it was.
-            let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::auto_group::pass::run(document, &before, knife, true, &earlier, &shaping);
-                crate::projection::follow_chain(document, Some(&before), None);
-                crate::bridge::follow::follow(document, &before, knife, seed);
-            }));
-            if passes.is_err() {
-                state.restore_document(before);
-                state.prune_selection();
-                continue;
-            }
-            if same_document(&before, &state.document) {
-                continue;
-            }
             state.undo.record(before);
             state.touch();
             state.dirty = true;
-            crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
-            state.prune_selection();
             changed = true;
         }
         changed
+    }
+
+    /// Arranges the groups by shape that waited while something was moved beside
+    /// them step by step ([`run_of_moves`]): it is packed once, at the end, and
+    /// belongs to the undo step of the moves. The window calls it when the keys
+    /// are quiet, and every other command before it runs, so nobody ever reads
+    /// a design with groups that still wait. Returns true when anything changed.
+    pub fn settle_moves(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.docs.len() {
+            let Some(waiting) = self.docs[index].waiting.take() else {
+                continue;
+            };
+            let before = self.arrange_again(index, |document, _, knife, earlier, with| {
+                let groups = waiting.groups;
+                crate::auto_group::pass::arrange_these(document, groups, knife, earlier, with);
+            });
+            if before.is_some() {
+                let state = &mut self.docs[index];
+                state.touch();
+                state.end_burst();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Runs `pass` over the Auto-arrange groups of the document at `index`
+    /// outside of a command, and then what follows the objects it moved. Gives
+    /// the document as it was, `None` when nothing changed. A panic leaves it as
+    /// it was.
+    fn arrange_again(
+        &mut self,
+        index: usize,
+        pass: impl FnOnce(&mut Document, &Document, Knife, &Around, &mut Shaping),
+    ) -> Option<Document> {
+        self.shape_spent = Default::default();
+        let document = &self.docs[index].document;
+        let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
+        let earlier = Around::of(self, &self.docs[index]);
+        let mut shaping = Shaping::of(self, document);
+        let state = &mut self.docs[index];
+        let before = state.document.clone();
+        let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
+        let seed = state.cached_cut_geometry();
+        let document = &mut state.document;
+        let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pass(document, &before, knife, &earlier, &mut shaping);
+            crate::projection::follow_chain(document, Some(&before), None);
+            crate::bridge::follow::follow(document, &before, knife, seed);
+        }));
+        if passes.is_err() {
+            state.restore_document(before);
+            state.prune_selection();
+            return None;
+        }
+        if same_document(&before, &state.document) {
+            return None;
+        }
+        crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
+        state.prune_selection();
+        Some(before)
+    }
+
+    /// What arranging groups by shape took in this session, for tests.
+    #[doc(hidden)]
+    pub fn shape_work(&self) -> crate::by_shape::Took {
+        self.outlines.took()
     }
 
     /// Called by a mutating command whose run changed nothing the user would
@@ -2409,6 +2508,12 @@ impl Session {
             return Err(CommandError::InvalidParams(why));
         }
         self.follow_machines();
+        // Only the next step of the same run of moves leaves a group waiting.
+        let run = run_of_moves(command.id(), &params, origin);
+        let goes_on = |w: &Waiting| run.as_ref() == Some(&w.run);
+        if !self.doc().waiting.as_ref().is_some_and(goes_on) {
+            self.settle_moves();
+        }
         if command.mutates_document() || command.changes_session() {
             self.note_in_use();
         }
@@ -2439,7 +2544,7 @@ impl Session {
         // same for handwriting.
         let last_text = self.last_text.clone();
         let last_handwriting = self.last_handwriting;
-        let result = self.run_mutating(command, params, origin);
+        let result = self.run_mutating(command, params, origin, run);
         if result.is_err() {
             self.clipboard = clipboard;
             self.last_text = last_text;
@@ -2450,12 +2555,14 @@ impl Session {
 
     /// [`Session::run_command`] of a command that changes the active
     /// document: it is put back when the command fails, panics or breaks
-    /// a check after it.
+    /// a check after it. While a `run` of moves goes on, the groups by shape
+    /// wait ([`Session::settle_moves`]).
     fn run_mutating(
         &mut self,
         command: &dyn registry::Command,
         params: serde_json::Value,
         origin: Origin,
+        run: Option<String>,
     ) -> Result<serde_json::Value, CommandError> {
         let index = self.active;
         let doc_id = self.docs[index].id();
@@ -2471,6 +2578,8 @@ impl Session {
             .collect();
         self.no_user_change = false;
         self.coalesce = None;
+        self.shape_spent = Default::default();
+        let mut waiting: Vec<ObjectId> = Vec::new();
         // The Auto-copy groups selected whole: their new copies join the
         // selection after the passes.
         let whole = crate::auto_group::copies::whole_selected(&before, &self.docs[index].selection);
@@ -2554,10 +2663,11 @@ impl Session {
             let fonts = self.fonts();
             // What earlier jobs cut, for the Auto-arrange groups.
             let earlier = match crate::auto_group::pass::has_auto(&self.docs[index].document) {
-                true => crate::earlier::around::Around::of(self, &self.docs[index]),
+                true => Around::of(self, &self.docs[index]),
                 false => Default::default(),
             };
-            let shaping = crate::auto_group::shapes::Shaping::of(self, &self.docs[index].document);
+            let mut shaping = Shaping::after(self, &before, &self.docs[index].document, &earlier);
+            shaping.wait = run.is_some();
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut resets = crate::shapes::rebuild_all(document);
@@ -2604,7 +2714,7 @@ impl Session {
                 }
                 if auto {
                     let knife_changed = knife != knife_before;
-                    crate::auto_group::pass::run(
+                    let groups = crate::auto_group::pass::run(
                         document,
                         &before,
                         knife,
@@ -2612,6 +2722,9 @@ impl Session {
                         &earlier,
                         &shaping,
                     );
+                    if shaping.wait {
+                        waiting = groups;
+                    }
                     chain(document, &mut projected, &mut detached);
                 }
                 // Linked copies this command made get the projections of
@@ -2746,6 +2859,16 @@ impl Session {
                     }
                 };
                 state.touch();
+                // The groups by boxes among them have arranged already, and
+                // arranging them again changes nothing.
+                if let Some(run) = run.filter(|_| !waiting.is_empty()) {
+                    let own = state.waiting.get_or_insert(Waiting {
+                        run,
+                        groups: Vec::new(),
+                    });
+                    waiting.retain(|g| !own.groups.contains(g));
+                    own.groups.append(&mut waiting);
+                }
                 let revision = state.revision;
                 state
                     .steps_added
@@ -2769,6 +2892,8 @@ impl Session {
                         start.prune_step_view();
                         state.restore_document(start);
                     }
+                    // And the groups lie as they did then.
+                    state.waiting = None;
                     state.undo.discard_last();
                     state.undo.restore_redo(redo_before);
                     state.dirty = dirty_before;
@@ -2865,6 +2990,7 @@ impl Session {
                     revision: d.revision + 1,
                     bounds_cache: HashMap::new(),
                     burst: None,
+                    waiting: None,
                     cut_cache: Mutex::default(),
                     sheet_cache: Mutex::default(),
                 },

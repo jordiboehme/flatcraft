@@ -20,12 +20,12 @@ fn refused(shop: &mut Shop, id: &str, params: Value) -> String {
     done.expect_err(id).to_string()
 }
 
-fn frame(b: Rect) -> Value {
+pub(crate) fn frame(b: Rect) -> Value {
     json!({ "x": b.x0, "y": b.y0, "w": b.width(), "h": b.height() })
 }
 
 /// A group of `ids` by shape, 2 mm apart, with what `params` says.
-fn group(shop: &mut Shop, ids: &[u64], params: Value) -> Value {
+pub(crate) fn group(shop: &mut Shop, ids: &[u64], params: Value) -> Value {
     let mut full = json!({ "ids": ids, "spacing_mm": 2.0, "fit": "shapes" });
     for (key, value) in params.as_object().unwrap() {
         full[key] = value.clone();
@@ -33,7 +33,7 @@ fn group(shop: &mut Shop, ids: &[u64], params: Value) -> Value {
     shop.run("group.auto_arrange", full)
 }
 
-fn settings(shop: &Shop, g: &Value) -> AutoArrange {
+pub(crate) fn settings(shop: &Shop, g: &Value) -> AutoArrange {
     let doc = &shop.s.doc().document;
     let node = doc.group_node(ObjectId(g["group_id"].as_u64().unwrap()));
     node.unwrap().auto_arrange.clone().unwrap()
@@ -54,7 +54,7 @@ fn turns(shop: &Shop) -> Vec<f64> {
 
 /// Sets what is set already: the group arranges, and nothing may change.
 #[track_caller]
-fn stays(shop: &mut Shop, g: &Value) {
+pub(crate) fn stays(shop: &mut Shop, g: &Value) {
     let (was, steps) = (design(shop), shop.s.doc().undo.undo_len());
     let again = json!({ "group_id": g["group_id"], "fit": "shapes" });
     shop.run("group.set_auto_arrange", again);
@@ -62,7 +62,7 @@ fn stays(shop: &mut Shop, g: &Value) {
     assert_eq!(shop.s.doc().undo.undo_len(), steps);
 }
 
-const FRAME: Rect = Rect::new(10.0, 10.0, 290.0, 290.0);
+pub(crate) const FRAME: Rect = Rect::new(10.0, 10.0, 290.0, 290.0);
 
 #[test]
 fn a_group_goes_by_shape_and_says_so() {
@@ -224,6 +224,12 @@ fn nothing_falls_out_of_a_new_group() {
             }
             longer += usize::from(g["frame_made_longer"] == json!(true));
             let f = settings(&shop, &g).frame.inflate(0.003, 0.003);
+            let ends = ids.iter().map(|id| at(&shop.s, *id).y1);
+            let ends = ends.fold(f64::MIN, f64::max);
+            // No longer than its pieces need.
+            if g["frame_made_longer"] == json!(true) && g["fit_used"] == "shapes" {
+                assert!(f.y1 < ends + 10.1, "{seed} {spacing}: {f:?}, {ends}");
+            }
             for id in &ids {
                 let b = at(&shop.s, *id);
                 assert!(f.union(b) == f, "{seed} {spacing}: {b:?} in {f:?}");
@@ -287,13 +293,9 @@ fn a_saved_group_opens_and_stays() {
     assert_eq!(version(), 1);
 }
 
-/// So many points that not even one pass ends: by boxes, and it says so.
-#[test]
-fn a_group_that_is_too_large_is_by_boxes_and_says_so() {
-    let mut shop = Shop::new(MAT);
-    // Gears that are all different, far apart.
-    let mut ids = Vec::new();
-    for n in 0..70 {
+/// Gears that are all different, far too many to pack by shape 100 mm apart.
+pub(crate) fn gears(shop: &mut Shop) -> Vec<u64> {
+    let gear = |n: u32| {
         let k = 20.0 + 0.2 * f64::from(n);
         let points = (0..200).map(|i| {
             let a = f64::from(i) * std::f64::consts::TAU / 200.0;
@@ -301,8 +303,16 @@ fn a_group_that_is_too_large_is_by_boxes_and_says_so() {
             format!("{:.4} {:.4}", k / 2.0 + r * a.cos(), k / 2.0 + r * a.sin())
         });
         let path = format!("M{}Z", points.collect::<Vec<_>>().join("L"));
-        ids.push(shop.shape("gear", [10.0, 10.0, k, k], &path));
-    }
+        shop.shape("gear", [10.0, 10.0, k, k], &path)
+    };
+    (0..70).map(gear).collect()
+}
+
+/// So many points that not even one pass ends: by boxes, and it says so.
+#[test]
+fn a_group_that_is_too_large_is_by_boxes_and_says_so() {
+    let mut shop = Shop::new(MAT);
+    let ids = gears(&mut shop);
     let g = group(
         &mut shop,
         &ids,
@@ -461,6 +471,47 @@ fn shapes_on_a_grid_need_no_newer_file() {
     let pack = json!({ "group_id": g["group_id"], "layout": "pack" });
     shop.run("group.set_auto_arrange", pack);
     assert_eq!(version(&mut shop), 2);
+}
+
+/// By shape all go into the bay of an earlier cut. Its weeding lines would come
+/// too near there, so it is by boxes, and those need a longer frame.
+#[test]
+fn nothing_falls_out_when_it_goes_back_to_boxes() {
+    let mut shop = Shop::new(MAT);
+    let ends = crate::stored_jobs::Ends::default();
+    shop.s.use_transports(Box::new(ends));
+    crate::earlier::values(&mut shop, 1);
+    let c = cee(180.0, 230.0, 20.0);
+    shop.shape("earlier", [110.0, 60.0, 180.0, 230.0], &c);
+    crate::earlier::on(&mut shop.s);
+    crate::earlier::cut(&mut shop.s);
+    crate::earlier_place::fresh(&mut shop);
+    // The box of all three has room for two beside the "C".
+    for [x, y] in [[6.0, 6.0], [150.0, 85.0], [180.0, 110.0]] {
+        shop.rect("r", [x, y, 88.0, 80.0]);
+    }
+    let ids = all(&shop);
+    let weed = json!({ "box": true, "per_object": true, "margin_mm": 4.0, "lines": "off" });
+    for near in [false, true] {
+        if near {
+            shop.weed(weed.clone());
+        }
+        crate::earlier_place::read(&mut shop.s);
+        let g = group(&mut shop, &ids, json!({}));
+        assert_eq!(g["overflow"], json!([]), "{near}: {g}");
+        assert_eq!(g["frame_made_longer"], json!(near), "{g}");
+        if near {
+            let why = g["why_boxes"].as_str().unwrap();
+            assert!(why.contains("too near to an earlier cut"), "{why}");
+        }
+        let f = settings(&shop, &g).frame.inflate(0.003, 0.003);
+        for id in &ids {
+            let b = at(&shop.s, *id);
+            assert!(f.union(b) == f, "{near}: {b:?} in {f:?}");
+        }
+        stays(&mut shop, &g);
+        undo(&mut shop);
+    }
 }
 
 /// Every unit keeps the distance as it is cut, whatever changes.

@@ -66,9 +66,20 @@ impl Outline {
     /// in what the other one encloses, as in [`super::pack_shapes`]. True when
     /// one of them is empty.
     pub fn keeps_apart(&self, other: &Outline, gap: f64) -> bool {
-        // Nothing stops it and nothing limits it.
-        let mut meter = Meter::new(u64::MAX, &|| false);
-        keeps_apart(&self.loops, &other.loops, gap, &mut meter).unwrap_or(false)
+        let mut no_limit = u64::MAX;
+        self.keeps_apart_within(other, gap, &mut no_limit)
+    }
+
+    /// [`Self::keeps_apart`] with only the work that is `left`, and what it took
+    /// goes off that. False when it is not enough.
+    pub(crate) fn keeps_apart_within(&self, other: &Outline, gap: f64, left: &mut u64) -> bool {
+        // Nothing stops it.
+        let mut meter = Meter::new(*left, &|| false);
+        let points = |o: &Outline| o.loops.iter().map(|l| l.0.len() as u64).sum::<u64>();
+        let apart = (meter.spend(points(self) + points(other)))
+            .and_then(|()| keeps_apart(&self.loops, &other.loops, gap, &mut meter));
+        *left = left.saturating_sub(meter.used());
+        apart.unwrap_or(false)
     }
 }
 

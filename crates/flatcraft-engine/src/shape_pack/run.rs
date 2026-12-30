@@ -190,6 +190,7 @@ pub fn pack_shapes<'a, K: Copy + Ord, O: AsRef<[Obstacle<'a>]>>(
         right: area.x0,
         work_done: Work(0),
         passes: 0,
+        ran_out: false,
     };
     out.did_not_fit.sort_unstable();
     let mut best: Option<Pass> = None;
@@ -213,6 +214,7 @@ pub fn pack_shapes<'a, K: Copy + Ord, O: AsRef<[Obstacle<'a>]>>(
         packer.tell(&pass, &mut out);
     }
     out.work_done = Work(meter.used());
+    out.ran_out = ended.is_err();
     Some(out)
 }
 

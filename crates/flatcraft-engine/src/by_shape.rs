@@ -57,6 +57,8 @@ pub struct Better<K> {
     pub more: usize,
     /// What the packing by shape took.
     pub work_done: Work,
+    /// The work ended before it was done.
+    pub ran_out: bool,
 }
 
 /// A piece as By shape needs it.
@@ -110,6 +112,7 @@ pub(crate) fn by_boxes<K: Copy + Ord>(
         shorter_mm: 0.0,
         more: 0,
         work_done: Work(0),
+        ran_out: false,
     }
 }
 
@@ -224,6 +227,7 @@ pub(crate) fn better_of_both<K: Copy + Ord, O: AsRef<[Rect]>>(
         return best;
     };
     best.work_done = packed.work_done;
+    best.ran_out = packed.ran_out;
     if packed.passes == 0 {
         best.why_boxes = Some(WhyBoxes::TooMuchWork);
         return best;
@@ -269,6 +273,7 @@ pub(crate) fn better_of_both<K: Copy + Ord, O: AsRef<[Rect]>>(
         fit_used: Fit::Shapes,
         why_boxes: None,
         work_done: packed.work_done,
+        ran_out: packed.ran_out,
     }
 }
 
@@ -299,9 +304,12 @@ fn around_all(b: Rect, own: Option<&Shaped>) -> Rect {
 const MOST_KEPT: usize = 512;
 const MOST_POINTS: usize = 2_000_000;
 
-/// How many packings of groups are kept: a command arranges its group, and the
-/// pass after it arranges the group again.
-const MOST_PACKED: usize = 8;
+/// How many packings are kept for each group by shape: a command arranges its
+/// group, the pass after it arranges the group again, and undo goes back.
+const PACKED_EACH: usize = 4;
+
+/// How many packings of groups are kept, at least and at most.
+const PACKED: std::ops::RangeInclusive<usize> = 8..=64;
 
 /// The outlines of shapes, made once and kept while the shape stays as it is.
 /// They belong to a session and never go into a project. A changed shape,
@@ -311,12 +319,26 @@ const MOST_PACKED: usize = 8;
 #[derive(Debug, Clone, Default)]
 pub struct Outlines(Arc<Mutex<Kept>>);
 
+/// What the groups by shape of a session took so far, counted and not timed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Took {
+    /// How often a group was planned by shape.
+    pub plans: usize,
+    /// How often one was really packed by shape.
+    pub packs: usize,
+    /// All of its [`Work`].
+    pub work: u64,
+}
+
 #[derive(Debug, Default)]
 struct Kept {
+    took: Took,
     traced: HashMap<BoundsMemoKey, (Weak<Vec<CutPath>>, Arc<Traced>)>,
     points: usize,
-    /// The last packings of groups, the newest last.
+    /// The last packings of groups, the last one used at the end.
     packed: VecDeque<(GroupInput, Better<usize>)>,
+    /// How many of them are kept.
+    most_packed: usize,
 }
 
 impl Outlines {
@@ -336,26 +358,52 @@ impl Outlines {
         Some(if known { own } else { Traced::of_box(bounds) })
     }
 
-    /// What `pack` makes of `input`, or what it made of it before.
+    /// What `pack` makes of `input`, or what it made of it before, for a design
+    /// with so many `groups` by shape. `None` when it was too much work.
     pub(crate) fn packed(
         &self,
         input: &GroupInput,
-        pack: impl FnOnce() -> Better<usize>,
-    ) -> Better<usize> {
-        let known = |kept: &Kept| {
-            let own = kept.packed.iter().find(|(i, _)| i == input);
-            own.map(|(_, made)| made.clone())
-        };
-        if let Some(made) = known(&self.kept()) {
-            return made;
+        groups: usize,
+        pack: impl FnOnce() -> Option<Better<usize>>,
+    ) -> Option<Better<usize>> {
+        {
+            let packed = &mut self.kept().packed;
+            if let Some(n) = packed.iter().position(|(i, _)| i == input) {
+                let known = packed.remove(n)?;
+                let made = known.1.clone();
+                packed.push_back(known);
+                return Some(made);
+            }
         }
-        let made = pack();
-        let packed = &mut self.kept().packed;
-        if packed.len() >= MOST_PACKED {
-            packed.pop_front();
+        let made = pack()?;
+        let kept = &mut *self.kept();
+        let most = (PACKED_EACH * groups).clamp(*PACKED.start(), *PACKED.end());
+        kept.most_packed = kept.most_packed.max(most);
+        if kept.packed.len() >= kept.most_packed {
+            kept.packed.pop_front();
         }
-        packed.push_back((input.clone(), made.clone()));
-        made
+        kept.packed.push_back((input.clone(), made.clone()));
+        Some(made)
+    }
+
+    /// See [`Took`].
+    pub(crate) fn took(&self) -> Took {
+        self.kept().took
+    }
+
+    /// Notes that a group is planned by shape.
+    pub(crate) fn planned(&self) {
+        self.kept().took.plans += 1;
+    }
+
+    /// Notes `work` for a group by shape.
+    pub(crate) fn worked(&self, work: u64) {
+        self.kept().took.work += work;
+    }
+
+    /// Notes that one is really packed.
+    pub(crate) fn packs(&self) {
+        self.kept().took.packs += 1;
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {

@@ -418,46 +418,74 @@ pub fn plan_for(
 }
 
 /// Makes the frame of `g` longer until all of its units fit, for a new group by
-/// shape whose frame nobody chose: nothing may fall out of it. True when it did.
+/// shape whose frame nobody chose: nothing may fall out of it. It ends right
+/// under the units as they are packed by shape. Gives where it has to end when
+/// the group goes by boxes after all ([`end_frame`]), `None` when no frame is
+/// long enough.
 pub fn give_room(
     doc: &mut Document,
     g: ObjectId,
     knife: Knife,
     earlier: &Around,
     with: &Shaping,
-) -> bool {
-    let Some(frame) = settings_of(doc, g)
-        .filter(|a| a.by_shape())
-        .map(|a| a.frame)
-    else {
-        return false;
+) -> Option<f64> {
+    let a = settings_of(doc, g).filter(|a| a.by_shape()).cloned()?;
+    let frame = a.frame;
+    let far = far_down(doc, g, knife, earlier);
+    // By boxes first: that takes no work, and by shape it is never longer.
+    let tree = doc.tree();
+    let units = units_in(doc, &tree, g);
+    let members: Vec<Member<ObjectId>> = {
+        let (_, shown) = shapes::members(doc, &units, &a, knife);
+        shown.iter().map(|(_, m)| *m).collect()
     };
-    let plan = |y1: f64| plan_for(doc, g, Rect { y1, ..frame }, knife, earlier, with);
-    if plan(frame.y1).overflow.is_empty() {
-        return false;
-    }
+    let by_boxes = |y1: f64| {
+        let frame = Rect { y1, ..frame };
+        let a = AutoArrange { frame, ..a.clone() };
+        let boxes = shapes::in_the_way(doc, &tree, g, &a, knife, earlier);
+        layout::arrange(&a, &members, &boxes)
+    };
+    let for_boxes = shortest(frame, far, by_boxes).unwrap_or(far);
+    let by_shape = |y1: f64| plan_for(doc, g, Rect { y1, ..frame }, knife, earlier, with);
+    let y1 = shortest(frame, for_boxes, by_shape)?;
+    end_frame(doc, g, y1);
+    Some(for_boxes)
+}
+
+/// How far down the units of `g` reach at most, one under the other and under
+/// all that is in the way.
+fn far_down(doc: &Document, g: ObjectId, knife: Knife, earlier: &Around) -> f64 {
+    let Some(a) = settings_of(doc, g) else {
+        return 0.0;
+    };
+    let (frame, spacing) = (a.frame, a.spacing_mm);
     let all = prepare(doc, g, knife, earlier);
-    let spacing = settings_of(doc, g).map_or(0.0, |a| a.spacing_mm);
     let sides = |m: &Member<ObjectId>| m.size.width.max(m.size.height) + spacing;
     let beside = |b: &&Rect| b.x0 <= frame.x1 + spacing && b.x1 >= frame.x0 - spacing;
     let below = all.obstacles.iter().filter(beside).map(|b| b.y1);
     let far = below.fold(frame.y1, f64::max) + spacing;
-    let far = far + all.members.iter().map(sides).sum::<f64>();
+    far + all.members.iter().map(sides).sum::<f64>()
+}
+
+/// Where a frame that is at least as long as `frame` can end so that all units
+/// fit as `plan` packs them; `None` when they do not even fit down to `far`.
+fn shortest(frame: Rect, far: f64, plan: impl Fn(f64) -> GroupArranged) -> Option<f64> {
     let tall = plan(far);
     if !tall.overflow.is_empty() {
-        return false;
+        return None;
     }
-    let bottom = tall.places.iter().map(|p| p.at.y1).fold(frame.y1, f64::max);
+    let ends = tall.places.iter().map(|p| p.at.y1).fold(frame.y1, f64::max);
     // The same places fit a frame that ends right under them.
-    let tries = [bottom, bottom + 1.0, bottom + 10.0].into_iter();
-    let y1 = tries
-        .filter(|y1| *y1 < far)
-        .find(|y1| plan(*y1).overflow.is_empty())
-        .unwrap_or(far);
+    let tries = [ends, ends + 1.0, ends + 10.0].into_iter();
+    let mut tries = tries.filter(|y1| *y1 < far);
+    Some((tries.find(|y1| plan(*y1).overflow.is_empty())).unwrap_or(far))
+}
+
+/// Sets where the frame of `g` ends.
+pub fn end_frame(doc: &mut Document, g: ObjectId, y1: f64) {
     if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
         a.frame.y1 = y1;
     }
-    true
 }
 
 /// Arranges `g` now: turns, moves, and stores `turned` and `overflow`. It
@@ -545,6 +573,7 @@ fn arrange_moving(
         }
         if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
             a.why_boxes = fitted.why_boxes;
+            a.too_much = plan.too_much;
         }
         moved.extend(own);
         return (arranged, Some(fitted), moved);
@@ -562,6 +591,7 @@ fn arrange_moving(
     moved.extend(settle(doc, &tree, g, &units, &settings, &arranged, knife));
     if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
         a.why_boxes = None;
+        a.too_much = None;
     }
     (arranged, None, moved)
 }
@@ -676,7 +706,8 @@ fn same_object(a: &Object, b: &Object) -> bool {
 }
 
 /// True when the settings of `a` and `b` agree, copies included, apart
-/// from `turned`, `overflow` and `why_boxes` (which the pass writes itself).
+/// from what the pass writes itself: `turned`, `overflow`, `why_boxes` and
+/// `too_much`.
 pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
     let AutoArrange {
         frame,
@@ -693,6 +724,7 @@ pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
         copies,
         fit,
         why_boxes: _,
+        too_much: _,
     } = a;
     *frame == b.frame
         && *layout == b.layout
@@ -863,20 +895,20 @@ pub(super) fn turn_centre(
 
 /// The Auto-arrange groups to arrange after a change from `before` to
 /// `doc`, the directly changed ones first (in `doc.groups` order), then
-/// those changed only through an outside object.
+/// those changed only through an outside object. `job_changed` says that what
+/// the places by shape depend on in the job did ([`Shaping`]).
 pub fn affected(
     before: &Document,
     doc: &Document,
     knife: Knife,
     knife_changed: bool,
+    job_changed: bool,
 ) -> Vec<ObjectId> {
     let autos = auto_groups(doc);
     if autos.is_empty() {
         return Vec::new();
     }
     let (tree, btree) = (doc.tree(), before.tree());
-    // Another mirror or material may flip what lies in the bays of others.
-    let job_changed = before.job != doc.job;
     let was: BTreeMap<ObjectId, &Object> = before.objects.iter().map(|o| (o.id, o)).collect();
     let now: BTreeMap<ObjectId, &Object> = doc.objects.iter().map(|o| (o.id, o)).collect();
     // Objects added or changed in a cheap field, and objects removed.
@@ -970,7 +1002,8 @@ fn changed_boxes(was: Option<&&Object>, now: Option<&&Object>, knife: Knife) -> 
 }
 
 /// The whole pass, around `earlier` cuts, by shape `with` the outlines. Returns
-/// the groups it arranged, in order.
+/// the groups it arranged, in order. While `with` says to wait, those by shape
+/// among them did not arrange and are for [`arrange_these`] later.
 pub fn run(
     doc: &mut Document,
     before: &Document,
@@ -990,11 +1023,26 @@ pub fn run(
     // The units of an Auto-copy group stay alike: a turn, mirror or hide
     // of one object applies to its linked copies in the group.
     super::copies::sync_units(doc, before, knife);
-    let mut queue = affected(before, doc, knife, knife_changed);
+    let queue = affected(before, doc, knife, knife_changed, with.job_changed);
+    arrange_these(doc, queue, knife, earlier, with)
+}
+
+/// Arranges the groups of `queue`, and those next to a unit that moved. Returns
+/// all of them, in order.
+pub(crate) fn arrange_these(
+    doc: &mut Document,
+    mut queue: Vec<ObjectId>,
+    knife: Knife,
+    earlier: &Around,
+    with: &Shaping,
+) -> Vec<ObjectId> {
     let mut at = 0;
     while at < queue.len() {
         let g = queue[at];
         at += 1;
+        if with.wait && settings_of(doc, g).is_some_and(AutoArrange::by_shape) {
+            continue;
+        }
         let (_, _, moved) = arrange_moving(doc, g, knife, earlier, with);
         if moved.is_empty() {
             continue;

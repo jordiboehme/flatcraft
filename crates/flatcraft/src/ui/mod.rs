@@ -6184,6 +6184,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui.prepare.end_nudge(&ctx, (app.clock)());
     let (active, open) = {
         let mut s = lock(&app.session);
+        // The groups by shape beside what the arrow keys moved arrange now.
+        if app.ui.prepare.nudge.is_none() {
+            s.settle_moves();
+        }
         // A preset edit in Machines may change the knife: Auto-arrange
         // groups arrange again, once per edit.
         s.refresh_arrangements();

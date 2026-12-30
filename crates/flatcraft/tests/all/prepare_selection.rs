@@ -152,6 +152,48 @@ fn what_reads_the_plan_follows_after_a_key_burst() {
     }
 }
 
+/// A group by shape beside what the arrow keys move waits for the last press,
+/// then it is packed once, in the same undo step.
+#[test]
+fn a_group_by_shape_waits_for_the_end_of_a_key_burst() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = square_at(&s, 65.0);
+    let made = json!({
+        "ids": [a],
+        "fit": "shapes",
+        "frame": { "x": 10.0, "y": 10.0, "w": 70.0, "h": 70.0 },
+    });
+    let run = |id: &str, params: Value| {
+        let mut s = s.lock().unwrap();
+        s.execute(id, params, Origin::User).unwrap();
+    };
+    run("group.auto_arrange", made);
+    select(&s, &[b]);
+    let (mut h, now) = clocked(&dir, &s);
+    to_layout(&mut h);
+    let packs = || s.lock().unwrap().shape_work().packs;
+    let (was, before) = (packs(), undo_len(&s));
+    for _ in 0..3 {
+        press(&mut h, Modifiers::NONE, egui::Key::ArrowDown);
+        advance(&now, 100);
+    }
+    assert_eq!(packs(), was);
+    // The key is held for longer than the pause that ends a burst.
+    h.key_down(egui::Key::ArrowDown);
+    h.run_plan();
+    advance(&now, 700);
+    h.run_plan();
+    assert_eq!(packs(), was);
+    h.key_up(egui::Key::ArrowDown);
+    h.run_plan();
+    assert_eq!(packs(), was + 1);
+    assert!(app(&h).ui.prepare.nudge.is_none());
+    h.run_plan();
+    assert_eq!((packs(), undo_len(&s)), (was + 1, before + 1));
+}
+
 #[test]
 fn arrows_are_ignored_in_a_text_field() {
     let dir = tempfile::tempdir().unwrap();

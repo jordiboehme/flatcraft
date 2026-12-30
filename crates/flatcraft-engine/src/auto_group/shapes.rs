@@ -8,10 +8,12 @@
 //! turned right now makes no difference to the last bit.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use flatcraft_core::auto_arrange::{AutoArrange, Fit, WhyBoxes};
-use flatcraft_core::document::{Document, Object, ObjectId};
+use flatcraft_core::auto_arrange::{AutoArrange, Fit, GroupSize, WhyBoxes};
+use flatcraft_core::document::{Document, Mirror, Object, ObjectId, StepId, Tool, WeedSettings};
 use flatcraft_core::nodes::Tree;
 use kurbo::{Point, Rect, Vec2};
 
@@ -27,8 +29,19 @@ use crate::placement::{AutoObject, PackItem, auto_units};
 use crate::session::Session;
 use crate::shape_pack::{Obstacle, Outline, Spacing, Work};
 
-/// How much one arrange of a group may do: well below a second.
+/// How much one command may do for a group, however often it tries: well below a
+/// second.
 pub const GROUP: Work = Work(40_000_000);
+
+/// How much a look at where the units lie may take ([`Input::lies_well`]).
+const LOOK: Work = Work(10_000_000);
+
+/// What the boxes and the outline of one object take, and each line of it: as
+/// measured beside the looks of the packer when the outline is made. It counts
+/// whether the outline is known already or not, so that the same group
+/// always gets the same places.
+const OBJECT_WORK: u64 = 25_000;
+const LINE_WORK: u64 = 500;
 
 /// What is packed lies on this grid, mm.
 const GRID_MM: f64 = 1e-6;
@@ -37,24 +50,105 @@ const GRID_MM: f64 = 1e-6;
 /// rounding to the grid, and float noise.
 const LIES_WELL_MM: f64 = 1e-5;
 
+/// What each group took of [`GROUP`] in the command that runs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Spent(Arc<Mutex<BTreeMap<ObjectId, u64>>>);
+
 /// What arranging by shape needs beside the design.
 #[derive(Debug, Clone, Default)]
 pub struct Shaping {
     outlines: Outlines,
     /// How the job is mirrored; `None` when no group arranges by shape.
     facts: Option<MirrorFacts>,
+    /// How many groups arrange by shape.
+    groups: usize,
+    spent: Spent,
+    /// Something of the job that the places by shape depend on has changed.
+    pub(crate) job_changed: bool,
+    /// Something is being moved, step by step: the groups by shape wait for the
+    /// end of it.
+    pub(crate) wait: bool,
+}
+
+/// All that a plan by shape reads of the job.
+#[derive(PartialEq)]
+struct OfTheJob<'a> {
+    /// The steps that are cut the other way round, and how.
+    flipped: Option<(Mirror, BTreeSet<StepId>)>,
+    /// What says where the earlier cuts are and what weeds over them, while
+    /// there are any.
+    beside_cuts: Option<BesideCuts<'a>>,
+}
+
+#[derive(PartialEq)]
+struct BesideCuts<'a> {
+    plotter_id: &'a str,
+    media_id: &'a str,
+    roll_width_mm: Option<f64>,
+    /// The step, its material and, for a blade, how it weeds.
+    steps: Vec<(StepId, &'a str, Option<WeedSettings>)>,
+}
+
+impl<'a> OfTheJob<'a> {
+    fn of(doc: &'a Document, facts: &MirrorFacts, earlier: &Around) -> Self {
+        let steps = facts.mirrored();
+        let flips = facts.choice.filter(|m| m.flips() && !steps.is_empty());
+        let job = &doc.job;
+        let beside_cuts = (!earlier.is_idle()).then(|| BesideCuts {
+            plotter_id: &job.plotter_id,
+            media_id: &job.media_id,
+            roll_width_mm: job.roll_width_mm,
+            steps: (job.steps.iter())
+                .map(|s| {
+                    let weeds = s.tool == Tool::Blade && s.weed.any();
+                    (s.id, s.material_id.as_str(), weeds.then_some(s.weed))
+                })
+                .collect(),
+        });
+        Self {
+            flipped: flips.map(|m| (m, steps)),
+            beside_cuts,
+        }
+    }
 }
 
 impl Shaping {
     /// For the groups of `doc`, a design of `s`.
     pub fn of(s: &Session, doc: &Document) -> Self {
-        let any = |g: &flatcraft_core::nodes::GroupNode| {
+        let by_shape = |g: &&flatcraft_core::nodes::GroupNode| {
             g.auto_arrange.as_ref().is_some_and(AutoArrange::by_shape)
         };
+        let groups = doc.groups.iter().filter(by_shape).count();
         Self {
             outlines: s.outlines.clone(),
-            facts: (doc.groups.iter().any(any)).then(|| MirrorFacts::from_session(doc, s)),
+            facts: (groups > 0).then(|| MirrorFacts::from_session(doc, s)),
+            groups,
+            spent: s.shape_spent.clone(),
+            job_changed: false,
+            wait: false,
         }
+    }
+
+    /// [`Shaping::of`] after a command that made `doc` of `before`.
+    pub(crate) fn after(s: &Session, before: &Document, doc: &Document, earlier: &Around) -> Self {
+        let mut own = Self::of(s, doc);
+        if let Some(facts) = &own.facts
+            && before.job != doc.job
+        {
+            let was = MirrorFacts::from_session(before, s);
+            own.job_changed =
+                OfTheJob::of(before, &was, earlier) != OfTheJob::of(doc, facts, earlier);
+        }
+        own
+    }
+
+    /// Notes what was done for `g`, and gives what is left of [`GROUP`].
+    fn spend(&self, g: ObjectId, work: u64) -> u64 {
+        self.outlines.worked(work);
+        let mut spent = self.spent.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = spent.entry(g).or_default();
+        *own += work;
+        GROUP.0.saturating_sub(*own)
     }
 
     /// Whether the job cuts something the other way round.
@@ -106,6 +200,8 @@ pub(super) struct Plan {
     pub arranged: GroupArranged,
     pub fitted: Fitted,
     pub by_boxes: GroupArranged,
+    /// Set when it was too much work, for [`AutoArrange::too_much`].
+    pub too_much: Option<GroupSize>,
 }
 
 /// `doc` with the units that `turned` names at their own angle, the turn of the
@@ -170,6 +266,8 @@ pub(crate) struct Input {
     boxes: Vec<Rect>,
     /// The same by shape, each with its distance.
     fixed: Vec<(Outline, f64)>,
+    /// How much packing it may take.
+    work: Work,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -212,7 +310,8 @@ impl Item {
 }
 
 impl Input {
-    fn pack(&self) -> Better<usize> {
+    /// With only the work that is `left`, at most [`Input::work`].
+    fn pack(&self, left: Work) -> Better<usize> {
         let items: Vec<PackItem<usize>> = (self.items.iter().enumerate())
             .map(|(key, i)| PackItem {
                 key,
@@ -233,7 +332,7 @@ impl Input {
         });
         let by_shape = ByShape {
             shapes: self.items.iter().map(shaped).enumerate().collect(),
-            work: GROUP,
+            work: left,
             stop: &|| false,
         };
         better_of_both(
@@ -247,8 +346,9 @@ impl Input {
     }
 
     /// Whether the units, turned and moved so, lie in the frame and keep all
-    /// their distances. Two that do so by their boxes are fine too.
-    fn lies_well(&self, at: &[(f64, Vec2)]) -> bool {
+    /// their distances. Two that do so by their boxes are fine too. False when
+    /// `left` is not enough to tell; what it took goes off that.
+    fn lies_well(&self, at: &[(f64, Vec2)], left: &Cell<u64>) -> bool {
         let mut placed: Vec<(Rect, Outline, f64)> = Vec::with_capacity(at.len());
         for (item, (deg, by)) in self.items.iter().zip(at) {
             let Some(b) = item.turned_box(*deg).map(|b| b + *by) else {
@@ -261,7 +361,11 @@ impl Input {
         }
         let gap = self.spacing.mm;
         let apart = |own: &(Rect, Outline, f64), o: &Outline, gap: f64| {
-            own.1.keeps_apart(o, (gap - LIES_WELL_MM).max(0.0))
+            let mut rest = left.get();
+            let gap = (gap - LIES_WELL_MM).max(0.0);
+            let apart = own.1.keeps_apart_within(o, gap, &mut rest);
+            left.set(rest);
+            apart
         };
         let of_units = placed.iter().enumerate().all(|(n, a)| {
             placed[..n].iter().all(|b| {
@@ -277,8 +381,70 @@ impl Input {
     }
 }
 
+/// The `units` that have a box, as members at their own angle, and `doc` with all
+/// of them turned so.
+pub(super) fn members<'a, 'u>(
+    doc: &'a Document,
+    units: &'u [Unit],
+    a: &AutoArrange,
+    knife: Knife,
+) -> (Cow<'a, Document>, Vec<(&'u Unit, Member<ObjectId>)>) {
+    let own = at_own_angle(doc, units, |u| pass::turn_of(u, a), knife);
+    let shown = (units.iter())
+        .filter_map(|u| Some((u, pass::member(&own, u, false, knife)?)))
+        .collect();
+    (own, shown)
+}
+
+/// The boxes that are in the way of `g` in the frame of `a`.
+pub(super) fn in_the_way(
+    doc: &Document,
+    tree: &Tree,
+    g: ObjectId,
+    a: &AutoArrange,
+    knife: Knife,
+    earlier: &Around,
+) -> Vec<Rect> {
+    let mut boxes = pass::obstacles_in(doc, tree, g, knife, Some(pass::zone(a)));
+    boxes.extend(earlier.of_group(doc, tree, g));
+    boxes
+}
+
+/// How large `g` is, without an outline made for it: its units as `shown`, and
+/// the `boxes` in its way.
+fn size_of(
+    doc: &Document,
+    tree: &Tree,
+    (g, a): (ObjectId, &AutoArrange),
+    shown: &[(&Unit, Member<ObjectId>)],
+    boxes: &[Rect],
+) -> GroupSize {
+    let lines_of = |o: &Object| {
+        let lines = o.geometry.iter().map(|p| p.path.elements().len());
+        lines.sum::<usize>()
+    };
+    let own: Vec<&Object> = (shown.iter())
+        .flat_map(|(u, _)| pass::counted(doc, &u.objects).unwrap_or_default())
+        .collect();
+    let mut lines = boxes.len() + own.iter().map(|o| lines_of(o)).sum::<usize>();
+    if a.around_others {
+        let inside = tree.leaves_of(g).into_iter().collect();
+        let others = pass::others(doc, &inside, Some(pass::zone(a)));
+        lines += others.map(lines_of).sum::<usize>();
+    }
+    GroupSize {
+        objects: own.len(),
+        lines,
+        sides_mm: (shown.iter())
+            .map(|(_, m)| m.size.width + m.size.height)
+            .sum(),
+        spacing_mm: a.spacing_mm,
+    }
+}
+
 /// Arranges the units of `g` by shape into the frame of `a`. Nothing changes in
-/// `doc`.
+/// `doc`. What was too much work before ([`AutoArrange::too_much`]) goes by boxes
+/// at once.
 #[allow(
     clippy::too_many_arguments,
     reason = "what a group is arranged with, as the pass has it"
@@ -293,50 +459,86 @@ pub(super) fn plan(
     earlier: &Around,
     with: &Shaping,
 ) -> Plan {
-    let turn_now = |u: &Unit| pass::turn_of(u, a);
-    let own = at_own_angle(doc, units, turn_now, knife);
-    let shown: Vec<(&Unit, Member<ObjectId>)> = (units.iter())
-        .filter_map(|u| Some((u, pass::member(&own, u, false, knife)?)))
-        .collect();
-    let members: Vec<Member<ObjectId>> = shown.iter().map(|(_, m)| *m).collect();
-    let mut boxes = pass::obstacles_in(doc, tree, g, knife, Some(pass::zone(a)));
-    boxes.extend(earlier.of_group(doc, tree, g));
-    let by_boxes = layout::arrange(a, &members, &boxes);
+    with.outlines.planned();
+    let (own, shown) = members(doc, units, a, knife);
+    let boxes = in_the_way(doc, tree, g, a, knife, earlier);
+    let only: Vec<Member<ObjectId>> = shown.iter().map(|(_, m)| *m).collect();
+    let by_boxes = layout::arrange(a, &only, &boxes);
 
-    let input = input(
-        doc,
-        &own,
-        tree,
-        (g, a),
-        &shown,
-        &boxes,
-        knife,
-        earlier,
-        with,
-    );
-    let better = with.outlines.packed(&input, || input.pack());
-    let mut fitted = Fitted {
-        used: Fit::Boxes,
-        why_boxes: better.why_boxes.or(Some(WhyBoxes::NotBetter)),
-        kept: false,
-        shorter_mm: 0.0,
-        more: 0,
+    let size = size_of(doc, tree, (g, a), &shown, &boxes);
+    let known = a.too_much.filter(|was| !size.is_smaller_than(was));
+    // What the outlines and the boxes take is known before they are made.
+    let to_make = OBJECT_WORK * size.objects as u64 + LINE_WORK * size.lines as u64;
+    let work = Work(GROUP.0.saturating_sub(to_make));
+    let make = || {
+        with.spend(g, to_make);
+        let mut input = input(
+            doc,
+            &own,
+            tree,
+            (g, a),
+            &shown,
+            &boxes,
+            knife,
+            earlier,
+            with,
+        );
+        input.work = work;
+        input
     };
+    let may_make = work.0 > 0;
+    let mut packed: Option<Input> = None;
+    let mut better = None;
+    if known.is_none() && may_make {
+        let input = make();
+        better = with.outlines.packed(&input, with.groups, || {
+            let left = with.spend(g, 0).min(work.0);
+            if left == 0 {
+                return None;
+            }
+            with.outlines.packs();
+            let made = input.pack(Work(left));
+            with.spend(g, made.work_done.0);
+            // With less than it may take, the end of the work would say how
+            // often it was tried. And by boxes all of it was for nothing.
+            let too_much = made.ran_out && (left < work.0 || made.fit_used == Fit::Boxes);
+            (!too_much).then_some(made)
+        });
+        packed = Some(input);
+    }
+    let too_much = match better {
+        Some(_) => None,
+        None => known.or(Some(size)),
+    };
+
+    let mut fitted = Fitted::boxes(WhyBoxes::TooMuchWork);
     let mut arranged = by_boxes.clone();
-    let left = better.did_not_fit.len();
-    if better.fit_used == Fit::Shapes && left <= by_boxes.overflow.len() {
-        fitted = Fitted {
-            used: Fit::Shapes,
-            why_boxes: None,
-            kept: false,
-            shorter_mm: better.shorter_mm,
-            more: by_boxes.overflow.len() - left,
-        };
-        arranged = placed(&input, &better, &members, a);
+    if let (Some(better), Some(input)) = (&better, &packed) {
+        fitted.why_boxes = better.why_boxes.or(Some(WhyBoxes::NotBetter));
+        let left = better.did_not_fit.len();
+        if better.fit_used == Fit::Shapes && left <= by_boxes.overflow.len() {
+            fitted = Fitted {
+                used: Fit::Shapes,
+                why_boxes: None,
+                kept: false,
+                shorter_mm: better.shorter_mm,
+                more: by_boxes.overflow.len() - left,
+            };
+            arranged = placed(input, better, &only, a);
+        }
     }
     // What lies well is never thrown out of the frame.
+    let waits = |u: &Unit| u.children.iter().any(|c| a.overflow.contains(c));
     if !arranged.overflow.is_empty()
-        && let Some(there) = as_they_lie(doc, &input, &shown, a, knife)
+        && may_make
+        && !shown.iter().any(|(u, _)| waits(u))
+        && let Some(there) = {
+            let left = Cell::new(LOOK.0);
+            let input = packed.unwrap_or_else(make);
+            let there = as_they_lie(doc, &input, &shown, a, knife, &left);
+            with.outlines.worked(LOOK.0 - left.get());
+            there
+        }
     {
         fitted = Fitted {
             used: Fit::Shapes,
@@ -351,6 +553,7 @@ pub(super) fn plan(
         arranged,
         fitted,
         by_boxes,
+        too_much,
     }
 }
 
@@ -388,20 +591,19 @@ fn placed(
     arranged
 }
 
-/// The units where they lie now, when all of them lie well in the frame.
+/// The units where they lie now, when all of them lie well in the frame and what
+/// is `left` is enough to tell.
 fn as_they_lie(
     doc: &Document,
     input: &Input,
     shown: &[(&Unit, Member<ObjectId>)],
     a: &AutoArrange,
     knife: Knife,
+    left: &Cell<u64>,
 ) -> Option<GroupArranged> {
     let mut arranged = pass::nothing();
     let mut at = Vec::with_capacity(shown.len());
     for ((u, m), item) in shown.iter().zip(&input.items) {
-        if u.children.iter().any(|c| a.overflow.contains(c)) {
-            return None;
-        }
         let turn_deg = pass::turn_of(u, a);
         let now = pass::unit_box(doc, &u.objects, knife)?;
         let own = item.turned_box(turn_deg)?;
@@ -415,7 +617,7 @@ fn as_they_lie(
             turn_deg,
         });
     }
-    input.lies_well(&at).then_some(arranged)
+    input.lies_well(&at, left).then_some(arranged)
 }
 
 /// What is packed. `own` is `doc` with every unit at its own angle.
@@ -507,6 +709,7 @@ fn input(
         items,
         boxes: boxes.iter().map(|b| seen_box(*b, corner)).collect(),
         fixed,
+        work: GROUP,
     }
 }
 

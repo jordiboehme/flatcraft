@@ -300,7 +300,7 @@ fn rearranging_twice_changes_nothing() {
     // Running the pass by hand on the same document changes nothing either.
     let knife = knife_of(&s);
     let mut doc = s.doc().document.clone();
-    let arranged = pass::affected(&g, &doc, knife, true);
+    let arranged = pass::affected(&g, &doc, knife, true, false);
     assert_eq!(arranged.len(), 1);
     pass::run(
         &mut doc,
@@ -416,7 +416,7 @@ fn an_object_far_from_the_frame_changes_nothing() {
     assert_eq!(members(&s), before);
     // Not even arranged: the group is not affected at all.
     let knife = knife_of(&s);
-    assert!(pass::affected(&doc_before, &s.doc().document, knife, false).is_empty());
+    assert!(pass::affected(&doc_before, &s.doc().document, knife, false, false).is_empty());
 }
 
 #[test]
@@ -708,9 +708,9 @@ fn a_knife_change_marks_every_group() {
     let gb = auto(&mut s, &[b], grid(Rect::new(100.0, 20.0, 180.0, 80.0)));
     let doc = &s.doc().document;
     let knife = knife_of(&s);
-    assert!(pass::affected(doc, doc, knife, false).is_empty());
+    assert!(pass::affected(doc, doc, knife, false, false).is_empty());
     assert_eq!(
-        pass::affected(doc, doc, knife, true),
+        pass::affected(doc, doc, knife, true, false),
         vec![ObjectId(ga), ObjectId(gb)]
     );
 }

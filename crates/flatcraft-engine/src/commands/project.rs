@@ -676,6 +676,7 @@ pub struct SaveJob {
 /// The first step of a save: checks the target, refreshes the paths of
 /// linked files for the new place of the project and takes a snapshot.
 pub fn begin_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<SaveJob, CommandError> {
+    s.settle_moves();
     let index = match p.doc_id {
         Some(id) => s.doc_index(id)?,
         None => s.active,

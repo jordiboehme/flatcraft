@@ -239,6 +239,33 @@ pub struct AutoArrange {
     /// Why the last arrange was by boxes although `fit` asks for shapes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_boxes: Option<WhyBoxes>,
+    /// How large the group was when packing it by shape was too much work. It
+    /// is by boxes until it is smaller ([`GroupSize::is_smaller_than`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub too_much: Option<GroupSize>,
+}
+
+/// What makes packing a group by shape more or less work.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GroupSize {
+    /// The visible objects in it.
+    pub objects: usize,
+    /// The lines and curves of them and of what lies near the frame.
+    pub lines: usize,
+    /// Width and height of every unit, added up, mm.
+    pub sides_mm: f64,
+    pub spacing_mm: f64,
+}
+
+impl GroupSize {
+    /// True when it is less than `was` in anything. Less than 0.01 mm of the
+    /// sides is only rounding.
+    pub fn is_smaller_than(&self, was: &Self) -> bool {
+        self.objects < was.objects
+            || self.lines < was.lines
+            || self.sides_mm < was.sides_mm - 0.01
+            || self.spacing_mm < was.spacing_mm
+    }
 }
 
 fn is_boxes(fit: &Fit) -> bool {
@@ -265,6 +292,7 @@ impl AutoArrange {
             copies: None,
             fit: Fit::default(),
             why_boxes: None,
+            too_much: None,
         }
     }
 
@@ -387,6 +415,51 @@ mod tests {
         assert!(!with(Rect::new(0.0, 0.0, 10.0, 10.0), -1.0).is_valid());
     }
 
+    /// As 0.5.0 wrote it, and as it is written by shape without the size.
+    #[test]
+    fn a_value_without_the_newer_fields_loads() {
+        let old = r#"{"frame":{"x0":1.0,"y0":2.0,"x1":31.0,"y1":42.0},"layout":"pack","across":"left","down":"top","spacing_mm":5.0,"allow_turning":true,"around_others":true,"turned":[3]}"#;
+        let a: AutoArrange = serde_json::from_str(old).unwrap();
+        assert_eq!((a.fit, a.why_boxes, a.too_much), (Fit::Boxes, None, None));
+        assert_eq!(serde_json::to_string(&a).unwrap(), old);
+        let mut v: serde_json::Value = serde_json::from_str(old).unwrap();
+        v["fit"] = "shapes".into();
+        v["why_boxes"] = "too_much_work".into();
+        let a: AutoArrange = serde_json::from_value(v).unwrap();
+        assert_eq!((a.fit, a.too_much), (Fit::Shapes, None));
+    }
+
+    #[test]
+    fn a_group_is_smaller_when_it_is_less_in_anything() {
+        let was = GroupSize {
+            objects: 3,
+            lines: 12,
+            sides_mm: 100.0,
+            spacing_mm: 2.0,
+        };
+        let more = GroupSize {
+            objects: 4,
+            lines: 20,
+            sides_mm: 100.0 - 1e-9,
+            spacing_mm: 2.0,
+        };
+        assert!(!was.is_smaller_than(&was) && !more.is_smaller_than(&was));
+        for less in [
+            GroupSize { objects: 2, ..more },
+            GroupSize { lines: 11, ..more },
+            GroupSize {
+                sides_mm: 99.0,
+                ..more
+            },
+            GroupSize {
+                spacing_mm: 1.9,
+                ..more
+            },
+        ] {
+            assert!(less.is_smaller_than(&was), "{less:?}");
+        }
+    }
+
     #[test]
     fn keys_round_trip_through_json() {
         let a = AutoArrange {
@@ -407,12 +480,18 @@ mod tests {
     fn by_shape_and_its_turns_round_trip_and_boxes_say_nothing() {
         let boxes = AutoArrange::new(Rect::new(1.0, 2.0, 3.0, 4.0));
         let v = serde_json::to_value(&boxes).unwrap();
-        for key in ["fit", "why_boxes", "turned_180", "turned_270"] {
+        for key in ["fit", "why_boxes", "too_much", "turned_180", "turned_270"] {
             assert!(v.get(key).is_none(), "{key} in {v}");
         }
         let mut a = AutoArrange {
             fit: Fit::Shapes,
             why_boxes: Some(WhyBoxes::TooMuchWork),
+            too_much: Some(GroupSize {
+                objects: 70,
+                lines: 14_000,
+                sides_mm: 1234.5,
+                spacing_mm: 5.0,
+            }),
             ..boxes
         };
         for (n, deg) in [(1, 90.0), (2, 180.0), (3, 270.0), (4, 0.0)] {

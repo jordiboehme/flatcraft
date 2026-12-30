@@ -175,6 +175,8 @@ pub(crate) fn begin(s: &mut Session, origin: Origin) {
     }
     s.refresh_prefs(std::time::Instant::now());
     s.follow_machines();
+    // What it takes from the design is after the moves, not in the middle.
+    s.settle_moves();
 }
 
 /// Runs the hook of the test, if any, then `step`; a panic in either is
