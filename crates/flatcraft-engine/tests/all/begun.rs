@@ -393,6 +393,20 @@ fn a_note_that_cannot_be_written_stops_no_job() {
     assert_eq!(boxes(&shop.s), [FOX]);
 }
 
+/// Neither the note nor the log: no start brings it back.
+#[test]
+fn a_cut_that_is_written_nowhere_is_told() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let config = shop.d.config.path();
+    std::fs::write(config.join(begun::DIR), "in the way").unwrap();
+    std::fs::create_dir(config.join(cutlog::FILE)).unwrap();
+    shop.s.use_transports(Box::new(Plotter::with(|_, _| {})));
+    let view = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
+    let why = view.cut_log_error.unwrap();
+    assert!(why.contains("is not among the earlier cuts"), "{why}");
+}
+
 /// Nothing of the job reached the plotter: nothing is left of the note.
 #[test]
 fn a_job_that_was_refused_leaves_no_note() {
@@ -419,7 +433,11 @@ fn a_log_that_cannot_be_written_keeps_the_note() {
     shop.s.use_transports(Box::new(Plotter::with(|_, _| {})));
     let view = finished(&shop.s, shop.s.jobs.submit(frozen(&shop.s)));
     assert_eq!(view.state, JobState::Done);
-    assert!(view.cut_log_error.is_some());
+    let why = view.cut_log_error.unwrap();
+    assert!(
+        why.contains("becomes an earlier cut of its sheet at the next start of FlatCraft"),
+        "{why}"
+    );
     assert_eq!(notes(&config).len(), 1);
     // Still not possible: the person hears of it, and it is tried again.
     let left = crash(&config);
@@ -431,6 +449,100 @@ fn a_log_that_cannot_be_written_keeps_the_note() {
     assert_eq!(s.take_prefs_warning(), None);
     assert_eq!(entries(left.path())[0].id, view.entry_id);
     assert_eq!(boxes(&s), [FOX]);
+}
+
+/// FlatCraft on the disk of `left`, open since before the crash of another
+/// one there, with a square where that one cut.
+fn beside_a_crash(left: &TempDir) -> Session {
+    let config = left.path();
+    let note = config.join(begun::DIR).join(&notes(config)[0]);
+    let text = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    let mut s = start(config);
+    run(
+        &mut s,
+        "steps.set",
+        json!({ "id": 1, "speed": 5, "force": 10, "passes": 1 }),
+    );
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="5mm" height="5mm" viewBox="0 0 5 5"><path d="M0 0H5V5H0Z"/></svg>"#;
+    let id = import_svg(&mut s, "badge", svg);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 32.0, "y_mm": 42.0 }),
+    );
+    std::fs::write(&note, text).unwrap();
+    assert!(entries(config).is_empty() && now(&s).jobs.is_empty());
+    s
+}
+
+/// The window that was open already hears of the crash of the other one when
+/// it plans the next job for the sheet.
+#[test]
+fn a_crash_of_another_window_counts_for_the_next_plan() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let left = crashes(&mut shop, &[At::First]).remove(0);
+    let s = Mutex::new(beside_a_crash(&left));
+    let check = flatcraft_engine::unlocked::execute(&s, "document.check", json!({}), Origin::Agent);
+    let check = check.unwrap().to_string();
+    assert!(check.contains("on_earlier_cut"), "{check}");
+    let s = s.into_inner().unwrap();
+    assert_eq!((entries(left.path()).len(), now(&s).jobs.len()), (1, 1));
+    assert_eq!(notes(left.path()), [] as [String; 0]);
+}
+
+/// And when a job waits at its start check that was planned before.
+#[test]
+fn a_crash_of_another_window_counts_for_the_start_check() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let left = crashes(&mut shop, &[At::First]).remove(0);
+    let mut s = beside_a_crash(&left);
+    s.use_transports(Box::new(Plotter::with(|_, _| {})));
+    let id = s.jobs.submit(frozen(&s));
+    until("no start check", || {
+        matches!(s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+    });
+    let JobState::Waiting(check) = s.jobs.get(id).unwrap().state else {
+        unreachable!()
+    };
+    let said = |w: &String| w.contains("lies on an earlier cut");
+    assert!(check.info.iter().any(said), "{:?}", check.info);
+    s.jobs.cancel(id);
+}
+
+/// The note stayed since its file could not be deleted. The journal has the
+/// real end, and the person took the tick away.
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_deleted_ticks_nothing_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let config = shop.d.config.path().to_path_buf();
+    let folder = config.join(begun::DIR);
+    let may = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&folder, mode).unwrap();
+    };
+    let locked = folder.clone();
+    shop.s.use_transports(Box::new(Plotter::with(move |now, _| {
+        if now == At::Sent {
+            let mode = std::fs::Permissions::from_mode(0o555);
+            std::fs::set_permissions(&locked, mode).unwrap();
+        }
+    })));
+    cut(&mut shop.s);
+    assert_eq!(now(&shop.s).jobs.len(), 1);
+    crate::earlier::tick(&mut shop.s, &[]);
+    may(0o755);
+    let left = crash(&config);
+    let mut s = start(left.path());
+    assert_eq!(s.take_prefs_warning(), None);
+    assert_eq!(entries(left.path())[0].end, Some(JobEnd::Done));
+    assert_eq!(now(&s).jobs, [] as [String; 0]);
+    assert_eq!(notes(left.path()), [] as [String; 0]);
 }
 
 /// Nothing on them counts as an earlier cut.

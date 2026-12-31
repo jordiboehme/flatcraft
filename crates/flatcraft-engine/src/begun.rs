@@ -13,7 +13,8 @@
 //! gives one entry and not two.
 //!
 //! [`take_in`] turns the notes that a run left behind into log entries, ticked
-//! like a job that ended. A run holds a lock ([`crate::locks::RunLock`]), so
+//! like a job that ended. [`take_in_more`] does it for a window that was open
+//! already, before a new job goes around the earlier cuts. A run holds a lock ([`crate::locks::RunLock`]), so
 //! the note of a window that is still open is left alone.
 //!
 //! Only jobs of a plotter on a mat get one: nothing else counts as an earlier
@@ -48,6 +49,10 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 struct Head {
     kind: String,
     format_version: u64,
+    /// The job is over and all of it is stored: only the file could not be
+    /// deleted ([`remove`]).
+    #[serde(default)]
+    over: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,10 +115,22 @@ pub(crate) fn write(
     Ok(())
 }
 
-/// Takes the note of the job `entry_id` away: it is over.
+/// Takes the note of the job `entry_id` away: it is over. A file that cannot
+/// be deleted says so itself then, or the next start would tick the job again,
+/// maybe after the person took a new sheet.
 pub(crate) fn remove(config_dir: &Path, entry_id: &str) {
-    if let Some(path) = path(config_dir, entry_id) {
-        delete(&path);
+    let Some(path) = path(config_dir, entry_id) else {
+        return;
+    };
+    delete(&path);
+    let there = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+    if there {
+        let over =
+            serde_json::json!({ "kind": KIND, "format_version": FORMAT_VERSION, "over": true });
+        // Into the file as it is: its folder takes no change.
+        if let Err(e) = std::fs::write(&path, over.to_string()) {
+            say_on_stderr!("warning: cannot write {}: {e}", path.display());
+        }
     }
 }
 
@@ -126,7 +143,14 @@ pub(crate) fn noted(config_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn read(config_dir: &Path, entry_id: &str) -> Result<NoteFile, Unusable> {
+/// What a note says.
+enum Note {
+    Begun(Box<NoteFile>),
+    /// As [`Head::over`].
+    Over,
+}
+
+fn read(config_dir: &Path, entry_id: &str) -> Result<Note, Unusable> {
     let path = path(config_dir, entry_id).ok_or(Unusable::Missing)?;
     stored::open_file(&path, MAX_FILE)?;
     let json = std::fs::read(&path).map_err(|_| Unusable::Damaged)?;
@@ -136,6 +160,9 @@ fn read(config_dir: &Path, entry_id: &str) -> Result<NoteFile, Unusable> {
     }
     if head.format_version > u64::from(FORMAT_VERSION) {
         return Err(Unusable::Newer);
+    }
+    if head.over {
+        return Ok(Note::Over);
     }
     let note: NoteFile = from_json(&json)?;
     let e = &note.entry;
@@ -147,7 +174,7 @@ fn read(config_dir: &Path, entry_id: &str) -> Result<NoteFile, Unusable> {
     if !good {
         return Err(Unusable::Damaged);
     }
-    Ok(note)
+    Ok(Note::Begun(Box::new(note)))
 }
 
 /// Turns the notes of runs that are gone into entries of the cut log, ticked
@@ -157,6 +184,43 @@ pub(crate) fn take_in(config_dir: &Path) -> Option<String> {
     let mut told = None;
     outlines::guarded(|| told = take_in_all(config_dir));
     told
+}
+
+/// [`take_in`] while FlatCraft runs: what another one left that crashed since.
+/// A note that cannot be used waits for the next start, which tells the
+/// person. Whether something was taken in. Quick without notes; else it reads
+/// files, so never on the UI thread or under a lock.
+pub(crate) fn take_in_more(config_dir: &Path) -> bool {
+    let mut any = false;
+    outlines::guarded(|| any = take_in_gone(config_dir));
+    any
+}
+
+/// The note of the job `id`, when its run is gone.
+fn gone(config_dir: &Path, id: &str) -> Option<Box<NoteFile>> {
+    match read(config_dir, id) {
+        Ok(Note::Begun(note)) if !locks::is_running(config_dir, &note.run) => Some(note),
+        _ => None,
+    }
+}
+
+fn take_in_gone(config_dir: &Path) -> bool {
+    let mut ids = noted(config_dir);
+    ids.retain(|id| gone(config_dir, id).is_some());
+    if ids.is_empty() {
+        return false;
+    }
+    let _between_processes = locks::NotesLock::wait(config_dir);
+    ids.sort();
+    let mut any = false;
+    // Another window may have taken one in meanwhile.
+    for note in ids.iter().filter_map(|id| gone(config_dir, id)) {
+        match take_in_one(config_dir, &note) {
+            Ok(()) => any = true,
+            Err(why) => say_on_stderr!("warning: the note about {} stays: {why}", note.entry.id),
+        }
+    }
+    any
 }
 
 fn take_in_all(config_dir: &Path) -> Option<String> {
@@ -177,8 +241,9 @@ fn take_in_all(config_dir: &Path) -> Option<String> {
     for id in ids {
         let file = || dir.join(format!("{id}.{EXTENSION}")).display().to_string();
         match read(config_dir, &id) {
-            Ok(note) if locks::is_running(config_dir, &note.run) => {}
-            Ok(note) => {
+            Ok(Note::Over) => remove(config_dir, &id),
+            Ok(Note::Begun(note)) if locks::is_running(config_dir, &note.run) => {}
+            Ok(Note::Begun(note)) => {
                 if let Err(why) = take_in_one(config_dir, &note) {
                     say_on_stderr!("warning: {} stays: {why}", file());
                     told.push(not_taken_in(&note.entry.document));

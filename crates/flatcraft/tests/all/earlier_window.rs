@@ -1225,6 +1225,46 @@ fn coming_back_to_the_window_looks_again() {
     assert_eq!(ghost_lines(&w.h), 1);
 }
 
+/// Another FlatCraft crashed in the middle of a cut while this window was
+/// open: its cut is there when the person comes back.
+#[test]
+fn coming_back_to_the_window_finds_the_crash_of_another() {
+    let (mut w, id) = window(|s, dir| {
+        let id = one_ticked(s, dir);
+        switch(s, true);
+        id
+    });
+    let text = std::fs::read_to_string(flatcraft_engine::cutlog::path(w.dir.path())).unwrap();
+    let logged: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let mut entry = logged.into_iter().find(|e| e["id"] == id.as_str()).unwrap();
+    entry["id"] = "crashed-1".into();
+    let note = serde_json::json!({
+        "kind": "flatcraft-cutting",
+        "format_version": 1,
+        "run": "gone-1",
+        "entry": entry,
+        "stays": [false],
+    });
+    let folder = w.dir.path().join(flatcraft_engine::begun::DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("crashed-1.json"), note.to_string()).unwrap();
+    w.h.run_plan();
+    assert_eq!(sheet(&w.s).jobs, std::slice::from_ref(&id));
+    prepare::focus_window(&mut w.h);
+    let start = std::time::Instant::now();
+    while sheet(&w.s).jobs.len() < 2 {
+        assert!(start.elapsed().as_secs() < 10, "it never came");
+        w.h.step();
+        // `App::logic` does this in every frame, and the harness runs only
+        // the frame itself.
+        w.s.lock().unwrap().follow_tools();
+    }
+    assert_eq!(sheet(&w.s).jobs, [id, "crashed-1".into()]);
+}
+
 /// It says once that a job that ended is not ticked.
 #[test]
 fn a_job_that_is_not_ticked_is_told() {

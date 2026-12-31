@@ -2025,9 +2025,15 @@ impl JobRunner {
         let before = self.is_in(&named, i);
         let asked = check::hand_actions(&before, &named, i);
         // The job before it may have been ticked since it was planned.
+        let knife_on_mat = begun::is_noted(job);
         let ahead = || {
-            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder);
-            dir.and_then(|dir| Ahead::now(job, dir))
+            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder)?;
+            // Another FlatCraft may have crashed in the middle of a cut.
+            if knife_on_mat && begun::take_in_more(dir) {
+                self.tools_put_in
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+            Ahead::now(job, dir)
         };
         let mut ticks = self.lock().ticks;
         let earlier = ahead();
@@ -2801,9 +2807,13 @@ impl JobRunner {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
                 say_on_stderr!("warning: the job ran, but the cut log could not be written: {e}");
-                // Without an entry it leaves no outline and gets no tick
-                // ([`earlier`]).
+                // Without an entry it gets no tick now ([`earlier`]). Its
+                // note stays, and the next start makes both of it.
+                let noted = || begun::path(dir, &entry.id).is_some_and(|p| p.is_file());
                 let not_earlier = match kind == MachineKind::Usb && reached {
+                    true if begun::is_noted(job) && noted() => {
+                        ", so it becomes an earlier cut of its sheet at the next start of FlatCraft"
+                    }
                     true => ", so it is not among the earlier cuts of its sheet either",
                     false => "",
                 };
