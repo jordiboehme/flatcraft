@@ -25,7 +25,7 @@ use super::theme::Tokens;
 pub const DUCTUS_URL: &str = "https://github.com/milar111/Ductus";
 
 /// The release motto under the version. It is set per release.
-pub const MOTTO: &str = "Number 5 Is Alive!";
+pub const MOTTO: &str = "I love it when a plan comes together.";
 
 pub const TAGLINE: &str = "Your plotter, leveled up.";
 
