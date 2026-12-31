@@ -15,7 +15,8 @@ pub fn flatten(p: &BezPath, tol: f64) -> BezPath {
 /// kurbo makes parabolas of a curve. One that is straight to the last bits, as
 /// in the middle of an even "S", gives it a zero to divide by, and the point
 /// there is no number. Such a curve is divided evenly instead, finely enough
-/// for `tol` everywhere.
+/// for `tol` everywhere. So is one that is farther out than any drawing, into
+/// [`MOST_LINES`] at most.
 pub fn lines(path: impl IntoIterator<Item = PathEl>, tol: f64, mut callback: impl FnMut(PathEl)) {
     let mut last: Option<Point> = None;
     let mut flat: Vec<Point> = Vec::new();
@@ -41,12 +42,17 @@ pub fn lines(path: impl IntoIterator<Item = PathEl>, tol: f64, mut callback: imp
             continue;
         };
         flat.clear();
-        kurbo::flatten([PathEl::MoveTo(start), el], tol, |el| {
-            if let PathEl::LineTo(p) = el {
-                flat.push(p);
-            }
-        });
-        if flat.iter().any(|p| !p.is_finite()) && seg.is_finite() {
+        // Only a damaged file has such a curve. kurbo would never end.
+        let sensible = even_steps(&seg, tol) < MOST_LINES;
+        let endless = seg.is_finite() && !sensible;
+        if !endless {
+            kurbo::flatten([PathEl::MoveTo(start), el], tol, |el| {
+                if let PathEl::LineTo(p) = el {
+                    flat.push(p);
+                }
+            });
+        }
+        if endless || flat.iter().any(|p| !p.is_finite()) && seg.is_finite() {
             divided(seg, tol, &mut flat);
         }
         for p in &flat {
@@ -58,22 +64,24 @@ pub fn lines(path: impl IntoIterator<Item = PathEl>, tol: f64, mut callback: imp
 /// The most lines [`divided`] makes of one curve.
 const MOST_LINES: f64 = 65536.0;
 
-/// The points after the first of `curve` in even steps. A step of `h` is off by
-/// at most `h * h / 8` of the second derivative.
-fn divided(curve: PathSeg, tol: f64, out: &mut Vec<Point>) {
+/// How many even steps divide `curve` finely enough for `tol`. A step of `h` is
+/// off by at most `h * h / 8` of the second derivative.
+fn even_steps(curve: &PathSeg, tol: f64) -> f64 {
     let bend = |a: Point, b: Point, c: Point| ((a - b) + (c - b)).hypot();
-    let (most, end) = match curve {
-        PathSeg::Line(l) => (0.0, l.p1),
-        PathSeg::Quad(q) => (2.0 * bend(q.p0, q.p1, q.p2), q.p2),
-        PathSeg::Cubic(c) => (
-            6.0 * bend(c.p0, c.p1, c.p2).max(bend(c.p1, c.p2, c.p3)),
-            c.p3,
-        ),
+    let most = match curve {
+        PathSeg::Line(_) => 0.0,
+        PathSeg::Quad(q) => 2.0 * bend(q.p0, q.p1, q.p2),
+        PathSeg::Cubic(c) => 6.0 * bend(c.p0, c.p1, c.p2).max(bend(c.p1, c.p2, c.p3)),
     };
-    let n = (most / (8.0 * tol)).sqrt().ceil().clamp(1.0, MOST_LINES);
+    (most / (8.0 * tol)).sqrt().ceil()
+}
+
+/// The points after the first of `curve` in even steps.
+fn divided(curve: PathSeg, tol: f64, out: &mut Vec<Point>) {
+    let n = even_steps(&curve, tol).clamp(1.0, MOST_LINES);
     out.clear();
     out.extend((1..n as usize).map(|i| curve.eval(i as f64 / n)));
-    out.push(end);
+    out.push(curve.end());
 }
 
 /// Douglas-Peucker simplification: drop points that lie within `tol` of the
@@ -143,6 +151,24 @@ mod tests {
             assert!((r - 10.0).abs() <= tol + 1e-9, "vertex radius {r}");
             let r = c.distance(w[0].midpoint(w[1]));
             assert!((r - 10.0).abs() <= tol + 1e-9, "midpoint radius {r}");
+        }
+    }
+
+    #[test]
+    fn a_curve_of_no_sensible_size_ends() {
+        for d in [
+            "M0,0 C1e30,1e30 1e30,0 20,20",
+            "M0,0 Q1e300,1e300 20,20",
+            "M-1e308,0 C1e308,1e308 -1e308,1e308 1e308,0",
+        ] {
+            let path = BezPath::from_svg(d).unwrap();
+            let flat = flatten(&path, 0.001);
+            assert!(flat.elements().len() <= MOST_LINES as usize + 1, "{d}");
+            assert_eq!(
+                flat.elements().last().and_then(PathEl::end_point),
+                path.elements().last().and_then(PathEl::end_point),
+                "{d}"
+            );
         }
     }
 

@@ -31,7 +31,7 @@ const SQUARE: Rect = Rect::new(10.0, 10.0, 20.0, 20.0);
 fn drawing(d: &Dirs, line: &str, cap: &str, width: f64, mode: &str, fill: &str) -> (Session, u64) {
     let mut s = session(d);
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M10 10h10v10h-10z"/><path d="{line}" fill="{fill}" stroke="#000" stroke-width="{width}" stroke-linecap="{cap}"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M10 10h10v10h-10z"/><path d="{line}" fill="{fill}" stroke="#000" stroke-width="{width}" stroke-linecap="{cap}" stroke-linejoin="round"/></svg>"##
     );
     let id = import_svg(&mut s, "drawing", &svg);
     run(
@@ -186,5 +186,89 @@ fn a_small_dot_is_as_small_as_a_circle() {
         let (circle, _) = drawing(&d, &circle, "butt", 0.0, "object_outlines", "#000");
         assert_eq!(small(&dot), small(&circle), "{width}");
         assert_eq!(small(&dot).len(), count, "{width}");
+    }
+}
+
+/// The quick box holds the exact one, also of a dot that shares its path with
+/// a line or a closed part.
+#[test]
+fn the_quick_box_holds_a_dot_between_lines() {
+    let d = dirs();
+    let parts = [
+        "M10 10h5",
+        "M95 95z",
+        "M80 20h0",
+        "M30 80h8v5z",
+        "M70 90h0z",
+    ];
+    for skip in 0..parts.len() {
+        for turn in 0..parts.len() {
+            let mut line: Vec<&str> = parts.to_vec();
+            line.rotate_left(turn);
+            line.remove(skip);
+            let line = line.join("");
+            for cap in ["butt", "round", "square"] {
+                let (s, id) = drawing(&d, &line, cap, 4.0, "object_outlines", "none");
+                // Looks at both boxes.
+                let [exact, ..] = boxes(&s, id);
+                assert!(exact.is_some(), "{line} {cap}");
+            }
+        }
+    }
+}
+
+/// A PDF with one page of 100 mm and a round pen of 4 mm.
+fn pdf(content: &str) -> Vec<u8> {
+    let content = format!("2.834646 0 0 2.834646 0 0 cm 4 w 1 J 1 j {content} S");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 283.4646 283.4646] /Contents 4 0 R >>"
+            .to_string(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut at = Vec::new();
+    for (k, o) in objects.iter().enumerate() {
+        at.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", k + 1));
+    }
+    let xref = out.len();
+    out.push_str("xref\n0 5\n0000000000 65535 f \n");
+    for a in at {
+        out.push_str(&format!("{a:010} 00000 n \n"));
+    }
+    out.push_str(&format!(
+        "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    out.into_bytes()
+}
+
+/// A PDF keeps such a dot in its path too. (A DXF drawing has none: a line
+/// without length is left out.)
+#[test]
+fn the_quick_box_holds_a_dot_of_a_pdf() {
+    let d = dirs();
+    for line in [
+        "10 10 m 15 10 l 50 60 m h",
+        "10 10 m 15 10 l 50 60 m 50 60 l",
+    ] {
+        let mut s = session(&d);
+        let file = d.out.path().join("dot.pdf");
+        std::fs::write(&file, pdf(line)).unwrap();
+        let id = run(&mut s, "object.import", json!({ "path": file }))["id"]
+            .as_u64()
+            .unwrap();
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        assert_eq!(o.geometry.len(), 1, "{line}");
+        let [exact, ..] = boxes(&s, id);
+        let size = exact.unwrap().size();
+        assert!(
+            (size.width - 44.0).abs() < 0.05 && (size.height - 54.0).abs() < 0.05,
+            "{line}: {size:?}"
+        );
     }
 }

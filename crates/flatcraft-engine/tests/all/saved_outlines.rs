@@ -1,6 +1,8 @@
 //! `outlines-0.5.0.flatcraft` has strokes that are cut as outlines, with
-//! bridges, line styles, an outline that follows its original and an
-//! Auto-arrange group. It was saved with kurbo 0.13.1, and
+//! bridges, line styles, an outline that follows its original, an
+//! Auto-arrange group, two objects welded into one outline, two of which only
+//! the visible edges are cut, and one with a threshold of its own and shapes
+//! too thin to cut. It was saved with kurbo 0.13.1, and
 //! `outlines-0.5.0.json` is what was cut of it then. Another kurbo makes other
 //! points on the same edges: what the person saved has to stay as it was.
 
@@ -8,7 +10,7 @@ use crate::common;
 
 use common::{dirs, run, session};
 use flatcraft_engine::session::Session;
-use kurbo::Shape as _;
+use kurbo::{BezPath, Line, ParamCurve as _, ParamCurveNearest as _, Point, Shape as _};
 use serde_json::{Value, json};
 
 const FILE: &[u8] = include_bytes!("../fixtures/outlines-0.5.0.flatcraft");
@@ -18,16 +20,38 @@ const THEN: &str = include_str!("../fixtures/outlines-0.5.0.json");
 /// 0.01 mm of the same edge.
 const NEAR_MM: f64 = 0.02;
 
+/// How far the edge itself may be from where it was, mm.
+const EDGE_MM: f64 = 0.01;
+
 /// How much its length may change: fewer points on a curve make it shorter.
 const LENGTH: f64 = 0.001;
 
-/// Three lines were wrong then. The stroke of the drop ends flat at its tip,
-/// at y 110, and was cut 0.022 mm past it.
+/// The stroke of the drop ends flat at its tip, at y 110. It was cut 0.022 mm
+/// past it.
 const DROP_TIP_MM: (f64, f64) = (109.9778, 110.0);
-/// The edges of the eight and of one ring had small teeth where they turn
-/// tightly, which made them longer: what they were, and what the curve gives.
-const TOOTHED_MM: [(&str, f64, f64); 2] =
-    [("eight", 130.7444, 130.4005), ("two", 93.3199, 93.1042)];
+/// These edges had small teeth where they turn tightly, or a flat end cut past
+/// its line, which made them longer: what they were, and what the curve gives.
+const TOOTHED_MM: [(&str, f64, f64); 5] = [
+    ("eight", 130.7444, 130.4005),
+    ("two", 93.3199, 93.1042),
+    ("weld a", 196.3014, 196.0303),
+    ("before", 90.2127, 89.9626),
+    ("slivers", 67.4197, 67.2961),
+];
+/// Lines farther than [`EDGE_MM`] from where they were, by their length then:
+/// how far, and why. Measured against the curves themselves.
+const ASIDE_MM: [(&str, f64, f64); 5] = [
+    // 0.0051 mm off the exact edge then, 0.0084 on its other side now.
+    ("blob", 165.1269, 0.0108),
+    // 0.0085 then, 0.0081 now.
+    ("drop", 135.2986, 0.0107),
+    // The flat end past the tip.
+    ("drop", 180.0468, 0.0223),
+    // 0.0109 then, 0.0081 now.
+    ("ring", 208.334, 0.0116),
+    // The flat end past the line. 0.0017 now.
+    ("slivers", 67.4197, 0.0115),
+];
 
 fn numbers(v: &Value) -> Vec<f64> {
     match v {
@@ -38,6 +62,33 @@ fn numbers(v: &Value) -> Vec<f64> {
 
 fn near(a: &[f64], b: &[f64], mm: f64) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= mm)
+}
+
+/// The largest distance from a point along `from` to the line `to`.
+fn apart(from: &[f64], to: &[f64]) -> f64 {
+    let lines = |all: &[f64]| -> Vec<(Point, Point)> {
+        let points: Vec<Point> = all.chunks(2).map(|p| Point::new(p[0], p[1])).collect();
+        points.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let to = lines(to);
+    let nearest = |p: Point| {
+        let off = |&(a, b): &(Point, Point)| Line::new(a, b).nearest(p, 1e-9).distance_sq;
+        to.iter().map(off).fold(f64::MAX, f64::min).sqrt()
+    };
+    let along = |(a, b): (Point, Point)| (0..=4).map(move |i| a.lerp(b, f64::from(i) / 4.0));
+    let points = lines(from).into_iter().flat_map(along);
+    points.map(nearest).fold(0.0, f64::max)
+}
+
+/// The points of a line, one after the other, back to the start of a ring.
+fn points_of(path: &BezPath) -> Vec<f64> {
+    let ends = path.segments().map(|s| s.end());
+    let start = path.segments().next().map(|s| s.start());
+    start
+        .into_iter()
+        .chain(ends)
+        .flat_map(|p| [p.x, p.y])
+        .collect()
 }
 
 /// The design as it is cut now is the one of the file.
@@ -97,9 +148,18 @@ fn as_it_was(s: &Session) {
                     && (length - was).abs() <= NEAR_MM + LENGTH * was
             };
             let i = left.iter().position(same);
-            left.remove(i.unwrap_or_else(|| {
+            let was = left.remove(i.unwrap_or_else(|| {
                 panic!("{name} has a new line: {now:?}, {length} mm long, left {left:?}")
             }));
+            // Not only its box: the edge lies where it lay.
+            let of_it = |a: &&(&str, f64, f64)| name == a.0 && was["length"] == json!(a.1);
+            let most = ASIDE_MM.iter().find(of_it).map_or(EDGE_MM, |a| a.2);
+            let (now, mut was) = (points_of(&p.path), numbers(&was["points"]));
+            if closed {
+                was.extend_from_within(..2);
+            }
+            let off = apart(&now, &was).max(apart(&was, &now));
+            assert!(off <= most, "{name}: a line is {off} mm from where it was");
         }
         assert!(left.is_empty(), "{name} lost {left:?}");
     }

@@ -38,6 +38,7 @@ mod cut_mirror;
 mod cut_switch;
 mod cutgeom;
 mod cutmodes;
+mod damaged_sizes;
 mod dashes;
 mod debug_export;
 mod debug_report;

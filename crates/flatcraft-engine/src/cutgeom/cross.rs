@@ -122,6 +122,10 @@ pub(crate) fn painted(
         out.lines.push(placed);
         return out;
     }
+    let placed = match (paint.fill, &style) {
+        (None, None) => placed,
+        _ => super::with_places(placed),
+    };
     match (paint.fill, style) {
         (None, None) => out.lines.push(placed),
         (Some(rule), None) => {

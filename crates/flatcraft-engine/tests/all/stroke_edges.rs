@@ -18,7 +18,38 @@ const WIDTHS_MM: [f64; 7] = [0.1, 0.3, 1.0, 2.0, 5.0, 12.0, 25.0];
 
 /// Curves that are hard for a stroke: narrow turns, cusps, loops, a line that
 /// goes back along itself, circles smaller than the stroke is wide.
-const LINES: [(&str, &str); 14] = [
+const LINES: [(&str, &str); 25] = [
+    // It turns at one end of a curve. From a sample project.
+    (
+        "comet",
+        "M74.943,82.833 \
+         C75.254,82.68 75.549,82.489 75.874,82.368 \
+         C76.081,82.29 75.878,82.339 76.124,82.27 \
+         C76.412,82.19 76.724,82.205 77.002,82.313",
+    ),
+    // kurbo flattens the first two to nothing.
+    ("straight out and back", "M70,80 Q90,80 70,80"),
+    ("straight and back a bit", "M70,75 Q90,85 75,77.5"),
+    ("out and nearly back", "M70,80 Q90,80 70,80.001"),
+    ("quad hairpin", "M70,80 Q90,80.2 70,80.4"),
+    (
+        "circle 0.01",
+        "M79.99,80 A0.01,0.01 0 1 1 80.01,80 A0.01,0.01 0 1 1 79.99,80 Z",
+    ),
+    (
+        "circle 0.02",
+        "M79.98,80 A0.02,0.02 0 1 1 80.02,80 A0.02,0.02 0 1 1 79.98,80 Z",
+    ),
+    (
+        "circle 0.05",
+        "M79.95,80 A0.05,0.05 0 1 1 80.05,80 A0.05,0.05 0 1 1 79.95,80 Z",
+    ),
+    (
+        "5 corners",
+        "M80.02,80 L80.00618,80.019021 L79.98382,80.011756 L79.98382,79.988244 L80.00618,79.980979 Z",
+    ),
+    ("tight turn", "M80,80 C79.9,80 90,80.5 90,80"),
+    ("eight", "M80,80 C85,70 95,90 100,80 C95,70 85,90 80,80 Z"),
     (
         "circle 0.15",
         "M79.85,80 A0.15,0.15 0 1 1 80.15,80 A0.15,0.15 0 1 1 79.85,80 Z",
@@ -118,9 +149,18 @@ fn off(p: Point, (a, b): (Point, Point)) -> f64 {
 
 /// What is cut of the stroke `width_mm` wide along `path`: the edges.
 fn cut(path: &BezPath, width_mm: f64, cap: Cap) -> Vec<(Point, Point)> {
+    let rings = rings(path, width_mm, cap, Join::Round);
+    rings.iter().flat_map(edges).collect()
+}
+
+fn edges(ring: &BezPath) -> Vec<(Point, Point)> {
+    ring.segments().map(|s| (s.start(), s.end())).collect()
+}
+
+fn rings(path: &BezPath, width_mm: f64, cap: Cap, join: Join) -> Vec<BezPath> {
     let stroke = StrokeInfo {
         width_mm,
-        join: Join::Round,
+        join,
         cap,
     };
     let drawn = CutPath {
@@ -137,12 +177,7 @@ fn cut(path: &BezPath, width_mm: f64, cap: Cap) -> Vec<(Point, Point)> {
         strokes: StrokeMode::Outline,
         ..CutOptions::default()
     };
-    let cut = cut_path(&drawn, &options, Affine::IDENTITY, TOLERANCE_MM, 0.0);
-    let edges = |c: &BezPath| {
-        let segments = c.segments().map(|s| (s.start(), s.end()));
-        segments.collect::<Vec<_>>()
-    };
-    cut.iter().flat_map(edges).collect()
+    cut_path(&drawn, &options, Affine::IDENTITY, TOLERANCE_MM, 0.0)
 }
 
 /// How far `p` is from the paint of a stroke with flat ends along `path`: the
@@ -242,4 +277,268 @@ fn a_flat_end_stops_at_the_end_of_the_line() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+fn circle(r: f64) -> BezPath {
+    let (a, b) = (80.0 - r, 80.0 + r);
+    BezPath::from_svg(&format!(
+        "M{a},80 A{r},{r} 0 1 1 {b},80 A{r},{r} 0 1 1 {a},80 Z"
+    ))
+    .unwrap()
+}
+
+fn polygon(r: f64, corners: usize) -> Vec<Point> {
+    let at = |i| f64::from(i) * std::f64::consts::TAU / corners as f64;
+    let corner = |i| Point::new(80.0, 80.0) + Vec2::from_angle(at(i)) * r;
+    (0..corners as i32).map(corner).collect()
+}
+
+fn line_through(points: &[Point], closed: bool) -> BezPath {
+    let mut path = BezPath::new();
+    path.move_to(points[0]);
+    points[1..].iter().for_each(|p| path.line_to(*p));
+    if closed {
+        path.close_path();
+    }
+    path
+}
+
+/// A wide stroke along a small shape covers its middle. It used to get cuts
+/// inside, up to 25 of them.
+#[test]
+fn a_wide_stroke_along_a_small_shape_is_one_ring() {
+    let mut bad = Vec::new();
+    let mut one = |name: &str, path: &BezPath, width_mm: f64| {
+        let n = rings(path, width_mm, Cap::Round, Join::Round).len();
+        if n != 1 {
+            bad.push(format!("{name}, {width_mm} mm wide: {n} rings"));
+        }
+    };
+    for width_mm in [0.3, 0.5, 1.0, 2.0, 3.0, 5.0] {
+        for r in [0.001, 0.01, 0.02, 0.05] {
+            one(&format!("circle {r}"), &circle(r), width_mm);
+        }
+        for (r, n) in [(0.02, 5), (0.02, 12), (0.1, 7)] {
+            let path = line_through(&polygon(r, n), true);
+            one(&format!("{n} corners {r}"), &path, width_mm);
+        }
+    }
+    let turn = BezPath::from_svg("M80,80 C79.9,80 90,80.5 90,80").unwrap();
+    one("tight turn", &turn, 25.0);
+    // A long line that jitters, and a circle drawn in many short lines.
+    let jitter = |i: i32| {
+        let (x, y) = (f64::from(i), f64::from(i * 7919 % 101) / 101.0);
+        Point::new(20.0 + x * 0.05, 80.0 + y * 0.3)
+    };
+    let jitter: Vec<Point> = (0..2000).map(jitter).collect();
+    one("jitter", &line_through(&jitter, false), 3.0);
+    one("400 corners", &line_through(&polygon(2.0, 400), true), 5.0);
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A hole is only gone when the stroke covers it, however small it is.
+#[test]
+fn a_small_hole_that_is_there_stays() {
+    for hole in [0.012, 0.02, 0.05] {
+        for width_mm in [0.3, 1.0, 5.0, 25.0] {
+            let path = circle(width_mm / 2.0 + hole);
+            let mut rings = rings(&path, width_mm, Cap::Round, Join::Round);
+            rings.sort_by(|a, b| a.area().abs().total_cmp(&b.area().abs()));
+            assert_eq!(rings.len(), 2, "hole {hole}, {width_mm} mm wide");
+            let size = rings[0].bounding_box().size() / 2.0;
+            assert!(
+                (size.width - hole).abs() <= TOLERANCE_MM
+                    && (size.height - hole).abs() <= TOLERANCE_MM,
+                "hole {hole}, {width_mm} mm wide: {size:?}"
+            );
+        }
+    }
+    // A slit of 0.02 mm between two lines.
+    let slit = BezPath::from_svg("M50,80 h20 v1 h-20 Z").unwrap();
+    assert_eq!(rings(&slit, 0.98, Cap::Round, Join::Round).len(), 2);
+}
+
+/// Whether `p` is in the triangle.
+fn in_triangle(p: Point, [a, b, c]: [Point; 3]) -> bool {
+    let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).cross(p - a));
+    sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+}
+
+/// Whether the stroke along straight lines paints `p`, from what SVG says of a
+/// stroke: a rectangle along every line, a join at every corner, two ends.
+fn paints(lines: &[(Point, Point)], closed: bool, half: f64, ends: (Cap, Join), p: Point) -> bool {
+    let (cap, join) = ends;
+    let along = |(a, b): (Point, Point)| (b - a).normalize();
+    let last = lines.len() - 1;
+    let on_line = |(i, &(a, b)): (usize, &(Point, Point))| {
+        let u = along((a, b));
+        let (x, y) = ((p - a).dot(u), (p - a).cross(u).abs());
+        let (start, end) = (!closed && i == 0, !closed && i == last);
+        let more = |is_end| match cap {
+            Cap::Square if is_end => half,
+            _ => 0.0,
+        };
+        let round = matches!(cap, Cap::Round);
+        (y <= half && x >= -more(start) && x <= (b - a).hypot() + more(end))
+            // Half a disk.
+            || (round && start && x <= 0.0 && p.distance(a) <= half)
+            || (round && end && x >= (b - a).hypot() && p.distance(b) <= half)
+    };
+    let in_corner = |i: usize| {
+        let (one, two) = (lines[i], lines[(i + 1) % lines.len()]);
+        let (u, v, at) = (along(one), along(two), one.1);
+        // To the outside of the turn.
+        let out = if u.cross(v) > 0.0 { -half } else { half };
+        let (n, m) = (u.turn_90() * out, v.turn_90() * out);
+        if in_triangle(p, [at, at + n, at + m]) {
+            return true;
+        }
+        match join {
+            Join::Bevel => false,
+            Join::Round => {
+                let q = p - at;
+                let (a, b) = (n.cross(q), q.cross(m));
+                let between = if n.cross(m) >= 0.0 {
+                    a >= 0.0 && b >= 0.0
+                } else {
+                    a <= 0.0 && b <= 0.0
+                };
+                between && q.hypot() <= half
+            }
+            Join::Miter { limit } => {
+                let k = 1.0 + u.dot(v);
+                (2.0 / k).sqrt() <= limit && in_triangle(p, [at + n, at + (n + m) / k, at + m])
+            }
+        }
+    };
+    let corners = if closed { lines.len() } else { last };
+    lines.iter().enumerate().any(on_line) || (0..corners).any(in_corner)
+}
+
+#[test]
+fn every_end_and_join_is_painted_as_svg_says() {
+    let points = |all: &[(f64, f64)]| all.iter().map(|p| Point::from(*p)).collect::<Vec<_>>();
+    let zigzag = |step: f64| {
+        let y = |i: i32| 80.0 + f64::from(i % 2) * step * 1.5;
+        let at = |i| Point::new(70.0 + f64::from(i) * step, y(i));
+        (0..6).map(at).collect::<Vec<_>>()
+    };
+    let stairs = |i: i32| {
+        Point::new(
+            70.0 + f64::from((i + 1) / 2) * 0.1,
+            80.0 + f64::from(i / 2) * 0.1,
+        )
+    };
+    let star = [
+        (80.0, 50.0),
+        (98.0, 104.0),
+        (51.0, 71.0),
+        (109.0, 71.0),
+        (62.0, 104.0),
+    ];
+    let shapes: [(&str, Vec<Point>, bool); 11] = [
+        ("zigzag", zigzag(2.0), false),
+        ("small zigzag", zigzag(0.2), false),
+        ("star", points(&star), true),
+        ("square", polygon(14.0, 4), true),
+        ("small square", polygon(0.2, 4), true),
+        ("tiny hexagon", polygon(0.1, 6), true),
+        ("40 corners", polygon(0.3, 40), true),
+        ("30 of 40 corners", polygon(0.3, 40)[..30].to_vec(), false),
+        (
+            "hook",
+            points(&[(70.0, 80.0), (80.0, 80.0), (80.0, 80.2), (70.0, 80.4)]),
+            false,
+        ),
+        (
+            "spike",
+            points(&[(70.0, 80.0), (80.0, 80.0), (70.0, 80.5)]),
+            false,
+        ),
+        ("stairs", (0..20).map(stairs).collect(), false),
+    ];
+    let mut bad = Vec::new();
+    for (name, points, closed) in &shapes {
+        let path = line_through(points, *closed);
+        let lines = edges(&path);
+        for width_mm in [0.5, 2.0, 6.0] {
+            for cap in [Cap::Butt, Cap::Square, Cap::Round] {
+                for join in [Join::Miter { limit: 4.0 }, Join::Bevel, Join::Round] {
+                    let rings = rings(&path, width_mm, cap, join);
+                    let edges: Vec<_> = rings.iter().flat_map(edges).collect();
+                    let area = path.bounding_box().inflate(width_mm, width_mm);
+                    // Points spread evenly, and never on a line of the shape.
+                    let spread = |i: i32| {
+                        let part = |by: f64| (f64::from(i) * by).fract();
+                        let (x, y) = (part(0.754_877_666_2), part(0.569_840_290_9));
+                        Point::new(area.x0 + x * area.width(), area.y0 + y * area.height())
+                    };
+                    let wrong = |p: &Point| {
+                        let inside = rings.iter().filter(|r| r.winding(*p) != 0).count() % 2 == 1;
+                        inside != paints(&lines, *closed, width_mm / 2.0, (cap, join), *p)
+                    };
+                    let worst = (0..2000)
+                        .map(spread)
+                        .filter(wrong)
+                        .map(|p| edges.iter().map(|e| off(p, *e)).fold(f64::MAX, f64::min))
+                        .fold(0.0, f64::max);
+                    if worst > TOLERANCE_MM {
+                        bad.push(format!(
+                            "{name}, {width_mm} mm wide, {cap:?}, {join:?}: off by {worst:.4}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A damaged file can have any number for a width or a place.
+#[test]
+fn a_size_that_makes_no_sense_stops_nothing() {
+    let lines = [
+        "M1e300,1e300 L-1e300,1e300 L0,0 Z",
+        "M1e150,0 C1e150,1e150 0,1e150 0,0",
+        "M10,10 h5 C1e30,1e30 1e30,0 20,20 h5 L1e30,0 L30,30 Z",
+        "M0,0 L1e-300,0 L1e-300,1e-300",
+        "M0,0 C1e-200,0 1e-200,1e-200 0,1e-200",
+        "M1e9,1e9 l0.001,0 l0,0.001",
+        "M0,0 L5e-324,0",
+        "M0,0 Z",
+        "M0,0 C0,0 0,0 0,0 Z",
+        "M10,10 h5 M50,60 z",
+    ];
+    let widths = [
+        5e-324,
+        1e-9,
+        0.5,
+        1e6,
+        1e30,
+        1e300,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+        -1.0,
+    ];
+    for d in lines {
+        let path = BezPath::from_svg(d).unwrap();
+        for width_mm in widths {
+            for cap in [Cap::Butt, Cap::Round, Cap::Square] {
+                for join in [Join::Miter { limit: 1e300 }, Join::Bevel, Join::Round] {
+                    for ring in rings(&path, width_mm, cap, join) {
+                        let b = ring.bounding_box();
+                        assert!(b.is_finite(), "{d}, {width_mm} mm wide: {b:?}");
+                    }
+                }
+            }
+        }
+    }
+    // What has a place is still cut.
+    let line = BezPath::from_svg("M10,10 h5 M1e300,0 h5").unwrap();
+    let cut = rings(&line, 2.0, Cap::Butt, Join::Round);
+    assert_eq!(cut.len(), 1);
+    let (b, want) = (cut[0].bounding_box(), Rect::new(10.0, 9.0, 15.0, 11.0));
+    assert!((b.x0 - want.x0).abs() + (b.x1 - want.x1).abs() < TOLERANCE_MM);
+    assert!((b.y0 - want.y0).abs() + (b.y1 - want.y1).abs() < TOLERANCE_MM);
 }
