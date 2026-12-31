@@ -21,8 +21,8 @@ repository = "https://github.com/jordiboehme/flatcraft"
 rust-version = "1.100.1"
 
 [workspace.dependencies]
-kurbo = "=0.13.1"
-i_overlay = { version = "=9.3.0", default-features = false }
+kurbo = "=0.13.2"
+i_overlay = { version = "=9.4.0", default-features = false }
 serde = "=1.0.230"
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 base64 = "=0.23.1"

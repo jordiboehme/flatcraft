@@ -240,7 +240,7 @@ Rust crates (every platform, from cargo tree)
   hybrid-array 0.4.16 - MIT OR Apache-2.0
   i_float 5.0.0 - MIT
   i_key_sort 0.12.0 - MIT
-  i_overlay 9.3.0 - MIT OR Apache-2.0
+  i_overlay 9.4.0 - MIT OR Apache-2.0
   i_shape 5.0.0 - MIT
   i_tree 0.20.0 - MIT
   icu_collections 2.4.0 - Unicode-3.0
@@ -274,7 +274,7 @@ Rust crates (every platform, from cargo tree)
   jni-sys-macros 0.4.1 - MIT OR Apache-2.0
   js-sys 0.3.107 - MIT OR Apache-2.0
   keyboard-types 0.8.3 - MIT OR Apache-2.0
-  kurbo 0.13.1 - Apache-2.0 OR MIT
+  kurbo 0.13.2 - Apache-2.0 OR MIT
   libc 0.2.192 - MIT OR Apache-2.0
   libloading 0.8.9 - ISC
   libm 0.2.16 - MIT

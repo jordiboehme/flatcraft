@@ -105,6 +105,7 @@ mod bridges;
 pub(crate) mod cross;
 pub mod dashes;
 pub(crate) mod hairs;
+mod strokes;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
 
@@ -1231,7 +1232,16 @@ fn loose_box(geometry: &[CutPath], transform: &Transform, local_bounds: Rect) ->
     let mut drawn: Option<Rect> = None;
     let mut widest = 0.0_f64;
     for p in geometry.iter() {
-        let b = p.path.bounding_box();
+        // A lone `M x y Z` is in no segment and may still show as a dot, also
+        // in the middle of a path. Without any segment kurbo says 0,0.
+        let line = flatcraft_core::geometry::has_segments(&p.path).then(|| p.path.bounding_box());
+        let dots = p.path.elements().windows(2).filter_map(|two| match two {
+            [PathEl::MoveTo(p), PathEl::ClosePath] => Some(Rect::from_points(*p, *p)),
+            _ => None,
+        });
+        let Some(b) = line.into_iter().chain(dots).reduce(|a, b| a.union(b)) else {
+            continue;
+        };
         drawn = Some(drawn.map_or(b, |d| d.union(b)));
         if let Some(s) = p.paint.stroke {
             // How far past the path a corner of the stroke reaches, in
@@ -1663,20 +1673,18 @@ fn shape_bounds(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<
 /// What [`shape_bounds`] measures.
 fn drawn_shape(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Drawn> {
     let placed = affine * &path.path;
-    if !flatcraft_core::geometry::has_segments(&placed) {
-        return None;
-    }
     let outlines = options.mode.cuts_outlines();
     let filled = outlines && path.paint.fill.is_some();
     let style = outlines
         .then(|| outline_style(path.paint, options, affine))
         .flatten();
     let Some(style) = style.filter(|_| is_finite(&placed)) else {
-        return Some(Drawn {
+        return flatcraft_core::geometry::has_segments(&placed).then(|| Drawn {
             line: Some((placed, filled)),
             ..Drawn::default()
         });
     };
+    let placed = with_places(placed);
     let closed = close_meeting_ends(&placed);
     let band = kurbo::stroke(
         closed.iter(),
@@ -1684,7 +1692,11 @@ fn drawn_shape(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<D
         &StrokeOpts::default(),
         BOUNDS_TOLERANCE_MM,
     );
-    Some(Drawn {
+    // A line without length has edges only when its ends are round or square.
+    // With flat ends nothing of it shows, and the empty band would have its
+    // box at 0,0.
+    let filled = filled && flatcraft_core::geometry::has_segments(&placed);
+    flatcraft_core::geometry::has_segments(&band).then(|| Drawn {
         band: Some(band),
         line: filled.then_some((placed, true)),
         pieces: Vec::new(),
@@ -1757,7 +1769,8 @@ fn outline_style(paint: Paint, options: &CutOptions, affine: Affine) -> Option<S
         // otherwise.
         StrokeMode::Auto => width >= auto_threshold_mm(options, 0.0),
     };
-    if !outline || !width.is_finite() || width <= 0.0 {
+    // A stroke wider than any place is a damaged file, as one without a number.
+    if !outline || width.is_nan() || width <= 0.0 || width > FARTHEST_MM {
         return None;
     }
     let style = Stroke::new(width).with_caps(match s.cap {
@@ -1785,6 +1798,10 @@ fn object_outlines(
         return (vec![placed], PieceFacts::default());
     }
     let style = outline_style(paint, options, affine);
+    let placed = match (paint.fill, &style) {
+        (None, None) => placed,
+        _ => with_places(placed),
+    };
     let shapes = match (paint.fill, style) {
         // Stroke-only paths with a centre-line stroke and unpainted paths:
         // the path itself.
@@ -1819,19 +1836,7 @@ pub(crate) fn outlined_area(
     style: &Stroke,
     tolerance: f64,
 ) -> Vec<Vec<Contour>> {
-    let closed = close_meeting_ends(placed);
-    let outline = kurbo::stroke(
-        closed.iter(),
-        style,
-        &StrokeOpts::default(),
-        tolerance / 4.0,
-    );
-    let outline = contours(outline.iter(), tolerance / 4.0);
-    let outline = boolean(&outline, &[], OverlayFill::NonZero, tolerance);
-    let outline: Vec<Contour> = outline.into_iter().flatten().collect();
-    let bands = bands(&closed, style.width / 2.0, tolerance / 2.0);
-    let stroke = boolean(&outline, &bands, OverlayFill::NonZero, tolerance);
-    let stroke: Vec<Contour> = stroke.into_iter().flatten().collect();
+    let stroke = strokes::paint(&close_meeting_ends(placed), style, tolerance);
     match fill {
         // Fill first, as its own rule, then united with the stroke.
         Some(rule) => {
@@ -2664,43 +2669,6 @@ pub fn hairline_mm(tolerance: f64, min_width: f64) -> f64 {
     min_width.max(tolerance)
 }
 
-/// One rectangle per flattened segment of `path`, `half` to each side, all
-/// wound the same way. kurbo's outline follows parallel curves and has no
-/// joins between smooth segments, so where the stroke is wider than a
-/// curve's radius (a small dot) it leaves a hole that the paint covers.
-/// The bands fill exactly that: everything within `half` of a segment is
-/// paint. Joins and caps still come from kurbo.
-fn bands(path: &BezPath, half: f64, tolerance: f64) -> Vec<Contour> {
-    let mut out = Vec::new();
-    let mut band = |a: [f64; 2], b: [f64; 2]| {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len = dx.hypot(dy);
-        if len <= 0.0 {
-            return;
-        }
-        let (nx, ny) = (-dy * half / len, dx * half / len);
-        // Counter-clockwise in the shoelace sense for every segment.
-        out.push(vec![
-            [a[0] - nx, a[1] - ny],
-            [b[0] - nx, b[1] - ny],
-            [b[0] + nx, b[1] + ny],
-            [a[0] + nx, a[1] + ny],
-        ]);
-    };
-    for sub in subpaths(path.iter()) {
-        let points = sub.points(tolerance);
-        for pair in points.windows(2) {
-            band(pair[0], pair[1]);
-        }
-        if sub.closed
-            && let (Some(first), Some(last)) = (points.first(), points.last())
-        {
-            band(*last, *first);
-        }
-    }
-    out
-}
-
 /// One subpath: its start, its drawing segments and whether it is closed.
 struct Subpath {
     start: Point,
@@ -3254,6 +3222,40 @@ const FARTHEST_MM: f64 = 2.0 * flatcraft_core::transform::MAX_PLACEMENT_MM;
 /// Whether a point has a place: it is a number, and not too far away.
 fn has_place(p: Point) -> bool {
     p.x.abs() <= FARTHEST_MM && p.y.abs() <= FARTHEST_MM
+}
+
+/// `path` without its points that have no place: a line goes on to the next one
+/// ([`for_overlay`]). A curve with such a handle is a line, for flattening it
+/// would never end.
+fn with_places(path: BezPath) -> BezPath {
+    if without_place(&path) == 0 {
+        return path;
+    }
+    let mut out = BezPath::new();
+    // Whether the subpath has a start.
+    let mut begun = false;
+    for el in path.elements() {
+        let all = match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => has_place(p),
+            PathEl::QuadTo(a, b) => has_place(a) && has_place(b),
+            PathEl::CurveTo(a, b, c) => has_place(a) && has_place(b) && has_place(c),
+            PathEl::ClosePath => begun,
+        };
+        if matches!(el, PathEl::MoveTo(_)) {
+            begun = false;
+        }
+        match el.end_point().filter(|p| has_place(*p)) {
+            Some(p) if !begun => {
+                out.move_to(p);
+                begun = true;
+            }
+            Some(_) if all => out.push(*el),
+            Some(p) => out.line_to(p),
+            None if all => out.push(*el),
+            None => {}
+        }
+    }
+    out
 }
 
 /// How many points of the placed `path` have no place. An outline goes on without

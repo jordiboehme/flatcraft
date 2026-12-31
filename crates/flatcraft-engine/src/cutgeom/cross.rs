@@ -106,7 +106,15 @@ pub(crate) fn painted(
     let options = &super::for_knife(options, min_width);
     let placed = affine * &path.path;
     let mut out = Painted::default();
-    if !flatcraft_core::geometry::has_segments(&placed) {
+    let paint = path.paint;
+    let style = options
+        .mode
+        .cuts_outlines()
+        .then(|| outline_style(paint, options, affine))
+        .flatten();
+    // A closed line without any segment (`M x y Z`) still shows as a dot
+    // when the ends of its stroke are round or square.
+    if style.is_none() && !flatcraft_core::geometry::has_segments(&placed) {
         return out;
     }
     if !is_finite(&placed) {
@@ -114,12 +122,10 @@ pub(crate) fn painted(
         out.lines.push(placed);
         return out;
     }
-    let paint = path.paint;
-    let style = options
-        .mode
-        .cuts_outlines()
-        .then(|| outline_style(paint, options, affine))
-        .flatten();
+    let placed = match (paint.fill, &style) {
+        (None, None) => placed,
+        _ => super::with_places(placed),
+    };
     match (paint.fill, style) {
         (None, None) => out.lines.push(placed),
         (Some(rule), None) => {
