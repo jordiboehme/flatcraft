@@ -1294,6 +1294,20 @@ impl ProfileStore {
             .collect()
     }
 
+    /// True when a preset holds a mat with the id of the catalogue mat `m`,
+    /// and `m` is that one: it is the same, or has not the name every copy of
+    /// the catalogue has.
+    fn wrote_by_hand(&self, m: &Media) -> bool {
+        let types = self.mat_types();
+        let renamed = !types
+            .iter()
+            .any(|t| t.media_id() == m.id && t.name == m.name);
+        (self.plotters.keys())
+            .filter(|p| self.held_mats(p).contains(&m.id))
+            .filter_map(|p| self.plotter_unchecked(p).ok())
+            .any(|p| renamed || p.media.contains(m))
+    }
+
     /// The mats of the catalogue: the shipped ones, then the person's own.
     pub fn mat_types(&self) -> Vec<MatType> {
         self.lining_up.mat_types()
@@ -1695,13 +1709,14 @@ impl ProfileStore {
         parent: Option<&str>,
     ) -> Result<(), ProfileError> {
         // The mats of the catalogue are not part of any preset. One with
-        // such an id that the stored preset holds itself is.
+        // such an id that the stored preset holds itself is, and so is one
+        // of another preset, saved under a new id.
         let mut held = self.held_mats(&profile.id);
         held.extend(parent.map(|p| self.held_mats(p)).unwrap_or_default());
         let mut profile = profile.clone();
-        profile
-            .media
-            .retain(|m| !self.lining_up.has(&m.id) || held.contains(&m.id));
+        profile.media.retain(|m| {
+            !self.lining_up.has(&m.id) || held.contains(&m.id) || self.wrote_by_hand(m)
+        });
         // Where a mat lies is worked out anew each time.
         for m in &mut profile.media {
             m.free_edge_mm = None;

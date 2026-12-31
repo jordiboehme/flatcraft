@@ -575,7 +575,11 @@ fn check_source(v: &OwnValue) -> Result<(), String> {
     if !matches!(v.from, ValueFrom::Typed | ValueFrom::Measured) {
         return Err("a value of your own is typed in or measured".into());
     }
-    if !v.on.is_empty() && !is_day(&v.on) {
+    check_day(&v.on)
+}
+
+fn check_day(on: &str) -> Result<(), String> {
+    if !on.is_empty() && !is_day(on) {
         return Err("the day of a value must be written as YYYY-MM-DD, or left out".into());
     }
     Ok(())

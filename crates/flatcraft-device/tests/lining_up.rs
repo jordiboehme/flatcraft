@@ -756,6 +756,29 @@ media = [
     s.save_whole_plotter(&whole).unwrap();
     check(&again(&d), 1.02);
 
+    // Under a new id, too, renamed or not, but no mat of the catalogue.
+    for (id, parent) in [("new", Some(CAMEO)), ("new-whole", None)] {
+        let mut new = p.clone();
+        new.id = id.into();
+        new.name = id.into();
+        match parent {
+            Some(parent) => s.save_user_plotter(&new, parent).unwrap(),
+            None => s.save_whole_plotter(&new).unwrap(),
+        }
+        let kept = again(&d).plotter_unchecked(id).unwrap();
+        let like: Vec<&str> = (kept.media.iter())
+            .filter(|m| catalogue_id(&m.id).is_some())
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(like, ["By hand", "Also by hand"], "{id}");
+    }
+    let mut plain = s.plotter(CAMEO).unwrap();
+    plain.id = "plain".into();
+    plain.name = "Plain".into();
+    s.save_whole_plotter(&plain).unwrap();
+    let kept = s.plotter_unchecked("plain").unwrap();
+    assert!(kept.media.iter().all(|m| catalogue_id(&m.id).is_none()));
+
     // A copy takes the mat along, and a value belongs to its size, too.
     let mut copy = p.clone();
     copy.id = "copy".into();

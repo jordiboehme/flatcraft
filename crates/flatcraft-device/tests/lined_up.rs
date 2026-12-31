@@ -68,6 +68,15 @@ fn own(at: [f64; 2]) -> PlotterZero {
     }
 }
 
+fn check(plotter_mm: [f64; 2], mat_id: &str, mat_mm: [f64; 2]) -> Check {
+    Check {
+        plotter_mm,
+        mat_id: mat_id.into(),
+        mat_mm,
+        on: String::new(),
+    }
+}
+
 fn mat_of<'a>(p: &'a PlotterProfile, id: &str) -> &'a Media {
     let m = p.media.iter().find(|m| m.id == id);
     m.unwrap_or_else(|| panic!("{} has no {id}", p.id))
@@ -291,6 +300,67 @@ fn without_a_value_every_area_is_that_of_0_6_0() {
         }
     }
     assert!(seen[0] > 40 && seen[1] > 40, "{seen:?}");
+
+    // A mat too small for the free edge, also with values that end nothing.
+    let mut tiny = mat_of(&s.plotter(CAMEO).unwrap(), MAT).clone();
+    tiny.grid.width_mm = 8.0;
+    tiny.grid.height_mm = 9.0;
+    let want = area_of_0_6_0(&tiny, None);
+    assert_eq!(tiny.usable(), want);
+    let lies = Lies {
+        plotter_mm: Some([14.0, 14.0]),
+        mat_mm: None,
+        outline_mm: None,
+        hold_mm: None,
+        reach_mm: [304.8, 330.2],
+    };
+    for hold_mm in [None, Some([200.0, 200.0])] {
+        tiny.lies = Some(Lies { hold_mm, ..lies });
+        assert_eq!(tiny.usable(), want);
+        tiny.validate_lined_up().unwrap();
+    }
+}
+
+/// A second call changes nothing, whatever the first one knew.
+#[test]
+fn lining_up_twice_is_lining_up_once() {
+    let (_d, mut s) = store(VALUES);
+    copy(&mut s, "mine", Some(CAMEO), start_at(3.0, 2.0));
+    copy(&mut s, "ticked", Some(CAMEO), |p| {
+        p.media[0].calibrated = true
+    });
+    let gone = PlotterZero {
+        own: Some(removed()),
+        check: None,
+    };
+    let checked = PlotterZero {
+        own: None,
+        check: Some(check([11.4, 14.8], ACME, [12.0, 14.5])),
+    };
+    // On the Cameo 3 only the brand mat gets any `lies`.
+    for preset in [
+        CAMEO,
+        CAMEO_1,
+        "silhouette-cameo-3",
+        "simulator:mine",
+        "mine",
+        "ticked",
+    ] {
+        for zero in [None, Some(&own([14.0, 14.0])), Some(&gone), Some(&checked)] {
+            let once = lined(&s, preset, zero);
+            assert_eq!(s.lined_up(once.clone(), zero), once, "{preset} {zero:?}");
+            // A stored job keeps its old place, whatever was set since.
+            let later = own([12.0, 12.0]);
+            assert_eq!(s.lined_up(once.clone(), Some(&later)), once, "{preset}");
+            let plain = s.plotter(preset).unwrap();
+            for (m, was) in once.media.iter().zip(&plain.media) {
+                let same = s.origin_by_hand(preset, m) == s.origin_by_hand(preset, was);
+                assert!(same, "{preset} {}", m.id);
+            }
+        }
+    }
+    let m = lined_mat(&s, CAMEO, ACME, None);
+    assert!(!s.origin_by_hand(CAMEO, &m));
 }
 
 #[test]
@@ -318,10 +388,9 @@ fn one_value_alone_changes_nothing() {
     assert_eq!(s.plotter_value(CAMEO, Some(&gone)), None);
 }
 
-/// Somebody who never picks a brand and types nothing in: the plotter has a
-/// shipped value, but the plain mats have none.
+/// The plotter has a shipped value, but nobody measured the plain mats.
 #[test]
-fn who_touches_nothing_cuts_as_in_0_6_0() {
+fn a_plain_mat_nobody_measured_cuts_as_in_0_6_0() {
     let (_d, s) = store(VALUES);
     for plotter in [CAMEO_1, CAMEO] {
         let plain = s.plotter(plotter).unwrap();
@@ -508,17 +577,84 @@ fn calibrated_by_hand_keeps_no_free_edge() {
     let mat = mat_of(&s.plotter(CAMEO).unwrap(), MAT).clone();
     s.set_mat_value(&mat, MatField::Zero, Some(typed([12.0, 14.5])))
         .unwrap();
-    let whole = |m: &Media| area_is(m.usable(), [0.0, 304.8], [0.0, 304.8]);
-    whole(&lined_mat(&s, "ticked", MAT, None));
-    let mut zero = own([12.0, 14.5]);
-    whole(&lined_mat(&s, "ticked", MAT, Some(&zero)));
-    zero.check = Some(Check {
-        plotter_mm: [12.0, 14.5],
-        mat_id: MAT.into(),
-        mat_mm: [12.0, 14.5],
-        on: String::new(),
-    });
-    whole(&lined_mat(&s, "ticked", MAT, Some(&zero)));
+    // The brand mat has the tick of its host.
+    for id in [MAT, ACME] {
+        let edge = |zero: Option<&PlotterZero>| {
+            let m = lined_mat(&s, "ticked", id, zero);
+            // The start of the area where the plotter ends nothing.
+            match m.free_edge_mm {
+                Some(mm) => (mm, "set"),
+                None => (m.usable().x0.min(m.usable().y0), "tick"),
+            }
+        };
+        assert_eq!(edge(None), (0.0, "tick"));
+        for (at, want) in [
+            ([12.0, 14.5], (0.0, "tick")),
+            ([11.96, 14.54], (0.0, "tick")),
+            ([11.95, 14.5], (0.0, "tick")),
+            ([11.94, 14.5], (UNCALIBRATED_MARGIN_MM, "set")),
+            ([12.0, 14.56], (UNCALIBRATED_MARGIN_MM, "set")),
+            ([14.0, 14.0], (UNCALIBRATED_MARGIN_MM, "set")),
+        ] {
+            let mut zero = own(at);
+            assert_eq!(edge(Some(&zero)), want, "{at:?}");
+            // With a check the edge is that of every checked mat, but a
+            // mat that did not move keeps its tick.
+            zero.check = Some(check(at, id, [12.0, 14.5]));
+            let now = edge(Some(&zero));
+            assert_eq!(now.1, want.1, "{at:?}");
+            if now.1 == "set" {
+                assert_eq!(now.0, CHECKED_FREE_EDGE_MM);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_on_a_mat_that_is_not_moved_does_not_count() {
+    let (_d, mut s) = store(VALUES);
+    copy(&mut s, "mine", Some(CAMEO), start_at(3.0, 2.0));
+    let mine = mat_of(&s.plotter("mine").unwrap(), "mat-12x24").clone();
+    s.set_mat_value(&mine, MatField::Zero, Some(typed([12.0, 14.5])))
+        .unwrap();
+    // The 12x24 follows the shipped value, the 12x12 its start by hand.
+    let mut zero = PlotterZero {
+        own: None,
+        check: Some(check([11.4, 14.8], ACME, [12.0, 14.5])),
+    };
+    let edge = |zero: &PlotterZero| lined_mat(&s, "mine", "mat-12x24", Some(zero)).free_edge_mm;
+    assert_eq!(edge(&zero), None);
+    zero.check = Some(check([11.4, 14.8], "mat-12x24", [12.0, 14.5]));
+    assert_eq!(edge(&zero), Some(CHECKED_FREE_EDGE_MM));
+    // With a value of the machine the 12x12 is moved, too.
+    zero.own = Some(typed([11.4, 14.8]));
+    zero.check = Some(check([11.4, 14.8], ACME, [12.0, 14.5]));
+    assert_eq!(edge(&zero), Some(CHECKED_FREE_EDGE_MM));
+}
+
+/// A machines file is never refused for its zero, so a bad one can get here.
+#[test]
+fn an_unusable_machine_value_is_a_value_that_is_not_there() {
+    let (_d, mut s) = store(VALUES);
+    copy(&mut s, "mine", Some(CAMEO), start_at(3.0, 2.0));
+    let bad = [
+        [f64::NAN, 14.5],
+        [12.0, f64::INFINITY],
+        [900.0, 14.5],
+        [12.0, -900.0],
+    ];
+    for at in bad {
+        let zero = own(at);
+        assert!(zero.validate(&s.plotter(CAMEO).unwrap()).is_err());
+        assert_eq!(
+            s.plotter_value(CAMEO, Some(&zero)),
+            s.plotter_value(CAMEO, None)
+        );
+        for preset in [CAMEO, "mine", "silhouette-cameo-3"] {
+            let without = lined(&s, preset, None);
+            assert_eq!(lined(&s, preset, Some(&zero)), without, "{preset} {at:?}");
+        }
+    }
 }
 
 #[test]
@@ -552,6 +688,7 @@ fn a_roll_keeps_origin_and_area() {
             assert_eq!(p.cutting_area_for(id, w), plain.cutting_area_for(id, w));
         }
         is.validate_lined_up().unwrap();
+        assert_eq!(with_edge(is, 1.0).usable(), was.usable());
         if plotter != "jinka-xl-pro-721" {
             let (from, to) = (Point::new(5.0, 5.0), Point::new(60.0, 70.0));
             assert_eq!(line(&p, id, from, to), line(&plain, id, from, to));
@@ -610,21 +747,27 @@ fn an_area_without_room_is_refused_with_why() {
         (e.field, e.to_string())
     };
     for (at, field, says) in [
-        ([330.0, 14.5], MediaField::OriginX, "from left to right"),
         ([-300.0, 14.5], MediaField::OriginX, "from left to right"),
         ([12.0, 330.0], MediaField::OriginY, "from top to bottom"),
         ([12.0, -320.0], MediaField::OriginY, "from top to bottom"),
-        ([f64::NAN, 14.5], MediaField::OriginX, "finite"),
-        ([12.0, f64::INFINITY], MediaField::OriginY, "finite"),
     ] {
         let m = lined_mat(&s, CAMEO, ACME, Some(&own(at)));
         let (at_field, text) = why(&m);
         assert_eq!(at_field, field, "{at:?}: {text}");
         assert!(text.contains(says), "{at:?}: {text}");
+        let names_it = text.contains(&format!(
+            "zero of the plotter lies {:.1} x {:.1}",
+            at[0], at[1]
+        ));
+        assert!(names_it, "{text}");
         let r = m.usable();
         assert!(r.width() >= 0.0 && r.height() >= 0.0, "{at:?}: {r:?}");
-        assert!(r.width() * r.height() == 0.0 || !at.iter().all(|v| v.is_finite()));
+        assert!(r.width() * r.height() == 0.0);
     }
+    let mut edge = lined_mat(&s, CAMEO, ACME, None);
+    edge.grid.origin_x_mm = -302.0;
+    assert_eq!(why(&edge).0, MediaField::OriginX);
+    assert_eq!(edge.usable().width(), 0.0);
     // Glue too small for the free edge on both sides.
     let bolt = mat_of(&s.plotter(CAMEO).unwrap(), BOLT).clone();
     s.set_mat_value(&bolt, MatField::Glue, Some(typed([9.0, 200.0])))
@@ -647,7 +790,27 @@ fn an_area_without_room_is_refused_with_why() {
     with(&|m| m.free_edge_mm = Some(f64::NAN));
     with(&|m| m.free_edge_mm = Some(-1.0));
     with(&|m| m.lies.as_mut().unwrap().reach_mm[1] = f64::NAN);
-    with(&|m| m.lies.as_mut().unwrap().plotter_mm = Some([f64::INFINITY, 0.0]));
+    let bad_zero = |m: &mut Media| {
+        m.lies.as_mut().unwrap().plotter_mm = Some([f64::NAN, 0.0]);
+        m.grid.origin_x_mm = f64::NAN;
+    };
+    assert!(with(&bad_zero).1.contains("zero of the plotter"));
+    // Further than the mat goes the emitter would refuse a cut.
+    with(&|m| m.lies.as_mut().unwrap().reach_mm[0] = 304.9);
+    with(&|m| m.lies.as_mut().unwrap().reach_mm[1] = 330.3);
+    // Without both values nothing moved the mat: the rules of a preset.
+    for change in [
+        |m: &mut Media| m.lies = None,
+        |m: &mut Media| m.lies.as_mut().unwrap().mat_mm = None,
+        |m: &mut Media| m.lies.as_mut().unwrap().plotter_mm = None,
+    ] {
+        assert_eq!(with(&change).0, MediaField::OriginY);
+        let sticks_out = with(&|m| {
+            change(m);
+            m.grid.origin_y_mm = 0.0;
+        });
+        assert_eq!(sticks_out.0, MediaField::GridWidth);
+    }
     // A roll is never moved, so nothing is allowed there.
     let mut roll = lined_mat(&s, CAMEO, ROLL, None);
     roll.grid.origin_x_mm = -1.0;
@@ -658,7 +821,7 @@ fn an_area_without_room_is_refused_with_why() {
 fn a_plotter_value_far_off_is_refused_with_why() {
     let (_d, s) = store(VALUES);
     let p = s.plotter(CAMEO).unwrap();
-    let check = |v: OwnValue| {
+    let check_own = |v: OwnValue| {
         let zero = PlotterZero {
             own: Some(v),
             check: None,
@@ -666,10 +829,10 @@ fn a_plotter_value_far_off_is_refused_with_why() {
         zero.validate(&p)
     };
     PlotterZero::default().validate(&p).unwrap();
-    check(removed()).unwrap();
+    check_own(removed()).unwrap();
     // The longest mat is 304.8 x 635.0.
     for at in [[11.4, 14.8], [-11.4, -14.8], [304.8, 635.0], [0.0, -635.0]] {
-        check(typed(at)).unwrap();
+        check_own(typed(at)).unwrap();
     }
     for (at, says) in [
         ([f64::NAN, 14.8], "two numbers"),
@@ -678,19 +841,35 @@ fn a_plotter_value_far_off_is_refused_with_why() {
         ([-304.9, 14.8], "304.8"),
         ([11.4, 635.1], "635.0"),
     ] {
-        let e = check(typed(at)).unwrap_err();
+        let e = check_own(typed(at)).unwrap_err();
         assert!(e.contains(says) && e.contains("zero of the plotter"), "{e}");
     }
     let shipped = OwnValue {
         from: ValueFrom::Shipped,
         ..typed([11.4, 14.8])
     };
-    assert!(check(shipped).unwrap_err().contains("typed in or measured"));
+    assert!(
+        check_own(shipped)
+            .unwrap_err()
+            .contains("typed in or measured")
+    );
     let some_day = OwnValue {
         on: "soon".into(),
         ..typed([11.4, 14.8])
     };
-    assert!(check(some_day).unwrap_err().contains("YYYY-MM-DD"));
+    assert!(check_own(some_day).unwrap_err().contains("YYYY-MM-DD"));
+    for (on, good) in [("", true), ("2026-02-03", true), ("soon", false)] {
+        let zero = PlotterZero {
+            own: None,
+            check: Some(Check {
+                plotter_mm: [11.4, 14.8],
+                mat_id: ACME.into(),
+                mat_mm: [12.0, 14.5],
+                on: on.into(),
+            }),
+        };
+        assert_eq!(zero.validate(&p).is_ok(), good, "{on}");
+    }
     // A plotter for rolls only counts the roll.
     let jinka = s.plotter("jinka-xl-pro-721").unwrap();
     own([500.0, 14.8]).validate(&jinka).unwrap();
