@@ -48,7 +48,7 @@ hayro-svg = "=0.10.0"
 toml = "=1.2.3"
 directories = "=6.0.0"
 schemars = "=1.2.3"
-rmcp = { version = "=3.16.0", default-features = false }
+rmcp = { version = "=3.17.0", default-features = false }
 tokio = "=1.55.0"
 anyhow = "=1.0.105"
 eframe = { version = "=0.38.1", default-features = false }
