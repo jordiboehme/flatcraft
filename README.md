@@ -228,8 +228,7 @@ Your machine is not here? The [compatibility notes](docs/protocol/research/compa
 
 No dates. It ships when it cuts clean.
 
-- **A calibration and mat assistant** that measures your mat's grid for you and knows the mats of different brands.
-- **Know your blade:** a test cut assistant that finds your blade's real offset.
+- **One assistant for mats and plotters:** put paper on the zero of your mat, cut a small cross and measure it. FlatCraft works out the rest, also for mats of other brands.
 - **Print it:** send a design to your normal printer, on one page or in true size over several pages to glue together, like a sewing pattern.
 - **Print and cut:** your printer puts the colours on the sheet, then your plotter cuts it out.
 - **Machine plugins:** new machines come as plugins, so you don't have to wait for the next FlatCraft.
