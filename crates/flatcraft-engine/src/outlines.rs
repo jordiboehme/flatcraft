@@ -78,6 +78,9 @@ pub struct Outline {
     /// On a roll the lines are where the job had them, not where they are on
     /// the roll now.
     pub media: OutlineMedia,
+    /// Where the grid started for it, mm: the lines are from its 0,0. `None`
+    /// on a roll and in a file of 0.6.0, where it was that of the preset.
+    pub start_mm: Option<[f64; 2]>,
     pub end: JobEnd,
     /// Every step of the job, those that never ran too.
     pub steps: Vec<OutlineStep>,
@@ -131,6 +134,8 @@ struct OutlineFile {
     mat_id: String,
     material_id: String,
     media: OutlineMedia,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_mm: Option<[f64; 2]>,
     end: JobEnd,
     steps: Vec<OutlineStep>,
     paths: Vec<LineFile>,
@@ -247,6 +252,7 @@ fn to_bytes(
             true => OutlineMedia::Roll,
             false => OutlineMedia::Mat,
         },
+        start_mm: crate::earlier::start::of_job(job),
         end: end.clone(),
         steps: steps_of(job),
         paths,
@@ -389,6 +395,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<Outline, Unusable> {
         mat_id: f.mat_id,
         material_id: f.material_id,
         media: f.media,
+        start_mm: f.start_mm,
         end: f.end,
         steps: f.steps,
         paths: f.paths.into_iter().map(line).collect(),

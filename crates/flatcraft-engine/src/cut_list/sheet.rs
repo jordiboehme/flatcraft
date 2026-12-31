@@ -265,6 +265,9 @@ pub fn join(s: &Session, picks: &[Pick], o: Options) -> Result<Sheet, CommandErr
         // The pieces change sides, or lines are cut across all of them.
         (_, true) => pack_as_one(&items, &[], area, gap, (earlier, distance), false),
     };
+    if o.earlier.moved {
+        warnings.push(crate::earlier::MOVED.into());
+    }
     warnings.extend(o.earlier.missing.iter().map(|why| not_known(why)));
     let mut spots = packing.placed;
     spots.sort_by_key(|p| p.key);

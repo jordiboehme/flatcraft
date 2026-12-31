@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{
-    PlotterProfile, PresetInfo, RunControl, SendReport, Transport, TransportError,
+    MatField, OwnValue, PlotterProfile, PlotterZero, PresetInfo, RunControl, SendReport, Transport,
+    TransportError, ValueFrom,
 };
 use flatcraft_engine::earlier::{self, Look, SheetKey};
 use flatcraft_engine::jobs::runner::OutputFolder;
@@ -240,4 +241,36 @@ pub fn tick(s: &SharedSession, ids: &[&str]) {
     let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
     let picked = Look::of(&s).unwrap().pick(&ids);
     earlier::set_jobs(&mut s, picked).unwrap();
+}
+
+fn typed(at: [f64; 2]) -> OwnValue {
+    OwnValue {
+        at: Some(at),
+        from: ValueFrom::Typed,
+        on: "2026-02-03".into(),
+    }
+}
+
+/// Types a made-up zero for the machine of the design.
+pub fn plotter_at(s: &SharedSession, at: [f64; 2]) {
+    let machine = key(s).machine;
+    let zero = PlotterZero {
+        own: Some(typed(at)),
+        check: None,
+    };
+    s.lock().unwrap().set_plotter_zero(&machine, zero).unwrap();
+}
+
+/// [`plotter_at`], and one for [`MAT`].
+pub fn line_up(s: &SharedSession, mat: [f64; 2], plotter: [f64; 2]) {
+    {
+        let mut s = s.lock().unwrap();
+        let preset = s.profiles.plotter(CAMEO).unwrap();
+        let media = preset.media.iter().find(|m| m.id == MAT).unwrap();
+        let zero = Some(typed(mat));
+        s.profiles
+            .set_mat_value(media, MatField::Zero, zero)
+            .unwrap();
+    }
+    plotter_at(s, plotter);
 }

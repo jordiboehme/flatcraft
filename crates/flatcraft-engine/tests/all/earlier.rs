@@ -8,7 +8,8 @@ use flatcraft_core::document::StepId;
 use flatcraft_device::bytelog::ByteLog;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{
-    PlotterProfile, ProfileStore, RunControl, SendReport, Transport, TransportError,
+    MatField, OwnValue, PlotterProfile, PlotterZero, ProfileStore, RunControl, SendReport,
+    Transport, TransportError, ValueFrom,
 };
 use flatcraft_engine::cut_list::{CutDesign, send, ticks::Row};
 use flatcraft_engine::cutlog::{self, JobEnd};
@@ -20,11 +21,13 @@ use flatcraft_engine::outlines;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::save_file::{self, Taken};
 use flatcraft_engine::session::{Origin, Session};
+use flatcraft_engine::unlocked;
 use kurbo::Rect;
 use serde_json::{Value, json};
 
-use crate::common::{Dirs, dirs, rate_all, run};
+use crate::common::{Dirs, dirs, kept, rate_all, run};
 use crate::cut_list_sheet::{PLAIN, Shop};
+use crate::earlier_place::off_lock;
 use crate::stored_jobs::{Ends, finished, until, workshop};
 
 const CAMEO: &str = "silhouette-cameo-2";
@@ -1620,13 +1623,301 @@ fn what_the_file_says() {
             "sheets": [
                 {
                     "mat_id": MAT, "material_id": VINYL, "colour": RED,
-                    "jobs": [red, plain],
+                    "start_mm": [0.0, 0.0], "jobs": [red, plain],
                 },
                 {
-                    "mat_id": MAT, "material_id": VINYL,
+                    "mat_id": MAT, "material_id": VINYL, "start_mm": [0.0, 0.0],
                     "jobs": [red, plain], "any_colour": [plain],
                 },
             ],
         })
     );
+}
+
+// ------------------------------------------------------------ lined up again
+// Every number is made up.
+
+fn typed(at: [f64; 2]) -> OwnValue {
+    OwnValue {
+        at: Some(at),
+        from: ValueFrom::Typed,
+        on: "2026-02-03".into(),
+    }
+}
+
+/// The zero that the person typed for the machine of the design.
+pub(crate) fn plotter_at(s: &mut Session, at: [f64; 2]) {
+    let zero = PlotterZero {
+        own: Some(typed(at)),
+        check: None,
+    };
+    let machine = key(s).machine;
+    s.set_plotter_zero(&machine, zero).unwrap();
+}
+
+/// The one for the mat [`MAT`].
+pub(crate) fn mat_at(s: &mut Session, at: [f64; 2]) {
+    let plotter = s.profiles.plotter(CAMEO).unwrap();
+    let mat = plotter.media.iter().find(|m| m.id == MAT).unwrap();
+    s.profiles
+        .set_mat_value(mat, MatField::Zero, Some(typed(at)))
+        .unwrap();
+}
+
+/// A shop whose mat and plotter have a zero.
+fn lined_up() -> Shop {
+    let (mut shop, _) = shop();
+    mat_at(&mut shop.s, [12.0, 14.5]);
+    plotter_at(&mut shop.s, [11.4, 14.8]);
+    shop
+}
+
+/// The answers that speak of earlier cuts, as an agent gets them.
+fn told(s: &mut Session) -> [String; 3] {
+    ["document.check", "job.preview", "earlier.get"].map(|id| run(s, id, json!({})).to_string())
+}
+
+const NOTHING: [String; 0] = [];
+
+/// [`window`] with the machine of the shop.
+fn restarted(shop: &Shop) -> Session {
+    let mut s = window(shop);
+    let doc = s.doc().id();
+    s.pick_machine(doc, Some(shop.kitchen.clone()));
+    s
+}
+
+#[test]
+fn a_change_of_either_value_unticks_with_a_note() {
+    let changes: [fn(&mut Session); 2] =
+        [|s| plotter_at(s, [11.4, 14.5]), |s| mat_at(s, [12.0, 14.0])];
+    for change in changes {
+        let mut shop = lined_up();
+        on(&mut shop.s);
+        let id = cut(&mut shop.s);
+        // Less than a plotter can show changes nothing.
+        plotter_at(&mut shop.s, [11.44, 14.8]);
+        let sheet = now(&shop.s);
+        assert_eq!((sheet.jobs, sheet.moved), (vec![id.clone()], false));
+        assert_eq!(ghosts(&shop.s).boxes.len(), 1);
+        assert!(
+            told(&mut shop.s)
+                .iter()
+                .all(|t| !t.contains(earlier::MOVED))
+        );
+        plotter_at(&mut shop.s, [11.4, 14.8]);
+
+        change(&mut shop.s);
+        let sheet = now(&shop.s);
+        assert_eq!((sheet.on, sheet.moved), (true, true));
+        assert_eq!(sheet.jobs, NOTHING);
+        assert_eq!(ghosts(&shop.s), Ghosts::default());
+        for text in told(&mut shop.s) {
+            assert!(text.contains(earlier::MOVED), "{text}");
+            assert!(!text.contains("lies on an earlier cut"), "{text}");
+        }
+        // The file has them until the next change, and for another window too.
+        assert!(machines_text(&shop.d).contains(&id));
+        assert!(now(&restarted(&shop)).moved);
+        let sheet = key(&shop.s);
+        earlier::forget_moved(&mut shop.s, &sheet).unwrap();
+        assert!(!machines_text(&shop.d).contains(&id));
+        let sheet = now(&shop.s);
+        assert_eq!((sheet.on, sheet.moved, sheet.jobs), (true, false, vec![]));
+        assert!(
+            told(&mut shop.s)
+                .iter()
+                .all(|t| !t.contains(earlier::MOVED))
+        );
+    }
+}
+
+/// The next tick takes the place of those that do not count any more, and it
+/// counts from where the mat lies now.
+#[test]
+fn a_new_tick_replaces_the_old_ones() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    let old = cut(&mut shop.s);
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    let new = cut(&mut shop.s);
+    let sheet = now(&shop.s);
+    assert_eq!((sheet.jobs, sheet.moved), (vec![new.clone()], false));
+    assert!(!machines_text(&shop.d).contains(&old));
+    // Back again: now that one does not count.
+    plotter_at(&mut shop.s, [11.4, 14.8]);
+    assert!(now(&shop.s).moved);
+    tick(&mut shop.s, &[&old]);
+    let sheet = now(&shop.s);
+    assert_eq!((sheet.jobs, sheet.moved), (vec![old], false));
+}
+
+/// Nothing of 0.6.0 says where the grid started.
+fn as_0_6_0(d: &Dirs, id: &str) {
+    let file = d.config.path().join(machines::FILE_NAME);
+    let mut all: toml::Value = toml::from_str(&machines_text(d)).unwrap();
+    let mut starts = 0;
+    for m in all["machine"].as_array_mut().unwrap() {
+        let sheets = m
+            .get_mut("remembered")
+            .and_then(|r| r.get_mut("earlier"))
+            .and_then(|e| e.get_mut("sheets"));
+        for sheet in sheets.and_then(|s| s.as_array_mut()).into_iter().flatten() {
+            starts += usize::from(sheet.as_table_mut().unwrap().remove("start_mm").is_some());
+        }
+    }
+    assert_eq!(starts, 1);
+    std::fs::write(&file, toml::to_string(&all).unwrap()).unwrap();
+    let file = outlines::path(d.config.path(), id).unwrap();
+    let mut entries = kept::unpack(&std::fs::read(&file).unwrap());
+    kept::edit_json(&mut entries, "outline.json", |v| {
+        assert!(v.as_object_mut().unwrap().remove("start_mm").is_some());
+    });
+    std::fs::write(&file, kept::pack(&entries)).unwrap();
+}
+
+#[test]
+fn ticks_of_0_6_0_count_while_nothing_is_lined_up() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let id = cut(&mut shop.s);
+    as_0_6_0(&shop.d, &id);
+    let mut s = restarted(&shop);
+    let ticked = |s: &Session| (now(s).jobs, now(s).moved);
+    assert_eq!(ticked(&s), (vec![id.clone()], false));
+    assert_eq!(boxes(&ghosts(&s)), [[30.0, 40.0, 50.0, 50.0]]);
+    // It can be picked again too.
+    tick(&mut s, &[]);
+    tick(&mut s, &[&id]);
+    assert_eq!(ticked(&s), (vec![id.clone()], false));
+    // One value alone lines nothing up.
+    mat_at(&mut s, [12.0, 14.5]);
+    assert_eq!(ticked(&s), (vec![id.clone()], false));
+    plotter_at(&mut s, [11.4, 14.8]);
+    assert_eq!(ticked(&s), (vec![], true));
+    assert_eq!(offers(&s)[0].usable, Err(earlier::BEFORE.into()));
+}
+
+#[test]
+fn another_mat_keeps_its_ticks() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    cut(&mut shop.s);
+    shop.run("job.set_media", json!({ "id": LONG_MAT }));
+    let long = cut(&mut shop.s);
+    mat_at(&mut shop.s, [12.0, 14.0]);
+    let sheet = now(&shop.s);
+    assert_eq!((sheet.jobs, sheet.moved), (vec![long.clone()], false));
+    shop.run("job.set_media", json!({ "id": MAT }));
+    assert!(now(&shop.s).moved);
+    let sheet = key(&shop.s);
+    earlier::forget_moved(&mut shop.s, &sheet).unwrap();
+    shop.run("job.set_media", json!({ "id": LONG_MAT }));
+    assert_eq!(now(&shop.s).jobs, [long]);
+}
+
+#[test]
+fn a_job_that_waited_over_the_change_is_not_ticked() {
+    let mut shop = lined_up();
+    let early = [frozen(&shop.s), frozen(&shop.s)];
+    let [off, waited] = early;
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    // While it is off there is nothing to say.
+    let view = finished(&shop.s, shop.s.jobs.submit(off));
+    assert_eq!(view.not_ticked, None);
+    on(&mut shop.s);
+    let id = shop.s.jobs.submit(waited);
+    until("no start check", || {
+        matches!(shop.s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+    });
+    let JobState::Waiting(check) = shop.s.jobs.get(id).unwrap().state else {
+        unreachable!()
+    };
+    let made = |w: &String| w.contains("made before this mat was lined up");
+    assert!(check.info.iter().any(made), "{:?}", check.info);
+    let view = finished(&shop.s, id);
+    assert_eq!(view.state, JobState::Done);
+    let why = view.not_ticked.unwrap();
+    assert!(made(&why) && why.contains("did not tick"), "{why}");
+    shop.s.follow_tools();
+    assert_eq!(now(&shop.s).jobs, NOTHING);
+    assert_eq!(offers(&shop.s)[0].usable, Err(earlier::BEFORE.into()));
+    // One that is made now is ticked, and its start check says nothing of it.
+    let id = cut(&mut shop.s);
+    assert_eq!(now(&shop.s).jobs, [id]);
+}
+
+/// Ticks of today say nothing about where a job of before lies.
+#[test]
+fn a_waiting_job_is_not_measured_against_the_ticks_of_today() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    let early = frozen(&shop.s);
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    cut(&mut shop.s);
+    let id = shop.s.jobs.submit(early);
+    until("no start check", || {
+        matches!(shop.s.jobs.get(id).unwrap().state, JobState::Waiting(_))
+    });
+    let JobState::Waiting(check) = shop.s.jobs.get(id).unwrap().state else {
+        unreachable!()
+    };
+    shop.s.jobs.cancel(id);
+    let has = |what: &str| check.info.iter().any(|w| w.contains(what));
+    assert!(has("made before this mat was lined up"), "{:?}", check.info);
+    assert!(!has("lies on an earlier cut or") && !has(earlier::MOVED));
+}
+
+#[test]
+fn a_job_from_before_cannot_be_ticked() {
+    let mut shop = lined_up();
+    let old = cut(&mut shop.s);
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    let new = cut(&mut shop.s);
+    let usable: Vec<_> = offers(&shop.s)
+        .into_iter()
+        .map(|o| (o.id, o.usable))
+        .collect();
+    let want = [
+        (new.clone(), Ok(())),
+        (old.clone(), Err(earlier::BEFORE.into())),
+    ];
+    assert_eq!(usable, want);
+    on(&mut shop.s);
+    tick(&mut shop.s, &[&new, &old]);
+    assert_eq!(now(&shop.s).jobs, std::slice::from_ref(&new));
+    // Nor can an agent name it for one call.
+    let params = json!({ "around": [old] });
+    let refused = off_lock(&mut shop, |s| {
+        unlocked::execute(s, "arrange.auto", params, Origin::Agent)
+    });
+    let why = refused.unwrap_err().to_string();
+    assert!(why.contains(earlier::BEFORE), "{why}");
+
+    // Lined up while the person picked.
+    let sheet = key(&shop.s);
+    let picked = Look::at(&shop.s, sheet).pick(&[new]);
+    plotter_at(&mut shop.s, [11.4, 14.8]);
+    assert!(earlier::set_jobs(&mut shop.s, picked).is_err());
+    assert_eq!(now(&shop.s).jobs, NOTHING);
+}
+
+/// A sheet with a colour begins with the jobs without one. They count no more
+/// for it either, and that is said once.
+#[test]
+fn a_sheet_that_begins_with_old_jobs_says_it_once() {
+    let mut shop = lined_up();
+    on(&mut shop.s);
+    let plain = cut(&mut shop.s);
+    colour(&mut shop, 1, Some(RED));
+    assert_eq!(now(&shop.s).jobs, [plain]);
+    plotter_at(&mut shop.s, [11.4, 14.5]);
+    assert_eq!((now(&shop.s).jobs, now(&shop.s).moved), (vec![], true));
+    let red = key(&shop.s);
+    earlier::forget_moved(&mut shop.s, &red).unwrap();
+    assert!(!now(&shop.s).moved);
+    assert!(!earlier::sheet(&restarted(&shop), &red).moved);
+    // The sheet without a colour was not looked at yet.
+    colour(&mut shop, 1, None);
+    assert!(now(&shop.s).moved);
 }

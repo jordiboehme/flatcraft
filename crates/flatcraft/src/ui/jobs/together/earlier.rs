@@ -142,6 +142,9 @@ impl FlatCraftApp {
                 let place = all[at(&tg.about, &known.places)].clone();
                 let several = all.len() > 1;
                 let mut view = (self.ui.earlier).sheet_view(&s, place.key.clone(), several);
+                let others = all.iter().filter(|p| p.key != place.key);
+                let others = others.map(|p| (p.key.clone(), p.sheet()));
+                self.ui.earlier.others_moved(&s, &mut view, others);
                 view.unread = why.is_none() && view.now.on && !known.on_sheet.is_current(&s);
                 EarlierBox::Of {
                     view: Box::new(view),

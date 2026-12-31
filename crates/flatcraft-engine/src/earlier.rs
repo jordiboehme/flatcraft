@@ -13,6 +13,11 @@
 //! it. Both are cheap. [`Look`] is a copy of what is needed to read the
 //! files; reading is slow: never on the UI thread or under the session lock.
 //! [`around`] places a new job next to the earlier ones.
+//!
+//! When the grid of a mat starts elsewhere than before, because a value of the
+//! mat or of the plotter changed, what is ticked on it lies elsewhere too. Then
+//! the ticks do not count ([`Sheet::moved`]) and are gone at the next change
+//! ([`start`]).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -21,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use flatcraft_core::colour;
 use flatcraft_core::document::{Document, JobSettings, Object, Step, Tool};
+use flatcraft_device::ProfileStore;
 use flatcraft_path::ToolpathKind;
 use kurbo::{Point, Rect};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -41,9 +47,11 @@ use crate::offset::links;
 use crate::outlines::{self, Outline, OutlineMedia, OutlinePath, OutlineStep};
 use crate::session::Session;
 use crate::steps::{CutFrom, surely_another_sheet};
+use start::{Folders, Starts};
 
 pub mod ahead;
 pub mod around;
+pub mod start;
 
 pub use around::{Known, Placed, PlacedNext, Reading, catch_up, hand_in, known, may_read, place};
 
@@ -63,6 +71,16 @@ const NO_OUTLINE: &str = "FlatCraft has no outline of it.";
 const DAMAGED: &str = "The file with its outline is damaged.";
 const NEWER: &str = "A newer FlatCraft saved its outline.";
 const DELETED: &str = "It was deleted from the journal, and its outline with it.";
+/// Of a job whose mat lay elsewhere in the plotter.
+pub const BEFORE: &str = "It was cut before this mat was lined up.";
+/// The ticks of a sheet do not count any more ([`Sheet::moved`]).
+pub const MOVED: &str =
+    "This mat was lined up again. Earlier cuts lie elsewhere now, so I unticked them.";
+/// The mat was lined up between [`Look::pick`] and [`set_jobs`].
+const MOVED_MEANWHILE: &str =
+    "This mat was lined up just now, so nothing was ticked. Pick the jobs again.";
+/// Of a job that waited while its mat was lined up.
+const WAITED: &str = "This job was made before this mat was lined up, so it lies elsewhere than a new job would. I did not tick it as an earlier cut. Keep clear of it yourself, or take a new sheet.";
 const ANOTHER_SHEET: &str =
     "It was not cut on this machine, mat and material, or in another colour.";
 
@@ -104,6 +122,11 @@ pub struct Ticks {
     /// As [`SheetKey::colour`].
     #[serde(skip_serializing_if = "Option::is_none", with = "colour::hex_opt")]
     pub colour: Option<[u8; 3]>,
+    /// Where the grid of the mat started when they were ticked, mm. When it
+    /// starts elsewhere now, they do not count. `None`: where the preset has
+    /// it, as in 0.6.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_mm: Option<[f64; 2]>,
     /// As [`Offer::id`] names them.
     pub jobs: Vec<String>,
     /// Only on the sheet without a colour: the jobs that were ticked here and
@@ -127,6 +150,10 @@ pub struct Sheet {
     /// The ticked jobs, as [`Offer::id`] names them. They stay while it is
     /// off.
     pub jobs: Vec<String>,
+    /// Others were ticked, and the mat was lined up since: they lie elsewhere
+    /// now, so they are not among `jobs`, and the next change of the sheet
+    /// forgets them. The person has to be told ([`MOVED`]).
+    pub moved: bool,
     /// Of the machine, always in [`GAP_MM`].
     pub distance_mm: f64,
 }
@@ -145,48 +172,81 @@ impl Earlier {
     /// The ticks of a sheet nobody said anything about yet: the jobs that may
     /// lie on it, from the sheets that are remembered. A sheet with a colour
     /// begins with those cut without one, and the sheet without a colour with
-    /// those of every colour.
-    fn begins(&self, mat_id: &str, material_id: &str, colour: Option<[u8; 3]>) -> Ticks {
+    /// those of every colour. Those that do not count any more are left out;
+    /// whether there were any.
+    fn begins(
+        &self,
+        mat_id: &str,
+        material_id: &str,
+        colour: Option<[u8; 3]>,
+        starts: &Starts,
+    ) -> (Ticks, bool) {
         let mut seen = HashSet::new();
-        let jobs = (self.sheets.iter())
-            .filter(|e| e.mat_id == mat_id && e.material_id == material_id)
-            .flat_map(|e| match colour {
+        let (mut jobs, mut moved) = (Vec::new(), false);
+        let sheets = self.sheets.iter();
+        for e in sheets.filter(|e| e.mat_id == mat_id && e.material_id == material_id) {
+            let own = match colour {
                 Some(_) => &e.any_colour,
                 None => &e.jobs,
-            })
-            .filter(|id| seen.insert(*id))
-            .cloned()
-            .collect();
-        Ticks {
+            };
+            if !starts.is_now(e.start_mm) {
+                moved |= !own.is_empty();
+                continue;
+            }
+            jobs.extend(own.iter().filter(|id| seen.insert(*id)).cloned());
+        }
+        let ticks = Ticks {
             mat_id: mat_id.into(),
             material_id: material_id.into(),
             colour,
+            start_mm: starts.now,
             jobs,
             any_colour: Vec::new(),
-        }
+        };
+        (ticks, moved)
     }
 
-    fn ticks(&self, key: &SheetKey) -> Ticks {
-        let known = find_key(&self.sheets, key).map(|i| self.sheets[i].clone());
-        known.unwrap_or_else(|| self.begins(&key.mat_id, &key.material_id, key.colour))
+    /// The ticks of the sheet `key` that count, and whether others do not any
+    /// more.
+    fn ticks(&self, key: &SheetKey, starts: &Starts) -> (Ticks, bool) {
+        let Some(i) = find_key(&self.sheets, key) else {
+            return self.begins(&key.mat_id, &key.material_id, key.colour, starts);
+        };
+        let mut ticks = self.sheets[i].clone();
+        let moved = ticks.follow(starts);
+        (ticks, moved)
     }
 
     /// Remembers `ticks` for the sheet `key`. A sheet without ticks is kept
     /// only when it would begin with some.
-    fn set_ticks(&mut self, key: &SheetKey, ticks: Ticks) {
+    fn set_ticks(&mut self, key: &SheetKey, mut ticks: Ticks, starts: &Starts) {
         let known = find_key(&self.sheets, key);
-        if ticks == self.ticks(key) {
+        let (was, moved) = self.ticks(key, starts);
+        if ticks == was && !moved {
             return;
         }
         if let Some(i) = known {
             self.sheets.remove(i);
         }
-        let begins = self.begins(&key.mat_id, &key.material_id, key.colour);
+        let (begins, others) = self.begins(&key.mat_id, &key.material_id, key.colour, starts);
         let says = !ticks.jobs.is_empty() || !ticks.any_colour.is_empty();
-        if says || !begins.jobs.is_empty() {
+        if says || !begins.jobs.is_empty() || others {
+            ticks.start_mm = starts.meant(ticks.start_mm);
             self.sheets
                 .insert(known.unwrap_or(self.sheets.len()), ticks);
         }
+    }
+}
+
+impl Ticks {
+    /// Lets go what does not count any more; whether a tick was among it.
+    fn follow(&mut self, starts: &Starts) -> bool {
+        if starts.is_now(self.start_mm) {
+            return false;
+        }
+        self.start_mm = starts.now;
+        self.any_colour.clear();
+        !std::mem::take(&mut self.jobs).is_empty()
     }
 }
 
@@ -379,20 +439,24 @@ pub fn sheet(s: &Session, key: &SheetKey) -> Sheet {
     let machine = s.machines.get(&key.machine);
     let between_mm = s.prefs.object_distance();
     machine.map_or_else(
-        || sheet_of(&Earlier::default(), key, between_mm),
-        |m| sheet_of(&m.remembered.earlier, key, between_mm),
+        || sheet_of(&Earlier::default(), key, between_mm, &Starts::default()),
+        |m| {
+            let starts = start::on_machine(s, m, &key.mat_id);
+            sheet_of(&m.remembered.earlier, key, between_mm, &starts)
+        },
     )
 }
 
 /// `between_mm`: the distance between objects of the settings.
-fn sheet_of(earlier: &Earlier, key: &SheetKey, between_mm: f64) -> Sheet {
-    let ticks = earlier.ticks(key);
+fn sheet_of(earlier: &Earlier, key: &SheetKey, between_mm: f64, starts: &Starts) -> Sheet {
+    let (ticks, moved) = earlier.ticks(key, starts);
     Sheet {
         mat_id: ticks.mat_id,
         material_id: ticks.material_id,
         colour: ticks.colour,
         on: earlier.on,
         jobs: ticks.jobs,
+        moved,
         distance_mm: earlier.distance_mm.unwrap_or(between_mm),
     }
 }
@@ -400,7 +464,7 @@ fn sheet_of(earlier: &Earlier, key: &SheetKey, between_mm: f64) -> Sheet {
 /// Switches it on or off for the machine of `key`, with all its sheets. The
 /// ticks stay.
 pub fn set(s: &mut Session, key: &SheetKey, on: bool) -> Result<(), String> {
-    change(s, key, |earlier| earlier.on = on)
+    change(s, key, |earlier, _| earlier.on = on)
 }
 
 /// Jobs to tick on a sheet, with what only their files say ([`Look::pick`]).
@@ -410,6 +474,8 @@ pub struct Picked {
     ids: Vec<String>,
     /// Those that were cut without a colour; none for a sheet with a colour.
     any_colour: Vec<String>,
+    /// Where the grid started when their files were read.
+    start_mm: Option<[f64; 2]>,
 }
 
 /// Ticks the jobs of `picked` on its sheet and no others. Quick: it reads no
@@ -419,10 +485,16 @@ pub fn set_jobs(s: &mut Session, picked: Picked) -> Result<(), String> {
         key,
         ids,
         any_colour,
+        start_mm,
     } = picked;
-    change(s, &key, |earlier| {
+    let machine = s.machines.get(&key.machine);
+    let now = machine.map(|m| Starts::of(&s.profiles, m, &key.mat_id));
+    if start_mm.is_some() && now.is_some_and(|now| !now.is_now(start_mm)) {
+        return Err(MOVED_MEANWHILE.into());
+    }
+    change(s, &key, |earlier, starts| {
         let mut seen = HashSet::new();
-        let mut ticks = earlier.ticks(&key);
+        let (mut ticks, _) = earlier.ticks(&key, starts);
         let was = std::mem::take(&mut ticks.jobs);
         ticks.jobs = ids.iter().filter(|id| seen.insert(*id)).cloned().collect();
         // What was not ticked here is not unticked now.
@@ -433,7 +505,7 @@ pub fn set_jobs(s: &mut Session, picked: Picked) -> Result<(), String> {
                 ticks.any_colour.push(id);
             }
         }
-        earlier.set_ticks(&key, ticks);
+        earlier.set_ticks(&key, ticks, starts);
     })
 }
 
@@ -446,14 +518,14 @@ pub fn set_distance(s: &mut Session, key: &SheetKey, mm: f64) -> Result<(), Stri
     // The one of the settings needs no place of its own: both stay until that
     // one changes.
     let own = (mm != s.prefs.object_distance()).then_some(mm);
-    change(s, key, |earlier| earlier.distance_mm = own)
+    change(s, key, |earlier, _| earlier.distance_mm = own)
 }
 
 /// The person changed the distance between objects in Settings: it counts for
 /// every machine from now on, in place of what was typed there before. One save
 /// at most.
 pub fn follow_setting(s: &mut Session) -> Result<(), String> {
-    change_machines(s, |all| {
+    change_machines(s, |all, _| {
         let each = all.list.iter_mut().map(|m| &mut m.remembered.earlier);
         // Each of them: no `any`, which stops at the first.
         let had = each
@@ -465,11 +537,21 @@ pub fn follow_setting(s: &mut Session) -> Result<(), String> {
 
 /// A new sheet `key` lies on the mat: nothing is ticked on it.
 pub fn new_sheet(s: &mut Session, key: &SheetKey) -> Result<(), String> {
-    change(s, key, |earlier| {
-        let mut ticks = earlier.ticks(key);
+    change(s, key, |earlier, starts| {
+        let (mut ticks, _) = earlier.ticks(key, starts);
         ticks.jobs.clear();
         ticks.any_colour.clear();
-        earlier.set_ticks(key, ticks);
+        earlier.set_ticks(key, ticks, starts);
+    })
+}
+
+/// Forgets the ticks of the sheet `key` that do not count any more
+/// ([`Sheet::moved`]). The window does it once it said so, so it is said once
+/// and not at each start.
+pub fn forget_moved(s: &mut Session, key: &SheetKey) -> Result<(), String> {
+    change(s, key, |earlier, starts| {
+        let (ticks, _) = earlier.ticks(key, starts);
+        earlier.set_ticks(key, ticks, starts);
     })
 }
 
@@ -479,13 +561,15 @@ pub fn new_sheet(s: &mut Session, key: &SheetKey) -> Result<(), String> {
 fn change(
     s: &mut Session,
     key: &SheetKey,
-    change: impl FnOnce(&mut Earlier),
+    change: impl FnOnce(&mut Earlier, &Starts),
 ) -> Result<(), String> {
-    change_machines(s, |all| {
+    change_machines(s, |all, profiles| {
         let machine = all.list.iter_mut().find(|m| m.id == key.machine);
-        let earlier = &mut machine.ok_or(Some(MACHINE_GONE))?.remembered.earlier;
+        let machine = machine.ok_or(Some(MACHINE_GONE))?;
+        let starts = Starts::of(profiles, machine, &key.mat_id);
+        let earlier = &mut machine.remembered.earlier;
         let was = earlier.clone();
-        change(earlier);
+        change(earlier, &starts);
         if *earlier == was { Err(None) } else { Ok(()) }
     })
 }
@@ -494,12 +578,12 @@ fn change(
 /// `Err(None)` when nothing changed.
 fn change_machines(
     s: &mut Session,
-    change: impl FnOnce(&mut Machines) -> Result<(), Option<&'static str>>,
+    change: impl FnOnce(&mut Machines, &ProfileStore) -> Result<(), Option<&'static str>>,
 ) -> Result<(), String> {
     let mut before = None;
     let changed = Machines::try_update(&s.config_dir, &s.machines, |all| {
         before = Some(all.clone());
-        change(all)
+        change(all, &s.profiles)
     });
     match changed {
         Ok(((), fresh, Ok(()))) => {
@@ -646,42 +730,68 @@ fn entry_of(id: &str) -> &str {
 
 // -------------------------------------------------------------- when a job is cut
 
+/// Why a job that ended is not ticked.
+#[derive(Debug)]
+pub(crate) enum NotTicked {
+    /// `machines.toml` cannot be read or written, with the details.
+    File(String),
+    /// Its mat was lined up while it waited or was cut.
+    Waited,
+}
+
+impl NotTicked {
+    /// For the person; agents read it too, so it names no folder.
+    pub(crate) fn said(&self) -> String {
+        match self {
+            Self::File(_) => not_ticked(&format!(
+                "since {} could not be read or written",
+                machines::FILE_NAME
+            )),
+            Self::Waited => WAITED.into(),
+        }
+    }
+}
+
 /// Ticks the job `entry_id`, which just ended on its plotter with its steps in
 /// `states`, on every sheet it cut where this is on ([`tick_in`]). Whether
-/// `machines.toml` changed; the error is a sentence for the person, and agents
-/// read it too, so it names no folder.
+/// `machines.toml` changed; the error is a sentence for the person.
 pub(crate) fn tick(
-    config_dir: &Path,
+    at: &Folders,
     job: &FrozenJob,
     entry_id: &str,
     states: &[StepState],
 ) -> Result<bool, String> {
     let mut ticked = None;
-    outlines::guarded(|| ticked = Some(try_tick(config_dir, job, entry_id, states)));
+    outlines::guarded(|| ticked = Some(try_tick(at, job, entry_id, states)));
     said(ticked)
 }
 
 /// What became of the tick, for the person; `None`: it crashed.
-fn said(ticked: Option<Result<bool, String>>) -> Result<bool, String> {
-    let why = match ticked {
-        Some(Ok(changed)) => return Ok(changed),
+fn said(ticked: Option<Result<bool, NotTicked>>) -> Result<bool, String> {
+    match ticked {
+        Some(Ok(changed)) => Ok(changed),
         Some(Err(why)) => {
-            say_on_stderr!("warning: the job is not ticked as an earlier cut: {why}");
-            format!("since {} could not be read or written", machines::FILE_NAME)
+            if let NotTicked::File(why) = &why {
+                say_on_stderr!("warning: the job is not ticked as an earlier cut: {why}");
+            }
+            Err(why.said())
         }
-        None => "because of a mistake in FlatCraft".to_string(),
-    };
-    Err(format!(
+        None => Err(not_ticked("because of a mistake in FlatCraft")),
+    }
+}
+
+fn not_ticked(why: &str) -> String {
+    format!(
         "This job could not be ticked as an earlier cut of its sheet, {why}. Tick it yourself before you cut beside it."
-    ))
+    )
 }
 
 fn try_tick(
-    config_dir: &Path,
+    at: &Folders,
     job: &FrozenJob,
     entry_id: &str,
     states: &[StepState],
-) -> Result<bool, String> {
+) -> Result<bool, NotTicked> {
     if outlines::on_a_roll(job) {
         return Ok(false);
     }
@@ -689,42 +799,60 @@ fn try_tick(
         let state = states.get(i).copied().unwrap_or(StepState::Done);
         ((&s.step).into(), s.step.mat_stays_loaded, state)
     }));
-    tick_saved(config_dir, &job.machine, &job.mat_id, entry_id, &parts)
+    let start_mm = start::of_job(job);
+    tick_saved(at, (&job.machine, &job.mat_id), start_mm, entry_id, &parts)
 }
 
 /// Ticks the job of the log entry `e`, which FlatCraft did not see the end of,
 /// as [`tick`] does. `stays`: for each step, whether the next one was cut on
-/// the same sheet.
-pub(crate) fn tick_logged(config_dir: &Path, e: &CutEntry, stays: &[bool]) -> Result<bool, String> {
+/// the same sheet; `start_mm`: where the grid of its mat started for it, `None`
+/// as in 0.6.0 ([`Ticks::start_mm`]).
+pub(crate) fn tick_logged(
+    at: &Folders,
+    e: &CutEntry,
+    stays: &[bool],
+    start_mm: Option<[f64; 2]>,
+) -> Result<bool, NotTicked> {
     let Some(machine) = &e.machine_id else {
         return Ok(false);
     };
     let steps = e.steps.iter().zip(stays);
     let parts = parts_of(steps.map(|(s, stays)| (from(s), *stays, s.state)));
-    tick_saved(config_dir, machine, &e.mat_id, &e.id, &parts)
+    tick_saved(at, (machine, &e.mat_id), start_mm, &e.id, &parts)
 }
 
 fn tick_saved(
-    config_dir: &Path,
-    machine: &MachineId,
-    mat_id: &str,
+    at: &Folders,
+    (machine, mat_id): (&MachineId, &str),
+    start_mm: Option<[f64; 2]>,
     entry_id: &str,
     parts: &[Part],
-) -> Result<bool, String> {
+) -> Result<bool, NotTicked> {
+    let config_dir = &at.config;
     let all = match Machines::read_checked(config_dir) {
         Ok(all) => all,
         // It is off.
         Err(ReadError::Missing(_)) => return Ok(false),
-        Err(e) => return Err(e.message(&config_dir.join(machines::FILE_NAME))),
+        Err(e) => {
+            let why = e.message(&config_dir.join(machines::FILE_NAME));
+            return Err(NotTicked::File(why));
+        }
     };
-    // Off, as for most jobs: nothing is written.
-    if !tick_in(&mut all.clone(), machine, mat_id, entry_id, parts) {
+    // Off, as for most jobs: nothing more is read or written.
+    if !(all.get(machine)).is_some_and(|m| m.remembered.earlier.on) {
         return Ok(false);
     }
+    let starts = Starts::read(at, machine, mat_id);
+    if !tick_in(&mut all.clone(), machine, mat_id, entry_id, parts, &starts) {
+        return Ok(false);
+    }
+    if !starts.is_now(start_mm) {
+        return Err(NotTicked::Waited);
+    }
     let (_, written) = Machines::update(config_dir, &all, |all| {
-        tick_in(all, machine, mat_id, entry_id, parts);
+        tick_in(all, machine, mat_id, entry_id, parts, &starts);
     });
-    written.map(|()| true).map_err(|e| e.to_string())
+    (written.map(|()| true)).map_err(|e| NotTicked::File(e.to_string()))
 }
 
 /// Ticks the sheets that the job began while it is on for its machine, each on
@@ -735,12 +863,15 @@ fn tick_saved(
 /// came out for a new one, so what was ticked until then is off the mat. With
 /// another sheet between them the first one was put back, and all ticks stay.
 /// A sheet that only may be the remembered one takes no tick away.
+///
+/// Where the job is ticked, what does not count any more goes.
 fn tick_in(
     all: &mut Machines,
     machine: &MachineId,
     mat_id: &str,
     entry_id: &str,
     parts: &[Part],
+    starts: &Starts,
 ) -> bool {
     let machine = all.list.iter_mut().find(|m| m.id == *machine);
     let Some(earlier) = machine.map(|m| &mut m.remembered.earlier) else {
@@ -753,7 +884,7 @@ fn tick_in(
     for p in parts.iter().filter(|p| p.begun) {
         for c in p.colours.clone().unwrap_or_else(|| vec![None]) {
             if find(&earlier.sheets, mat_id, &p.material_id, c).is_none() {
-                let new = earlier.begins(mat_id, &p.material_id, c);
+                let (new, _) = earlier.begins(mat_id, &p.material_id, c, starts);
                 earlier.sheets.push(new);
             }
         }
@@ -762,6 +893,8 @@ fn tick_in(
     for sheet in sheets.filter(|e| e.mat_id == mat_id) {
         let mut last: Option<Begun> = None;
         for b in sheets_of(entry_id, parts, &sheet.material_id, &[sheet.colour]) {
+            sheet.follow(starts);
+            sheet.start_mm = starts.meant(sheet.start_mm);
             let one_colour =
                 |a: &Begun| (a.sure.iter()).any(|x| b.sure.iter().any(|y| same_colour(*x, *y)));
             if last.is_some_and(|a| a.at + 1 == b.at && one_colour(&a)) {
@@ -804,6 +937,7 @@ pub(crate) fn ticked(config_dir: &Path) -> Option<Vec<String>> {
 pub struct Look {
     pub key: SheetKey,
     pub sheet: Sheet,
+    starts: Starts,
     config_dir: PathBuf,
     log: Arc<CutLog>,
 }
@@ -837,12 +971,21 @@ impl Look {
 
     /// For the sheet `key`, as [`Self::of`].
     pub fn at(s: &Session, key: SheetKey) -> Self {
+        let machine = s.machines.get(&key.machine);
+        let starts = machine.map(|m| Starts::of(&s.profiles, m, &key.mat_id));
         Self {
             sheet: sheet(s, &key),
+            starts: starts.unwrap_or_default(),
             key,
             config_dir: s.config_dir.clone(),
             log: s.cut_log(),
         }
+    }
+
+    /// Where the grid of the mat starts now, mm. The jobs that can be ticked
+    /// change with it.
+    pub fn start_mm(&self) -> Option<[f64; 2]> {
+        self.starts.now
     }
 
     /// The cut log's entry `id` ([`Offer::entry`]), for its picture.
@@ -850,16 +993,22 @@ impl Look {
         self.log.get(id)
     }
 
-    /// The jobs `ids` ([`Offer::id`]) for [`set_jobs`]. Which of them were cut
-    /// without a colour only the sheet without one asks, and reads the outline
-    /// of a job that has steps with and without one: call it without the
-    /// session lock.
+    /// The jobs `ids` ([`Offer::id`]) for [`set_jobs`], without those that were
+    /// cut before the mat was lined up. That is in the outlines of the new
+    /// ones, and the sheet without a colour also asks which were cut without
+    /// one: call it without the session lock.
     pub fn pick(&self, ids: &[String]) -> Picked {
+        let counts = |id: &&String| {
+            self.sheet.jobs.contains(id)
+                || !matches!(self.outline(entry_of(id)), Err(why) if why == BEFORE)
+        };
+        let ids: Vec<String> = ids.iter().filter(counts).cloned().collect();
         let any = |id: &&String| self.key.colour.is_none() && self.may_be_any_colour(id);
         Picked {
             key: self.key.clone(),
-            ids: ids.to_vec(),
             any_colour: ids.iter().filter(any).cloned().collect(),
+            ids,
+            start_mm: self.starts.now,
         }
     }
 
@@ -1067,7 +1216,11 @@ impl Look {
         let here = o.machine_id == self.key.machine
             && o.mat_id == self.key.mat_id
             && o.media == OutlineMedia::Mat;
-        here.then_some(o).ok_or(ANOTHER_SHEET)
+        let o = here.then_some(o).ok_or(ANOTHER_SHEET)?;
+        match self.starts.is_now(o.start_mm) {
+            true => Ok(o),
+            false => Err(BEFORE),
+        }
     }
 
     /// The parts of the job `entry` with the outline `o`. The cut log knows
@@ -1226,7 +1379,8 @@ mod tests {
     #[test]
     fn a_crash_does_not_blame_the_file() {
         assert_eq!(said(Some(Ok(true))), Ok(true));
-        let file = said(Some(Err("cannot read /home/x".into()))).unwrap_err();
+        let file = NotTicked::File("cannot read /home/x".into());
+        let file = said(Some(Err(file))).unwrap_err();
         assert!(file.contains(machines::FILE_NAME) && !file.contains("home"));
         let crash = said(None).unwrap_err();
         assert!(!crash.contains(machines::FILE_NAME), "{crash}");

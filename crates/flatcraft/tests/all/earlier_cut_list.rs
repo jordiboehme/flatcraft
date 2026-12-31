@@ -697,3 +697,22 @@ fn an_import_on_an_earlier_cut_is_offered_a_place() {
     assert!(!offered(&w));
     assert!(!w.says("lies on an earlier cut"));
 }
+
+/// The mat is lined up again: the pieces take the room of the old ticks, and
+/// the box says why.
+#[test]
+fn a_mat_that_is_lined_up_again_is_told_at_the_foot() {
+    let (mut w, _) = window(|s, dir| {
+        jobs::line_up(s, [12.0, 14.5], [11.4, 14.8]);
+        one_ticked(s, dir)
+    });
+    let note = flatcraft_engine::earlier::MOVED;
+    assert!(!hits(&mut w, FOX, 4.9) && !w.says(note));
+    jobs::line_up(&w.s, [12.0, 14.5], [11.4, 14.5]);
+    w.h.run_plan();
+    assert!(w.says(note));
+    assert!(ticked(&w.s).is_empty());
+    assert!(hits(&mut w, FOX, 0.0));
+    w.press(ui::NEW_SHEET);
+    assert!(!w.says(note));
+}

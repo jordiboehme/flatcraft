@@ -18,6 +18,7 @@ use kurbo::{ParamCurveNearest as _, Point, Rect, Vec2};
 use serde_json::{Value, json};
 
 use super::ahead::JobSheets;
+use super::start::Folders;
 use super::{Ghosts, Look, OnMat, SheetKey, sheet};
 use crate::by_shape::Outlines;
 use crate::cut_list::sheet::Pick;
@@ -107,10 +108,9 @@ impl Reading {
         }
         let (at, log) = s.cut_log_keyed();
         let look = Look {
-            key,
             sheet: ticks,
-            config_dir: s.config_dir.clone(),
             log,
+            ..Look::at(s, key)
         };
         self.0.push((look, at));
     }
@@ -201,10 +201,10 @@ pub(crate) fn catch_up_in(session: &Mutex<Session>, doc: Option<u64>, again: boo
         let index = of(&s)
             .ok()
             .filter(|i| switched_on(&s, &s.docs[*i]).is_some());
-        index.map(|_| s.config_dir.clone())
+        index.map(|_| Folders::of(&s))
     };
-    if let Some(config_dir) = on {
-        crate::begun::take_in_more(&config_dir);
+    if let Some(at) = on {
+        crate::begun::take_in_more(&at);
     }
     let mut again = again;
     // A job may end or a tick change while the files are read.
@@ -226,18 +226,18 @@ pub(crate) fn catch_up_in(session: &Mutex<Session>, doc: Option<u64>, again: boo
     }
 }
 
-/// The config dir, when what another FlatCraft left that crashed counts for
-/// the active design ([`take_in_left`]). Cheap.
-pub fn left_behind(s: &Session) -> Option<std::path::PathBuf> {
+/// The folders to look in, when what another FlatCraft left that crashed
+/// counts for the active design ([`take_in_left`]). Cheap.
+pub fn left_behind(s: &Session) -> Option<Folders> {
     switched_on(s, s.doc())?;
-    (!crate::begun::noted(&s.config_dir).is_empty()).then(|| s.config_dir.clone())
+    (!crate::begun::noted(&s.config_dir).is_empty()).then(|| Folders::of(s))
 }
 
 /// Makes earlier cuts of what a FlatCraft left that crashed in the middle of
 /// a cut; whether there was any. Slow: never on the UI thread or under the
 /// session lock. The machines follow by [`Session::follow_tools`].
-pub fn take_in_left(config_dir: &std::path::Path) -> bool {
-    crate::begun::take_in_more(config_dir)
+pub fn take_in_left(at: &Folders) -> bool {
+    crate::begun::take_in_more(at)
 }
 
 /// The mat of the design `st` when it is on for its machine; `None` on a
@@ -286,6 +286,9 @@ pub struct Around {
     pub missing: Vec<String>,
     /// Something ticked was not read yet.
     pub unread: bool,
+    /// Something that was ticked does not count any more
+    /// ([`super::Sheet::moved`]): nothing goes around it.
+    pub moved: bool,
     /// How far a bridge may cut beside the objects it holds, mm. What looks
     /// for a place by the boxes of objects keeps that much more.
     beside_mm: f64,
@@ -344,6 +347,8 @@ pub struct Found {
     pub missing: Vec<String>,
     /// As [`Around::unread`].
     pub unread: bool,
+    /// As [`Around::moved`].
+    pub moved: bool,
 }
 
 impl Around {
@@ -386,6 +391,7 @@ impl Around {
             }
             let ticks = ticks(&key);
             around.distance_mm = ticks.distance_mm;
+            around.moved |= ticks.moved;
             if ticks.jobs.is_empty() {
                 continue;
             }
@@ -407,6 +413,11 @@ impl Around {
     /// Nothing is ticked, or it is off.
     pub(crate) fn is_idle(&self) -> bool {
         self.sheets.is_empty() && !self.unread
+    }
+
+    /// Idle, and nothing that was ticked is left out.
+    pub(super) fn says_nothing(&self) -> bool {
+        self.is_idle() && !self.moved
     }
 
     /// Refuses while something ticked was not read.
@@ -606,6 +617,7 @@ impl Around {
             distance_mm: self.distance_mm,
             missing: self.missing.clone(),
             unread: self.unread,
+            moved: self.moved,
             ..Default::default()
         };
         for (id, step, b) in lies {
@@ -1077,10 +1089,10 @@ pub(crate) fn flips_as_one(s: &Session, doc: &Document) -> bool {
 // --------------------------------------------------------------------- answers
 
 /// What is to say of the design `st`: `None` while it is off or nothing is
-/// ticked.
+/// ticked, and nothing was that does not count any more.
 pub fn found(s: &Session, st: &DocState) -> Option<Found> {
     let around = Around::of(s, st);
-    if around.is_idle() {
+    if around.says_nothing() {
         return None;
     }
     let doc = &st.document;
@@ -1146,12 +1158,13 @@ pub fn cut_elsewhere(s: &Session, st: &DocState) -> Option<Mirror> {
 impl Found {
     /// What was not looked at, in sentences.
     pub fn not_known(&self) -> Vec<String> {
+        let moved = self.moved.then(|| super::MOVED.to_string());
         let missing = self.missing.iter().map(|why| not_known(why));
         let unread = self.unread.then(|| {
             "The outlines of the earlier cuts are not read yet, so I cannot say whether the design lies on one."
                 .to_string()
         });
-        missing.chain(unread).collect()
+        moved.into_iter().chain(missing).chain(unread).collect()
     }
 
     /// The weeding lines that may run over an earlier cut, in a sentence.
@@ -1348,6 +1361,8 @@ pub struct OnSheet {
     pub distance_mm: f64,
     /// As [`Around::missing`].
     pub missing: Vec<String>,
+    /// As [`Around::moved`].
+    pub moved: bool,
     /// What was set for each sheet when it was read, off or on, each once.
     pub read_for: Vec<(SheetKey, super::Sheet)>,
     /// Why there is no sheet to ask about, as [`super::key`] says it.
@@ -1362,15 +1377,20 @@ impl OnSheet {
         taken: Vec::new(),
         distance_mm: 0.0,
         missing: Vec::new(),
+        moved: false,
         read_for: Vec::new(),
         why_not: None,
     };
 
     /// Whether it is still set in `s` as it was read: another window may have
-    /// changed the ticks, the distance or the switch since.
+    /// changed the ticks, the distance or the switch since. What does not
+    /// count any more takes no room, whether it is forgotten or not.
     pub fn is_current(&self, s: &Session) -> bool {
         let same = |(key, was): &(SheetKey, super::Sheet)| {
-            let now = sheet(s, key);
+            let now = super::Sheet {
+                moved: was.moved,
+                ..sheet(s, key)
+            };
             now == *was || !(now.on || was.on)
         };
         self.read_for.iter().all(same)
@@ -1389,6 +1409,7 @@ impl OnSheet {
             let ticks = sheet(s, &key);
             if ticks.on {
                 own.distance_mm = ticks.distance_mm;
+                own.moved |= ticks.moved;
                 reading.add(s, key.clone(), |_, _, _| true);
             }
             own.read_for.push((key, ticks));

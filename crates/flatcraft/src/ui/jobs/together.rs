@@ -810,7 +810,8 @@ impl FlatCraftApp {
                     self.ui.jobs.together.unsaved.1 = (!kept).then_some(on);
                 }
                 Ask::Earlier(ask) => {
-                    tg.view = true;
+                    // The box tells that itself: the person did nothing.
+                    tg.view |= !matches!(ask, crate::ui::earlier::Ask::Told(_));
                     self.ask_earlier(ctx, ask);
                 }
                 Ask::Go(go) => self.together_click(ctx, go),

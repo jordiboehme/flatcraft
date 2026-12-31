@@ -33,6 +33,7 @@ use super::state::{
 use super::stored;
 use crate::begun;
 use crate::cutlog::{self, JobEnd, Target};
+use crate::earlier::start::Folders;
 use crate::earlier::{self, ahead::Ahead};
 use crate::locks::RunLock;
 use crate::machine_tools::{ToolIn, setup_is_in};
@@ -482,6 +483,8 @@ pub struct JobRunner {
     folder_hook: Mutex<Option<FolderHook>>,
     /// Where the cut log and the machines are; `None`: neither is written.
     config_dir: Option<PathBuf>,
+    /// With `config_dir`, for the earlier cuts.
+    folders: Option<Folders>,
     /// The session log: the bytes the steps sent and read, with a marker
     /// where each job starts and ends. Shared with the sink of each step's
     /// byte log, which adds rows while the transport runs. Memory only.
@@ -618,14 +621,20 @@ impl JobRunner {
 
     /// A runner that appends to the cut log and updates the machines in
     /// `config_dir` after each job, and reads machine names from there.
+    /// `profiles_dir` has the presets and the values of the mats.
     pub fn with_config_dir(
         transports: Box<dyn TransportFactory>,
         config_dir: PathBuf,
+        profiles_dir: PathBuf,
     ) -> Arc<Self> {
-        Self::build(transports, Some(config_dir))
+        let folders = Folders {
+            config: config_dir,
+            profiles: profiles_dir,
+        };
+        Self::build(transports, Some(folders))
     }
 
-    fn build(transports: Box<dyn TransportFactory>, config_dir: Option<PathBuf>) -> Arc<Self> {
+    fn build(transports: Box<dyn TransportFactory>, folders: Option<Folders>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             inner: Mutex::default(),
             revision: std::sync::atomic::AtomicU64::new(0),
@@ -634,7 +643,8 @@ impl JobRunner {
             listeners: Mutex::default(),
             pick_hook: Mutex::default(),
             folder_hook: Mutex::default(),
-            config_dir,
+            config_dir: folders.as_ref().map(|f| f.config.clone()),
+            folders,
             byte_log: Arc::default(),
             tools_put_in: std::sync::atomic::AtomicU64::new(0),
             clock: Mutex::new(Arc::new(Instant::now)),
@@ -2027,7 +2037,7 @@ impl JobRunner {
         // The job before it may have been ticked since it was planned.
         let knife_on_mat = begun::is_noted(job);
         let ahead = || {
-            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder)?;
+            let dir = self.folders.as_ref().filter(|_| i == 0 && !folder)?;
             // Another FlatCraft may have crashed in the middle of a cut.
             if knife_on_mat && begun::take_in_more(dir) {
                 self.tools_put_in
@@ -2454,14 +2464,14 @@ impl JobRunner {
         let logged = (self.lock().entry(id)).and_then(|e| e.cut_log_entry.clone());
         if reached
             && kind == MachineKind::Usb
-            && let (Some(dir), Some(entry)) = (&self.config_dir, &logged)
+            && let (Some(folders), Some(entry)) = (&self.folders, &logged)
         {
-            outlines::keep(dir, job, entry, &end);
+            outlines::keep(&folders.config, job, entry, &end);
             // After the outline: another window may read it at once.
             let states: Vec<StepState> = (self.lock().entry(id))
                 .map(|e| e.steps.iter().map(|(_, state)| *state).collect())
                 .unwrap_or_default();
-            match earlier::tick(dir, job, entry, &states) {
+            match earlier::tick(folders, job, entry, &states) {
                 // The sessions read the file again.
                 Ok(true) => {
                     self.tools_put_in

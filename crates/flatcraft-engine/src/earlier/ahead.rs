@@ -7,7 +7,6 @@
 //! when its start check comes: the job before it is ticked by then.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use flatcraft_core::document::{Document, ObjectId, Step, StepId};
@@ -15,6 +14,7 @@ use flatcraft_path::ToolpathKind;
 use kurbo::{Point, Rect};
 
 use super::around::{Around, Found, Known, Lines, Weeding, as_cut, weeding};
+use super::start::{self, Folders, Starts};
 use super::{Look, OnMat, SheetKey, boxes_of_lines, sheet_colour_among, sheet_of};
 use crate::cutgeom::{Knife, Traced};
 use crate::cutlog;
@@ -35,6 +35,10 @@ const LINES_BEYOND_MM: f64 = 1.0;
 /// How far the lines of a plan may be off the ones the design was placed by,
 /// mm: both are curves in short lines.
 const PLANNED_OFF_MM: f64 = 0.01;
+
+/// Of a job that waited while its mat was lined up. The ticks of before may be
+/// gone by then, and those since are about another place of the mat.
+const MADE_BEFORE: &str = "This job was made before this mat was lined up, so I cannot say whether it lies on an earlier cut. Cancel it and send the design again.";
 
 /// What a frozen job knows of the earlier cuts.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -100,14 +104,16 @@ impl Ahead {
     }
 
     /// What there is to say of `job` now, as the files have it; `None` when
-    /// they cannot be read. Slow: never on the UI thread or under a lock.
-    pub(crate) fn now(job: &FrozenJob, config_dir: &Path) -> Option<Vec<String>> {
+    /// they cannot be read. A tick counts for it when the grid started where it
+    /// starts for the job, whatever it is now. Slow: never on the UI thread or
+    /// under a lock.
+    pub(crate) fn now(job: &FrozenJob, at: &Folders) -> Option<Vec<String>> {
         let mut now = None;
         outlines::guarded(|| {
             let own = &job.earlier.cuts;
             now = match own.sheets.is_empty() {
-                false => own.now(job, config_dir),
-                true => Cuts::of_lines(job).now(job, config_dir),
+                false => own.now(job, at),
+                true => Cuts::of_lines(job).now(job, at),
             }
         });
         now
@@ -143,7 +149,8 @@ impl Cuts {
         cuts
     }
 
-    fn now(&self, job: &FrozenJob, config_dir: &Path) -> Option<Vec<String>> {
+    fn now(&self, job: &FrozenJob, at: &Folders) -> Option<Vec<String>> {
+        let config_dir = &at.config;
         let Some(first) = self.sheets.values().next() else {
             return Some(Vec::new());
         };
@@ -163,26 +170,37 @@ impl Cuts {
             Some(mm) => mm,
             None => (Preferences::read(config_dir).unwrap_or_default()).object_distance(),
         };
+        let today = Starts::read(at, &first.machine, &first.mat_id);
+        let own = start::of_job(job);
+        let starts = Starts { now: own, ..today };
         let log = OnceLock::new();
-        let around = Around::over(
+        let mut around = Around::over(
             self.sheets.clone(),
-            |key| sheet_of(&earlier, key, between_mm),
+            |key| sheet_of(&earlier, key, between_mm, &starts),
             |key, ticks| {
                 let look = Look {
                     key: key.clone(),
                     sheet: ticks.clone(),
+                    starts,
                     config_dir: config_dir.to_path_buf(),
                     log: Arc::clone(log.get_or_init(|| Arc::new(cutlog::read(config_dir)))),
                 };
                 Some(Arc::new(Known::read(look, Default::default())))
             },
         );
-        Some(self.said(&around, &job.steps))
+        // Ticks of before that are still there are looked at as ever.
+        let made_before = !today.is_now(own) && (around.is_idle() || around.moved);
+        around.moved &= !made_before;
+        let mut said = self.said(&around, &job.steps);
+        if made_before {
+            said.push(MADE_BEFORE.into());
+        }
+        Some(said)
     }
 
     /// What there is to say when the job cuts the lines of the steps `planned`.
     fn said(&self, around: &Around, planned: &[FrozenStep]) -> Vec<String> {
-        if around.is_idle() {
+        if around.says_nothing() {
             return Vec::new();
         }
         let step = |id: StepId| self.steps.get(&id).cloned();

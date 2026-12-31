@@ -1242,7 +1242,10 @@ impl Session {
         let materials = crate::materials::MaterialsState::load(&config_dir);
         let arranged_materials = (materials.revision, prefs.default_material.clone());
         // Before the machines are read: it ticks the jobs it finds.
-        let begun_warning = crate::begun::take_in(&config_dir);
+        let begun_warning = crate::begun::take_in(&crate::earlier::start::Folders {
+            config: config_dir.clone(),
+            profiles: profiles_dir.clone(),
+        });
         let (machines, unread) = Machines::load_reporting(&config_dir);
         let mut machines_watch = crate::machines_watch::MachinesWatch::new(machines.clone());
         machines_watch.started_with(&config_dir, unread.as_ref());
@@ -1259,10 +1262,11 @@ impl Session {
                 Box::new(crate::jobs::usb::PlotterTransports::new(
                     Arc::clone(&devices),
                     config_dir.clone(),
-                    profiles_dir,
+                    profiles_dir.clone(),
                     Arc::clone(&usb_sleep),
                 )),
                 config_dir.clone(),
+                profiles_dir,
             ),
             devices,
             usb_sleep: UsbSleep(usb_sleep),
@@ -1442,7 +1446,11 @@ impl Session {
     /// `transports` (tests pass scripted ones), writing the cut log and the
     /// machines in this session's config dir.
     pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
-        self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
+        self.jobs = crate::jobs::JobRunner::with_config_dir(
+            transports,
+            self.config_dir.clone(),
+            self.profiles.user_dir().to_path_buf(),
+        );
         if let Some(watch) = &mut self.machines_watch {
             watch.new_runner();
         }

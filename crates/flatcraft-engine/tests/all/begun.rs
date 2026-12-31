@@ -25,7 +25,9 @@ use tempfile::TempDir;
 
 use crate::common::{import_svg, run};
 use crate::cut_list_sheet::Shop;
-use crate::earlier::{MAT, PAPER, ROLL, VINYL, cut, frozen, next_sheet, now, on, shop};
+use crate::earlier::{
+    MAT, PAPER, ROLL, VINYL, cut, frozen, mat_at, next_sheet, now, on, plotter_at, shop,
+};
 use crate::stored_jobs::{finished, until};
 
 const CAMEO: &str = "silhouette-cameo-2";
@@ -552,4 +554,28 @@ fn a_roll_and_a_file_leave_no_note() {
     shop.run("job.set_media", json!({ "id": ROLL }));
     let left = crashes(&mut shop, &[At::First]);
     assert_eq!(notes(left[0].path()), [] as [String; 0]);
+}
+
+/// The mat was lined up between the crash and the next start: the job is in
+/// the journal, and the person is told that it is not ticked. Once.
+#[test]
+fn a_crash_from_before_the_mat_was_lined_up_is_told() {
+    let (mut shop, _) = shop();
+    on(&mut shop.s);
+    let left = crashes(&mut shop, &[At::First]).remove(0);
+    let note = left.path().join(begun::DIR).join(&notes(left.path())[0]);
+    let text = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    let mut s = start(left.path());
+    mat_at(&mut s, [12.0, 14.5]);
+    plotter_at(&mut s, [11.4, 14.8]);
+    std::fs::write(&note, text).unwrap();
+
+    let mut s = start(left.path());
+    let told = s.take_prefs_warning().unwrap();
+    assert!(told.contains("lined up since"), "{told}");
+    assert_eq!(entries(left.path()).len(), 1);
+    assert_eq!(now(&s).jobs, [] as [String; 0]);
+    assert_eq!(notes(left.path()), [] as [String; 0]);
+    assert_eq!(start(left.path()).take_prefs_warning(), None);
 }

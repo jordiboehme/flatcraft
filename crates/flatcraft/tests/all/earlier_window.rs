@@ -1364,3 +1364,170 @@ fn the_warm_up_card_names_the_earlier_cuts() {
     assert!(w.says(NO_WARM_UP));
     assert!(card_says(&mut w.h, WARM_UP, NO_WARM_UP_EARLIER_CARD));
 }
+
+// -------------------------------------------------------------- lined up again
+
+/// Rocket is ticked on a mat and a plotter with a zero.
+fn lined_up(s: &SharedSession, dir: &std::path::Path) -> String {
+    jobs::line_up(s, [12.0, 14.5], [11.4, 14.8]);
+    let id = one_ticked(s, dir);
+    switch(s, true);
+    id
+}
+
+/// The mat is lined up again: only the zero of the plotter is another one.
+fn again(w: &mut Window) {
+    jobs::plotter_at(&w.s, [11.4, 14.5]);
+    w.h.run_plan();
+}
+
+const LINED_UP: &str = flatcraft_engine::earlier::MOVED;
+
+#[test]
+fn a_mat_that_is_lined_up_again_unticks_with_a_note() {
+    let (mut w, id) = window(lined_up);
+    assert_eq!(ghost_lines(&w.h), 1);
+    assert!(!w.says(LINED_UP));
+    again(&mut w);
+    assert!(w.says(LINED_UP) && w.says(ui::NO_JOBS));
+    assert_eq!(ghost_lines(&w.h), 0);
+    assert!(ticked(&w.s).is_empty());
+    // They are gone from the file, and the note stays for the person.
+    let file = std::fs::read_to_string(w.dir.path().join("machines.toml")).unwrap();
+    assert!(!file.contains(&id), "{file}");
+    w.h.run_plan();
+    assert!(w.says(LINED_UP));
+    w.prepare();
+    assert!(w.paints(LINED_UP));
+
+    // The next start has nothing to say.
+    let machine = key(&w.s).machine;
+    let s = {
+        use flatcraft_engine::session::Session;
+        let profiles = flatcraft_device::ProfileStore::load(&w.dir.path().join("profiles"));
+        let s = Session::with_finder(
+            profiles.unwrap(),
+            Default::default(),
+            true,
+            w.dir.path().into(),
+            std::sync::Arc::new(flatcraft_device::link::fake::FakeFinder::new(Vec::new())),
+        );
+        std::sync::Arc::new(std::sync::Mutex::new(s))
+    };
+    let mut h = harness_sized(&w.dir, s.clone(), [1400.0, 900.0], 8, |a| {
+        a.with_wall_clock(noon)
+    });
+    to_layout(&mut h);
+    run(&s, "job.set_plotter", json!({ "id": jobs::CAMEO }));
+    run(&s, "job.set_media", json!({ "id": jobs::MAT }));
+    material(&s, jobs::VINYL, None);
+    {
+        let mut s = s.lock().unwrap();
+        let doc = s.doc().id();
+        s.pick_machine(doc, Some(machine));
+    }
+    h.run_plan();
+    let at = key(&s);
+    assert!(flatcraft_engine::earlier::sheet(&s.lock().unwrap(), &at).on);
+    assert!(h.query_all_by_label_contains(ui::NO_JOBS).next().is_some());
+    assert!(h.query_all_by_label_contains(LINED_UP).next().is_none());
+}
+
+#[test]
+fn a_new_sheet_ends_the_note() {
+    let (mut w, _) = window(lined_up);
+    again(&mut w);
+    assert!(w.says(LINED_UP));
+    let button = w.h.get_by_label(ui::NEW_SHEET);
+    assert!(!button.accesskit_node().is_disabled());
+    w.press(ui::NEW_SHEET);
+    assert!(!w.says(LINED_UP));
+    let button = w.h.get_by_label(ui::NEW_SHEET);
+    assert!(button.accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_next_cut_ends_the_note() {
+    let (mut w, _) = window(lined_up);
+    again(&mut w);
+    rect(&w.s, "a", FOX);
+    let id = cut(&w.s, "Next");
+    crate::common::select_none(&w.s);
+    w.h.run_plan();
+    assert_eq!(ticked(&w.s), [id]);
+    assert!(w.says(&ui::on_this_sheet(1)) && !w.says(LINED_UP));
+    new_sheet(&w.s);
+    w.h.run_plan();
+    assert!(w.says(ui::NO_JOBS) && !w.says(LINED_UP));
+}
+
+#[test]
+fn a_job_of_before_is_dimmed_in_the_list() {
+    let (mut w, _) = window(lined_up);
+    again(&mut w);
+    w.press(ui::PICK);
+    assert!(w.picking());
+    assert!(w.says(flatcraft_engine::earlier::BEFORE));
+    assert!(w.row("Rocket").accesskit_node().is_disabled());
+}
+
+/// The mat is lined up while the list is open.
+#[test]
+fn the_open_list_follows_the_mat() {
+    let (mut w, _) = window(|s, dir| {
+        jobs::line_up(s, [12.0, 14.5], [11.4, 14.8]);
+        one_ticked(s, dir);
+        new_sheet(s);
+        switch(s, true);
+    });
+    w.press(ui::PICK);
+    assert!(!w.row("Rocket").accesskit_node().is_disabled());
+    again(&mut w);
+    assert!(w.row("Rocket").accesskit_node().is_disabled());
+}
+
+/// While the box does not show, the old ticks stay for the next time.
+#[test]
+fn a_note_that_nobody_saw_is_kept() {
+    let (mut w, id) = window(lined_up);
+    let old = |w: &Window| {
+        let file = std::fs::read_to_string(w.dir.path().join("machines.toml"));
+        file.unwrap().contains(&id)
+    };
+    // The panel shows the picked object in place of the job.
+    rect(&w.s, "a", [150.0, 150.0, 30.0, 30.0]);
+    again(&mut w);
+    assert!(!w.says(ui::NO_JOBS) && !w.says(LINED_UP));
+    assert!(old(&w));
+    crate::common::select_none(&w.s);
+    w.h.run_plan();
+    assert!(w.says(LINED_UP) && !old(&w));
+}
+
+/// Both sheets of the design had ticks. The note about the other one names it.
+#[test]
+fn the_note_about_another_sheet_names_it() {
+    let (mut w, _) = window(|s, _| {
+        jobs::line_up(s, [12.0, 14.5], [11.4, 14.8]);
+        two_sheets(s)
+    });
+    again(&mut w);
+    let name = "Adhesive vinyl (permanent), red";
+    assert!(w.says(&ui::on_the_sheet(name, LINED_UP)));
+    assert!(!w.says(FRONT));
+}
+
+/// A mat of a design that is not open is untouched until it shows.
+#[test]
+fn a_change_that_nobody_looks_at_is_told_later() {
+    let (mut w, id) = window(lined_up);
+    run(&w.s, "job.set_media", json!({ "id": "mat-12x24" }));
+    w.h.run_plan();
+    again(&mut w);
+    assert!(w.says(ui::NO_JOBS) && !w.says(LINED_UP));
+    let file = std::fs::read_to_string(w.dir.path().join("machines.toml")).unwrap();
+    assert!(file.contains(&id));
+    run(&w.s, "job.set_media", json!({ "id": jobs::MAT }));
+    w.h.run_plan();
+    assert!(w.says(LINED_UP));
+}

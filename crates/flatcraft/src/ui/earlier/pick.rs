@@ -160,8 +160,9 @@ pub struct Picker {
     /// The jobs to pick from, once a thread read them.
     offers: Option<Vec<Offer>>,
     looking: Option<Task<Vec<Offer>>>,
-    /// What `offers` were looked for: the ticks and the cut log.
-    looked_for: Option<(Vec<String>, Arc<CutLog>)>,
+    /// What `offers` were looked for: the ticks, the cut log and where the mat
+    /// lies.
+    looked_for: Option<LookedFor>,
     /// The last look ended without an answer.
     look_failed: bool,
     look: Option<Look>,
@@ -172,6 +173,8 @@ pub struct Picker {
     painted: PaintedFills,
     pictures: RowPictures,
 }
+
+type LookedFor = (Vec<String>, Arc<CutLog>, Option<[f64; 2]>);
 
 impl std::fmt::Debug for Picker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -233,11 +236,11 @@ impl Picker {
     ) {
         self.pictures.take(ctx);
         self.ticks.live = look.sheet.jobs.clone();
-        let same = |(jobs, at): &(Vec<String>, Arc<CutLog>)| {
-            *jobs == self.ticks.live && Arc::ptr_eq(at, log)
+        let same = |(jobs, at, start): &LookedFor| {
+            *jobs == self.ticks.live && Arc::ptr_eq(at, log) && *start == look.start_mm()
         };
         if self.looking.is_none() && !self.looked_for.as_ref().is_some_and(same) {
-            self.looked_for = Some((self.ticks.live.clone(), Arc::clone(log)));
+            self.looked_for = Some((self.ticks.live.clone(), Arc::clone(log), look.start_mm()));
             let look = look.clone();
             self.looking = Task::start(worker, ctx, move || look.offers());
             self.look_failed = self.looking.is_none();

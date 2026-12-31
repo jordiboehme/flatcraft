@@ -27,6 +27,8 @@ use flatcraft_device::fsio;
 use serde::{Deserialize, Serialize};
 
 use crate::cutlog::{self, CutEntry, Target};
+use crate::earlier::NotTicked;
+use crate::earlier::start::Folders;
 use crate::jobs::state::FrozenJob;
 use crate::jobs::stored::{
     self, Unusable, WriteError, delete, from_json, is_old, plain_id, temp_target, to_json, unfit,
@@ -65,6 +67,9 @@ struct NoteFile {
     entry: CutEntry,
     /// For each step whether the next one is cut on the same sheet.
     stays: Vec<bool>,
+    /// Where the grid of its mat started for it, as in its outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_mm: Option<[f64; 2]>,
 }
 
 /// Where the note of the job `entry_id` is; `None` for an id that is no plain
@@ -108,6 +113,7 @@ pub(crate) fn write(
         run: run.into(),
         entry,
         stays: job.steps.iter().map(|s| s.step.mat_stays_loaded).collect(),
+        start_mm: earlier::start::of_job(job),
     };
     let bytes = to_json(&note, MAX_FILE)?;
     std::fs::create_dir_all(&dir)?;
@@ -180,9 +186,9 @@ fn read(config_dir: &Path, entry_id: &str) -> Result<Note, Unusable> {
 /// Turns the notes of runs that are gone into entries of the cut log, ticked
 /// as earlier cuts where that is on. Returns what to tell the person, when
 /// there is something they have to know. Quick without notes.
-pub(crate) fn take_in(config_dir: &Path) -> Option<String> {
+pub(crate) fn take_in(at: &Folders) -> Option<String> {
     let mut told = None;
-    outlines::guarded(|| told = take_in_all(config_dir));
+    outlines::guarded(|| told = take_in_all(at));
     told
 }
 
@@ -190,9 +196,9 @@ pub(crate) fn take_in(config_dir: &Path) -> Option<String> {
 /// A note that cannot be used waits for the next start, which tells the
 /// person. Whether something was taken in. Quick without notes; else it reads
 /// files, so never on the UI thread or under a lock.
-pub(crate) fn take_in_more(config_dir: &Path) -> bool {
+pub(crate) fn take_in_more(at: &Folders) -> bool {
     let mut any = false;
-    outlines::guarded(|| any = take_in_gone(config_dir));
+    outlines::guarded(|| any = take_in_gone(at));
     any
 }
 
@@ -204,7 +210,8 @@ fn gone(config_dir: &Path, id: &str) -> Option<Box<NoteFile>> {
     }
 }
 
-fn take_in_gone(config_dir: &Path) -> bool {
+fn take_in_gone(at: &Folders) -> bool {
+    let config_dir = &at.config;
     let mut ids = noted(config_dir);
     ids.retain(|id| gone(config_dir, id).is_some());
     if ids.is_empty() {
@@ -215,7 +222,7 @@ fn take_in_gone(config_dir: &Path) -> bool {
     let mut any = false;
     // Another window may have taken one in meanwhile.
     for note in ids.iter().filter_map(|id| gone(config_dir, id)) {
-        match take_in_one(config_dir, &note) {
+        match take_in_one(at, &note) {
             Ok(()) => any = true,
             Err(why) => say_on_stderr!("warning: the note about {} stays: {why}", note.entry.id),
         }
@@ -223,7 +230,8 @@ fn take_in_gone(config_dir: &Path) -> bool {
     any
 }
 
-fn take_in_all(config_dir: &Path) -> Option<String> {
+fn take_in_all(at: &Folders) -> Option<String> {
+    let config_dir = &at.config;
     let dir = config_dir.join(DIR);
     if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return None;
@@ -243,12 +251,17 @@ fn take_in_all(config_dir: &Path) -> Option<String> {
         match read(config_dir, &id) {
             Ok(Note::Over) => remove(config_dir, &id),
             Ok(Note::Begun(note)) if locks::is_running(config_dir, &note.run) => {}
-            Ok(Note::Begun(note)) => {
-                if let Err(why) = take_in_one(config_dir, &note) {
+            Ok(Note::Begun(note)) => match take_in_one(at, &note) {
+                Ok(()) => {}
+                Err(Untaken::NotTicked) => {
+                    remove(config_dir, &id);
+                    told.push(not_ticked(&note.entry.document));
+                }
+                Err(why) => {
                     say_on_stderr!("warning: {} stays: {why}", file());
                     told.push(not_taken_in(&note.entry.document));
                 }
-            }
+            },
             // It ended meanwhile.
             Err(Unusable::Missing) => {}
             Err(why) => {
@@ -278,7 +291,26 @@ fn not_taken_in(document: &str) -> String {
     )
 }
 
-fn take_in_one(config_dir: &Path, note: &NoteFile) -> Result<(), String> {
+/// It is in the journal, and its mat was lined up since.
+fn not_ticked(document: &str) -> String {
+    format!(
+        "FlatCraft was closed while \"{document}\" was cut, and the mat was lined up since. It lies elsewhere than a new job would, so I did not tick it as an earlier cut. Look at the sheet on the mat before you cut on it."
+    )
+}
+
+/// Why a note is not done with.
+#[derive(Debug, thiserror::Error)]
+enum Untaken {
+    #[error("{0}")]
+    File(String),
+    /// It has its entry, and only the person can be told the rest. While
+    /// FlatCraft runs the note waits for the next start, which does it.
+    #[error("the mat was lined up since")]
+    NotTicked,
+}
+
+fn take_in_one(at: &Folders, note: &NoteFile) -> Result<(), Untaken> {
+    let config_dir = &at.config;
     let e = &note.entry;
     let log = cutlog::read(config_dir);
     if log.removed.contains(&e.id) {
@@ -288,9 +320,13 @@ fn take_in_one(config_dir: &Path, note: &NoteFile) -> Result<(), String> {
     }
     // It is there already when the crash came after the job had ended.
     if log.get(&e.id).is_none() {
-        cutlog::append_cut(config_dir, Vec::new(), e).map_err(|e| e.to_string())?;
+        let added = cutlog::append_cut(config_dir, Vec::new(), e);
+        added.map_err(|e| Untaken::File(e.to_string()))?;
     }
-    earlier::tick_logged(config_dir, e, &note.stays)?;
+    earlier::tick_logged(at, e, &note.stays, note.start_mm).map_err(|why| match why {
+        NotTicked::File(why) => Untaken::File(why),
+        NotTicked::Waited => Untaken::NotTicked,
+    })?;
     remove(config_dir, &e.id);
     Ok(())
 }

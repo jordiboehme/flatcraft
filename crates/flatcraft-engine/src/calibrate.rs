@@ -166,6 +166,9 @@ pub struct SeriesInput {
     /// Each ticked job whose place is not known
     /// ([`crate::earlier::around::Around::missing`]).
     pub missing: Vec<String>,
+    /// Others do not count any more
+    /// ([`crate::earlier::around::Around::moved`]).
+    pub moved: bool,
 }
 
 /// Step 1, under the lock: checks the offsets, the send gate (with
@@ -216,6 +219,7 @@ pub fn prepare(
         },
         offsets_mm: offsets_mm.to_vec(),
         earlier: earlier.of_step(doc.job.primary().id, GAP_MM),
+        moved: earlier.moved,
         missing: earlier.missing,
     })
 }
@@ -588,6 +592,9 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
     let not_cut = job::paths_not_cut(&merged, &emitted.collapsed);
     if not_cut > 0 {
         warnings.push(job::collapsed_warning(not_cut));
+    }
+    if input.moved {
+        warnings.push(crate::earlier::MOVED.into());
     }
     warnings.extend((input.missing.iter()).map(|why| crate::earlier::around::not_known(why)));
     Ok(Series {

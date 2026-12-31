@@ -228,7 +228,8 @@ fn lines(tg: &Together) -> Vec<String> {
         _ => Vec::new(),
     };
     for warning in warnings.into_iter().chain(earlier) {
-        if !lines.contains(&warning) {
+        // The box says that one, and for how long.
+        if warning != flatcraft_engine::earlier::MOVED && !lines.contains(&warning) {
             lines.push(warning);
         }
     }

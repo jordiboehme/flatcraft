@@ -721,9 +721,14 @@ fn a_version_1_file_reads_for_ever() {
     ];
     assert!(o.paths.iter().map(|p| p.kind).eq(kinds));
 
-    // What is written now has the same names.
+    assert_eq!(o.start_mm, None);
+
+    // What is written now has the same names, and since 0.7.0 where the grid
+    // started.
     written(&d);
-    let now = unpacked(&d);
+    let mut now = unpacked(&d);
+    let start = now.as_object_mut().unwrap().remove("start_mm");
+    assert_eq!(start, Some(json!([0.0, 0.0])));
     let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(keys(&now), keys(&v1));
     assert_eq!(keys(&now["paths"][0]), keys(&v1["paths"][0]));
