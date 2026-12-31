@@ -789,6 +789,33 @@ fn squares_save_nothing_and_that_is_said() {
     assert_eq!(undo_len(&s), was + 1);
 }
 
+const BOTH_SIDES: &str = "keeps room for both sides";
+
+/// The question is open: that costs material, and the card says so.
+#[test]
+fn an_open_mirror_question_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let (mut h, gate, _) = held(&dir, &s, &ids);
+    assert!(says(&h, BOTH_SIDES));
+    gate.0.open();
+    wait_for_workers(&mut h);
+    assert!(says(&h, BOTH_SIDES));
+    pick(&mut h, BOXES);
+    assert!(!says(&h, BOTH_SIDES), "a box is the same from both sides");
+    pick(&mut h, SHAPES);
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(!says(&h, BOTH_SIDES));
+}
+
 /// The choice fits into the card, so nothing is cut off at the window's edge.
 #[test]
 fn the_card_is_as_wide_as_the_others() {
