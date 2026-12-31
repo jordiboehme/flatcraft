@@ -1257,7 +1257,9 @@ impl FlatCraftApp {
                 ask.want_pictures(ctx, &t);
                 answer
             }
-            Some(ask) if ask.slow => ask.show_looking(ctx, &t),
+            // The question before closing stands alone: this window would come
+            // over it and take its keys.
+            Some(ask) if ask.slow && self.ui.unsaved.is_none() => ask.show_looking(ctx, &t),
             _ => None,
         };
         match answer {
