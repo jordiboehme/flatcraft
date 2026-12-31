@@ -677,16 +677,13 @@ impl TransportFactory for PlotterTransports {
         Machines::read(&self.config_dir).ok()?.get(machine)?.eject
     }
 
-    /// The preset `machines.toml` names for `machine`, from the preset
-    /// files as they are now: another process may have saved either.
+    /// The preset `machines.toml` names for `machine`, lined up with its zero,
+    /// from the files as they are now: another process may have saved any.
     fn profile_now(&self, machine: &MachineId) -> Option<PlotterProfile> {
-        let id = Machines::read(&self.config_dir)
-            .ok()?
-            .get(machine)?
-            .profile_id
-            .clone();
+        let machines = Machines::read(&self.config_dir).ok()?;
+        let m = machines.get(machine)?;
         let store = ProfileStore::load(&self.profiles_dir).ok()?;
-        store.plotter(&id).ok()
+        crate::machines::lined_up_on(&store, &m.profile_id, Some(m)).ok()
     }
 
     /// For a USB machine: whether its plotter is there, what mark stands

@@ -351,7 +351,7 @@ fn a_missing_a_newer_and_a_damaged_file_say_which() {
     let good = std::fs::read(file(&d)).unwrap();
 
     // A newer file, with a head and a job this version does not know.
-    let head = br#"{"kind":"flatcraft-recent-job","format_version":2,"entry":{"id":7}}"#;
+    let head = br#"{"kind":"flatcraft-recent-job","format_version":3,"entry":{"id":7}}"#;
     let newer = vec![
         ("head.json".to_string(), head.to_vec()),
         ("job.json".to_string(), b"not even json".to_vec()),
@@ -2831,4 +2831,53 @@ fn a_job_of_a_later_pdf_page_reads_back_the_same() {
     assert!((width - 80.0 * 25.4 / 72.0).abs() < 0.01, "{width}");
     let job = frozen_on(&s, CAMEO, None);
     assert_same(&job, &there_and_back(&d, &job));
+}
+
+// ------------------------------------------------ mats that are lined up
+
+/// Version 2 is only for a job with a mat 0.6.0 would call damaged, and what
+/// it allows is no more than a mat a job can be cut on.
+#[test]
+fn only_a_mat_0_6_0_cannot_read_makes_a_newer_file() {
+    let d = dirs();
+    let job = small(&d);
+    let used = job.profile.media.iter().position(|m| m.id == job.mat_id);
+    let other = usize::from(used == Some(0));
+    let version = |job: &FrozenJob| {
+        let kept = there_and_back(&d, job);
+        assert_same(job, &kept);
+        let mut entries = unpack(&std::fs::read(file(&d)).unwrap());
+        let head: Value = serde_json::from_slice(entry(&mut entries, "head.json")).unwrap();
+        head["format_version"].as_u64().unwrap()
+    };
+    assert_eq!(version(&job), 1);
+    // One that moved to the right is a mat of 0.6.0 too. One it does not use
+    // counts as well: 0.6.0 checks all.
+    let mut right = job.clone();
+    right.profile.media[other].width_mm += 12.0;
+    right.profile.media[other].grid.origin_x_mm = 12.0;
+    assert_eq!(version(&right), 1);
+    let mut above = job.clone();
+    above.profile.media[other].grid.origin_y_mm = -12.0;
+    assert_eq!(version(&above), 2);
+    // Without room, but not the mat of the job.
+    above.profile.media[other].grid.width_mm = 0.0;
+    assert_eq!(version(&above), 2);
+
+    // The mat of the job itself needs room, on write and on read.
+    let mut no_room = job.clone();
+    no_room.profile.media[used.unwrap()].grid.width_mm = 0.0;
+    assert!(write(d.config.path(), &no_room, &logged()).is_err());
+    let used = used.unwrap();
+    version(&above);
+    let grid = |v: &mut Value| v["profile"]["media"][used]["grid"]["width_mm"] = json!(0.0);
+    let got = after(&d, |e| edit_json(e, "job.json", grid));
+    assert_eq!(got, Err(Unusable::Damaged));
+    // Version 1 is as strict as it was.
+    let old = |v: &mut Value| v["format_version"] = json!(1);
+    let got = after(&d, |e| edit_json(e, "head.json", old));
+    assert_eq!(got, Err(Unusable::Damaged));
+    let zero = |v: &mut Value| v["format_version"] = json!(0);
+    let got = after(&d, |e| edit_json(e, "head.json", zero));
+    assert_eq!(got, Err(Unusable::Damaged));
 }

@@ -532,8 +532,9 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
     // shown, read by an agent or reused for a send as the job's own.
     let goes = &run.key.goes;
     let step = s.docs[i].document.job.step(run.key.step);
+    let machine = goes.machine.as_ref().and_then(|id| s.machines.get(id));
     let built_for_now =
-        (s.profiles.plotter(&goes.preset).ok().zip(step)).is_some_and(|(p, step)| {
+        (s.plotter_on(&goes.preset, machine).ok().zip(step)).is_some_and(|(p, step)| {
             s.plotter_of_step(step, &p, goes.machine.as_ref()) == run.job.built_for
         });
     if !built_for_now {

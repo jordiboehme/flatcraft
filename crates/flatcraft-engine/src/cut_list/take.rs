@@ -218,7 +218,7 @@ pub fn snapshot(
     };
     let planned = crate::jobs::send::plan_profile_id(&s.profiles, machine, plotter_id);
     Ok(Taken::of(From::Open(Box::new(Open {
-        plotter: s.profiles.plotter(planned).ok(),
+        plotter: s.plotter_on(planned, machine).ok(),
         seed: st.cached_cut_geometry(),
         mat_light: s.prefs.mat_color_light,
         machine: machine.map(|m| (m.id.clone(), m.name.clone())),

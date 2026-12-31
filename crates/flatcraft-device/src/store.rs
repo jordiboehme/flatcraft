@@ -1287,6 +1287,14 @@ impl ProfileStore {
         self.resolve(Kind::Plotter, id)
     }
 
+    /// [`Self::plotter_unchecked`] with the mats of the catalogue, to show the
+    /// mat of a project on a preset with a bad value. Never for a job.
+    pub fn plotter_to_show(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        let mut p = self.plotter_unchecked(id)?;
+        self.lining_up.add_to(&mut p.media);
+        Ok(p)
+    }
+
     /// The ids of the mats the preset `id` holds itself or inherits, without
     /// those of the catalogue.
     fn held_mats(&self, id: &str) -> Vec<String> {

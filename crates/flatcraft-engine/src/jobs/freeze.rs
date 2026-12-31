@@ -16,7 +16,7 @@ use super::state::{
     Bounds, Design, DesignSlot, DocAtClick, FrozenJob, FrozenStep, Payload, Setup, SimPlay,
     StepShape, ToolLine,
 };
-use crate::commands::{effective_media, profile_error};
+use crate::commands::effective_media;
 use crate::cut_list::take;
 use crate::cutgeom::Knife;
 use crate::destination::Destination;
@@ -120,10 +120,7 @@ pub fn freeze(
     only: Option<(&BTreeSet<ObjectId>, Knife)>,
 ) -> Result<FrozenJob, CommandError> {
     let st = &s.docs[s.doc_index(doc_id)?];
-    let profile = s
-        .profiles
-        .plotter(&machine.profile_id)
-        .map_err(profile_error)?;
+    let profile = s.plotter_on(&machine.profile_id, Some(machine))?;
     // The knife of the preset the machine cuts with; a one-off send's is
     // the one it was narrowed with at the click.
     let knife = only.map_or_else(
@@ -910,10 +907,7 @@ pub fn freeze_built(
     name: Option<String>,
 ) -> Result<FrozenJob, CommandError> {
     let st = &s.docs[s.doc_index(doc_id)?];
-    let profile = s
-        .profiles
-        .plotter(&machine.profile_id)
-        .map_err(profile_error)?;
+    let profile = s.plotter_on(&machine.profile_id, Some(machine))?;
     if result.simulation_only {
         return Err(CommandError::Failed(job::SIMULATION_ONLY.into()));
     }

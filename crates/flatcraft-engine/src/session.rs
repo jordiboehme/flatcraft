@@ -1564,7 +1564,7 @@ impl Session {
     }
 
     /// Whether the jobs may cut in another way with the machines `new`:
-    /// other tools, or another preset.
+    /// other tools, another preset, or another zero of the plotter.
     fn tools_differ(&self, new: &Machines) -> bool {
         use crate::machines::Machine;
         fn with_tools(all: &Machines) -> impl Iterator<Item = &Machine> + Clone {
@@ -1574,13 +1574,14 @@ impl Session {
         let same_tools = |a: &Machine, b: &Machine| {
             (&a.id, &a.blade, &a.pen_in, &a.tools) == (&b.id, &b.blade, &b.pen_in, &b.tools)
         };
-        let other_preset = |m: &Machine| {
-            (self.machines.get(&m.id)).is_some_and(|mine| mine.profile_id != m.profile_id)
+        let other_plotter = |m: &Machine| {
+            let same = |mine: &Machine| (&mine.profile_id, &mine.zero) == (&m.profile_id, &m.zero);
+            self.machines.get(&m.id).is_some_and(|mine| !same(mine))
         };
         let (mine, theirs) = (with_tools(&self.machines), with_tools(new));
         mine.clone().count() != theirs.clone().count()
             || mine.zip(theirs).any(|(a, b)| !same_tools(a, b))
-            || new.list.iter().any(other_preset)
+            || new.list.iter().any(other_plotter)
     }
 
     /// Takes over `new`, the machines as the file has them now. The one way

@@ -56,10 +56,7 @@ fn step_inputs(s: &Session) -> Result<Vec<JobInput>, CommandError> {
     if doc.job.steps.len() == 1 && doc.job.primary().tool == Tool::Blade {
         return Ok(vec![design(s)?]);
     }
-    let plotter = s
-        .profiles
-        .plotter(&doc.job.plotter_id)
-        .map_err(super::profile_error)?;
+    let plotter = s.design_plotter(s.doc().id())?;
     let whole = design(s)?.cut_geometry();
     doc.job
         .steps

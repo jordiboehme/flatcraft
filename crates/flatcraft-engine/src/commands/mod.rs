@@ -626,8 +626,22 @@ pub(crate) fn cutting_area(s: &Session) -> Result<Rect, CommandError> {
     let job = &s.doc().document.job;
     let plotter = s.plan_plotter()?;
     let (media, _) = effective_media(&plotter, job)?;
+    area_of(&plotter, media, job.roll_width_mm)
+}
+
+/// The cutting area of `media`, the mat of `plotter` a job uses. Refused with
+/// the reason when its values leave no room to cut; the other mats of the
+/// plotter are not looked at.
+pub(crate) fn area_of(
+    plotter: &PlotterProfile,
+    media: &flatcraft_device::Media,
+    roll_width_mm: Option<f64>,
+) -> Result<Rect, CommandError> {
+    media.validate_lined_up().map_err(|e| {
+        CommandError::Refused(format!("'{}' cannot be used: {}.", media.name, e.reason))
+    })?;
     plotter
-        .cutting_area_for(&media.id, job.roll_width_mm)
+        .cutting_area_for(&media.id, roll_width_mm)
         .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))
 }
 

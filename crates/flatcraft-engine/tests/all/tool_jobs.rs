@@ -862,6 +862,55 @@ fn a_stored_job_of_the_old_outlines_sends_the_same_bytes() {
     assert_eq!(b.sent(), steps);
 }
 
+/// The kept file of FlatCraft 0.6.0 itself, on a Cameo 2. The mat and the
+/// plotter are measured since: the job keeps its place and its bytes.
+#[test]
+fn a_stored_job_of_0_6_0_loads_and_says_how_far_off_it_is() {
+    use flatcraft_device::{MatField, OwnValue, PlotterZero, ValueFrom};
+    let fixture = include_bytes!("../fixtures/job-0.6.0.fcjob");
+    let mut entries = unpack(fixture);
+    let old: Value = serde_json::from_slice(entry(&mut entries, "job.json")).unwrap();
+    assert!(!old.to_string().contains("lies"));
+    let mut b = bench(CAMEO);
+    let id = MachineId(old["machine"].as_str().unwrap().into());
+    let m = b.s.machines.list.iter_mut().find(|m| m.id == b.m).unwrap();
+    m.id = id.clone();
+    b.s.machines.save(b.d.config.path()).unwrap();
+    b.m = id;
+    let file = stored::path(b.d.config.path(), ID).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, fixture).unwrap();
+    let kept = repeat::read(b.d.config.path(), ID).unwrap();
+    let grid = kept.frozen.profile.media[0].grid;
+    assert_eq!((grid.origin_x_mm, grid.origin_y_mm), (0.0, 0.0));
+    let checks = run_again(&b);
+    assert!(checks.iter().all(|c| c.changed_since.is_empty()));
+
+    let typed = |at| OwnValue {
+        at: Some(at),
+        from: ValueFrom::Typed,
+        on: String::new(),
+    };
+    let mat = b.s.profiles.plotter(CAMEO).unwrap().media[0].clone();
+    b.s.profiles
+        .set_mat_value(&mat, MatField::Zero, Some(typed([12.0, 14.5])))
+        .unwrap();
+    let zero = PlotterZero {
+        own: Some(typed([11.4, 14.8])),
+        check: None,
+    };
+    let m = b.m.clone();
+    b.s.set_plotter_zero(&m, zero).unwrap();
+    let checks = run_again(&b);
+    let want = [
+        "Mat 12x12 was calibrated again.",
+        "This job lands up to 0.7 mm from where a new one would.",
+    ];
+    assert_eq!(checks[0].changed_since, want);
+    let then = bytes(&kept.frozen);
+    assert_eq!(b.sent(), [then.clone(), then].concat());
+}
+
 /// A machine without tools writes what 0.4.0 wrote, so that one reads it.
 #[test]
 fn a_job_without_tools_is_kept_as_0_4_0_kept_it() {

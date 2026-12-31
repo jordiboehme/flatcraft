@@ -83,7 +83,13 @@ pub const EXTENSION: &str = "fcjob";
 ///   included (a protocol, a tool, a cut strategy)
 /// - any new field of [`TransportSpec`], optional or not: it refuses the
 ///   fields it does not know
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// Version 2 is version 1 with a mat of the plotter that lies where 0.6.0
+/// takes it for damaged: its grid starts left of or above the zero of the
+/// plotter, or sticks out of the mat size. Only a job with such a mat is
+/// written as 2, so 0.6.0 still runs every other one.
+pub const FORMAT_VERSION: u32 = 2;
+const PLAIN_VERSION: u32 = 1;
 
 const KIND: &str = "flatcraft-recent-job";
 const HEAD: &str = "head.json";
@@ -590,7 +596,18 @@ fn within(numbers: &[f64], max: f64) -> bool {
     numbers.iter().all(|n| n.abs() <= max)
 }
 
-fn good_profile(p: &PlotterProfile) -> bool {
+/// Whether a file of `version` can hold the mat `m`.
+fn good_mat(m: &Media, version: u32) -> bool {
+    match version {
+        PLAIN_VERSION => m.validate().is_ok(),
+        _ => m.validate_lined_up().is_ok(),
+    }
+}
+
+/// `mat_id` is the mat the job uses. From version 2 on only that one has to
+/// be a mat a job can be cut on: the values of another one may leave it no
+/// room.
+fn good_profile(p: &PlotterProfile, mat_id: &str, version: u32) -> bool {
     let knife = match p.knife_compensation {
         KnifeCompensation::Host {
             offset_mm,
@@ -608,25 +625,54 @@ fn good_profile(p: &PlotterProfile) -> bool {
             p.flatten_tolerance_mm,
         ])
         && p.validate_values().is_ok()
-        && p.media.iter().all(|m| m.validate().is_ok())
+        && match version {
+            PLAIN_VERSION => p.media.iter().all(|m| good_mat(m, version)),
+            _ => {
+                let used = p.media.iter().find(|m| m.id == mat_id);
+                p.media.iter().all(finite_mat) && used.is_some_and(|m| good_mat(m, version))
+            }
+        }
+}
+
+fn finite_mat(m: &Media) -> bool {
+    let g = &m.grid;
+    finite(&[
+        m.width_mm,
+        m.height_mm,
+        g.origin_x_mm,
+        g.origin_y_mm,
+        g.width_mm,
+        g.height_mm,
+    ])
 }
 
 impl JobFile {
-    /// Everything but the entries. The same on write and on read, so what
-    /// is written can be read.
-    fn is_good(&self) -> bool {
+    /// The version it is written with: the first one that can hold its mats.
+    fn version(&self) -> u32 {
+        let of_steps = self.steps.iter().filter_map(|s| s.media.as_ref());
+        let mut mats = self.profile.media.iter().chain(of_steps);
+        if mats.all(|m| good_mat(m, PLAIN_VERSION)) {
+            PLAIN_VERSION
+        } else {
+            FORMAT_VERSION
+        }
+    }
+
+    /// Everything but the entries, for a file of `version`. The same on write
+    /// and on read, so what is written can be read.
+    fn is_good(&self, version: u32) -> bool {
         let Some(payload) = PayloadKind::needed(&self.profile) else {
             return false;
         };
         (1..=MAX_STEPS).contains(&self.steps.len())
-            && good_profile(&self.profile)
+            && good_profile(&self.profile, &self.mat_id, version)
             && self
                 .roll_width_mm
                 .is_none_or(|w| (0.0..=MAX_MM).contains(&w))
             && self
                 .steps
                 .iter()
-                .all(|s| s.payload == payload && s.is_good())
+                .all(|s| s.payload == payload && s.is_good(version))
     }
 }
 
@@ -694,7 +740,7 @@ impl JobFile {
 }
 
 impl StepFile {
-    fn is_good(&self) -> bool {
+    fn is_good(&self, version: u32) -> bool {
         let tool = match self.tool {
             ToolFile::Blade { .. } => Tool::Blade,
             ToolFile::Pen { .. } => Tool::Pen,
@@ -704,7 +750,7 @@ impl StepFile {
             tool == Tool::Blade && mm > 0.0 && mm <= flatcraft_core::limits::MAX_HOST_OFFSET_MM
         });
         let of_payload = match self.payload {
-            PayloadKind::Commands => self.media.as_ref().is_some_and(|m| m.validate().is_ok()),
+            PayloadKind::Commands => (self.media.as_ref()).is_some_and(|m| good_mat(m, version)),
             PayloadKind::Export => self.media.is_none() && self.calibration.is_none(),
         };
         tool == self.step.tool
@@ -1054,7 +1100,8 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
             .map(|(i, s)| step_file(s, medium(job, i)))
             .collect(),
     };
-    if !file.is_good() {
+    let version = file.version();
+    if !file.is_good(version) {
         return Err(unfit("the job holds something its file cannot"));
     }
 
@@ -1100,7 +1147,7 @@ fn to_bytes(job: &FrozenJob, logged: &Logged<'_>) -> Result<Vec<u8>, WriteError>
 
     let head = Head {
         kind: KIND.into(),
-        format_version: FORMAT_VERSION.into(),
+        format_version: version.into(),
         entry_id: logged.entry_id.into(),
     };
     let head = to_json(&head, MAX_HEAD)?;
@@ -1248,12 +1295,13 @@ fn listing(data: &[u8], max: usize) -> Result<Vec<ListingLine>, Unusable> {
         .map_err(|_| Unusable::Damaged)
 }
 
-/// Reads `head.json`: the only place that says [`Unusable::Newer`].
+/// Reads `head.json` and gives the version of the file: the only place that
+/// says [`Unusable::Newer`].
 fn check_head<R: Read + Seek>(
     z: &mut ZipArchive<R>,
     budget: &mut Budget,
     entry_id: &str,
-) -> Result<(), Unusable> {
+) -> Result<u32, Unusable> {
     let head: Head = from_json(&entry(z, budget, HEAD, MAX_HEAD)?)?;
     if head.kind != KIND {
         return Err(Unusable::Damaged);
@@ -1261,10 +1309,10 @@ fn check_head<R: Read + Seek>(
     if head.format_version > u64::from(FORMAT_VERSION) {
         return Err(Unusable::Newer);
     }
-    if head.format_version != u64::from(FORMAT_VERSION) || head.entry_id != entry_id {
-        return Err(Unusable::Damaged);
+    match u32::try_from(head.format_version) {
+        Ok(v @ PLAIN_VERSION..=FORMAT_VERSION) if head.entry_id == entry_id => Ok(v),
+        _ => Err(Unusable::Damaged),
     }
-    Ok(())
 }
 
 /// Whether the job of `entry_id` is there. Parses only `head.json`: cheap
@@ -1272,7 +1320,7 @@ fn check_head<R: Read + Seek>(
 pub fn look(config_dir: &Path, entry_id: &str) -> Result<(), Unusable> {
     let (file, len) = open(config_dir, entry_id)?;
     let mut z = open_zip(BufReader::new(file), len)?;
-    check_head(&mut z, &mut Budget::new(), entry_id)
+    check_head(&mut z, &mut Budget::new(), entry_id).map(|_| ())
 }
 
 /// The whole file: sizes, hashes, shape and the safety check of its
@@ -1289,9 +1337,9 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
     }
     let mut z = open_zip(Cursor::new(bytes), len)?;
     let mut budget = Budget::new();
-    check_head(&mut z, &mut budget, entry_id)?;
+    let version = check_head(&mut z, &mut budget, entry_id)?;
     let mut job: JobFile = from_json(&entry(&mut z, &mut budget, JOB, MAX_JOB)?)?;
-    if !job.is_good() {
+    if !job.is_good(version) {
         return Err(Unusable::Damaged);
     }
     job.cut_names();

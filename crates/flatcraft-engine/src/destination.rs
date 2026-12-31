@@ -178,10 +178,38 @@ impl Session {
         plotter_id: &str,
     ) -> Result<Destination, CommandError> {
         let to = self.answer(pick, plotter_id);
+        let machine = to.machine.and_then(|id| self.machines.get(&id)).cloned();
         Ok(Destination {
-            machine: to.machine.and_then(|id| self.machines.get(&id)).cloned(),
-            plotter: self.profiles.plotter(&to.preset).map_err(profile_error)?,
+            plotter: self.plotter_on(&to.preset, machine.as_ref())?,
+            machine,
         })
+    }
+
+    /// The preset `preset_id` as a job on `machine` has it, with every mat
+    /// where it lies in that plotter ([`machines::lined_up_on`]): what every
+    /// reader of a preset for a job calls. Without a machine only the shipped
+    /// values count; a simulator then plays the machine of its plotter.
+    pub fn plotter_on(
+        &self,
+        preset_id: &str,
+        machine: Option<&Machine>,
+    ) -> Result<PlotterProfile, CommandError> {
+        let played = || self.machine_for(None, flatcraft_device::imitated(preset_id)?);
+        let machine = machine.or_else(played);
+        machines::lined_up_on(&self.profiles, preset_id, machine).map_err(profile_error)
+    }
+
+    /// The preset of the open design `doc_id` itself, for what is no job:
+    /// Layout, a bridge and an export. The knife is that of the design's own
+    /// preset, the mats are those of the plotter it goes to, so Layout and
+    /// Prepare show the same one.
+    pub fn design_plotter(&self, doc_id: u64) -> Result<PlotterProfile, CommandError> {
+        let own = &self.docs[self.doc_index(doc_id)?].document.job.plotter_id;
+        let mut plotter = self.plotter_on(own, None)?;
+        if let Ok(to) = self.destination(doc_id) {
+            plotter.media = to.plotter.media;
+        }
+        Ok(plotter)
     }
 
     /// [`Session::destination`] as part of a key, also while the preset

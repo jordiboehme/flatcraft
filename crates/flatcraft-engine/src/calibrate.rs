@@ -439,9 +439,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
         return Err(CommandError::Refused(NEEDS_HOST.into()));
     }
     let (media, mat_warning) = crate::commands::effective_media(plotter, &job_input.job)?;
-    let area = plotter
-        .cutting_area_for(&media.id, job_input.job.roll_width_mm)
-        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+    let area = crate::commands::area_of(plotter, media, job_input.job.roll_width_mm)?;
     let mut base = job::pipeline_settings(job_input, media, area)?;
 
     let n = input.offsets_mm.len();

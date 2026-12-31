@@ -31,7 +31,6 @@ use serde_json::{Value, json};
 
 use super::runner::JobRunner;
 use super::state::{DesignSlot, FrozenJob, JobId, JobState, JobView, Joined, Payload};
-use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
@@ -87,7 +86,7 @@ fn pick(
             .machines
             .get(&MachineId(id.to_string()))
             .ok_or_else(|| unknown_machine(id))?;
-        let profile = s.profiles.plotter(&m.profile_id).map_err(profile_error)?;
+        let profile = s.plotter_on(&m.profile_id, Some(m))?;
         if machines::kind(&profile) == MachineKind::Test && !s.prefs.developer {
             return Err(unknown_machine(id));
         }
@@ -95,7 +94,10 @@ fn pick(
     }
     let to = s.destination(doc_id)?;
     if to.plotter.transport == TransportSpec::Simulator {
-        return Ok((Some(simulator_machine(&to.plotter)), to.plotter));
+        let played = s.values_machine(doc_id).and_then(|id| s.machines.get(&id));
+        let mut machine = simulator_machine(&to.plotter);
+        machine.zero = played.map(|m| m.zero.clone()).unwrap_or_default();
+        return Ok((Some(machine), to.plotter));
     }
     // The File Output machine that writes a design with a preset of its own
     // plans with that one.
@@ -125,7 +127,8 @@ pub fn plan_profile_id<'a>(
         .map_or(plotter_id, |m| m.profile_id.as_str())
 }
 
-/// The machine a Simulator preset plays on: never saved, never asks.
+/// The machine a Simulator preset plays on: never saved, never asks. The
+/// caller gives it the zero of the machine whose cut it plays.
 fn simulator_machine(profile: &PlotterProfile) -> Machine {
     Machine {
         id: MachineId(profile.id.clone()),

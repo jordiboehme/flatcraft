@@ -3,6 +3,7 @@
 //! the command's id.
 
 pub mod kept;
+pub mod untouched;
 
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::prefs::Preferences;

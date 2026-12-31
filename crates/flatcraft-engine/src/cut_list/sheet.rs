@@ -601,9 +601,7 @@ impl Setup {
         let (job, first) = (&self.job, &designs[0]);
         let plotter = s.plotter_of_job(first, &self.plotter, entry.machine.as_ref());
         let (media, _) = crate::commands::effective_media(&plotter, job)?;
-        let area = plotter
-            .cutting_area_for(&media.id, job.roll_width_mm)
-            .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+        let area = crate::commands::area_of(&plotter, media, job.roll_width_mm)?;
         let blades = blade_steps(first);
         let margin = (blades.iter())
             .filter(|step| step.weed.any())

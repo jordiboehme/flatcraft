@@ -8,7 +8,7 @@ use flatcraft_path::{PlacedPath, Toolpath, shape_lines};
 
 use super::freeze::{holds_a_cut, lies};
 use super::state::{Bounds, StepShape};
-use crate::commands::{effective_media, knife_of_plotter, profile_error};
+use crate::commands::{effective_media, knife_of_plotter};
 use crate::job::{JOIN_TOLERANCE_MM, JobInput, cut_media, plan_area};
 use crate::machines::Machine;
 use crate::session::{CommandError, Session};
@@ -59,10 +59,7 @@ impl Draft {
 /// `machine`. Refused in the same words for what needs no plan: a job that is
 /// larger than the roll, and a material nothing is known about.
 pub(super) fn draft(s: &Session, doc_id: u64, machine: &Machine) -> Result<Draft, CommandError> {
-    let profile = s
-        .profiles
-        .plotter(&machine.profile_id)
-        .map_err(profile_error)?;
+    let profile = s.plotter_on(&machine.profile_id, Some(machine))?;
     let mut doc = s.docs[s.doc_index(doc_id)?].document.clone();
     doc.job.plotter_id = profile.id.clone();
     let (media, _) = effective_media(&profile, &doc.job)?;

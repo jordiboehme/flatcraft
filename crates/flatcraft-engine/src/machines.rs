@@ -8,8 +8,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flatcraft_core::document::Tool;
+use flatcraft_device::profile::imitated_or_self;
 use flatcraft_device::{
-    PlotterProfile, PlotterZero, PresetInfo, ProfileStore, Protocol, TransportSpec,
+    PlotterProfile, PlotterZero, PresetInfo, ProfileError, ProfileStore, Protocol, TransportSpec,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -606,6 +607,33 @@ pub fn same_plotter(profiles: &ProfileStore, a: &str, b: &str) -> bool {
             (family_root(profiles, a), family_root(profiles, b)),
             (Some(x), Some(y)) if x == y
         )
+}
+
+/// The preset `preset_id` with every mat where it lies in the plotter of
+/// `machine` ([`ProfileStore::lined_up`]): the one way from a preset to a job,
+/// so its picture, its plan and its bytes cannot differ.
+///
+/// The machine's own zero counts for a plotter over USB of the model it is,
+/// and for the simulator that plays it. A file and the test machine have the
+/// shipped value, as everybody without a machine.
+///
+/// Never for a job that is frozen or stored: that one has its preset.
+pub fn lined_up_on(
+    profiles: &ProfileStore,
+    preset_id: &str,
+    machine: Option<&Machine>,
+) -> Result<PlotterProfile, ProfileError> {
+    let preset = profiles.plotter(preset_id)?;
+    let lands = matches!(
+        preset.transport,
+        TransportSpec::Usb { .. } | TransportSpec::Simulator
+    );
+    let of_this_model = |m: &&Machine| {
+        let (a, b) = (imitated_or_self(&m.profile_id), imitated_or_self(preset_id));
+        lands && !m.zero.is_empty() && same_plotter(profiles, a, b)
+    };
+    let own = machine.filter(of_this_model).map(|m| &m.zero);
+    Ok(profiles.lined_up(preset, own))
 }
 
 /// True if `profile` writes the plotter's own commands to a file (kind

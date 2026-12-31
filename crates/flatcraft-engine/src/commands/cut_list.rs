@@ -228,7 +228,7 @@ fn entry_json(s: &Session, e: &Entry) -> Value {
     let warning = back.as_ref().map(|_| list::out::CLOSED);
     let e = back.as_ref().unwrap_or(e);
     let machine = e.machine.as_ref().and_then(|id| s.machines.get(id));
-    let plotter = s.profiles.plotter(&e.job.plotter_id).ok();
+    let plotter = s.plotter_on(&e.job.plotter_id, machine).ok();
     let media = plotter
         .as_ref()
         .and_then(|p| p.media.iter().find(|m| m.id == e.job.media_id));

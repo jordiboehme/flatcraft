@@ -29,7 +29,6 @@ use flatcraft_path::{
 };
 use serde_json::{Value, json};
 
-use crate::commands::profile_error;
 use crate::commands::project::{in_config, resolve_strict};
 use crate::cutgeom::{self, CutGeometry, CutPiece};
 use crate::cutlog;
@@ -1470,14 +1469,12 @@ impl JobInput {
         Self::on(session, session.destination(session.doc().id())?)
     }
 
-    /// The active document as it is, on its own plotter preset and never
-    /// built: what the Layout canvas, a bridge and an export read. No job is
-    /// planned with it.
+    /// The active document as it is, on its own plotter preset with the mat
+    /// of where it goes ([`Session::design_plotter`]) and never built: what
+    /// the Layout canvas, a bridge and an export read. No job is planned with
+    /// it.
     pub fn of_the_design(session: &Session) -> Result<Self, CommandError> {
-        let plotter = session
-            .profiles
-            .plotter(&session.doc().document.job.plotter_id)
-            .map_err(profile_error)?;
+        let plotter = session.design_plotter(session.doc().id())?;
         let machine = None;
         Self::on(session, Destination { machine, plotter })
     }
@@ -2255,10 +2252,7 @@ pub(crate) fn plan_area(
     input: &JobInput,
     media: &flatcraft_device::Media,
 ) -> Result<kurbo::Rect, CommandError> {
-    let limit = input
-        .plotter
-        .cutting_area_for(&media.id, input.job.roll_width_mm)
-        .ok_or_else(|| CommandError::Failed("the mat has no cutting area".into()))?;
+    let limit = crate::commands::area_of(&input.plotter, media, input.job.roll_width_mm)?;
     if !media.is_roll() {
         return Ok(limit);
     }
@@ -3064,11 +3058,7 @@ pub(crate) fn send(
     let doc = &s.doc().document;
     if click.simulates() && doc.job.steps.len() == 1 && !crate::jobs::freeze::adds_ladder_runs(doc)
     {
-        let plotter = s
-            .profiles
-            .plotter(&click.machine().profile_id)
-            .map_err(profile_error)?;
-        let (mut value, run) = send_to_simulator(s, &plotter, origin)?;
+        let (mut value, run) = send_to_simulator(s, click.profile(), origin)?;
         let sent = click.freeze_built(Arc::new(run.job.clone()))?.send()?;
         value["job_id"] = sent.value["job_id"].clone();
         return Ok(value);

@@ -22,7 +22,6 @@ use kurbo::Point;
 use serde::Serialize;
 
 use super::Target;
-use crate::commands::profile_error;
 use crate::commands::tools::PlaceParam;
 use crate::destination::Destination;
 use crate::machines::MachineId;
@@ -191,7 +190,7 @@ fn view_of(s: &Session, machine: Option<&MachineId>) -> Result<Destination, Comm
     let m = s.machines.get(id).ok_or_else(|| unknown_machine(id))?;
     Ok(Destination {
         machine: Some(m.clone()),
-        plotter: s.profiles.plotter(&m.profile_id).map_err(profile_error)?,
+        plotter: s.plotter_on(&m.profile_id, Some(m))?,
     })
 }
 

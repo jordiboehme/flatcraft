@@ -694,6 +694,81 @@ fn a_paste_is_on_the_mat_of_the_machines_preset() {
     }
 }
 
+/// A design on an own mat of 12x24 of the person, on an own preset: with a
+/// bad value in it the mat is still the picked one, not the first.
+fn on_an_own_mat() -> (tempfile::TempDir, SharedSession, AppHarness, u64) {
+    const CAMEO: &str = "silhouette-cameo-2";
+    let (d, s, mut h, id) = rig();
+    {
+        let mut g = s.lock().unwrap();
+        let mut p = g.profiles.plotter(CAMEO).unwrap();
+        p.id = "mine".into();
+        g.profiles.save_user_plotter(&p, CAMEO).unwrap();
+        let mat = flatcraft_device::MatType {
+            id: String::new(),
+            maker: "Green".into(),
+            name: "Green 12x24".into(),
+            size_in: [12.0, 24.0],
+            zero_mm: Some([12.0, 14.5]),
+            grid_mm: None,
+            glue_mm: None,
+            outline_mm: None,
+        };
+        g.profiles.save_own_mat(mat).unwrap();
+    }
+    common::held::run(&s, "job.set_plotter", serde_json::json!({ "id": "mine" }));
+    let mat = serde_json::json!({ "id": "mat:own-green-12x24" });
+    common::held::run(&s, "job.set_media", mat);
+    h.run_plan();
+    (d, s, h, id)
+}
+
+/// Gives the preset "mine" a value it cannot have.
+fn spoil_the_preset(s: &SharedSession) {
+    let mut g = s.lock().unwrap();
+    let dir = g.profiles.user_dir().join("plotters");
+    let file = dir.join("mine.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let rest = text.lines().filter(|l| !l.starts_with("scale_x"));
+    let spoilt = std::iter::once("scale_x = 0.0").chain(rest);
+    std::fs::write(&file, spoilt.collect::<Vec<_>>().join("\n")).unwrap();
+    g.profiles.reload().unwrap();
+    assert!(g.profiles.plotter("mine").is_err());
+    assert!(g.profiles.plotter_unchecked("mine").is_ok());
+}
+
+#[test]
+fn prepare_shows_the_picked_mat_of_a_preset_with_a_bad_value() {
+    let (_d, s, mut h, _) = on_an_own_mat();
+    let good = snap(&mut h).mat.unwrap();
+    assert_eq!(good.id, "mat:own-green-12x24");
+    spoil_the_preset(&s);
+    let snap = snap(&mut h);
+    assert!(snap.profile_problem.is_some());
+    assert_eq!(snap.mat.unwrap().id, good.id);
+    assert_eq!(snap.mat_warning, None);
+}
+
+#[test]
+fn a_paste_is_on_the_picked_mat_of_a_preset_with_a_bad_value() {
+    let (_d, s, mut h, id) = on_an_own_mat();
+    copy(&s, &[id]);
+    for bad in [false, true] {
+        if bad {
+            spoil_the_preset(&s);
+        }
+        // Below a mat of 12x12, on one of 12x24, and out of the view.
+        let view = &mut app_mut(&mut h).ui.prepare.view;
+        view.px_per_mm = 50.0;
+        view.offset = egui::Vec2::ZERO;
+        app_mut(&mut h).ui.toasts.clear();
+        paste_with(&mut h, &s, serde_json::json!({ "at_mm": [150.0, 500.0] }));
+        let texts = toast_texts(&h);
+        let want = clipboard::pasted_text(1, Landed::OffView);
+        assert!(texts.contains(&want), "{bad}: {texts:?}");
+    }
+}
+
 #[test]
 fn no_view_no_claim_about_it() {
     let (_d, s, mut h, id) = rig();

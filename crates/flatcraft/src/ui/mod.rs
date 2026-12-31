@@ -3427,7 +3427,7 @@ impl FlatCraftApp {
             let st = &s.docs[index];
             let job = &st.document.job;
             match (
-                s.profiles.plotter(&job.plotter_id),
+                s.design_plotter(doc_id),
                 s.resolve_step(&st.document, job.primary()),
             ) {
                 (Ok(p), Ok(m)) => Some(stencil_check::StencilAsk {
@@ -3841,18 +3841,20 @@ impl FlatCraftApp {
             let s = lock(&self.session);
             let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
             let job = &s.doc().document.job;
-            // Of the preset the machine it goes to cuts it with.
-            let preset = s.goes_to(s.doc().id()).preset;
-            let mat = s.profiles.plotter_unchecked(&preset).ok().and_then(|p| {
+            // Of the preset the machine it goes to cuts it with, also while
+            // that has a bad value.
+            let plan = s.plan_plotter().ok();
+            let shown = plan.clone().or_else(|| {
+                let preset = s.goes_to(s.doc().id()).preset;
+                s.profiles.plotter_to_show(&preset).ok()
+            });
+            let mat = shown.and_then(|p| {
                 flatcraft_engine::commands::effective_media(&p, job)
                     .ok()
                     .map(|(m, _)| prepare::media_rect(m))
             });
             // Beside a roll that is only a guide Zoom to fit reaches too.
-            let guide = s
-                .profiles
-                .plotter(&preset)
-                .is_ok_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
+            let guide = plan.is_some_and(|p| flatcraft_engine::start::only_size_counts(&p, job));
             // Pasted into an Auto-arrange group, the group placed them after
             // `bounds_mm` was taken: no claim about where they are.
             let tree = s.doc().document.tree();

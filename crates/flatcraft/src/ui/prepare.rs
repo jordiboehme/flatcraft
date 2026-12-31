@@ -2981,7 +2981,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         // leaves the canvas blank.
         let shown_plotter = plotter
             .clone()
-            .or_else(|| s.profiles.plotter_unchecked(&job.plotter_id).ok());
+            .or_else(|| s.profiles.plotter_to_show(&job.plotter_id).ok());
         let effective = shown_plotter
             .as_ref()
             .and_then(|p| flatcraft_engine::commands::effective_media(p, &job).ok())
@@ -3257,7 +3257,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         };
         cut_pending = match (cut_now, &document_plotter, &canvas_material) {
             (Some(g), _, _) => Some(g),
-            (None, Some(p), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
+            (None, Some(own), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
+                let on_its_mat = s.design_plotter(doc_id).ok();
+                let p = on_its_mat.as_ref().unwrap_or(own);
                 let no_sheet = Default::default();
                 Some(Err(JobInput::from_parts_on(
                     &st.document,

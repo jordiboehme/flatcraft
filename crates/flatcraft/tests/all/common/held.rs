@@ -181,9 +181,9 @@ pub fn preset_now(
     machine: &MachineId,
 ) -> Option<flatcraft_device::PlotterProfile> {
     let machines = Machines::read(dir).ok()?;
-    let preset = &machines.get(machine)?.profile_id;
+    let m = machines.get(machine)?;
     let profiles = flatcraft_device::ProfileStore::load(&dir.join("profiles")).ok()?;
-    profiles.plotter(preset).ok()
+    flatcraft_engine::machines::lined_up_on(&profiles, &m.profile_id, Some(m)).ok()
 }
 
 /// Lets the held steps go when a test ends, so no worker outlives it.

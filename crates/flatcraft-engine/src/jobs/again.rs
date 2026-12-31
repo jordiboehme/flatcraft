@@ -594,8 +594,7 @@ pub fn today(s: &Session, stored: &StoredJob, origin: Origin) -> Result<Today, C
         .get(&job.machine)
         .ok_or_else(|| refused(MACHINE_GONE))?;
     let profile = s
-        .profiles
-        .plotter(&machine.profile_id)
+        .plotter_on(&machine.profile_id, Some(machine))
         .map_err(|_| refused(PRESET_UNREADABLE))?;
     // Before the refusals of a send: theirs for a mat the plotter does
     // not have speaks of the open project.

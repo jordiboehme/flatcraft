@@ -6,11 +6,11 @@
 use flatcraft_core::document::{StepId, Tool};
 use flatcraft_core::limits::MAX_HOST_OFFSET_MM;
 use flatcraft_device::profile::imitated_or_self;
-use flatcraft_device::{KnifeCompensation, PlotterProfile, Protocol};
+use flatcraft_device::{KnifeCompensation, PlotterProfile, PlotterZero, Protocol};
 use serde::{Deserialize, Serialize};
 
 use crate::cutlog;
-use crate::jobs::Setup;
+use crate::jobs::{JobView, Setup, StepState};
 use crate::machines::{self, GoneTool, Machine, MachineId, MachineKind, Machines};
 use crate::materials::material_machine_of;
 use crate::session::Session;
@@ -695,6 +695,28 @@ impl Session {
         self.materials.revision += 1;
         written.map_err(|e| format!("The machines could not be saved: {e}"))?;
         Ok(done)
+    }
+
+    /// The person's zero of the plotter of `machine`, saved at once; an empty
+    /// one goes back to the value FlatCraft ships. Refused with the reason
+    /// when it cannot be. Gives how many jobs of the machine that have not
+    /// started keep the place they were made for: a job is frozen when it is
+    /// sent, so this is allowed while one runs, too.
+    pub fn set_plotter_zero(
+        &mut self,
+        machine: &MachineId,
+        zero: PlotterZero,
+    ) -> Result<usize, String> {
+        self.update_machine(machine, |s, m| {
+            zero.validate(&preset_of(s, m)?)?;
+            m.zero = zero;
+            Ok(())
+        })?;
+        let waits = |j: &JobView| {
+            let not_begun = j.steps.iter().all(|(_, s)| *s == StepState::Pending);
+            j.machine == *machine && j.state.is_active() && not_begun
+        };
+        Ok(self.jobs.jobs().iter().filter(|j| waits(j)).count())
     }
 
     /// Refuses while a job cuts on `machine`, here or over USB in another

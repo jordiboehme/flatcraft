@@ -2960,7 +2960,7 @@ impl Recent {
         let preset = s
             .machines
             .get(machine)
-            .and_then(|m| s.profiles.plotter(&m.profile_id).ok());
+            .and_then(|m| s.plotter_on(&m.profile_id, Some(m)).ok());
         self.shop.with(|x| x.preset = preset);
     }
 
@@ -5942,4 +5942,82 @@ fn an_old_job_on_a_roll_runs_again_with_its_old_end() {
         assert!(matches!(r.attempt(&entry, None), Try::Refused(_)), "{to}");
         assert_eq!(r.shop.sent().len(), sent, "{to}");
     }
+}
+
+// --------------------------------------------- the mat lined up, then moved
+
+/// Mat minus plotter: 0.6 to the right and 0.3 up.
+const MAT_AT: [f64; 2] = [12.0, 14.5];
+const PLOTTER_AT: [f64; 2] = [11.4, 14.8];
+
+fn typed_in(at: [f64; 2]) -> flatcraft_device::OwnValue {
+    flatcraft_device::OwnValue {
+        at: Some(at),
+        from: flatcraft_device::ValueFrom::Typed,
+        on: "2026-02-03".into(),
+    }
+}
+
+impl Recent {
+    /// The person measured the plain mat, and the plotter "Cameo".
+    fn line_up(&self, plotter: [f64; 2]) {
+        let mut s = self.s();
+        let mat = s.profiles.plotter(CAMEO).unwrap().media[0].clone();
+        assert_eq!(mat.id, MAT);
+        let zero = flatcraft_device::MatField::Zero;
+        s.profiles
+            .set_mat_value(&mat, zero, Some(typed_in(MAT_AT)))
+            .unwrap();
+        let m = s.machines.list.iter().find(|m| m.name == "Cameo").unwrap();
+        let m = m.id.clone();
+        let zero = flatcraft_device::PlotterZero {
+            own: Some(typed_in(plotter)),
+            check: None,
+        };
+        s.set_plotter_zero(&m, zero).unwrap();
+    }
+
+    /// Runs `entry` again: what its first check says, and what is sent.
+    fn repeat(&self, entry: &str) -> (Vec<String>, Vec<Vec<u8>>) {
+        self.shop.with(|s| s.sent.clear());
+        let id = self.run(entry, None).unwrap();
+        let says = self.check(id).changed_since;
+        self.finish(id);
+        (says, self.shop.sent())
+    }
+
+    fn version(&self, entry: &str) -> u64 {
+        let mut entries = unpack(&std::fs::read(self.file(entry)).unwrap());
+        let head: serde_json::Value =
+            serde_json::from_slice(common::kept::entry(&mut entries, "head.json")).unwrap();
+        head["format_version"].as_u64().unwrap()
+    }
+}
+
+#[test]
+fn a_lined_up_job_can_run_again() {
+    let r = Recent::new(bench());
+    let before = r.ran("Cameo");
+    let plain = r.shop.sent();
+    // 0.6.0 reads it.
+    assert_eq!(r.version(&before), 1);
+    r.line_up(PLOTTER_AT);
+    r.shop.with(|s| s.sent.clear());
+    let entry = r.ran("Cameo");
+    let want = r.shop.sent();
+    assert_ne!(want, plain);
+    // Its mat starts above the zero of the plotter: 0.6.0 calls it newer.
+    assert_eq!(r.version(&entry), 2);
+    assert_eq!(r.repeat(&entry), (Vec::new(), want.clone()));
+
+    // The plotter is measured again: the job keeps its bytes and says so.
+    r.line_up(MAT_AT);
+    let says = vec![AGAIN_CALIBRATED.to_string(), off("0.7")];
+    assert_eq!(r.repeat(&entry), (says.clone(), want));
+
+    // So does one of before the values, which has nothing in it that says it
+    // was not lined up yet.
+    assert_eq!(r.repeat(&before), (Vec::new(), plain.clone()));
+    r.line_up(PLOTTER_AT);
+    assert_eq!(r.repeat(&before), (says, plain));
 }
