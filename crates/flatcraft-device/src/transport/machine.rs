@@ -497,6 +497,7 @@ mod tests {
         fn checkpoint(&mut self) -> Checkpoint {
             Checkpoint::Stop
         }
+        fn begins(&mut self) {}
     }
 
     fn run(step: Step, link: &mut Broken, ctl: &mut dyn RunControl) -> TransportError {

@@ -235,6 +235,8 @@ impl RunControl for Ctl {
     fn checkpoint(&mut self) -> Checkpoint {
         Checkpoint::Go
     }
+
+    fn begins(&mut self) {}
 }
 
 /// Sends `checked`, called `name`, once the person has put in `load`.

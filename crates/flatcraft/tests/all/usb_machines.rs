@@ -2368,6 +2368,106 @@ fn quit_during_a_watch_says_the_plotter_keeps_cutting() {
     assert!(!end.is_active(), "{end:?}");
 }
 
+/// FlatCraft closes in the middle of a cut, with a plotter that stops and with
+/// one that never answers: the next start has the cut as an earlier one.
+#[test]
+fn quit_anyway_leaves_an_earlier_cut() {
+    use flatcraft_engine::cutlog::JobEnd;
+    use flatcraft_engine::jobs::JobPhase;
+    use flatcraft_engine::{cutlog, earlier};
+    for answers in [true, false] {
+        let (dir, bus, s, mut h, clock, machine) = scripted_usb(&["0", "1", "0"]);
+        // Long enough that a stop comes before all of it went out.
+        let squares: String = (0..36)
+            .map(|i| {
+                let (x, y) = (12 * (i % 6), 12 * (i / 6));
+                format!(r#"<rect x="{x}" y="{y}" width="8" height="8"/>"#)
+            })
+            .collect();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="80mm" viewBox="0 0 80 80">{squares}</svg>"#
+        );
+        run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "many" }),
+        );
+        {
+            let mut s = s.lock().unwrap();
+            let key = earlier::key(&s).unwrap();
+            earlier::set(&mut s, &key, true).unwrap();
+        }
+        let (inside, go) = hold_writes(&bus);
+        let id = started(&s, &machine);
+        until_phase(&s, id, &inside, &go, JobPhase::Sending);
+        // The first of the job, not the question before it.
+        while !dir.path().join(flatcraft_engine::begun::DIR).exists() {
+            go.send(()).unwrap();
+            inside.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        h.run_plan();
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Quit]);
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Don't Save").click();
+        h.run_plan();
+        *clock.lock().unwrap() += Duration::from_secs(1);
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Quit anyway").click();
+        h.run_plan();
+        assert!(!app(&h).ui.closing, "it waits for the plotter");
+        let mut go = Some(go);
+        if answers {
+            go.take();
+            runner(&s).wait_finished(id).unwrap();
+        } else {
+            app_mut(&mut h).ui.quit_after_stop = Some(Instant::now());
+        }
+        step_until(&mut h, "FlatCraft closes", |h| app(h).ui.closing);
+        // What is on the disk now, without the locks of this process.
+        let left = tempfile::tempdir().unwrap();
+        let mut folders = vec![(dir.path().to_path_buf(), left.path().to_path_buf())];
+        while let Some((from, to)) = folders.pop() {
+            std::fs::create_dir_all(&to).unwrap();
+            for file in std::fs::read_dir(from).unwrap().flatten() {
+                let to = to.join(file.file_name());
+                match file.file_type().unwrap().is_dir() {
+                    true if file.file_name() == "locks" => {}
+                    true => folders.push((file.path(), to)),
+                    false => {
+                        std::fs::copy(file.path(), to).unwrap();
+                    }
+                }
+            }
+        }
+        let next = Session::with_finder(
+            flatcraft_device::ProfileStore::load(&left.path().join("profiles")).unwrap(),
+            flatcraft_engine::prefs::Preferences::default(),
+            true,
+            left.path().to_path_buf(),
+            Arc::clone(&bus) as Arc<dyn Finder>,
+        );
+        let log = cutlog::read(left.path());
+        assert_eq!(log.entries.len(), 1);
+        let e = &log.entries[0];
+        match answers {
+            true => assert_eq!(e.end, Some(JobEnd::Stopped)),
+            false => assert!(e.end.as_ref().unwrap().is_unknown()),
+        }
+        let sheets = &next
+            .machines
+            .get(&machine)
+            .unwrap()
+            .remembered
+            .earlier
+            .sheets;
+        let ticked: Vec<&String> = sheets.iter().flat_map(|t| &t.jobs).collect();
+        assert_eq!(ticked, [&e.id], "answers: {answers}");
+        drop(go);
+        runner(&s).wait_finished(id).unwrap();
+    }
+}
+
 #[test]
 fn a_hidden_window_keeps_polling_the_plotters() {
     // #64: while the window is covered or minimized, eframe runs only

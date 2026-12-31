@@ -254,7 +254,8 @@ pub const NOT_DONE_NOT_RATED: &str =
 /// Why a job failed that FlatCraft did not see the end of: it crashed, was
 /// killed or was closed meanwhile ([`crate::begun`]). A reason and not an end
 /// of its own ([`JobEnd`]), so FlatCraft 0.5.0 reads the line and says the
-/// same.
+/// same. This text is saved data: it is in people's cut logs, and
+/// [`JobEnd::is_unknown`] compares it. Never change it.
 pub const CLOSED_WHILE_CUT: &str =
     "FlatCraft was closed while this was cut. Maybe not all of it is cut.";
 
@@ -3682,6 +3683,17 @@ mod tests {
         assert!(log.get("c0").is_none(), "the log was compacted");
         assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
         assert!(archived(dir.path(), 2025).is_empty());
+    }
+
+    /// It is in the logs of people: with other words those jobs would be plain
+    /// failures ([`JobEnd::is_unknown`]).
+    #[test]
+    fn the_words_of_an_unknown_end_never_change() {
+        assert_eq!(
+            CLOSED_WHILE_CUT,
+            "FlatCraft was closed while this was cut. Maybe not all of it is cut."
+        );
+        assert!(JobEnd::closed_while_cut().is_unknown());
     }
 
     #[test]
