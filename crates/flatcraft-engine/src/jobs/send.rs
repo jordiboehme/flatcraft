@@ -141,6 +141,7 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         serial: None,
         needs_reset: false,
         eject: None,
+        zero: Default::default(),
     }
 }
 

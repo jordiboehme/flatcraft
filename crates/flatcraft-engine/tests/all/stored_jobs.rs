@@ -1220,6 +1220,8 @@ fn a_version_1_file_reads_to_the_same_values_forever() {
         calibrated: true,
         color: None,
         mat_code: None,
+        free_edge_mm: None,
+        lies: None,
     };
     assert_eq!(kept.media, vec![Some(media.clone()); 5]);
     let job = &kept.frozen;

@@ -301,6 +301,9 @@ pub(super) fn differences(
         height_mm,
         grid,
         calibrated,
+        free_edge_mm,
+        // What is known of the mat moves no job: the grid says where it is.
+        lies: _,
     } = mat_now;
     if (*kind, *mat_code) != (mat_was.kind, mat_was.mat_code) {
         return Err(Misfit::MatGone(mat_was.name.clone()));
@@ -313,7 +316,9 @@ pub(super) fn differences(
     // What moves the job comes first, and then how far.
     let mut lines = Vec::new();
     let mat = &mat_was.name;
-    if (*grid, *calibrated) != (mat_was.grid, mat_was.calibrated) {
+    if (*grid, *calibrated, *free_edge_mm)
+        != (mat_was.grid, mat_was.calibrated, mat_was.free_edge_mm)
+    {
         lines.push(format!("{mat} was calibrated again."));
     }
     if (*width_mm, *height_mm) != (mat_was.width_mm, mat_was.height_mm) {

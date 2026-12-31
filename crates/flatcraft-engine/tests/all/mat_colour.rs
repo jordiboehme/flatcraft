@@ -20,6 +20,8 @@ fn mat(color: Option<[u8; 3]>) -> Media {
         calibrated: false,
         color,
         mat_code: None,
+        free_edge_mm: None,
+        lies: None,
     }
 }
 

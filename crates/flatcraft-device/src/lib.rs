@@ -25,14 +25,15 @@ pub use facts::{FirstLine, JobFacts};
 pub use flatcraft_core::geometry::RingDirection;
 pub use job::JobEnd;
 pub use lining_up::{
-    CATALOGUE_PREFIX, MATS_FILE, MatField, MatType, OwnValue, ValueFrom, catalogue_id,
+    CATALOGUE_PREFIX, MATS_FILE, MatField, MatType, OwnValue, PlotterZero, ValueFrom, catalogue_id,
 };
 pub use profile::{
-    AxisMapping, Capabilities, DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid,
-    HPGL_MAX_WRITE_RANGE, HPGL_PAUSE_MS_RANGE, HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglPacing,
-    HpglVariant, JobLanguage, KnifeCompensation, Media, MediaError, MediaField, MediaKind,
-    NoCornerSpeed, PlotterProfile, Protocol, ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec,
-    UNCALIBRATED_MARGIN_MM, hex_colour, imitated, imitated_or_self, parse_hex_colour, simulator_id,
+    AxisMapping, CHECKED_FREE_EDGE_MM, Capabilities, DEFAULT_MAT_COLOR_DARK,
+    DEFAULT_MAT_COLOR_LIGHT, GpglDialect, Grid, HPGL_MAX_WRITE_RANGE, HPGL_PAUSE_MS_RANGE,
+    HPGL_SPEED_RANGE, HPGL_UNITS_PER_MM, HpglPacing, HpglVariant, JobLanguage, KnifeCompensation,
+    Lies, Media, MediaError, MediaField, MediaKind, NoCornerSpeed, PlotterProfile, Protocol,
+    ROLL_MIN_WIDTH_MM, SIMULATOR_PREFIX, TransportSpec, UNCALIBRATED_MARGIN_MM, hex_colour,
+    imitated, imitated_or_self, parse_hex_colour, simulator_id,
 };
 pub use store::{
     HPGL_USB_IDS_ONLY, PRESET_NOTES_FILE, PresetDiagnostic, PresetInfo, ProfileError, ProfileStore,

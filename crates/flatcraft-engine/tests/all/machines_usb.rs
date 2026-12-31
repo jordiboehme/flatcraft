@@ -72,6 +72,7 @@ fn machine(serial: Option<&str>) -> Machine {
         serial: serial.map(Into::into),
         needs_reset: false,
         eject: None,
+        zero: Default::default(),
     }
 }
 

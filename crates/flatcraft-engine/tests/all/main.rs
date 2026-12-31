@@ -79,6 +79,7 @@ mod last_good;
 mod line_style_cache;
 mod line_style_cut;
 mod line_styles;
+mod lining_up;
 mod linked_copies;
 mod links;
 mod locks;

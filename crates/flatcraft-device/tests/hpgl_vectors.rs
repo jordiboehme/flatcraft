@@ -127,6 +127,8 @@ fn vector_plotter(
         calibrated: false,
         color: None,
         mat_code: None,
+        free_edge_mm: None,
+        lies: None,
     }];
     p
 }

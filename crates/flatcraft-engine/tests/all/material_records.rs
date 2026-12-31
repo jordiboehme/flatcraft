@@ -678,6 +678,7 @@ fn add_result_is_refused_for_an_export_machine() {
         serial: None,
         needs_reset: false,
         eject: None,
+        zero: Default::default(),
     });
     let r = AddedResult {
         material: PAPER.into(),

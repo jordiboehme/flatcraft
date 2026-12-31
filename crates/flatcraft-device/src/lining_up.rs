@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::profile::{MAX_SIZE_MM, Media, MediaKind};
 
+mod apply;
+pub use apply::{Check, PlotterZero};
+
 /// The file in the user preset folder with the person's own mats and values.
 pub const MATS_FILE: &str = "mats.toml";
 
@@ -181,6 +184,17 @@ pub struct OwnValue {
     pub on: String,
 }
 
+impl OwnValue {
+    /// The value that counts; `None` when it was removed.
+    fn value(&self) -> Option<Value> {
+        Some(Value {
+            at: self.at?,
+            from: self.from,
+            on: (!self.on.is_empty()).then(|| self.on.clone()),
+        })
+    }
+}
+
 // ------------------------------------------------------------- shipped
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -340,14 +354,17 @@ pub fn shipped_problems(text: &str) -> Vec<String> {
             }
         }
     }
+    let presets = crate::ProfileStore::system();
     for (id, p) in &shipped.plotter {
         if !crate::presets::is_system(id) {
             out.push(format!("plotter '{id}': there is no such built-in preset"));
-        } else if !crate::ProfileStore::system().is_model(id) {
+        } else if !presets.is_model(id) {
             out.push(format!("plotter '{id}': this preset is no plotter model"));
         }
         if let Some(v) = &p.zero {
-            if let Err(why) = check_value(MatField::Zero, v.at) {
+            if let Ok(preset) = presets.plotter(id)
+                && let Err(why) = apply::check_plotter(v.at, &preset)
+            {
                 out.push(format!("plotter '{id}': {why}"));
             }
             if let Some(why) = v.problem() {
@@ -553,13 +570,19 @@ fn check_value(field: MatField, at: [f64; 2]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_own(field: MatField, v: &OwnValue) -> Result<(), String> {
+/// Checks where an own value says it comes from, and its day.
+fn check_source(v: &OwnValue) -> Result<(), String> {
     if !matches!(v.from, ValueFrom::Typed | ValueFrom::Measured) {
         return Err("a value of your own is typed in or measured".into());
     }
     if !v.on.is_empty() && !is_day(&v.on) {
         return Err("the day of a value must be written as YYYY-MM-DD, or left out".into());
     }
+    Ok(())
+}
+
+fn check_own(field: MatField, v: &OwnValue) -> Result<(), String> {
+    check_source(v)?;
     v.at.map_or(Ok(()), |at| check_value(field, at))
 }
 
@@ -737,11 +760,7 @@ impl LiningUp {
 
     pub(crate) fn value(&self, m: &Media, field: MatField) -> Option<Value> {
         match self.own_value(m, field) {
-            Some(own) => own.at.map(|at| Value {
-                at,
-                from: own.from,
-                on: (!own.on.is_empty()).then(|| own.on.clone()),
-            }),
+            Some(own) => own.value(),
             None => self.shipped_value(m, field),
         }
     }

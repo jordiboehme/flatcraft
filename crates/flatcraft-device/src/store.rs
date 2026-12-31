@@ -25,6 +25,9 @@ const PLOTTER_REPLACE_KEYS: &[&str] = &[
 ];
 /// Keys of older versions that no longer exist; dropped when a user preset is loaded.
 const LEGACY_PLOTTER_KEYS: &[&str] = &["margins"];
+/// Keys of a mat that are worked out from the measured values
+/// ([`ProfileStore::lined_up`]); dropped when a user preset is loaded.
+const WORKED_OUT_MAT_KEYS: &[&str] = &["free_edge_mm", "lies"];
 /// Keys a preset sets for itself, never inherited or compared with its
 /// parent. Notes belong to one preset: a child starts without them.
 const META_KEYS: &[&str] = &["id", "name", "inherits", "tested", NOTES_KEY];
@@ -862,6 +865,10 @@ impl ProfileStore {
             for k in LEGACY_PLOTTER_KEYS {
                 table.remove(*k);
             }
+            let mats = table.get_mut("media").and_then(Value::as_array_mut);
+            for mat in mats.into_iter().flatten().filter_map(Value::as_table_mut) {
+                mat.retain(|k, _| !WORKED_OUT_MAT_KEYS.contains(&k));
+            }
         }
         let id = id_of(&table)
             .ok_or_else(|| ProfileError::MissingId {
@@ -1338,6 +1345,21 @@ impl ProfileStore {
             && matches!(self.spoken(id), Some((_, TransportSpec::Usb { .. })))
     }
 
+    /// The id of the built-in preset that `id` is or inherits from; that of
+    /// a simulator is the one of the plotter it imitates.
+    pub(crate) fn built_in_root<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        let mut at = imitated_or_self(id);
+        // As many steps as there are presets: a loop ends without one.
+        for _ in 0..self.plotters.len() {
+            let entry = self.plotters.get(at)?;
+            if entry.system {
+                return Some(at);
+            }
+            at = entry.table.get("inherits")?.as_str()?;
+        }
+        None
+    }
+
     /// The shipped value of the plotter `preset_id`: where its zero lands on
     /// a mat. A preset has that of the first built-in plotter model it is or
     /// inherits from, and none when nobody measured that model. It has to
@@ -1680,6 +1702,11 @@ impl ProfileStore {
         profile
             .media
             .retain(|m| !self.lining_up.has(&m.id) || held.contains(&m.id));
+        // Where a mat lies is worked out anew each time.
+        for m in &mut profile.media {
+            m.free_edge_mm = None;
+            m.lies = None;
+        }
         let profile = &profile;
         validate_media(&profile.id, profile)?;
         profile

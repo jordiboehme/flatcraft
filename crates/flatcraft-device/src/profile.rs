@@ -307,6 +307,11 @@ pub const MAX_SIZE_MM: f64 = 10_000.0;
 /// Distance kept free inside the grid of a mat that is not calibrated yet.
 pub const UNCALIBRATED_MARGIN_MM: f64 = 5.0;
 
+/// Distance kept free inside the grid of a mat that a cross showed to be
+/// lined up. As much as without a cross until it is measured how far apart
+/// the same mat lies from load to load.
+pub const CHECKED_FREE_EDGE_MM: f64 = UNCALIBRATED_MARGIN_MM;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MediaKind {
     /// A sticky cutting mat with a printed grid.
@@ -370,7 +375,71 @@ pub struct MediaError {
 impl Media {
     /// Checks the sizes: all finite, physical size above 0, grid origin from 0, grid size above
     /// 0, and the grid inside the physical mat. The error names the first field to fix.
+    /// This is for presets; [`Self::validate_lined_up`] is for a mat where it lies.
     pub fn validate(&self) -> Result<(), MediaError> {
+        self.check_sizes(false)
+    }
+
+    /// Checks a mat of [`lined_up`](crate::ProfileStore::lined_up): as [`Self::validate`],
+    /// but its grid may start left of or above the zero of the plotter and stick out of the
+    /// mat size. Refused is a mat whose values leave no room to cut. A roll is never moved,
+    /// so for it nothing more is allowed.
+    pub fn validate_lined_up(&self) -> Result<(), MediaError> {
+        self.check_sizes(!self.is_roll())?;
+        let err = |field, reason: &str| {
+            Err(MediaError {
+                id: self.id.clone(),
+                field,
+                reason: reason.into(),
+            })
+        };
+        if self
+            .free_edge_mm
+            .is_some_and(|mm| !(mm.is_finite() && mm >= 0.0))
+        {
+            return err(
+                MediaField::GridWidth,
+                "the free edge must be a number from 0",
+            );
+        }
+        let Some(lies) = &self.lies else {
+            return Ok(());
+        };
+        let known = [
+            lies.plotter_mm,
+            lies.mat_mm,
+            lies.outline_mm,
+            lies.hold_mm,
+            Some(lies.reach_mm),
+        ];
+        if known.iter().flatten().flatten().any(|v| !v.is_finite()) {
+            return err(
+                MediaField::OriginX,
+                "every measured value must be a finite number",
+            );
+        }
+        // A tiny mat without values never had room: not their fault.
+        if self.is_roll() || !(lies.is_lined_up() || lies.hold_mm.is_some()) {
+            return Ok(());
+        }
+        let room = self.usable();
+        if room.width() <= 0.0 {
+            return err(
+                MediaField::OriginX,
+                "nothing is left to cut from left to right. Check the printed zero and the sizes of the mat, and the zero of the plotter",
+            );
+        }
+        if room.height() <= 0.0 {
+            return err(
+                MediaField::OriginY,
+                "nothing is left to cut from top to bottom. Check the printed zero and the sizes of the mat, and the zero of the plotter",
+            );
+        }
+        Ok(())
+    }
+
+    /// `moved`: the origin may be anywhere.
+    fn check_sizes(&self, moved: bool) -> Result<(), MediaError> {
         use MediaField as F;
         let g = &self.grid;
         let fields = [
@@ -407,10 +476,10 @@ impl Media {
         if self.height_mm <= 0.0 {
             return err(F::Height, "the physical size must be above 0".into());
         }
-        if g.origin_x_mm < 0.0 {
+        if !moved && g.origin_x_mm < 0.0 {
             return err(F::OriginX, "the grid origin must not be negative".into());
         }
-        if g.origin_y_mm < 0.0 {
+        if !moved && g.origin_y_mm < 0.0 {
             return err(F::OriginY, "the grid origin must not be negative".into());
         }
         if g.width_mm <= 0.0 {
@@ -425,10 +494,10 @@ impl Media {
             return err(F::MatCode, reason);
         }
         let outside = "the grid (origin plus size) must lie inside the physical mat";
-        if g.origin_x_mm + g.width_mm > self.width_mm {
+        if !moved && g.origin_x_mm + g.width_mm > self.width_mm {
             return err(F::GridWidth, outside.into());
         }
-        if g.origin_y_mm + g.height_mm > self.height_mm {
+        if !moved && g.origin_y_mm + g.height_mm > self.height_mm {
             return err(F::GridHeight, outside.into());
         }
         Ok(())
@@ -465,9 +534,94 @@ pub struct Media {
     /// of 0.1.0): the code comes from the grid size in whole inches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mat_code: Option<u8>,
+    /// What stays free inside the grid once a cross showed that the grid
+    /// lies where FlatCraft thinks; `None`: as `calibrated` says. Worked out
+    /// by [`lined_up`](crate::ProfileStore::lined_up) like `lies`, so only
+    /// stored jobs have it, never a preset file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_edge_mm: Option<f64>,
+    /// What is known of where the mat lies in the plotter. `None`: nothing.
+    /// It limits the area ([`Media::usable`]) but shapes no byte of a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lies: Option<Lies>,
+}
+
+/// How a mat or a roll lies in a plotter, from the measured values. All in
+/// mm, sideways and down.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Lies {
+    /// Where the zero of the plotter lands, from the corner of the mat.
+    /// `None`: not known, or not used because somebody set the start of the
+    /// grid by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plotter_mm: Option<[f64; 2]>,
+    /// The printed zero, from the corner of the mat. A roll has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mat_mm: Option<[f64; 2]>,
+    /// The whole mat from edge to edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_mm: Option<[f64; 2]>,
+    /// How far from the printed zero material is held
+    /// ([`mat_hold_mm`](crate::ProfileStore::mat_hold_mm)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_mm: Option<[f64; 2]>,
+    /// How far a job may go from the zero of the plotter: what the preset
+    /// allows, nobody measured it.
+    pub reach_mm: [f64; 2],
+}
+
+impl Lies {
+    /// True when both values are known: the origin of the grid is the
+    /// printed zero minus the zero of the plotter.
+    pub fn is_lined_up(&self) -> bool {
+        self.mat_mm.is_some() && self.plotter_mm.is_some()
+    }
 }
 
 impl Media {
+    /// The area a job may use on this medium, for blade and pen alike, in app
+    /// coordinates: the grid less the free edge. On a mat with measured
+    /// values it ends where the mat holds no material any more, and where
+    /// the plotter does not reach. Without room it is empty, never turned
+    /// inside out.
+    pub fn usable(&self) -> Rect {
+        self.usable_of(self.grid.width_mm)
+    }
+
+    /// [`Self::usable`] for a grid `width_mm` wide: a job may use a narrower
+    /// roll.
+    fn usable_of(&self, width_mm: f64) -> Rect {
+        let (width, height) = (width_mm, self.grid.height_mm);
+        let edge = match self.free_edge_mm {
+            Some(mm) => mm,
+            None if self.calibrated => 0.0,
+            None => UNCALIBRATED_MARGIN_MM,
+        };
+        let area = Rect::new(edge, edge, width - edge, height - edge);
+        let Some(lies) = self.lies.filter(|_| !self.is_roll()) else {
+            return area;
+        };
+        let Rect {
+            mut x0,
+            mut y0,
+            mut x1,
+            mut y1,
+        } = area;
+        if let Some([w, h]) = lies.hold_mm {
+            x1 = x1.min(w - edge);
+            y1 = y1.min(h - edge);
+        }
+        if lies.is_lined_up() {
+            // The plotter goes from its own zero to its reach.
+            let (x, y) = (self.grid.origin_x_mm, self.grid.origin_y_mm);
+            x0 = x0.max(-x).min(width);
+            y0 = y0.max(-y).min(height);
+            x1 = x1.min(lies.reach_mm[0] - x);
+            y1 = y1.min(lies.reach_mm[1] - y);
+        }
+        Rect::new(x0, y0, x1.max(x0), y1.max(y0))
+    }
+
     /// True for material fed without a mat (a roll).
     pub fn is_roll(&self) -> bool {
         self.kind == MediaKind::Roll
@@ -536,6 +690,10 @@ struct MediaFile {
     color: Option<String>,
     #[serde(default)]
     mat_code: Option<u8>,
+    #[serde(default)]
+    free_edge_mm: Option<f64>,
+    #[serde(default)]
+    lies: Option<Lies>,
 }
 
 impl TryFrom<MediaFile> for Media {
@@ -565,6 +723,8 @@ impl TryFrom<MediaFile> for Media {
             calibrated: f.calibrated,
             color,
             mat_code: f.mat_code,
+            free_edge_mm: f.free_edge_mm,
+            lies: f.lies,
         })
     }
 }
@@ -873,7 +1033,7 @@ impl PlotterProfile {
 
     /// The area objects may use, in app coordinates (origin = the grid's 0,0): the whole
     /// grid for a calibrated mat, the grid minus [`UNCALIBRATED_MARGIN_MM`] on every side
-    /// otherwise.
+    /// otherwise, and less where a mat is lined up ([`Media::usable`]).
     pub fn cutting_area(&self, media_id: &str) -> Option<Rect> {
         self.cutting_area_for(media_id, None)
     }
@@ -890,16 +1050,6 @@ impl PlotterProfile {
             }
             _ => m.grid.width_mm,
         };
-        let inset = if m.calibrated {
-            0.0
-        } else {
-            UNCALIBRATED_MARGIN_MM
-        };
-        Some(Rect::new(
-            inset,
-            inset,
-            width - inset,
-            m.grid.height_mm - inset,
-        ))
+        Some(m.usable_of(width))
     }
 }

@@ -173,7 +173,12 @@ fn a_plotter_without_that_size_does_not_list_it() {
 
 #[test]
 fn a_brand_mat_without_a_value_is_its_host_mat_but_for_name_and_id() {
-    let (_d, s) = acme();
+    // The plotter has a value, the mats have none.
+    let without: Vec<&str> = (ACME.lines())
+        .filter(|l| !(l.contains("measured") && l.contains("times = 3")))
+        .collect();
+    let d = tempdir().unwrap();
+    let s = ProfileStore::load_with(d.path(), &without.join("\n")).unwrap();
     let path = EmitPath {
         points: [(10., 10.), (30., 10.), (30., 30.), (10., 10.)]
             .into_iter()
@@ -187,11 +192,17 @@ fn a_brand_mat_without_a_value_is_its_host_mat_but_for_name_and_id() {
         force: 10,
         track_enhancing: false,
     };
+    let bytes = |p: &PlotterProfile, mat: &str| {
+        let paths = std::slice::from_ref(&path);
+        let job = emit_job(paths, GeometryKind::Tip, p, mat, &settings);
+        job.unwrap().bytes
+    };
     let mut compared = 0;
     let presets = s.plotters().into_iter().chain(s.developer_plotters());
     for info in presets {
-        let p = s.plotter(&info.id).unwrap();
+        let p = s.lined_up(s.plotter(&info.id).unwrap(), None);
         for m in p.media.iter().filter(|m| m.id.starts_with("mat:")) {
+            assert!(FIELDS.iter().all(|f| s.mat_value(m, *f).is_none()));
             let host_id = m.id.replace("mat:acme", "mat").replace("mat:bolt", "mat");
             let host = p.media.iter().find(|h| h.id == host_id).unwrap();
             assert_ne!(m.name, host.name);
@@ -203,17 +214,19 @@ fn a_brand_mat_without_a_value_is_its_host_mat_but_for_name_and_id() {
             };
             assert_eq!(as_host, *host, "{}: {}", info.id, m.id);
             if matches!(p.protocol, Protocol::Gpgl { .. }) {
-                let bytes = |mat: &str| {
-                    let paths = std::slice::from_ref(&path);
-                    let job = emit_job(paths, GeometryKind::Tip, &p, mat, &settings);
-                    job.unwrap().bytes
-                };
-                assert_eq!(bytes(&m.id), bytes(&host.id), "{}: {}", info.id, m.id);
+                let same = bytes(&p, &m.id) == bytes(&p, &host.id);
+                assert!(same, "{}: {}", info.id, m.id);
                 compared += 1;
             }
         }
     }
     assert!(compared > 10, "only {compared} compared");
+
+    // With a value it is cut elsewhere, so the comparison can fail.
+    let (_d, s) = acme();
+    let p = s.lined_up(s.plotter(CAMEO).unwrap(), None);
+    assert_ne!(bytes(&p, "mat:acme-12x12"), bytes(&p, "mat-12x12"));
+    assert_eq!(bytes(&p, "mat:bolt-12x12"), bytes(&p, "mat-12x12"));
 }
 
 #[test]

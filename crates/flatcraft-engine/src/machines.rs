@@ -8,7 +8,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flatcraft_core::document::Tool;
-use flatcraft_device::{PlotterProfile, PresetInfo, ProfileStore, Protocol, TransportSpec};
+use flatcraft_device::{
+    PlotterProfile, PlotterZero, PresetInfo, ProfileStore, Protocol, TransportSpec,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -210,6 +212,10 @@ pub struct Machine {
     /// `needs_reset` wins over it ([`Machine::mark`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eject: Option<EjectReason>,
+    /// The person's zero of this plotter and the check with a cross
+    /// ([`ProfileStore::lined_up`]). New in 0.7.0; not written while empty.
+    #[serde(default, skip_serializing_if = "PlotterZero::is_empty")]
+    pub zero: PlotterZero,
 }
 
 /// Why a machine carries an Eject mark: how the last job ended.
@@ -713,6 +719,7 @@ impl Machines {
             serial: None,
             needs_reset: false,
             eject: None,
+            zero: Default::default(),
         });
         m
     }
@@ -914,6 +921,7 @@ impl Machines {
             serial,
             needs_reset: false,
             eject: None,
+            zero: Default::default(),
         });
         id
     }

@@ -121,6 +121,8 @@ fn hpgl_plotter(variant: HpglVariant, speed: Option<u16>, swap_xy: bool) -> Plot
         calibrated: true,
         color: None,
         mat_code: None,
+        free_edge_mm: None,
+        lies: None,
     }];
     p
 }

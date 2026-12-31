@@ -183,6 +183,8 @@ fn mat(id: &str, w: f64, h: f64) -> Media {
         calibrated: false,
         color: None,
         mat_code: None,
+        free_edge_mm: None,
+        lies: None,
     }
 }
 
