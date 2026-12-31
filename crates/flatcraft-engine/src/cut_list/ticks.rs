@@ -99,7 +99,8 @@ pub struct Ticks {
     shown: Vec<Row>,
     clicks: u64,
     jobs: HashMap<JobId, Job>,
-    /// What a job that was not done gave back, for when it is run again.
+    /// What a job that was not done gave back, for when it is run again;
+    /// nothing once a repeat has it.
     given: HashMap<JobId, Vec<(Row, u32)>>,
 }
 
@@ -247,7 +248,8 @@ impl Ticks {
     /// that has neither a tick nor "left". True when it took any.
     pub fn sent_again(&mut self, job: JobId, of: JobId) -> bool {
         let mut took = Vec::new();
-        for (row, given) in self.given.remove(&of).unwrap_or_default() {
+        let given = self.given.get_mut(&of).map(std::mem::take);
+        for (row, given) in given.unwrap_or_default() {
             let asks = self.shown.contains(&row) || self.left(&row).is_some();
             if !self.here(&row) || !asks {
                 continue;
@@ -263,6 +265,12 @@ impl Ticks {
         }
         self.show();
         any
+    }
+
+    /// Whether the pieces of `job`, which broke off, are back on the list and
+    /// in no repeat of it. `None` when it is not known here what it took.
+    pub fn came_back(&self, job: JobId) -> Option<bool> {
+        self.given.get(&job).map(|given| !given.is_empty())
     }
 
     /// The sheet of a click was saved as a file: the rows change as with

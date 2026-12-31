@@ -263,6 +263,30 @@ pub fn earlier_line(of: &Earlier, saved: bool, tz: &jiff::tz::TimeZone) -> Strin
     format!("{how} again from {}{day}.", of.name)
 }
 
+/// On the card of a job that repeats one of the cut list and is not counted
+/// there.
+pub const STAY_LISTED: &str = "Its pieces stay on the cut list.";
+
+/// Whether [`STAY_LISTED`] is true for `row`: it repeats a joined job that
+/// broke off, whole after a restart or only one step of it, so it takes
+/// nothing off the list, and a design of it is still there.
+fn stays_listed(st: &JobsState, row: &JobRow) -> bool {
+    let Some(of) = &row.earlier else {
+        return false;
+    };
+    if !of.broke_off || !matches!(row.end, End::Active | End::Done) {
+        return false;
+    }
+    let listed = |d: &CutDesign| {
+        let mut entries = st.cut.entries().iter();
+        d.entry
+            .as_ref()
+            .is_some_and(|id| entries.any(|e| e.id.0 == *id))
+    };
+    let back = of.job.and_then(|job| st.cut.ticks.came_back(job));
+    back.unwrap_or(true) && row.designs.iter().any(listed)
+}
+
 /// The most designs a card or the journal lists.
 const MAX_DESIGNS: usize = 12;
 
@@ -603,8 +627,22 @@ fn tree(
                 to_put: to_put.clone(),
             });
             let cell = Cell::of_job(st, row);
+            let mut says = job_card(row, tz);
+            if stays_listed(st, row) {
+                says = format!("{says}\n{STAY_LISTED}");
+            }
             ui.push_id(("flatcraft-jobs-row", &row.key), |ui| {
-                let r = job_row(ui, t, row, cell.as_ref(), open, stays, job_picked, tz, out);
+                let r = job_row(
+                    ui,
+                    t,
+                    row,
+                    cell.as_ref(),
+                    open,
+                    stays,
+                    job_picked,
+                    &says,
+                    out,
+                );
                 if let Some(to_put) = to_put {
                     let step = step_picked.is_some();
                     r.context_menu(|ui| {
@@ -902,7 +940,7 @@ fn job_row(
     open: bool,
     stays: Option<&str>,
     picked: bool,
-    tz: &jiff::tz::TimeZone,
+    says: &str,
     out: &mut Out,
 ) -> egui::Response {
     let (r, line, below) = row_area(ui, &row.name, picked);
@@ -955,7 +993,7 @@ fn job_row(
         on_square |= swatch(&mut left, t, s);
     }
     if !on_button && !on_square {
-        card(&r, &row.name, &groups::kept(&job_card(row, tz)), None, true);
+        card(&r, &row.name, &groups::kept(says), None, true);
     }
     if row.swatches.len() > shown {
         self::word(
