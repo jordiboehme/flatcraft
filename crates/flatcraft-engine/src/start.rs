@@ -323,7 +323,7 @@ pub(crate) fn tenths(mm: f64) -> String {
 }
 
 /// [`tenths`], rounded down: a size that is said to fit does.
-pub(crate) fn down(mm: f64) -> String {
+fn down(mm: f64) -> String {
     tenths((mm * 10.0 + 1e-6).floor() / 10.0)
 }
 

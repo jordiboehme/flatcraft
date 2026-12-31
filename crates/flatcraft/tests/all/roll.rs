@@ -223,14 +223,16 @@ fn the_strip_of_a_roll_says_how_much_can_be_cut() {
     let view = app(&h).ui.cut.view;
     h.hover_at(view.mm_to_screen(kurbo::Point::new(-7.0, 20.0)));
     h.run_plan();
-    let says = "The blade cannot get here. It starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    let says = "The plotter cannot get here. It starts 14 mm in from the left, so 286 mm of the 300 mm can be used.";
     assert!(h.query_by_label_contains(says).is_some());
+    let how = "This counts for a roll that lies at the same mark as a mat.";
+    assert!(h.query_by_label_contains(how).is_some());
 }
 
 /// In the Plan panel, and Send is as free as without it.
 #[test]
 fn prepare_names_a_cut_past_the_edge_and_sends_all_the_same() {
-    let note = "This goes 9 mm past the edge of the roll. The blade starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    let note = "This goes 9 mm past the edge of the roll. The plotter starts 14 mm in from the left, so 286 mm of the 300 mm can be used.";
     for (width, says) in [(290.0, true), (270.0, false)] {
         let dir = tempfile::tempdir().unwrap();
         let (_s, mut h) = strip_window(&dir, true, width);
@@ -239,4 +241,136 @@ fn prepare_names_a_cut_past_the_edge_and_sends_all_the_same() {
         assert_eq!(h.query_by_label_contains(note).is_some(), says, "{width}");
         assert!(!common::prepare::disabled(&h, "Send to Workbench Cameo"));
     }
+}
+
+/// The band and the outline of the area end with the material, at both kinds
+/// of plotters, and the dot stays at the origin.
+#[test]
+fn the_band_and_the_area_end_with_the_roll() {
+    use flatcraft::ui::cut::start_line;
+    for (preset, value, from, to, dot) in [
+        ("silhouette-cameo-2", Some(11.0), 0.0, 289.0, 0.0),
+        ("silhouette-cameo-2", None, 0.0, 300.0, 0.0),
+        ("jinka-xl-pro-721", Some(11.0), 11.0, 300.0, 300.0),
+        ("jinka-xl-pro-721", None, 0.0, 300.0, 300.0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let m = common::reach::machine(&s, preset, "Workbench");
+        on_a_roll(&s, 300.0, true);
+        // Over both edges, as far as the area goes.
+        rect_at(&s, 5.0, 20.0, 290.0, 40.0);
+        if let Some(at) = value {
+            plotter_at(&s, &m, [at, 14.8]);
+        }
+        let mut h = reach_window(&dir, &s);
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        wait_for_workers(&mut h);
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+        assert_eq!(start_line(&snap).unwrap().1.x, dot);
+        let view = app(&h).ui.cut.view;
+        let t = app(&h).tokens;
+        let rects: Vec<_> = painted(&h)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        let mm = |r: egui::Rect| (view.screen_to_mm(r.min).x, view.screen_to_mm(r.max).x);
+        let near =
+            |(a, b): (f64, f64), to: (f64, f64)| (a - to.0).abs() < 0.1 && (b - to.1).abs() < 0.1;
+        let bands = rects
+            .iter()
+            .filter(|r| r.fill == t.start_band && (r.rect.height() - 12.0).abs() < 0.01);
+        let band = mm(bands
+            .max_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+            .unwrap()
+            .rect);
+        assert!(near(band, (from, to)), "{preset} {value:?}: {band:?}");
+        // The area of the job is 0 to 295 where it starts at the left.
+        let area = snap.area.unwrap();
+        let want = (area.x0.max(from), area.x1.min(to));
+        let outline = rects
+            .iter()
+            .filter(|r| r.fill.a() == 0 && r.stroke.width == 1.0)
+            .map(|r| mm(r.rect));
+        let outline: Vec<_> = outline.collect();
+        assert!(
+            outline.iter().any(|r| near(*r, want)),
+            "{outline:?} {want:?}"
+        );
+        if value.is_some() {
+            assert!(!outline.iter().any(|r| near(*r, (area.x0, area.x1))));
+        }
+    }
+}
+
+/// Beside the roll there is nothing to throw away.
+#[test]
+fn kept_and_waste_end_with_the_roll() {
+    for prepare in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_s, mut h) = strip_window(&dir, false, 290.0);
+        app_mut(&mut h).ui.prepare.show_kept_waste = true;
+        let view = if prepare {
+            app_mut(&mut h).ui.workspace = Workspace::Prepare;
+            wait_for_workers(&mut h);
+            app(&h).ui.cut.view
+        } else {
+            to_layout(&mut h);
+            wait_for_workers(&mut h);
+            app(&h).ui.prepare.view
+        };
+        // The lines of the waste rise. The swatch of the legend is not on
+        // the canvas.
+        let mut clips = Vec::new();
+        // output: painted again in every frame.
+        for c in &h.output().shapes {
+            if let egui::Shape::LineSegment { points: [a, b], .. } = &c.shape {
+                let d = *b - *a;
+                if d.y < -40.0 && (d.x + d.y).abs() < 0.1 {
+                    clips.push(c.clip_rect);
+                }
+            }
+        }
+        assert!(!clips.is_empty(), "{prepare}");
+        let edge = view.mm_to_screen(kurbo::Point::new(286.0, 0.0)).x;
+        assert!(clips.iter().all(|c| c.right() < edge + 0.1), "{prepare}");
+    }
+}
+
+/// On the strip an object still lies on the roll, so its line has the colour
+/// it has in the middle. Past the far edge it has to read on the canvas too.
+#[test]
+fn a_line_on_the_strip_reads_on_the_roll() {
+    let colour = |x: f64| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        s.lock().unwrap().prefs.theme = flatcraft_engine::prefs::Theme::Dark;
+        let m = common::reach::cameo(&s);
+        on_a_roll(&s, 300.0, true);
+        rect_at(&s, x, 20.0, 8.0, 40.0);
+        plotter_at(&s, &m, [14.0, 14.8]);
+        let mut h = reach_window(&dir, &s);
+        to_layout(&mut h);
+        wait_for_workers(&mut h);
+        let view = app(&h).ui.prepare.view;
+        let at = view.rect_to_screen(kurbo::Rect::new(x, 20.0, x + 8.0, 60.0));
+        let lines = painted(&h).into_iter().filter_map(|s| match s {
+            egui::Shape::Path(p) => {
+                let r = egui::Rect::from_points(&p.points);
+                let is = (r.min - at.min).length() < 1.0 && (r.max - at.max).length() < 1.0;
+                (is && p.stroke.width > 0.0).then_some(format!("{:?}", p.stroke.color))
+            }
+            _ => None,
+        });
+        let lines: Vec<_> = lines.collect();
+        assert!(!lines.is_empty(), "{x}");
+        lines
+    };
+    let middle = colour(100.0);
+    assert_eq!(colour(-12.0), middle);
+    assert_ne!(colour(282.0), middle);
 }

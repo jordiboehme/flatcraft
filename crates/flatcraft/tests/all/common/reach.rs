@@ -26,10 +26,15 @@ fn typed(at: [f64; 2]) -> OwnValue {
 /// the document with cardstock. A test machine has no zero, so it has no such
 /// values.
 pub fn cameo(s: &SharedSession) -> MachineId {
+    machine(s, "silhouette-cameo-2", "Workbench Cameo")
+}
+
+/// [`cameo`] of the preset `preset`, named `name`.
+pub fn machine(s: &SharedSession, preset: &str, name: &str) -> MachineId {
     let hold = Box::new(HoldAll(Hold::default()));
     s.lock().unwrap().use_transports(hold);
-    let id = add_machine(s, "silhouette-cameo-2", "Workbench Cameo", None);
-    run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    let id = add_machine(s, preset, name, None);
+    run(s, "job.set_plotter", json!({ "id": preset }));
     run(s, "job.set_material", json!({ "id": "cardstock-light" }));
     id
 }
@@ -52,9 +57,14 @@ pub fn mat_at(s: &SharedSession, field: MatField, at: [f64; 2]) {
         .unwrap();
 }
 
-/// A roll `width_mm` wide on the Cameo 2.
+/// The roll of the preset, `width_mm` wide.
 pub fn on_a_roll(s: &SharedSession, width_mm: f64, at_origin: bool) {
-    run(s, "job.set_media", json!({ "id": "no-mat" }));
+    let id = {
+        let g = s.lock().unwrap();
+        let p = g.plan_plotter().unwrap();
+        p.media.iter().find(|m| m.is_roll()).unwrap().id.clone()
+    };
+    run(s, "job.set_media", json!({ "id": id }));
     run(s, "job.set_roll_width", json!({ "width_mm": width_mm }));
     run(s, "job.set_start_at_origin", json!({ "on": at_origin }));
 }
@@ -104,7 +114,7 @@ pub fn hatched_mm(
     );
     hatched(h)
         .into_iter()
-        .filter(|l| l.iter().all(|p| inner.expand(0.5).contains(*p)))
+        .filter(|l| l.iter().all(|p| inner.contains(*p)))
         .map(|[a, b]| Rect::from_points(view.screen_to_mm(a), view.screen_to_mm(b)))
         .collect()
 }

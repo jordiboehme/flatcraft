@@ -2,8 +2,6 @@
 //! the plotter, and the note of a cut past the edge of a roll. Nothing of it
 //! changes a job. Every number is made up.
 
-use std::time::Duration;
-
 use crate::common;
 
 use common::untouched::{self, Nothing, shipped, star};
@@ -27,6 +25,8 @@ const CAMEO_1: &str = "silhouette-cameo-1";
 const JINKA: &str = "jinka-xl-pro-721";
 const MAT: &str = "mat-12x12";
 const MAT_AT: [f64; 2] = [12.0, 14.5];
+/// No mat is as large as this.
+const OUTLINE: [f64; 2] = [400.0, 500.0];
 
 fn typed(at: [f64; 2]) -> OwnValue {
     OwnValue {
@@ -76,7 +76,7 @@ fn roll(s: &mut Session, width_mm: f64, at_origin: bool) {
 }
 
 /// A rectangle with its top left corner at `x`, `y`.
-fn shape(s: &mut Session, x: f64, y: f64, w: f64, h: f64) {
+fn shape(s: &mut Session, x: f64, y: f64, w: f64, h: f64) -> Value {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="M0 0H{w}V{h}H0Z"/></svg>"#
     );
@@ -85,6 +85,7 @@ fn shape(s: &mut Session, x: f64, y: f64, w: f64, h: f64) {
     run(s, "object.move", to);
     let what = json!({ "id": 1, "speed": 5, "force": 10, "passes": 1 });
     run(s, "steps.set", what);
+    json!(id)
 }
 
 /// The preset and the medium of the job, and its roll.
@@ -116,14 +117,11 @@ fn check(s: &Session, m: &MachineId) -> Check {
     let machine = s.machines.get(m).unwrap().clone();
     let job = freeze(s, s.doc().id(), &machine, None, None).unwrap();
     let id = s.jobs.submit(job);
-    for _ in 0..5000 {
-        if let JobState::Waiting(check) = s.jobs.get(id).unwrap().state {
-            s.jobs.cancel(id);
-            return check;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    panic!("no start check");
+    let JobState::Waiting(check) = s.jobs.wait_settled(id).unwrap().state else {
+        panic!("no start check");
+    };
+    s.jobs.cancel(id);
+    check
 }
 
 #[test]
@@ -131,18 +129,23 @@ fn all_four_sides_of_a_mat_are_marked() {
     let d = dirs();
     let (mut s, m) = on(&d, CAMEO);
     mat_value(&mut s, MatField::Zero, MAT_AT);
-    mat_value(&mut s, MatField::Outline, [330.0, 360.0]);
+    mat_value(&mut s, MatField::Outline, OUTLINE);
     // It starts further in than the printed zero: 2.0 and 0.3 mm are lost.
     zero(&mut s, &m, [14.0, 14.8]);
     let further = lies(&mut s).unwrap();
-    near(further.body, Rect::new(-12.0, -14.5, 318.0, 345.5));
+    near(further.body, Rect::new(-12.0, -14.5, 388.0, 485.5));
     near(further.reached, Rect::new(2.0, 0.3, 306.8, 330.5));
     // And before it: nothing of the grid is lost there.
     zero(&mut s, &m, [11.4, 14.0]);
     let before = lies(&mut s).unwrap();
     near(before.body, further.body);
     near(before.reached, Rect::new(-0.6, -0.5, 304.2, 329.7));
-    for u in [further, before] {
+    for (at, u) in [([14.0, 14.8], further), ([11.4, 14.0], before)] {
+        // The cut never goes where the picture says it cannot.
+        zero(&mut s, &m, at);
+        let (p, mat, _) = now(&mut s);
+        let area = p.cutting_area(&mat.id).unwrap();
+        assert_eq!(area.intersect(u.reached), area, "{at:?}");
         let strips = u.strips();
         assert_eq!(strips.len(), 4, "{strips:?}");
         let sum: f64 = strips.iter().map(Rect::area).sum();
@@ -156,10 +159,6 @@ fn all_four_sides_of_a_mat_are_marked() {
             );
         }
     }
-    // The cut never goes where the picture says it cannot.
-    let (p, mat, _) = now(&mut s);
-    let area = p.cutting_area(&mat.id).unwrap();
-    assert_eq!(area.intersect(before.reached), area);
 }
 
 #[test]
@@ -184,9 +183,9 @@ fn the_mat_ends_at_its_outline_or_at_the_grid() {
     // and the reach (304.2 and 330.5).
     let u = lies(&mut s).unwrap();
     near(u.body, Rect::new(-12.0, -14.5, 304.8, 330.5));
-    mat_value(&mut s, MatField::Outline, [330.0, 360.0]);
+    mat_value(&mut s, MatField::Outline, OUTLINE);
     let u = lies(&mut s).unwrap();
-    near(u.body, Rect::new(-12.0, -14.5, 318.0, 345.5));
+    near(u.body, Rect::new(-12.0, -14.5, 388.0, 485.5));
 }
 
 /// The mat lies where it was measured, and nobody can say what the plotter
@@ -228,7 +227,7 @@ fn the_strip_and_the_rest_are_the_typed_width() {
             assert_eq!(
                 u.across().unwrap(),
                 format!(
-                    "{strip} mm in from the left, so {} mm of the {typed_mm} mm can be cut",
+                    "{strip} mm in from the left, so {} mm of the {typed_mm} mm can be used",
                     typed_mm - strip
                 )
             );
@@ -282,14 +281,20 @@ fn no_strip_in_the_feed_direction() {
 
 #[test]
 fn without_a_value_nothing_is_known() {
+    let mut rolls = 0;
     for p in shipped() {
         let d = dirs();
-        let (s, _) = on(&d, &p.id);
-        let plotter = s.plan_plotter().unwrap();
-        for m in &plotter.media {
-            assert_eq!(reach::of(&plotter, m, None), None, "{} {}", p.id, m.id);
+        let (mut s, _) = on(&d, &p.id);
+        for m in s.plan_plotter().unwrap().media {
+            run(&mut s, "job.set_media", json!({ "id": m.id }));
+            let (plotter, media, roll) = now(&mut s);
+            assert_eq!((media.id.as_str(), roll.is_some()), (&*m.id, m.is_roll()));
+            assert_eq!(lies(&mut s), None, "{} {}", p.id, m.id);
+            assert_eq!(reach::of(&plotter, &media, None), None);
+            rolls += usize::from(m.is_roll());
         }
     }
+    assert!(rolls > 10, "{rolls}");
 }
 
 /// The place, the area, the bytes and all the start check says of the job on
@@ -301,13 +306,14 @@ fn a_project_of_0_6_0_keeps_width_area_and_bytes() {
     let mut seen = 0;
     for p in shipped() {
         let plain = ProfileStore::system().plotter(&p.id).unwrap();
-        // An export has no zero, and a new project lies on a mat if it can.
+        // A new project lies on a mat if it can.
         let was = &was[&p.id]["fresh"]["blade"];
         let roll = plain
             .media
             .iter()
             .find(|m| m.is_roll() && was["mat"] == m.id.as_str());
         if roll.is_none() {
+            assert!(was["mat"].as_str().unwrap().starts_with("mat-"), "{}", p.id);
             continue;
         }
         let config = tempfile::tempdir().unwrap();
@@ -315,22 +321,14 @@ fn a_project_of_0_6_0_keeps_width_area_and_bytes() {
         let store = ProfileStore::load(config.path()).unwrap();
         let (mut s, m) = star(config.path(), store, "blade");
         let width = s.doc().document.job.roll_width_mm;
-        if s.set_plotter_zero(
-            &m,
-            PlotterZero {
-                own: Some(typed([14.0, 14.8])),
-                check: None,
-            },
-        )
-        .is_err()
-        {
-            continue;
-        }
+        let own = Some(typed([14.0, 14.8]));
+        let zero = PlotterZero { own, check: None };
+        s.set_plotter_zero(&m, zero).unwrap();
         assert_eq!(untouched::job(&s, &m), *was, "{}", p.id);
         assert_eq!(s.doc().document.job.roll_width_mm, width);
         seen += 1;
     }
-    assert!(seen > 0);
+    assert_eq!(seen, 12);
     // A saved width stays the one the person typed.
     let d = dirs();
     let (mut s, m) = on(&d, CAMEO);
@@ -360,7 +358,7 @@ fn the_note_has_its_words() {
     assert_eq!(
         past(295.0).as_deref(),
         Some(
-            "This goes 6 mm past the edge of the roll. The blade starts 11 mm in from the left, so 289 mm of the 300 mm can be cut."
+            "This goes 6 mm past the edge of the roll. The plotter starts 11 mm in from the left, so 289 mm of the 300 mm can be used."
         )
     );
     assert_eq!(past(289.0), None);
@@ -371,7 +369,7 @@ fn the_note_has_its_words() {
 
 #[test]
 fn a_cut_past_the_edge_of_the_roll_is_named_before_the_job() {
-    let note = "This goes 9 mm past the edge of the roll. The blade starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    let note = "This goes 9 mm past the edge of the roll. The plotter starts 14 mm in from the left, so 286 mm of the 300 mm can be used.";
     for at_origin in [true, false] {
         let d = dirs();
         let (mut s, m) = on(&d, CAMEO);
@@ -423,7 +421,7 @@ fn a_mat_never_gets_the_note_of_a_roll() {
     let d = dirs();
     let (mut s, m) = on(&d, CAMEO);
     mat_value(&mut s, MatField::Zero, MAT_AT);
-    mat_value(&mut s, MatField::Outline, [310.0, 330.0]);
+    mat_value(&mut s, MatField::Outline, OUTLINE);
     zero(&mut s, &m, [14.0, 14.8]);
     shape(&mut s, 5.0, 20.0, 290.0, 20.0);
     let r = run(&mut s, "job.preview", json!({}));
@@ -458,22 +456,173 @@ fn a_picture_shows_the_strip() {
     let (mut s, m) = on(&d, CAMEO);
     shape(&mut s, 50.0, 60.0, 40.0, 40.0);
     mat_value(&mut s, MatField::Zero, MAT_AT);
-    mat_value(&mut s, MatField::Outline, [330.0, 360.0]);
-    let mat = Rect::new(-12.0, -14.5, 318.0, 345.5);
+    mat_value(&mut s, MatField::Outline, OUTLINE);
+    let mat = Rect::new(-12.0, -14.5, 388.0, 485.5);
     let left = Rect::new(-11.0, 50.0, -1.0, 250.0);
     assert!(!hatched(&s, mat, left));
     zero(&mut s, &m, [14.0, 14.8]);
     assert!(hatched(&s, mat, left));
     // From 306.8 on nothing gets there, and before it is plain.
-    assert!(hatched(&s, mat, Rect::new(308.0, 50.0, 317.0, 250.0)));
+    assert!(hatched(&s, mat, Rect::new(308.0, 50.0, 380.0, 250.0)));
     assert!(!hatched(&s, mat, Rect::new(305.5, 51.0, 306.0, 250.0)));
 
     roll(&mut s, 300.0, false);
     let length = now(&mut s).2.unwrap().length_mm;
-    // From the edge of the roll to the end of the cutting area.
-    let sheet = Rect::new(-14.0, 0.0, 295.0, length);
+    // The roll from edge to edge, though its cutting area ends at 295.
+    let sheet = Rect::new(-14.0, 0.0, 286.0, length);
     let down = (10.0, length - 10.0);
     assert!(hatched(&s, sheet, Rect::new(-13.0, down.0, -1.0, down.1)));
     // Between two lines of the grid.
     assert!(!hatched(&s, sheet, Rect::new(1.0, 51.5, 4.0, 58.5)));
+    // Nothing hangs over its edge but a cut that goes there: from 5 to 295.
+    shape(&mut s, 5.0, 110.0, 290.0, 20.0);
+    let length = now(&mut s).2.unwrap().length_mm;
+    let all = Rect::new(-14.0, 0.0, 295.0, length);
+    let beside = Rect::new(287.5, 1.0, 294.0, 108.0);
+    assert!(!hatched(&s, all, beside), "the outline or the grid");
+    assert!(hatched(&s, all, Rect::new(287.5, 108.0, 293.0, 112.0)));
+}
+
+/// The grid of a mirrored roll starts at its edge, at 14, and a cut at 5
+/// lies over nothing.
+#[test]
+fn a_picture_of_a_mirrored_roll_has_no_grid_beside_it() {
+    let d = dirs();
+    let (mut s, m) = on(&d, JINKA);
+    roll(&mut s, 300.0, false);
+    shape(&mut s, 5.0, 60.0, 30.0, 20.0);
+    zero(&mut s, &m, [14.0, 14.8]);
+    let png = render_png(&s, PreviewKind::Canvas, 800).unwrap();
+    let pm = tiny_skia::Pixmap::decode_png(&png).unwrap();
+    let length = now(&mut s).2.unwrap().length_mm;
+    let scale = f64::from(pm.width().max(pm.height())) / length.max(314.0 - 5.0);
+    let to = |mm: f64| (mm * scale) as u32;
+    let at = |x, y| pm.pixel(x, y).unwrap();
+    // From 5.5 to 13.5 on the roll, above the cut.
+    let first = at(to(0.5), to(5.0));
+    for y in to(5.0)..to(55.0) {
+        for x in to(0.5)..to(8.5) {
+            assert_eq!(at(x, y), first, "{x} {y}");
+        }
+    }
+}
+
+/// What is left is worked out from the strip as it is said.
+#[test]
+fn the_numbers_of_a_sentence_agree() {
+    let on = |strip: f64, width: f64| Unreached {
+        body: Rect::new(-strip, 0.0, width - strip, 100.0),
+        reached: Rect::new(strip.min(width) - strip, 0.0, width - strip, 100.0),
+    };
+    for (strip, says) in [
+        (
+            14.04,
+            "14 mm in from the left, so 286 mm of the 300 mm can be used",
+        ),
+        (
+            14.06,
+            "14.1 mm in from the left, so 285.9 mm of the 300 mm can be used",
+        ),
+        (
+            320.0,
+            "320 mm in from the left, so nothing of the roll can be used",
+        ),
+        (
+            300.0,
+            "300 mm in from the left, so nothing of the roll can be used",
+        ),
+    ] {
+        assert_eq!(on(strip, 300.0).across().as_deref(), Some(says));
+    }
+}
+
+/// A mirrored plotter turns the job across the roll, so the start of the
+/// grid of its preset takes nothing more from it.
+#[test]
+fn a_mirrored_roll_with_an_origin_keeps_its_strip() {
+    let d = dirs();
+    let (mut s, m) = on(&d, JINKA);
+    roll(&mut s, 300.0, true);
+    zero(&mut s, &m, [14.0, 14.8]);
+    let (p, mut media, r) = now(&mut s);
+    let plain = reach::of(&p, &media, r.as_ref());
+    assert!(plain.is_some());
+    media.grid.origin_x_mm = 9.0;
+    assert_eq!(reach::of(&p, &media, r.as_ref()), plain);
+}
+
+/// It lies from 50 to 340 in Layout and from 5 to 295 where it is cut.
+#[test]
+fn a_cut_past_the_edge_is_named_where_it_moved_to() {
+    let d = dirs();
+    let (mut s, m) = on(&d, CAMEO);
+    roll(&mut s, 300.0, true);
+    shape(&mut s, 50.0, 20.0, 290.0, 20.0);
+    zero(&mut s, &m, [14.0, 14.8]);
+    let info = check(&s, &m).info;
+    let says = |w: &String| w.starts_with("This goes 9 mm past the edge");
+    assert!(info.iter().any(says), "{info:?}");
+}
+
+/// Each step has its own cuts, so the note names it, and steps that say the
+/// same share one.
+#[test]
+fn a_job_of_several_steps_names_them_at_the_note() {
+    for (widths, says) in [
+        (
+            [290.0, 284.0],
+            vec!["First: This goes 9 mm past", "Second: This goes 3 mm past"],
+        ),
+        ([290.0, 290.0], vec!["First, Second: This goes 9 mm past"]),
+        ([290.0, 50.0], vec!["First: This goes 9 mm past"]),
+    ] {
+        let d = dirs();
+        let (mut s, m) = on(&d, CAMEO);
+        roll(&mut s, 300.0, false);
+        shape(&mut s, 5.0, 20.0, widths[0], 20.0);
+        let step = run(&mut s, "steps.add", json!({}))["id"].clone();
+        let what = json!({ "id": step, "name": "Second", "speed": 5, "force": 10, "passes": 1 });
+        run(&mut s, "steps.set", what);
+        run(&mut s, "steps.set", json!({ "id": 1, "name": "First" }));
+        let second = shape(&mut s, 5.0, 60.0, widths[1], 20.0);
+        let to = json!({ "ids": [second], "step": step });
+        run(&mut s, "object.set_step", to);
+        zero(&mut s, &m, [14.0, 14.8]);
+        let machine = s.machines.get(&m).unwrap().clone();
+        let job = freeze(&s, s.doc().id(), &machine, None, None).unwrap();
+        assert_eq!(job.steps.len(), 2);
+        let mine = |v: &[String]| -> Vec<String> {
+            let mine = v.iter().filter(|w| w.contains("past the edge"));
+            mine.cloned().collect()
+        };
+        let told = mine(&job.warnings());
+        assert_eq!(told.len(), says.len(), "{told:?}");
+        for (is, start) in told.iter().zip(&says) {
+            assert!(is.starts_with(start), "{is}");
+        }
+        assert_eq!(mine(&check(&s, &m).info), told);
+    }
+}
+
+/// The third tile of the row lies from 65 to 90 mm.
+#[test]
+fn an_offset_series_names_a_tile_past_the_edge() {
+    let d = dirs();
+    let config = d.config.path();
+    crate::calibrate::host_plotter(config, "usb-host", CAMEO, 0.3, 0.3);
+    let (mut s, m) = on(&d, "usb-host");
+    roll(&mut s, 100.0, false);
+    let said = |s: &Session| {
+        let r = flatcraft_engine::calibrate::offset_series(s, &[0.2, 0.25, 0.3]).unwrap();
+        let mine = r.warnings.iter().filter(|w| w.contains("past the edge"));
+        mine.cloned().collect::<Vec<_>>()
+    };
+    assert!(said(&s).is_empty());
+    zero(&mut s, &m, [20.0, 14.8]);
+    let is = said(&s);
+    assert_eq!(is.len(), 1, "{is:?}");
+    assert!(
+        is[0].ends_with("so 80 mm of the 100 mm can be used."),
+        "{is:?}"
+    );
 }

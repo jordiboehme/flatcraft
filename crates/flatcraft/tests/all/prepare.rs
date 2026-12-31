@@ -1482,14 +1482,14 @@ fn a_mat_shows_what_the_blade_cannot_reach_on_all_four_sides() {
     let dir = tempfile::tempdir().unwrap();
     let (s, m) = on_the_mat(&dir);
     mat_at(&s, MatField::Zero, MAT_AT);
-    mat_at(&s, MatField::Outline, [330.0, 360.0]);
+    mat_at(&s, MatField::Outline, [400.0, 500.0]);
     for (at, reached) in [
         ([14.0, 14.8], kurbo::Rect::new(2.0, 0.3, 306.8, 330.5)),
         ([11.4, 14.0], kurbo::Rect::new(-0.6, -0.5, 304.2, 329.7)),
     ] {
         plotter_at(&s, &m, at);
         let mut h = reach_window(&dir, &s);
-        let body = kurbo::Rect::new(-12.0, -14.5, 318.0, 345.5);
+        let body = kurbo::Rect::new(-12.0, -14.5, 388.0, 485.5);
         to_layout(&mut h);
         wait_for_workers(&mut h);
         let layout = (app(&h).ui.prepare.canvas_rect, app(&h).ui.prepare.view);
@@ -1550,7 +1550,9 @@ fn the_strip_says_why() {
     let (s, m) = on_the_mat(&dir);
     mat_at(&s, MatField::Zero, MAT_AT);
     plotter_at(&s, &m, [14.0, 14.8]);
-    let why = "The blade cannot get here. The plotter starts further in than the mat.";
+    mat_at(&s, MatField::Outline, [400.0, 500.0]);
+    let start = "The plotter cannot get here. It starts further in than the mat.";
+    let end = "The plotter does not reach this far.";
     let mut h = reach_window(&dir, &s);
     for prepare in [false, true] {
         let (canvas, view) = if prepare {
@@ -1562,22 +1564,25 @@ fn the_strip_says_why() {
         };
         let at = |x, y| view.mm_to_screen(kurbo::Point::new(x, y));
         let on_ruler = canvas.top() + flatcraft::ui::canvas::RULER / 2.0;
+        let left_ruler = canvas.left() + flatcraft::ui::canvas::RULER / 2.0;
         for (p, says) in [
-            (at(-6.0, 100.0), true),
-            (at(100.0, -6.0), true),
-            (egui::pos2(at(-6.0, 0.0).x, on_ruler), true),
-            (at(200.0, 200.0), false),
-            (egui::pos2(at(100.0, 0.0).x, on_ruler), false),
+            (at(-6.0, 100.0), Some(start)),
+            (at(100.0, -6.0), Some(start)),
+            (egui::pos2(at(-6.0, 0.0).x, on_ruler), Some(start)),
+            (at(350.0, 100.0), Some(end)),
+            (at(100.0, 400.0), Some(end)),
+            (egui::pos2(at(350.0, 0.0).x, on_ruler), Some(end)),
+            (egui::pos2(left_ruler, at(0.0, 400.0).y), Some(end)),
+            (at(200.0, 200.0), None),
+            (egui::pos2(at(100.0, 0.0).x, on_ruler), None),
         ] {
             h.hover_at(p);
             h.run_plan();
-            let shown = h.query_by_label_contains(why).is_some();
-            assert_eq!(
-                shown,
-                says,
-                "prepare {prepare} at {:?}",
-                view.screen_to_mm(p)
-            );
+            for text in [start, end] {
+                let shown = h.query_by_label_contains(text).is_some();
+                let mm = view.screen_to_mm(p);
+                assert_eq!(shown, says == Some(text), "prepare {prepare} at {mm:?}");
+            }
         }
     }
 }
@@ -1589,7 +1594,7 @@ fn a_thin_strip_draws_no_noise_and_keeps_its_words() {
     let dir = tempfile::tempdir().unwrap();
     let (s, m) = on_the_mat(&dir);
     mat_at(&s, MatField::Zero, [0.0, 0.0]);
-    mat_at(&s, MatField::Outline, [304.8, 330.2]);
+    mat_at(&s, MatField::Outline, [305.0, 331.0]);
     plotter_at(&s, &m, [0.6, 0.0]);
     let mut h = reach_window(&dir, &s);
     let (canvas, view) = cut_view(&mut h);
@@ -1599,7 +1604,7 @@ fn a_thin_strip_draws_no_noise_and_keeps_its_words() {
     h.hover_at(egui::pos2(x + 1.0, on_ruler));
     h.run_plan();
     assert!(
-        h.query_by_label_contains("The blade cannot get here.")
+        h.query_by_label_contains("The plotter cannot get here.")
             .is_some()
     );
     // Closer, it is drawn.
@@ -1670,5 +1675,42 @@ fn prepare_and_the_jobs_preview_show_the_same() {
         common::held::send(&s, &m);
         app_mut(&mut h).ui.workspace = Workspace::Jobs;
         common::held::step_until(&mut h, "the hatch in Jobs", |h| !hatched(h).is_empty());
+    }
+}
+
+/// A row of the legend, only while the hatch is there.
+#[test]
+fn the_legend_names_the_hatch_while_it_shows() {
+    let row = "Out of reach";
+    for roll in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, m) = on_the_mat(&dir);
+        if roll {
+            on_a_roll(&s, 300.0, true);
+        } else {
+            mat_at(&s, MatField::Zero, [0.0, 0.0]);
+            mat_at(&s, MatField::Outline, [305.0, 331.0]);
+        }
+        let mut h = reach_window(&dir, &s);
+        cut_view(&mut h);
+        assert!(h.query_by_label("Waste").is_some());
+        assert!(h.query_by_label(row).is_none(), "{roll}");
+        // Too thin to be hatched.
+        plotter_at(&s, &m, [0.6, 0.0]);
+        let mut h = reach_window(&dir, &s);
+        cut_view(&mut h);
+        assert!(h.query_by_label(row).is_none(), "{roll}");
+        plotter_at(&s, &m, [14.0, 0.0]);
+        let mut h = reach_window(&dir, &s);
+        cut_view(&mut h);
+        h.get_by_label(row).scroll_to_me();
+        h.run_plan();
+        let r = h.get_by_label(row).rect();
+        // With the hatch in its swatch.
+        let beside = |l: &[egui::Pos2; 2]| {
+            l.iter()
+                .all(|p| r.y_range().contains(p.y) && p.x < r.left() && p.x > r.left() - 60.0)
+        };
+        assert!(hatched(&h).iter().any(beside), "{roll}");
     }
 }

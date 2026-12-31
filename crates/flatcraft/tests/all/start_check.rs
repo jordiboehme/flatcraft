@@ -3688,7 +3688,7 @@ fn an_hpgl_check_asks_for_no_blade_cap() {
 /// the same ticks and the same button as without it.
 #[test]
 fn the_check_names_a_cut_past_the_edge_of_the_roll() {
-    let note = "This goes 9 mm past the edge of the roll. The blade starts 14 mm in from the left, so 286 mm of the 300 mm can be cut.";
+    let note = "This goes 9 mm past the edge of the roll. The plotter starts 14 mm in from the left, so 286 mm of the 300 mm can be used.";
     let mut asked = Vec::new();
     for with in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -3712,4 +3712,58 @@ fn the_check_names_a_cut_past_the_edge_of_the_roll() {
         asked.push((boxes, first_check(&h).hand_actions));
     }
     assert_eq!(asked[0], asked[1]);
+}
+
+/// The note wraps in the narrowest Jobs panel, and nothing of it is cut off.
+#[test]
+fn the_note_of_a_roll_fits_the_narrowest_panel() {
+    use flatcraft::ui::metrics;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let m = common::reach::cameo(&s);
+    on_a_roll(&s, 300.0, true);
+    rect_at(&s, 5.0, 20.0, 290.0, 40.0);
+    plotter_at(&s, &m, [14.0, 14.8]);
+    let machine = s.lock().unwrap().machines.get(&m).unwrap().clone();
+    let g = s.lock().unwrap();
+    let job = flatcraft_engine::jobs::freeze(&g, g.doc().id(), &machine, None, None).unwrap();
+    let id = g.jobs.submit(job);
+    let JobState::Waiting(check) = g.jobs.wait_settled(id).unwrap().state else {
+        panic!("no start check");
+    };
+    drop(g);
+    let note = check.info[0].clone();
+    assert!(
+        note.contains("The plotter starts 14 mm in from the left"),
+        "{note}"
+    );
+    let mut sc = StartChecks::default();
+    sc.cards.push(StartCheck::new(JobId(7), check, None));
+    let w = metrics::JOBS_PANEL_MIN_W;
+    let mut h = Harness::builder()
+        .with_size([900.0, 900.0])
+        .with_context_setup(flatcraft::ui::fonts::install)
+        .build_ui_state(
+            |ui, sc: &mut StartChecks| {
+                ui.set_max_width(w);
+                start_check::card_ui(ui, sc, JobId(7), &Tokens::dark(), false, Instant::now());
+            },
+            sc,
+        );
+    h.run(); // run: the card alone, no workers to wait for
+    let r = h.get_by_label(&note).rect();
+    assert!(r.right() <= w + metrics::SPACE_8, "{r:?} in {w}");
+    // output: painted again in every frame.
+    let shapes = &h.output().shapes;
+    let galley = shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == note => Some((t.galley.clone(), c.clip_rect)),
+        _ => None,
+    });
+    let (galley, clip) = galley.expect("the note is painted");
+    assert!(
+        galley.rows.len() > 2 && !galley.elided,
+        "{}",
+        galley.rows.len()
+    );
+    assert!(clip.contains_rect(r), "{r:?} in {clip:?}");
 }

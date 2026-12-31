@@ -393,6 +393,28 @@ fn draw(
     draw_lines(plotter, doc, view, max_px, mat_light, start.as_ref(), lines)
 }
 
+/// From where to where the cuts of `view` go across the roll.
+fn across(
+    view: &View<'_>,
+    doc: &flatcraft_core::document::Document,
+    start: Option<&Start>,
+) -> Option<(f64, f64)> {
+    let plan = match view {
+        View::Canvas(cut) => {
+            let by = start.map_or(0.0, |s| s.by.x);
+            let shown = doc.objects.iter().filter(|o| o.visible);
+            return shown
+                .flat_map(|o| cut.pieces(o.id))
+                .map(|p| kurbo::Shape::bounding_box(&p.path))
+                .reduce(|a, b| a.union(b))
+                .map(|b| (b.x0 + by, b.x1 + by));
+        }
+        View::Path(job) => &job.plan,
+        View::Simulation(run) => &run.job.plan,
+    };
+    crate::jobs::state::Bounds::of_plan(plan).map(|b| (b.x0, b.x1))
+}
+
 /// [`draw`] with the lines of the objects `thicker` times as wide. Says in
 /// `lines` where the lines of the objects that are cut lie on the picture;
 /// `None` when nothing is cut. With `start` the media is the roll a job
@@ -453,8 +475,10 @@ fn draw_lines(
         _ => sheet,
     };
     // A cut may go past the edge of a roll.
-    let frame = match &unreached {
-        Some(_) if media.is_roll() => frame.union(area),
+    let frame = match across(&view, doc, start) {
+        Some((x0, x1)) if unreached.is_some() && media.is_roll() => {
+            frame.union(Rect::new(x0, sheet.y0, x1, sheet.y1))
+        }
         _ => frame,
     };
 
@@ -493,17 +517,23 @@ fn draw_lines(
     }
     let [lr, lg, lb] = line_colour(mat_colour);
     let mut grid_lines = PathBuilder::new();
-    let gw = unreached.map_or(media.grid.width_mm, |_| media.grid.width_mm.min(sheet.x1)) as f32;
+    // Only on the material: a mirrored roll begins further right.
+    let (gx, gw) = unreached.map_or((0.0, media.grid.width_mm), |_| {
+        (sheet.x0.max(0.0), media.grid.width_mm.min(sheet.x1))
+    });
+    let (gx, gw) = (gx as f32, gw as f32);
     let gh = media.grid.height_mm as f32;
     let mut at = 0.0f32;
     while at <= gw {
-        grid_lines.move_to(at, 0.0);
-        grid_lines.line_to(at, gh);
+        if at >= gx {
+            grid_lines.move_to(at, 0.0);
+            grid_lines.line_to(at, gh);
+        }
         at += 10.0;
     }
     at = 0.0;
     while at <= gh {
-        grid_lines.move_to(0.0, at);
+        grid_lines.move_to(gx, at);
         grid_lines.line_to(gw, at);
         at += 10.0;
     }
@@ -538,7 +568,7 @@ fn draw_lines(
             pm.stroke_path(&p, &ink, &stroke, mat, None);
         }
     }
-    if let Some(p) = rect_path(area) {
+    if let Some(p) = rect_path(on_sheet) {
         let stroke = Stroke {
             width: px(1.0) as f32,
             ..Stroke::default()

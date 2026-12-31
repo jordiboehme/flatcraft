@@ -5,10 +5,10 @@
 use flatcraft_device::{Media, PlotterProfile};
 use kurbo::{Point, Rect};
 
-use crate::jobs::FrozenJob;
 use crate::jobs::state::Bounds;
+use crate::jobs::{FrozenJob, FrozenStep};
 use crate::roll::RollExtent;
-use crate::start::{down, tenths};
+use crate::start::tenths;
 
 /// A strip or a cut past an edge smaller than this is noise, mm.
 const NOISE_MM: f64 = 0.05;
@@ -46,24 +46,24 @@ impl Unreached {
         .collect()
     }
 
-    /// "11 mm in from the left, so 289 mm of the 300 mm can be cut": where
-    /// the blade starts on a roll. `None` without a strip at a side.
+    /// "11 mm in from the left, so 289 mm of the 300 mm can be used": where
+    /// the plotter starts on a roll, and what that leaves. `None` without a
+    /// strip. Its numbers add up as they are said.
     pub fn across(&self) -> Option<String> {
-        let (b, r) = (self.body, self.reached);
-        let (left, right) = (r.x0 - b.x0, b.x1 - r.x1);
-        let (strip, side) = if left >= right {
-            (left, "left")
+        // Counted from where the plotter starts, or on a mirrored roll from
+        // where the strip would end.
+        let strip = self.body.x0.abs();
+        let side = if self.body.x0 < 0.0 { "left" } else { "right" };
+        let round = |mm: f64| (mm * 10.0).round() / 10.0;
+        let (said, width) = (round(strip), self.body.width());
+        let rest = round(width) - said;
+        let rest = if self.reached.width() > NOISE_MM && rest > NOISE_MM {
+            format!("{} of the {}", tenths(rest), tenths(width))
         } else {
-            (right, "right")
+            "nothing of the roll".to_string()
         };
-        (strip > NOISE_MM).then(|| {
-            format!(
-                "{} in from the {side}, so {} of the {} can be cut",
-                tenths(strip),
-                down(r.width()),
-                tenths(b.width())
-            )
-        })
+        (strip > NOISE_MM)
+            .then(|| format!("{} in from the {side}, so {rest} can be used", tenths(said)))
     }
 }
 
@@ -162,13 +162,14 @@ pub fn hatch(r: Rect, from: Point, gap: f64) -> Vec<[Point; 2]> {
 /// where the job really lies, after it moved to the origin. Not for a mat:
 /// there the cutting area ends before the reach does.
 pub fn beside(cuts: Rect, lies: &Unreached) -> Option<String> {
-    let blade = lies.across()?;
+    let start = lies.across()?;
     let over = (lies.body.x0 - cuts.x0).max(cuts.x1 - lies.body.x1);
-    // Never less than it is.
-    let up = ((over * 10.0 - 1e-6).ceil() / 10.0).max(0.0);
+    // Never less than it is, but a size read from a file is a few 0.00001 mm
+    // off, and that is no further tenth.
+    let up = (((over - 0.001) * 10.0).ceil() / 10.0).max(0.0);
     (over > NOISE_MM).then(|| {
         format!(
-            "This goes {} past the edge of the roll. The blade starts {blade}.",
+            "This goes {} past the edge of the roll. The plotter starts {start}.",
             tenths(up)
         )
     })
@@ -189,9 +190,47 @@ pub(crate) fn note(
     beside(Rect::new(cuts.x0, cuts.y0, cuts.x1, cuts.y1), &lies)
 }
 
-/// [`note`] for all that `job` cuts, on the preset its bytes were made for.
-pub(crate) fn note_of(job: &FrozenJob) -> Option<String> {
-    let cuts = job.steps.iter().filter_map(|s| s.bounds);
-    let cuts = cuts.reduce(Bounds::union);
-    note(job.made_for(), &job.mat_id, job.roll_width_mm, cuts)
+/// [`note`] for the cuts of `step` in `job`, on the preset its bytes were made
+/// for.
+fn note_of_step(job: &FrozenJob, step: &FrozenStep) -> Option<String> {
+    let width = job.roll_width_mm;
+    note(job.made_for(), &job.mat_id, width, step.bounds)
+}
+
+/// The notes of the steps of `job`. In a job of several steps each names its
+/// step, and steps that would say the same share one.
+pub(crate) fn notes_of(job: &FrozenJob) -> Vec<String> {
+    let mut said: Vec<(String, Vec<&str>)> = Vec::new();
+    for step in &job.steps {
+        let Some(note) = note_of_step(job, step) else {
+            continue;
+        };
+        let name = step.step.name.as_str();
+        match said.iter_mut().find(|(n, _)| *n == note) {
+            // The runs of a force ladder may have the name of their step.
+            Some((_, names)) if names.contains(&name) => {}
+            Some((_, names)) => names.push(name),
+            None => said.push((note, vec![name])),
+        }
+    }
+    let one = job.steps.len() == 1;
+    said.into_iter()
+        .map(|(note, names)| match one {
+            true => note,
+            false => format!("{}: {note}", names.join(", ")),
+        })
+        .collect()
+}
+
+/// What the plans of the steps of `job` say, with its notes as [`notes_of`]
+/// has them.
+pub(crate) fn warnings_of(job: &FrozenJob) -> Vec<String> {
+    let mut all = Vec::new();
+    for step in &job.steps {
+        let own = note_of_step(job, step);
+        let others = step.summary.warnings.iter();
+        all.extend(others.filter(|w| Some(*w) != own.as_ref()).cloned());
+    }
+    all.extend(notes_of(job));
+    all
 }

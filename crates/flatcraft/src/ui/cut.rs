@@ -550,6 +550,8 @@ pub struct CutState {
     view_fitted: Option<(CanvasView, bool)>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
+    /// Whether the canvas hatches what the plotter cannot get to.
+    hatched: bool,
     /// The compact Send block on the canvas in this frame, if it shows:
     /// the notices stay off it.
     pub compact_send_rect: Option<Rect>,
@@ -790,6 +792,7 @@ impl Default for CutState {
             hold_job: None,
             view_fitted: None,
             canvas_rect: Rect::NOTHING,
+            hatched: false,
             compact_send_rect: None,
             timeline: Timeline::default(),
             plan_key: None,
@@ -2559,7 +2562,7 @@ fn details_section(
             }
             if let Some(job) = &job {
                 sub_title(ui, "Legend", LEGEND_CARD, t);
-                legend(ui, snap, job, t);
+                legend(ui, snap, job, st.hatched, t);
                 let order = if draws(snap) {
                     "Numbers show the order, dots the starts and arrows the direction."
                 } else {
@@ -3577,6 +3580,12 @@ pub const LEGEND_WASTE: (&str, &str) = (
     "Hatched areas are waste: the part you throw away after cutting.\nLead-ins, the short moves that turn the blade before a cut, and weed lines only go here.",
 );
 
+/// The hatch at the edges, only while there is one.
+pub const LEGEND_UNREACHED: (&str, &str) = (
+    canvas::UNREACHED_TITLE,
+    "Hatched edges of the mat or the roll are where the plotter cannot get to.\nPoint at one to see why.",
+);
+
 /// Why the weed row of the legend and the weed path count are dimmed.
 pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Prepare bar's Weeding group.";
 
@@ -3624,6 +3633,8 @@ pub enum LegendSample {
     Kept,
     /// A swatch of hatched waste.
     Waste,
+    /// A swatch of the hatch where the plotter cannot get to.
+    Unreached,
     /// A thin line (the head's path in the simulation).
     Thin,
     /// A thick line (the alignment stroke).
@@ -3639,8 +3650,9 @@ pub type LegendRow<'a> = ((&'a str, &'a str), LegendSample, Color32, Option<&'a 
 /// A small legend of the Path view: a short line of each kind, drawn on
 /// the mat colour with the canvas's own strokes and colours. The weed row
 /// is dimmed, with the reason, while weeding is off, and the kept and waste
-/// rows while the step draws with a pen.
-fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
+/// rows while the step draws with a pen. `hatched` adds the row of the
+/// edges the plotter cannot get to.
+fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, hatched: bool, t: &Tokens) {
     use LegendSample as S;
     let mat = canvas::mat_rgb(snap);
     let contrast = canvas::rgb(canvas::contrast_colour(mat));
@@ -3651,7 +3663,7 @@ fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
     } else {
         (LEGEND_CUT, LEGEND_TRAVEL)
     };
-    let rows = [
+    let mut rows = vec![
         (line, S::Solid, canvas::rgb(canvas::cut_colour(mat)), None),
         (LEGEND_WEED, S::Dashed, canvas::weed_rgb(mat, t), weed_why),
         (
@@ -3668,6 +3680,10 @@ fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
             kept_why,
         ),
     ];
+    if hatched {
+        let ink = canvas::strip_ink(contrast);
+        rows.push((LEGEND_UNREACHED, S::Unreached, ink, None));
+    }
     legend_rows(ui, mat, contrast, &rows);
 }
 
@@ -3727,6 +3743,10 @@ fn legend_lines(ui: &mut Ui, mat: [u8; 3], contrast: Color32, rows: &[LegendRow]
                 }
                 LegendSample::Waste => {
                     super::kept::hatch(p, rect.shrink(3.0), colour);
+                }
+                LegendSample::Unreached => {
+                    let r = rect.shrink(3.0);
+                    canvas::hatch_strip(p, r, r.min, colour);
                 }
             }
             super::groups::card(&r, name, hint, why, false);
@@ -3813,10 +3833,10 @@ pub fn placed_at(snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
     }
 }
 
-/// The edge of the roll where the cut begins, across the roll, and the corner
-/// of the origin on it, in mm. `None` on a mat, outside Prepare, on an export
-/// (the other app says where it cuts) and for a job that is too large, which
-/// is not sent.
+/// The edge of the roll where the cut begins, across the roll as far as there
+/// is material the plotter gets to, and the corner of the origin on it, in mm.
+/// `None` on a mat, outside Prepare, on an export (the other app says where it
+/// cuts) and for a job that is too large, which is not sent.
 pub fn start_line(snap: &Snapshot) -> Option<(kurbo::Line, kurbo::Point)> {
     use flatcraft_engine::start::{Edge, Stay};
     let hidden = matches!(
@@ -3836,7 +3856,11 @@ pub fn start_line(snap: &Snapshot) -> Option<(kurbo::Line, kurbo::Point)> {
     } else {
         0.0
     };
-    let line = kurbo::Line::new((0.0, y), (roll.width_mm, y));
+    let (x0, x1) = snap.unreached().map_or((0.0, roll.width_mm), |u| {
+        let inside = |x: f64| x.clamp(0.0, roll.width_mm);
+        (inside(u.body.x0), inside(u.body.x1))
+    });
+    let line = kurbo::Line::new((x0, y), (x1, y));
     Some((line, kurbo::Point::new(x, y)))
 }
 
@@ -4435,9 +4459,14 @@ fn cut_canvas(
         area,
         view: roll_view,
     } = HeldRoll::of(snap, &view, st.start_drag.as_ref());
+    let media = canvas::media_of(snap);
     if st.start_drag.is_none() {
-        let media = canvas::media_of(snap);
         canvas::strip_card(&resp, rect, &view, &media, true);
+    }
+    // The legend stands in the panel, which is drawn before.
+    let hatched = media.hatched(rect, &view);
+    if std::mem::replace(&mut st.hatched, hatched) != hatched {
+        ui.ctx().request_repaint();
     }
     let (mat_rgb, contrast) =
         canvas::draw_mat(&painter, rect, snap, roll, &roll_view, show_grid, t);

@@ -784,8 +784,7 @@ impl FrozenJob {
     /// what opening its designs said. How it lies to the earlier cuts is in
     /// [`Self::earlier`].
     pub fn warnings(&self) -> Vec<String> {
-        let all = self.steps.iter().flat_map(|s| &s.summary.warnings);
-        all.cloned().collect()
+        crate::reach::warnings_of(self)
     }
 
     /// [`Self::warnings`] with `earlier`, what there is to say of the earlier

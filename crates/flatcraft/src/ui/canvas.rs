@@ -2298,14 +2298,17 @@ const STRIP_PICK: f32 = metrics::SPACE_8;
 
 /// The title of the card over what the blade cannot reach.
 pub const UNREACHED_TITLE: &str = "Out of reach";
-/// What the card says on a mat.
-pub const UNREACHED_MAT: &str =
-    "The blade cannot get here. The plotter starts further in than the mat.";
+/// What the card says above and left of the way of the plotter on a mat.
+pub const UNREACHED_START: &str = "The plotter cannot get here. It starts further in than the mat.";
+/// What it says right of it and below it.
+pub const UNREACHED_END: &str = "The plotter does not reach this far.";
 
-/// What the card says on the roll `u`: how much of it can be cut.
+/// What the card says on the roll `u`: how much of it can be used.
 pub fn unreached_roll(u: &Unreached) -> String {
     let across = u.across().unwrap_or_default();
-    format!("The blade cannot get here. It starts {across}.")
+    format!(
+        "The plotter cannot get here. It starts {across}.\nThis counts for a roll that lies at the same mark as a mat."
+    )
 }
 
 impl MediaDraw {
@@ -2332,29 +2335,49 @@ impl MediaDraw {
         all
     }
 
-    /// Whether the pointer at `at` on the canvas `rect` is on such a strip,
-    /// or beside it on a ruler. A thin strip only has the ruler.
-    fn strip_at(&self, rect: Rect, view: &CanvasView, rulers: bool, at: Pos2) -> bool {
-        let Some(u) = &self.unreached else {
-            return false;
-        };
-        let on = |(from, to): (f32, f32), at: f32| {
-            let half = ((to - from).max(STRIP_PICK)) / 2.0;
-            (at - (from + to) / 2.0).abs() <= half
+    /// The side of the strip under the pointer at `at` on the canvas `rect`,
+    /// or of the one beside it on a ruler. A thin strip only has the ruler.
+    fn strip_at(&self, rect: Rect, view: &CanvasView, rulers: bool, at: Pos2) -> Option<Lost> {
+        let u = self.unreached.as_ref()?;
+        let on = |spans: Vec<(Lost, f32, f32)>, at: f32| {
+            let near = |(_, from, to): &(Lost, f32, f32)| {
+                let half = (to - from).max(STRIP_PICK) / 2.0;
+                (at - (from + to) / 2.0).abs() <= half
+            };
+            spans.into_iter().find(near).map(|(side, ..)| side)
         };
         let inner = Rect::from_min_max(rect.min + Vec2::splat(RULER), rect.max);
         if rulers && !inner.contains(at) {
             let [across, down] = ruler_spans(u, view);
             return if at.x > inner.left() {
-                across.into_iter().any(|s| on(s, at.x))
+                on(across, at.x)
             } else {
-                at.y > inner.top() && down.into_iter().any(|s| on(s, at.y))
+                on(down, at.y).filter(|_| at.y > inner.top())
             };
         }
+        let there = |s: &Rect| !is_thin(*s) && s.contains(at);
         (self.strips(rect, view).into_iter())
             .map(|s| view.rect_to_screen(s))
-            .any(|s| !is_thin(s) && s.contains(at))
+            .find(there)?;
+        let mm = view.screen_to_mm(at);
+        let first = mm.x < u.reached.x0 || mm.y < u.reached.y0;
+        Some(if first { Lost::Start } else { Lost::End })
     }
+
+    /// Whether a strip is hatched on the canvas `rect`.
+    pub(crate) fn hatched(&self, rect: Rect, view: &CanvasView) -> bool {
+        let strips = self.strips(rect, view).into_iter();
+        strips.map(|s| view.rect_to_screen(s)).any(|s| !is_thin(s))
+    }
+}
+
+/// The side of the way of the plotter a strip lies at.
+#[derive(Clone, Copy, PartialEq)]
+enum Lost {
+    /// Above or left of it.
+    Start,
+    /// Right of it or below it.
+    End,
 }
 
 /// `painter` for what is kept and what is waste: beside the roll there is no
@@ -2381,15 +2404,21 @@ fn is_thin(strip: Rect) -> bool {
 
 /// From where to where the strips of `u` go on the top ruler and on the left
 /// one, on the screen.
-fn ruler_spans(u: &Unreached, view: &CanvasView) -> [Vec<(f32, f32)>; 2] {
+fn ruler_spans(u: &Unreached, view: &CanvasView) -> [Vec<(Lost, f32, f32)>; 2] {
     let (b, r) = (view.rect_to_screen(u.body), view.rect_to_screen(u.reached));
-    let there = |spans: [(f32, f32); 2]| {
-        let some = spans.into_iter().filter(|(from, to)| to - from > 0.05);
+    let there = |spans: [(Lost, f32, f32); 2]| {
+        let some = spans.into_iter().filter(|(_, from, to)| to - from > 0.05);
         some.collect()
     };
     [
-        there([(b.left(), r.left()), (r.right(), b.right())]),
-        there([(b.top(), r.top()), (r.bottom(), b.bottom())]),
+        there([
+            (Lost::Start, b.left(), r.left()),
+            (Lost::End, r.right(), b.right()),
+        ]),
+        there([
+            (Lost::Start, b.top(), r.top()),
+            (Lost::End, r.bottom(), b.bottom()),
+        ]),
     ]
 }
 
@@ -2402,7 +2431,7 @@ fn draw_strips(
     m: &MediaDraw,
     contrast: Color32,
 ) {
-    let ink = contrast.gamma_multiply_u8(reach::HATCH_ALPHA);
+    let ink = strip_ink(contrast);
     for s in m.strips(rect, view) {
         let s = view.rect_to_screen(s);
         if !is_thin(s) {
@@ -2411,8 +2440,13 @@ fn draw_strips(
     }
 }
 
+/// The colour of the hatch on a mat with the contrast colour `contrast`.
+pub(crate) fn strip_ink(contrast: Color32) -> Color32 {
+    contrast.gamma_multiply_u8(reach::HATCH_ALPHA)
+}
+
 /// Hatches `r` on the screen, with lines counted from `from`.
-fn hatch_strip(painter: &egui::Painter, r: Rect, from: Pos2, ink: Color32) {
+pub(crate) fn hatch_strip(painter: &egui::Painter, r: Rect, from: Pos2, ink: Color32) {
     let r = r.intersect(painter.clip_rect());
     let r = kurbo::Rect::new(
         r.left().into(),
@@ -2439,12 +2473,13 @@ pub(crate) fn strip_card(
     let (Some(u), Some(at)) = (&m.unreached, resp.hover_pos()) else {
         return false;
     };
-    if !m.strip_at(rect, view, rulers, at) {
+    let Some(side) = m.strip_at(rect, view, rulers, at) else {
         return false;
-    }
-    let text = match m.roll {
-        Some(_) => unreached_roll(u),
-        None => UNREACHED_MAT.to_string(),
+    };
+    let text = match (m.roll, side) {
+        (Some(_), _) => unreached_roll(u),
+        (None, Lost::Start) => UNREACHED_START.to_string(),
+        (None, Lost::End) => UNREACHED_END.to_string(),
     };
     super::groups::card_at_pointer(resp, UNREACHED_TITLE, &text, None, false);
     true
@@ -3762,7 +3797,7 @@ pub(crate) fn draw_ghosts(
 }
 
 /// Shows the band of an uncalibrated mat and outlines the cutting area
-/// `area`, the snapshot's.
+/// `area`, the snapshot's, as far as there is a roll under it.
 pub(crate) fn draw_area(
     painter: &egui::Painter,
     snap: &Snapshot,
@@ -3793,7 +3828,16 @@ pub(crate) fn draw_area(
                 painter.rect_filled(r, 0.0, band);
             }
         }
-        painter.rect_stroke(a, 0.0, Stroke::new(1.0, contrast), egui::StrokeKind::Middle);
+        let a = match snap.unreached().filter(|_| snap.roll.is_some()) {
+            Some(u) => {
+                let b = view.rect_to_screen(u.body);
+                a.intersect(Rect::from_x_y_ranges(b.x_range(), a.y_range()))
+            }
+            None => a,
+        };
+        if a.is_positive() {
+            painter.rect_stroke(a, 0.0, Stroke::new(1.0, contrast), egui::StrokeKind::Middle);
+        }
     }
 }
 
@@ -4367,10 +4411,10 @@ pub(crate) fn draw_rulers(
         let from = view.mm_to_screen(kurbo::Point::ZERO);
         let ink = t.text_dim.gamma_multiply_u8(reach::HATCH_ALPHA);
         // Not in the corner, where the two rulers meet.
-        let across = across.into_iter().map(|(a, b)| {
+        let across = across.into_iter().map(|(_, a, b)| {
             Rect::from_min_max(pos2(a.max(left.right()), top.top()), pos2(b, top.bottom()))
         });
-        let down = down.into_iter().map(|(a, b)| {
+        let down = down.into_iter().map(|(_, a, b)| {
             Rect::from_min_max(
                 pos2(left.left(), a.max(top.bottom())),
                 pos2(left.right(), b),

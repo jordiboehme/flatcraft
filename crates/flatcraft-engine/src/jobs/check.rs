@@ -662,9 +662,9 @@ pub fn build(
     );
     // The start check names every hidden step and every step left out;
     // a later check its own step when it is hidden. A cut past the edge of the
-    // roll comes first, once for the whole job.
+    // roll comes first.
     let tools: Vec<String> = if i == 0 {
-        crate::reach::note_of(job)
+        crate::reach::notes_of(job)
             .into_iter()
             .chain((0..job.steps.len()).flat_map(|i| tool_lines(job, i, true)))
             .collect()
