@@ -168,6 +168,10 @@ pub struct Value {
     pub from: ValueFrom,
     /// The day it was measured or typed in, when that is known.
     pub on: Option<String>,
+    /// The id of the [`MatType`] the value is from when it stands in for the
+    /// plain mat of a preset: that of the maker of the plotter
+    /// ([`mat_value_on`](crate::ProfileStore::mat_value_on)).
+    pub of_mat: Option<String>,
 }
 
 /// A value of the person. It goes before the shipped one.
@@ -191,6 +195,7 @@ impl OwnValue {
             at: self.at?,
             from: self.from,
             on: (!self.on.is_empty()).then(|| self.on.clone()),
+            of_mat: None,
         })
     }
 }
@@ -222,6 +227,9 @@ struct ShippedMat {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShippedPlotter {
+    /// The maker whose mats are sold with it: a plain mat of its presets
+    /// takes the values of the mat of that maker and size.
+    mats: Option<String>,
     zero: Option<ShippedValue>,
 }
 
@@ -247,6 +255,7 @@ impl ShippedValue {
             at: self.at,
             from,
             on: self.measured.as_ref().map(|m| m.on.clone()),
+            of_mat: None,
         }
     }
 
@@ -360,6 +369,11 @@ pub fn shipped_problems(text: &str) -> Vec<String> {
             out.push(format!("plotter '{id}': there is no such built-in preset"));
         } else if !presets.is_model(id) {
             out.push(format!("plotter '{id}': this preset is no plotter model"));
+        }
+        if let Some(maker) = &p.mats
+            && !(shipped.mat.iter()).any(|m| squeezed(&m.maker) == squeezed(maker))
+        {
+            out.push(format!("plotter '{id}': no mat here is made by '{maker}'"));
         }
         if let Some(v) = &p.zero {
             if let Ok(preset) = presets.plotter(id)
@@ -801,6 +815,25 @@ impl LiningUp {
         });
         let first = zeros.first().filter(|_| agree)?;
         Some(first.value(ValueFrom::ShippedForMaker))
+    }
+
+    /// The shipped value of `field` for a plain mat of the plotter model
+    /// `model`: that of the mat of this size its maker sells
+    /// (`mats = "<maker>"`).
+    pub(crate) fn value_of_maker(&self, model: &str, m: &Media, field: MatField) -> Option<Value> {
+        let maker = self.shipped.plotter.get(model)?.mats.as_deref()?;
+        let mats = self.shipped.mat.iter();
+        let mat = mats
+            .filter(|s| squeezed(&s.maker) == squeezed(maker))
+            .find(|s| s.mat_type().fits(m))?;
+        let value = match field {
+            MatField::Zero => self.shipped_zero(mat),
+            _ => mat.get(field).map(|v| v.value(ValueFrom::Shipped)),
+        };
+        Some(Value {
+            of_mat: Some(mat.id.clone()),
+            ..value?
+        })
     }
 
     pub(crate) fn plotter_value(&self, preset_id: &str) -> Option<Value> {

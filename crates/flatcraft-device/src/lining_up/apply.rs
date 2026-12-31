@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{EPS_MM, MatField, OwnValue, Value, ValueFrom, check_day, check_source};
+use super::{EPS_MM, MatField, OwnValue, Value, ValueFrom, check_day, check_source, hold_mm};
 use crate::profile::{
     CHECKED_FREE_EDGE_MM, Lies, Media, PlotterProfile, Protocol, UNCALIBRATED_MARGIN_MM,
 };
@@ -188,8 +188,12 @@ impl ProfileStore {
     /// shipped value of the plotter. The area shrinks to what the plotter
     /// reaches and what the mat holds ([`Media::usable`]), sizes and mat code
     /// stay. An export comes back as it is, and so does a preset with any
-    /// [`Media::lies`]: it is lined up already, and a stored job keeps its old
-    /// place. A mat without `lies` in it had nothing to be lined up with.
+    /// [`Media::lies`]: it is lined up already. A mat without `lies` in it had
+    /// nothing to be lined up with.
+    ///
+    /// Never call it for the preset of a job that is frozen or stored: the job
+    /// keeps its place, and its preset is used as it is. One made before
+    /// anything was measured has no `lies` that would say so, and would move.
     ///
     /// The tick `calibrated` is for the origin it was set with: a mat the
     /// machine's own value moves away from there has a free edge again.
@@ -210,18 +214,26 @@ impl ProfileStore {
         let rolls = p.media.iter().filter(|m| m.is_roll());
         let widest_roll = rolls.map(end).reduce(f64::max);
         let lies_of = |m: &Media| {
-            let at = |field| self.mat_value(m, field).map(|v| v.at);
             let used = m.is_roll() || is_own || !by_hand(root.as_ref(), m);
+            let plotter_mm = plotter.filter(|_| used);
+            let value = |field| self.mat_value_on(&p.id, m, field);
+            // A plain mat stands for the one its maker sells only when both
+            // are measured: else it is as before anybody measured.
+            let both = plotter_mm.is_some() && value(MatField::Zero).is_some();
+            let at = |field| {
+                let v = value(field).filter(|v| both || v.of_mat.is_none())?;
+                Some(v.at)
+            };
             let widest = if m.is_roll() {
                 Some(end(m))
             } else {
                 widest_roll
             };
             Lies {
-                plotter_mm: plotter.filter(|_| used),
+                plotter_mm,
                 mat_mm: at(MatField::Zero),
                 outline_mm: at(MatField::Outline),
-                hold_mm: self.mat_hold_mm(m),
+                hold_mm: hold_mm(m, at(MatField::Grid), at(MatField::Glue)),
                 // The roll is counted from the left. On a preset that mirrors
                 // sideways the plotter starts at the right edge of the mat, so
                 // with a roll narrower than the mat the limit is at the wrong

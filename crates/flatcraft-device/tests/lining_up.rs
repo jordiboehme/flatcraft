@@ -275,6 +275,7 @@ fn own_goes_before_shipped_and_removed_means_none() {
             at: [12.0, 14.5],
             from: ValueFrom::Shipped,
             on: Some("2026-01-02".into()),
+            of_mat: None,
         })
     );
     let before = s.revision();
@@ -285,6 +286,7 @@ fn own_goes_before_shipped_and_removed_means_none() {
         at: [11.4, 14.8],
         from: ValueFrom::Typed,
         on: Some("2026-02-03".into()),
+        of_mat: None,
     };
     assert_eq!(s.mat_value(&acme, MatField::Zero), Some(own.clone()));
     assert_eq!(

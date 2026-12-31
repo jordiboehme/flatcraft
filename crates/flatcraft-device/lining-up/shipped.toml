@@ -18,4 +18,9 @@
 # grid = ..., glue = ..., outline = ...  in the same form, each optional
 #
 # [plotter.<preset id>]                 a plotter model FlatCraft drives over USB
+# mats = "<maker>"                      optional: who makes the mats sold with it.
+#                                       The plain mat of its presets ("Mat 12x12")
+#                                       then has the values of the [[mat]] of that
+#                                       maker and size, but only when both that mat
+#                                       and the plotter have a zero.
 # zero = { at = [<x>, <y>], measured = { ... } }

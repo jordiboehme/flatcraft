@@ -542,6 +542,9 @@ struct Resolved {
     plotters: HashMap<String, PlotterProfile>,
     plotter_list: Option<Vec<PresetInfo>>,
     developer_list: Option<Vec<PresetInfo>>,
+    /// The plotter model of each preset asked for
+    /// ([`ProfileStore::model_of`]): every reader of a job asks for it.
+    models: HashMap<String, Option<String>>,
 }
 
 impl Clone for ProfileStore {
@@ -1315,7 +1318,8 @@ impl ProfileStore {
 
     /// The value of `field` of `mat` that counts: the person's own, else the
     /// shipped one. `None` when there is none, when the person removed it,
-    /// and for a roll.
+    /// and for a roll. This is for a mat by itself; in a plotter a plain mat
+    /// can have more ([`Self::mat_value_on`]).
     pub fn mat_value(&self, mat: &Media, field: MatField) -> Option<lining_up::Value> {
         self.lining_up.value(mat, field)
     }
@@ -1331,6 +1335,58 @@ impl ProfileStore {
     /// measured sizes agree.
     pub fn shipped_mat_value(&self, mat: &Media, field: MatField) -> Option<lining_up::Value> {
         self.lining_up.shipped_value(mat, field)
+    }
+
+    /// [`Self::mat_value`] on the plotter preset `preset_id`. There a plain
+    /// mat of the plotter ("Mat 12x12") stands for the mat of that size the
+    /// maker of the plotter sells, so without a value of the person it has the
+    /// one FlatCraft ships for that mat; [`Value::of_mat`] names it. A mat the
+    /// person added to a preset is nobody's.
+    ///
+    /// This alone does not say that the mat moves: see
+    /// [`Self::plotter_value`].
+    ///
+    /// [`Value::of_mat`]: lining_up::Value::of_mat
+    pub fn mat_value_on(
+        &self,
+        preset_id: &str,
+        mat: &Media,
+        field: MatField,
+    ) -> Option<lining_up::Value> {
+        match self.own_mat_value(mat, field) {
+            Some(_) => self.mat_value(mat, field),
+            None => self.shipped_mat_value_on(preset_id, mat, field),
+        }
+    }
+
+    /// [`Self::shipped_mat_value`] on the plotter preset `preset_id`, as
+    /// [`Self::mat_value_on`] has it.
+    pub fn shipped_mat_value_on(
+        &self,
+        preset_id: &str,
+        mat: &Media,
+        field: MatField,
+    ) -> Option<lining_up::Value> {
+        let own_kind = self.shipped_mat_value(mat, field);
+        own_kind.or_else(|| self.value_of_maker(preset_id, mat, field))
+    }
+
+    fn value_of_maker(
+        &self,
+        preset_id: &str,
+        mat: &Media,
+        field: MatField,
+    ) -> Option<lining_up::Value> {
+        if mat.is_roll() || self.lining_up.has(&mat.id) {
+            return None;
+        }
+        let value = (self.lining_up).value_of_maker(&self.model_of(preset_id)?, mat, field)?;
+        let built_in = self.plotter(self.built_in_root(preset_id)?).ok()?;
+        built_in
+            .media
+            .iter()
+            .any(|m| m.id == mat.id)
+            .then_some(value)
     }
 
     /// How far from the printed zero `mat` holds material, width and height
@@ -1380,6 +1436,22 @@ impl ProfileStore {
     /// write the same plotter language, over USB also to the same USB ids. A
     /// simulator has that of the plotter it imitates.
     pub fn shipped_plotter_value(&self, preset_id: &str) -> Option<lining_up::Value> {
+        self.lining_up.plotter_value(&self.model_of(preset_id)?)
+    }
+
+    /// The built-in plotter model `preset_id` is, as
+    /// [`Self::shipped_plotter_value`] says.
+    fn model_of(&self, preset_id: &str) -> Option<String> {
+        if let Some(known) = self.resolved().models.get(preset_id) {
+            return known.clone();
+        }
+        let model = self.find_model(preset_id).map(str::to_string);
+        let mut resolved = self.resolved();
+        resolved.models.insert(preset_id.into(), model.clone());
+        model
+    }
+
+    fn find_model<'a>(&'a self, preset_id: &'a str) -> Option<&'a str> {
         let id = imitated_or_self(preset_id);
         let (protocol, transport) = self.spoken(id)?;
         let mut at = id;
@@ -1391,7 +1463,7 @@ impl ProfileStore {
         let (of, reached) = self.spoken(at)?;
         let same = protocol.language() == of.language()
             && (!matches!(transport, TransportSpec::Usb { .. }) || transport == reached);
-        same.then(|| self.lining_up.plotter_value(at)).flatten()
+        same.then_some(at)
     }
 
     /// Sets the person's value of `field` of `mat`, or goes back to the

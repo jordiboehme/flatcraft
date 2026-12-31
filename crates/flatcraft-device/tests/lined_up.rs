@@ -931,3 +931,159 @@ fn a_mat_keeps_how_it_lies_in_a_file() {
     let text = toml::to_string(&plain).unwrap();
     assert!(!text.contains("lies") && !text.contains("free_edge"));
 }
+
+// ------------------------------- the plain mat and the maker of its plotter
+
+/// [`VALUES`] where Acme sells the mats of the Cameo 2, with all fields of
+/// the mat measured, and a size nobody measured.
+fn with_maker() -> String {
+    let line = ", measured = { by = \"Test\", on = \"2026-01-02\", times = 3 } }";
+    let zero = format!("zero = {{ at = [12.0, 14.5]{line}");
+    let more = format!(
+        "{zero}\ngrid = {{ at = [290.0, 280.0]{line}\nglue = {{ at = [300.0, 270.0]{line}\noutline = {{ at = [330.0, 350.0]{line}\n\n[[mat]]\nid = \"acme-12x24\"\nmaker = \"Acme\"\nname = \"Acme 12x24\"\nsize_in = [12, 24]"
+    );
+    let text = VALUES.replace(&zero, &more).replace(
+        "[plotter.silhouette-cameo-2]",
+        "[plotter.silhouette-cameo-2]\nmats = \"Acme\"",
+    );
+    assert_ne!(text, VALUES);
+    text
+}
+
+#[test]
+fn the_plain_mat_takes_the_value_of_the_maker_of_its_plotter() {
+    let (_d, s) = store(&with_maker());
+    let plain = s.plotter(CAMEO).unwrap();
+    let p = lined(&s, CAMEO, None);
+    let m = mat_of(&p, MAT);
+    near(origin(m), [0.6, -0.3]);
+    assert_eq!(m.lies, mat_of(&p, ACME).lies, "as the mat by its name");
+    let lies = m.lies.unwrap();
+    assert_eq!(lies.hold_mm, Some([290.0, 270.0]));
+    assert_eq!(lies.outline_mm, Some([330.0, 350.0]));
+    // The free edge stays, and so do the name, the size and the mat code.
+    area_is(m.usable(), [5.0, 285.0], [5.0, 265.0]);
+    let was = mat_of(&plain, MAT);
+    assert_eq!((&m.name, m.width_mm), (&was.name, was.width_mm));
+
+    // Its source is told apart from a value of this very mat.
+    let v = s.mat_value_on(CAMEO, was, MatField::Zero).unwrap();
+    assert_eq!((v.at, v.from), ([12.0, 14.5], ValueFrom::Shipped));
+    assert_eq!(v.of_mat.as_deref(), Some("acme-12x12"));
+    let brand = mat_of(&plain, ACME);
+    let v = s.mat_value_on(CAMEO, brand, MatField::Zero).unwrap();
+    assert_eq!(v.of_mat, None);
+    // A size nobody measured has the zero of its maker, and no sizes.
+    let long = mat_of(&plain, "mat-12x24");
+    let v = s.mat_value_on(CAMEO, long, MatField::Zero).unwrap();
+    assert_eq!(v.from, ValueFrom::ShippedForMaker);
+    assert_eq!(v.of_mat.as_deref(), Some("acme-12x24"));
+    assert_eq!(s.mat_value_on(CAMEO, long, MatField::Glue), None);
+    near(origin(mat_of(&p, "mat-12x24")), [0.6, -0.3]);
+    // A roll and another maker's mat take nothing from it.
+    assert_eq!(mat_of(&p, ROLL).grid, mat_of(&plain, ROLL).grid);
+    assert_eq!(mat_of(&p, BOLT).grid, mat_of(&plain, BOLT).grid);
+    let roll = mat_of(&plain, ROLL);
+    assert_eq!(s.mat_value_on(CAMEO, roll, MatField::Zero), None);
+}
+
+#[test]
+fn the_maker_is_found_as_the_value_of_the_plotter_is() {
+    let (_d, mut s) = store(&with_maker());
+    copy(&mut s, "mine", Some(CAMEO), |_| ());
+    for preset in [
+        "mine",
+        "simulator:silhouette-cameo-2",
+        "file-output-gpgl-cameo2",
+    ] {
+        near(origin(&lined_mat(&s, preset, MAT, None)), [0.6, -0.3]);
+    }
+    // The Cameo 1 has a value and no word on who makes its mats.
+    let p = lined(&s, CAMEO_1, None);
+    let plain = s.plotter(CAMEO_1).unwrap();
+    assert_eq!(mat_of(&p, MAT).grid, mat_of(&plain, MAT).grid);
+    near(origin(mat_of(&p, ACME)), [0.6, -0.3]);
+}
+
+#[test]
+fn the_plain_mat_moves_only_when_both_are_measured() {
+    let zero = "zero = { at = [11.4, 14.8], measured = { by = \"Test\", on = \"2026-01-02\", times = 10 } }";
+    let no_plotter = with_maker().replace(&format!("mats = \"Acme\"\n{zero}"), "mats = \"Acme\"");
+    let no_mat = with_maker().replace(
+        "zero = { at = [12.0, 14.5], measured = { by = \"Test\", on = \"2026-01-02\", times = 3 } }",
+        "",
+    );
+    for text in [&no_plotter, &no_mat] {
+        assert_ne!(*text, with_maker());
+        let (_d, s) = store(text);
+        let plain = s.plotter(CAMEO).unwrap();
+        let m = lined_mat(&s, CAMEO, MAT, None);
+        let was = mat_of(&plain, MAT);
+        assert_eq!(m.grid, was.grid);
+        // Not even the measured sizes of the maker's mat take room away.
+        assert_eq!(m.usable(), was.usable());
+    }
+    // With the value of the machine both are there.
+    let (_d, s) = store(&no_plotter);
+    let m = lined_mat(&s, CAMEO, MAT, Some(&own([14.0, 14.5])));
+    near(origin(&m), [-2.0, 0.0]);
+}
+
+#[test]
+fn what_the_person_set_goes_before_the_value_of_the_maker() {
+    let (_d, mut s) = store(&with_maker());
+    let mat = mat_of(&s.plotter(CAMEO).unwrap(), MAT).clone();
+    s.set_mat_value(&mat, MatField::Zero, Some(typed([14.0, 14.8])))
+        .unwrap();
+    near(origin(&lined_mat(&s, CAMEO, MAT, None)), [2.6, 0.0]);
+    let v = s.mat_value_on(CAMEO, &mat, MatField::Zero).unwrap();
+    assert_eq!((v.from, v.of_mat), (ValueFrom::Typed, None));
+    // Removed: as in 0.6.0.
+    s.set_mat_value(&mat, MatField::Zero, Some(removed()))
+        .unwrap();
+    let m = lined_mat(&s, CAMEO, MAT, None);
+    assert_eq!((m.grid, m.usable()), (mat.grid, mat.usable()));
+    assert_eq!(s.mat_value_on(CAMEO, &mat, MatField::Zero), None);
+    let shipped = s.shipped_mat_value_on(CAMEO, &mat, MatField::Zero);
+    assert_eq!(shipped.unwrap().at, [12.0, 14.5]);
+    s.set_mat_value(&mat, MatField::Zero, None).unwrap();
+    near(origin(&lined_mat(&s, CAMEO, MAT, None)), [0.6, -0.3]);
+
+    // A start of the grid set by hand, with all the room it had.
+    copy(&mut s, "mine", Some(CAMEO), start_at(3.0, 2.0));
+    let saved = mat_of(&s.plotter("mine").unwrap(), MAT).clone();
+    let m = lined_mat(&s, "mine", MAT, None);
+    assert_eq!((m.grid, m.usable()), (saved.grid, saved.usable()));
+    // A mat the person added is not the one the maker sells.
+    copy(&mut s, "added", Some(CAMEO), |p| {
+        let mut more = p.media[0].clone();
+        more.id = "green".into();
+        more.name = "Green".into();
+        p.media.push(more);
+    });
+    let added = mat_of(&s.plotter("added").unwrap(), "green").clone();
+    let m = lined_mat(&s, "added", "green", None);
+    assert_eq!((m.grid, m.usable()), (added.grid, added.usable()));
+    near(origin(&lined_mat(&s, "added", MAT, None)), [0.6, -0.3]);
+}
+
+#[test]
+fn a_shipped_maker_nobody_knows_is_named() {
+    assert_eq!(shipped_problems(&with_maker()), Vec::<String>::new());
+    let text = with_maker().replace("mats = \"Acme\"", "mats = \"Nobody\"");
+    assert_eq!(
+        shipped_problems(&text),
+        ["plotter 'silhouette-cameo-2': no mat here is made by 'Nobody'"]
+    );
+}
+
+#[test]
+fn a_check_on_the_plain_mat_counts() {
+    let (_d, s) = store(&with_maker());
+    let zero = PlotterZero {
+        own: Some(typed([11.4, 14.8])),
+        check: Some(check([11.4, 14.8], MAT, [12.0, 14.5])),
+    };
+    let m = lined_mat(&s, CAMEO, MAT, Some(&zero));
+    assert!(m.free_edge_mm.is_some());
+}
