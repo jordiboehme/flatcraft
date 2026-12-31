@@ -1007,3 +1007,200 @@ fn a_mirror_chosen_for_plain_material_stays_between_plain_materials() {
     assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
     assert_eq!(frozen(&s).steps[0].mirror, Some(Mirror::Layout));
 }
+
+// ------------------------------------------- pairs that meet only as they are cut
+
+/// The pairs that `reply` says overlap or are close, without the hidden ones.
+fn met(reply: &Value) -> Vec<(String, Value)> {
+    let all = reply["issues"].as_array().unwrap().iter();
+    let own = all.filter(|i| {
+        let code = i["code"].as_str().unwrap();
+        code.starts_with("objects_") && i["hidden"] != json!(true)
+    });
+    own.map(|i| {
+        let code = i["code"].as_str().unwrap().to_string();
+        (code, i["object_ids"].clone())
+    })
+    .collect()
+}
+
+fn checked(s: &mut Session) -> Value {
+    run(s, "document.check", json!({}))
+}
+
+fn planned(s: &mut Session) -> Value {
+    run(s, "job.preview", json!({}))
+}
+
+/// The square lies in the free corner of the L. As each is cut in its place,
+/// the upright of the L is where the square is.
+#[test]
+fn pieces_that_cross_when_each_flips_in_place_are_named() {
+    let d = dirs();
+    let mut s = session(&d);
+    let l = place(&mut s, "ell", ELL, 40.0, 40.0);
+    let q = place(&mut s, "square", SQUARE, 56.0, 36.0);
+    material(&mut s, HTV);
+    for m in [json!(null), json!("off"), json!("layout")] {
+        set_mirror(&mut s, m.clone());
+        assert_eq!(met(&checked(&mut s)), [], "{m}");
+        assert_eq!(met(&planned(&mut s)), [], "{m}");
+    }
+    set_mirror(&mut s, json!("each_group"));
+    let pair = [("objects_overlap".to_string(), json!([l, q]))];
+    let (check, plan) = (checked(&mut s), planned(&mut s));
+    assert_eq!(met(&check), pair, "{check}");
+    assert_eq!(met(&plan), pair, "{plan}");
+    let only = run(&mut s, "document.check", json!({ "ids": [q] }));
+    assert_eq!(met(&only), pair, "{only}");
+    let issue = check["issues"].as_array().unwrap().iter();
+    let issue = issue.last().unwrap();
+    assert_eq!(issue["severity"], "warning");
+    let text = issue["message"].as_str().unwrap();
+    assert!(text.contains("flipped in its place"), "{text}");
+    // Hidden for the design it is no news, and here it is.
+    let hide = json!({ "code": "objects_overlap", "object_ids": [l, q] });
+    run(&mut s, "document.ignore_issue", hide);
+    assert_eq!(met(&checked(&mut s)), pair);
+    assert_eq!(met(&planned(&mut s)), pair);
+    let fix = &issue["fixes"][0];
+    assert_eq!(fix["label"], "Mirror the whole sheet");
+    run(
+        &mut s,
+        fix["command"].as_str().unwrap(),
+        fix["args"].clone(),
+    );
+    assert_eq!(s.doc().document.job.mirror, Some(Mirror::Layout));
+    assert_eq!(met(&checked(&mut s)), []);
+    assert_eq!(met(&planned(&mut s)), []);
+}
+
+/// On a roll the plan moves the job to its start, and the lines it flips
+/// across move along.
+#[test]
+fn they_are_named_on_a_roll_too() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "silhouette-cameo-2" }),
+    );
+    run(
+        &mut s,
+        "job.set_media",
+        json!({ "id": crate::earlier::ROLL }),
+    );
+    place(&mut s, "ell", ELL, 140.0, 140.0);
+    place(&mut s, "square", SQUARE, 156.0, 136.0);
+    // These two cross in the design and in the cut.
+    place(&mut s, "ell", ELL, 140.0, 240.0);
+    place(&mut s, "square", SQUARE, 150.0, 255.0);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("each_group"));
+    let plan = planned(&mut s);
+    assert_eq!(plan["ready"], true, "{plan}");
+    assert!(!plan["start_at_origin"].is_null(), "{plan}");
+    let pair = [("objects_overlap".to_string(), json!([1, 2]))];
+    assert_eq!(met(&plan), pair, "{plan}");
+}
+
+/// Of two that are only close, moving one apart by the fix helps the cut.
+#[test]
+fn a_pair_that_comes_close_in_the_cut_is_named_with_its_gap() {
+    let d = dirs();
+    let mut s = session(&d);
+    let l = place(&mut s, "ell", ELL, 40.0, 40.0);
+    // The upright is at 60 to 70 mm as it is cut.
+    let q = place(&mut s, "square", SQUARE, 70.1, 36.0);
+    place(&mut s, "other", ELL, 40.0, 100.0);
+    set_mirror(&mut s, json!("each_group"));
+    let check = checked(&mut s);
+    let pair = [("objects_close".to_string(), json!([l, q]))];
+    assert_eq!(met(&check), pair, "{check}");
+    let fixes = check["issues"][0]["fixes"].as_array().unwrap();
+    let apart = fixes.iter().find(|f| f["label"] == "Move apart").unwrap();
+    run(&mut s, "object.move", apart["args"].clone());
+    assert_eq!(met(&checked(&mut s)), []);
+}
+
+/// A pen cuts nothing: the words and the weight are those of two drawings
+/// that overlap in the design.
+#[test]
+fn drawings_that_cross_when_each_flips_in_place_are_only_told() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "ell", ELL, 40.0, 40.0);
+    place(&mut s, "square", SQUARE, 56.0, 36.0);
+    run(&mut s, "steps.set", json!({ "id": 1, "tool": "pen" }));
+    set_mirror(&mut s, json!("each_group"));
+    let check = checked(&mut s);
+    assert_eq!(met(&check).len(), 1, "{check}");
+    let issue = &check["issues"][0];
+    assert_eq!(issue["severity"], "info", "{issue}");
+    let text = issue["message"].as_str().unwrap();
+    assert!(text.ends_with("so the pen draws both, one over the other."));
+    assert!(!issue.to_string().contains("knife"), "{issue}");
+}
+
+#[test]
+fn pieces_that_cross_only_in_the_design_give_no_warning() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, "ell", ELL, 40.0, 40.0);
+    // On the upright, which is at the other end as it is cut.
+    place(&mut s, "square", SQUARE, 36.0, 38.0);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("layout"));
+    assert_eq!(met(&checked(&mut s)).len(), 1);
+    set_mirror(&mut s, json!("each_group"));
+    assert_eq!(met(&checked(&mut s)), []);
+    assert_eq!(met(&planned(&mut s)), []);
+}
+
+/// What the person hid of the design stays hidden where it is so in the cut.
+#[test]
+fn a_hidden_pair_that_crosses_both_ways_stays_hidden() {
+    let d = dirs();
+    let mut s = session(&d);
+    let l = place(&mut s, "ell", ELL, 40.0, 40.0);
+    // On the foot, which is there both ways.
+    let q = place(&mut s, "square", SQUARE, 50.0, 55.0);
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("each_group"));
+    let pair = [("objects_overlap".to_string(), json!([l, q]))];
+    let check = checked(&mut s);
+    assert_eq!(met(&check), pair);
+    assert!(!check.to_string().contains("flipped in its place"));
+    // The design says it, so the plan has nothing new to say.
+    assert_eq!(met(&planned(&mut s)), []);
+    let hide = json!({ "code": "objects_overlap", "object_ids": [l, q] });
+    run(&mut s, "document.ignore_issue", hide);
+    assert_eq!(met(&checked(&mut s)), []);
+}
+
+/// A check of one object reads only what is near it: also what comes near it
+/// by the flip of a wide group.
+#[test]
+fn a_check_of_one_object_sees_what_the_flip_brings_near() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = place(&mut s, "a", SQUARE, 10.0, 40.0);
+    let b = place(&mut s, "b", SQUARE, 230.0, 90.0);
+    run(&mut s, "object.group", json!({ "ids": [a, b] }));
+    // As it is cut, "a" is at 230 mm.
+    let q = place(&mut s, "q", SQUARE, 235.0, 45.0);
+    for n in 0..4 {
+        place(&mut s, "far", SQUARE, 60.0 + 30.0 * f64::from(n), 200.0);
+    }
+    material(&mut s, HTV);
+    set_mirror(&mut s, json!("each_group"));
+    let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
+    for id in [q, a] {
+        let ids = [ObjectId(id)];
+        let whole = flatcraft_engine::report::check(&input, Some(&ids));
+        let (own, _) = flatcraft_engine::report::check_selection(&input, &ids);
+        assert_eq!(whole.issues.len(), 1, "{whole:?}");
+        assert_eq!(own, whole);
+    }
+}

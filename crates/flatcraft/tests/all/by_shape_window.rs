@@ -265,6 +265,36 @@ fn an_ok_while_it_works_waits_for_the_shapes() {
     assert_eq!(lies(&s), there);
 }
 
+/// The design is saved, and still the OK would be lost.
+#[test]
+fn a_close_names_an_ok_that_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    run(
+        &s,
+        "project.save",
+        json!({ "path": dir.path().join("Bays.flatcraft") }),
+    );
+    let (mut h, gate, _) = held(&dir, &s, &ids);
+    let close = |h: &mut AppHarness| {
+        let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+        root.or_default().events.push(egui::ViewportEvent::Close);
+        let got = common::capture(h, |h| h.step());
+        h.step();
+        got.viewport.contains(&egui::ViewportCommand::CancelClose)
+    };
+    assert!(!close(&mut h), "a preview alone is no work to lose");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.step();
+    assert!(close(&mut h));
+    assert!(says(&h, "FlatCraft is still at it: Arranging by shape..."));
+    gate.0.open();
+    wait_for_workers(&mut h);
+    h.run_plan();
+    assert!(says(&h, "Save changes to"), "the places are there now");
+}
+
 /// Any change stops the work, and what it was for is never shown or stored.
 #[test]
 fn a_change_stops_the_work() {
@@ -757,6 +787,33 @@ fn squares_save_nothing_and_that_is_said() {
     h.run_plan();
     wait_for_workers(&mut h);
     assert_eq!(undo_len(&s), was + 1);
+}
+
+const BOTH_SIDES: &str = "keeps room for both sides";
+
+/// The question is open: that costs material, and the card says so.
+#[test]
+fn an_open_mirror_question_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = bays(&s);
+    run(
+        &s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let (mut h, gate, _) = held(&dir, &s, &ids);
+    assert!(says(&h, BOTH_SIDES));
+    gate.0.open();
+    wait_for_workers(&mut h);
+    assert!(says(&h, BOTH_SIDES));
+    pick(&mut h, BOXES);
+    assert!(!says(&h, BOTH_SIDES), "a box is the same from both sides");
+    pick(&mut h, SHAPES);
+    run(&s, "job.set_mirror", json!({ "mirror": "layout" }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(!says(&h, BOTH_SIDES));
 }
 
 /// The choice fits into the card, so nothing is cut off at the window's edge.

@@ -31,8 +31,10 @@ use super::state::{
     Then,
 };
 use super::stored;
+use crate::begun;
 use crate::cutlog::{self, JobEnd, Target};
 use crate::earlier::{self, ahead::Ahead};
+use crate::locks::RunLock;
 use crate::machine_tools::{ToolIn, setup_is_in};
 use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
 use crate::outlines;
@@ -489,6 +491,9 @@ pub struct JobRunner {
     tools_put_in: std::sync::atomic::AtomicU64,
     /// The clock of the time left ([`JobRunner::set_clock`]).
     clock: Mutex<Clock>,
+    /// Says that this FlatCraft is still there, for the notes of the jobs it
+    /// cuts ([`begun`]). Taken with the first one.
+    run_lock: Mutex<Option<RunLock>>,
     me: Weak<JobRunner>,
 }
 
@@ -633,6 +638,7 @@ impl JobRunner {
             byte_log: Arc::default(),
             tools_put_in: std::sync::atomic::AtomicU64::new(0),
             clock: Mutex::new(Arc::new(Instant::now)),
+            run_lock: Mutex::default(),
             me: me.clone(),
         })
     }
@@ -2019,9 +2025,15 @@ impl JobRunner {
         let before = self.is_in(&named, i);
         let asked = check::hand_actions(&before, &named, i);
         // The job before it may have been ticked since it was planned.
+        let knife_on_mat = begun::is_noted(job);
         let ahead = || {
-            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder);
-            dir.and_then(|dir| Ahead::now(job, dir))
+            let dir = self.config_dir.as_deref().filter(|_| i == 0 && !folder)?;
+            // Another FlatCraft may have crashed in the middle of a cut.
+            if knife_on_mat && begun::take_in_more(dir) {
+                self.tools_put_in
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+            Ahead::now(job, dir)
         };
         let mut ticks = self.lock().ticks;
         let earlier = ahead();
@@ -2390,6 +2402,11 @@ impl JobRunner {
                         break;
                     }
                 }
+                drop(g);
+                // The next step may wait for the person for hours.
+                if reached && i + 1 < job.steps.len() {
+                    self.note(id, job);
+                }
             }
         }
         // The job is over: the connection closes before it is shown as
@@ -2455,6 +2472,22 @@ impl JobRunner {
                     if let Some(e) = self.lock().entry(id) {
                         e.not_ticked = Some(why);
                     }
+                }
+            }
+        }
+        // Last, so a crash before it gives the job once and not never. When
+        // the log could not be written the note stays: the next start has all
+        // it needs to do it then.
+        if ran
+            && (logged.is_some() || !reached)
+            && let Some(dir) = &self.config_dir
+        {
+            let entry = self.lock().entry(id).map(|e| e.entry_id.clone());
+            if let Some(entry) = entry {
+                begun::remove(dir, &entry);
+                // That of the note, when nothing went out after all.
+                if !reached {
+                    outlines::remove(dir, &[entry]);
                 }
             }
         }
@@ -2567,7 +2600,11 @@ impl JobRunner {
                             entry: entry.clone(),
                         });
                 }));
-                let mut ctl = Control { runner: self, id };
+                let mut ctl = Control {
+                    runner: self,
+                    id,
+                    job,
+                };
                 let before = std::mem::replace(reached, true);
                 let sent = transport.send_job(checked, &name, &mut log, &mut ctl);
                 if let Err(
@@ -2658,13 +2695,56 @@ impl JobRunner {
         })
     }
 
-    /// The cut log entry of a job that ran, and what its machine now
-    /// remembers. `reached`: something of it may be in the machine.
-    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd, reached: bool) {
+    /// Writes down that job `id` is cut and what of it was cut up to now
+    /// ([`begun`]), for the case that this FlatCraft does not see its end.
+    /// The job goes on whatever happens in here. Never with the state lock.
+    fn note(&self, id: JobId, job: &FrozenJob) {
         let Some(dir) = &self.config_dir else { return };
+        if !begun::is_noted(job) {
+            return;
+        }
+        outlines::guarded(|| {
+            if let Err(e) = self.try_note(dir, id, job) {
+                say_on_stderr!(
+                    "warning: the job is cut, but FlatCraft cannot note that. If it is closed before the job ends, the job is not among the earlier cuts: {e}"
+                );
+            }
+        });
+    }
+
+    fn try_note(&self, dir: &Path, id: JobId, job: &FrozenJob) -> Result<(), stored::WriteError> {
+        let run = {
+            let mut lock = self.run_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            match &mut *lock {
+                Some(run) => run.id.clone(),
+                none => none.insert(RunLock::take(dir)?).id.clone(),
+            }
+        };
+        let end = JobEnd::closed_while_cut();
+        let Some(mut ended) = self.ended(id, job, MachineKind::Usb, &end, true) else {
+            return Ok(());
+        };
+        for state in &mut ended.steps {
+            if *state == StepState::Running {
+                *state = StepState::Failed;
+            }
+        }
+        let entry = entry::of(dir, job, ended, self.machine(&job.machine).as_ref());
+        begun::write(dir, job, &run, entry)
+    }
+
+    /// What the log says of job `id` when it ends as `end` now.
+    fn ended(
+        &self,
+        id: JobId,
+        job: &FrozenJob,
+        kind: MachineKind,
+        end: &JobEnd,
+        reached: bool,
+    ) -> Option<entry::Ended> {
         let (steps, files, machine_name, saved, entry_id) = {
             let mut g = self.lock();
-            let Some(e) = g.entry(id) else { return };
+            let e = g.entry(id)?;
             (
                 e.steps.clone(),
                 e.files.clone(),
@@ -2686,8 +2766,7 @@ impl JobRunner {
             Some(again) => again.unsaved_changes,
             None => saved.is_none() && job.path.is_some() && job.at_click.is_some_and(|d| d.dirty),
         };
-        let machine = self.machine(&job.machine);
-        let ended = entry::Ended {
+        Some(entry::Ended {
             id: entry_id,
             document,
             path: saved.or_else(|| job.path.clone()),
@@ -2701,7 +2780,18 @@ impl JobRunner {
             },
             end: end.clone(),
             reached: (kind == MachineKind::Usb).then_some(reached),
+        })
+    }
+
+    /// The cut log entry of a job that ran, and what its machine now
+    /// remembers. `reached`: something of it may be in the machine.
+    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd, reached: bool) {
+        let Some(dir) = &self.config_dir else { return };
+        let Some(ended) = self.ended(id, job, kind, end, reached) else {
+            return;
         };
+        let steps = ended.steps.clone();
+        let machine = self.machine(&job.machine);
         let entry = entry::of(dir, job, ended, machine.as_ref());
         // The entry first: a cut that happened is in the log whatever
         // happens to its data. A crash between the two leaves an entry
@@ -2717,9 +2807,13 @@ impl JobRunner {
             Ok(()) => Ok(entry.id.clone()),
             Err(e) => {
                 say_on_stderr!("warning: the job ran, but the cut log could not be written: {e}");
-                // Without an entry it leaves no outline and gets no tick
-                // ([`earlier`]).
+                // Without an entry it gets no tick now ([`earlier`]). Its
+                // note stays, and the next start makes both of it.
+                let noted = || begun::path(dir, &entry.id).is_some_and(|p| p.is_file());
                 let not_earlier = match kind == MachineKind::Usb && reached {
+                    true if begun::is_noted(job) && noted() => {
+                        ", so it becomes an earlier cut of its sheet at the next start of FlatCraft"
+                    }
                     true => ", so it is not among the earlier cuts of its sheet either",
                     false => "",
                 };
@@ -2739,7 +2833,7 @@ impl JobRunner {
         // The last step that ran is what the machine holds now.
         let last = steps
             .iter()
-            .rposition(|(_, s)| *s != StepState::Pending)
+            .rposition(|s| *s != StepState::Pending)
             .unwrap_or(0);
         let setup = check::setup_after(&self.with_its_blades(job), last);
         // On a machine with a list of tools the start of the step noted the
@@ -2872,6 +2966,7 @@ fn write_export(
 struct Control<'a> {
     runner: &'a JobRunner,
     id: JobId,
+    job: &'a FrozenJob,
 }
 
 impl Control<'_> {
@@ -2938,6 +3033,10 @@ impl RunControl for Control<'_> {
             }
             g = self.runner.wait(g);
         }
+    }
+
+    fn begins(&mut self) {
+        self.runner.note(self.id, self.job);
     }
 
     fn watching(&mut self, w: EndWatch) {

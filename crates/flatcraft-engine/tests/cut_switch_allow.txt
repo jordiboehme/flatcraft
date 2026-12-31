@@ -31,6 +31,7 @@ flatcraft-engine/src/jobs/state.rs | .filter(|o| o.cut_enabled) | 1 | The shapes
 flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.visible && b.cut_enabled) || a.keep != b.keep { | 1 | would_weld reads the derived JobObject values.
 flatcraft-engine/src/export/mod.rs | if is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) { | 1 | is_exported gets the derived JobObject value (and greyed_by or overflow_of on its own).
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
+flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled && !crate::bridge::is_bridge(o)) | 1 | Whether a mirror in place moves a pair: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | .filter(|o| o.cut_enabled && !crate::bridge::is_bridge(o)) | 1 | The steps with something to cut, for the pair hints: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | doc.objects[2].cut_enabled = false; | 1 | A test sets the switch, to compare the hints' steps with a send's.
 flatcraft-engine/src/report.rs | && (limits.largest.is_none() || o.cut_enabled) | 1 | Too large for the roll: only for what is cut; reads the derived JobObject value.

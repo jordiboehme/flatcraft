@@ -30,6 +30,8 @@ pub const BOXES_MEANWHILE: &str = "Until then you see it by boxes.";
 
 /// The note after an OK that has to wait, and why OK is dimmed then.
 pub const TAKEN: &str = "The objects move when it is done.";
+/// What still runs, in the question before quitting.
+pub const ARRANGING: &str = "Arranging by shape...";
 
 /// What the window says when something else was picked after such an OK.
 pub const DROPPED: &str = "Arrange once stopped, because you picked something else. Nothing moved.";
@@ -139,6 +141,11 @@ impl ShapePreview {
     /// It is worked out, or OK waits to be stored.
     pub fn busy(&self) -> bool {
         self.running.is_some() || self.queued.is_some() || self.taken.is_some()
+    }
+
+    /// OK is taken and not stored yet.
+    pub fn ok_waits(&self) -> bool {
+        self.taken.is_some()
     }
 
     /// What is wanted now.

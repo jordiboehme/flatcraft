@@ -82,6 +82,7 @@ pub fn ended(end: &JobEnd, drawn: bool) -> &'static str {
         JobEnd::Done => CUT,
         JobEnd::Stopped => STOPPED,
         JobEnd::CancelledAtPlotter => CANCELLED,
+        end if end.is_unknown() => cutlog::CLOSED_WHILE_CUT,
         JobEnd::Failed { .. } => FAILED,
     }
 }
@@ -420,7 +421,12 @@ impl Picker {
         let why = offer.usable.as_ref().err();
         // What is ticked can always be unticked.
         let free = on || why.is_none();
-        let size = vec2(ui.available_width(), metrics::PICKER_ROW);
+        // What is said of a job without a known end takes two lines.
+        let more = match why.is_none() && offer.end.is_unknown() {
+            true => metrics::line_height(ui, &metrics::secondary()),
+            false => 0.0,
+        };
+        let size = vec2(ui.available_width(), metrics::PICKER_ROW + more);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let r = ui.interact(rect, id, Sense::click());
         let job = self.name_of(offer);
@@ -435,7 +441,9 @@ impl Picker {
         let ends = ended(&offer.end, drawn);
         let date = when(&offer.date, now, tz);
         let what = match &offer.end {
-            JobEnd::Failed { reason } => format!("{date}\n{ends}\n{reason}\n\n"),
+            JobEnd::Failed { reason } if !offer.end.is_unknown() => {
+                format!("{date}\n{ends}\n{reason}\n\n")
+            }
             _ => format!("{date}\n{ends}\n\n"),
         };
         let what = crate::ui::groups::with_note("", &what) + ROW_CARD;
@@ -514,7 +522,7 @@ impl Picker {
             metrics::line_height(ui, &big),
             metrics::line_height(ui, &small),
         );
-        let tall = a + 2.0 * (b + metrics::SPACE_2);
+        let tall = a + 2.0 * (b + metrics::SPACE_2) + more;
         ui.add_space(((words.height() - tall) / 2.0).max(0.0));
         let mut say = |text: &str, font: egui::FontId, ink| {
             let text = RichText::new(text).font(font).color(ink);
@@ -522,7 +530,13 @@ impl Picker {
         };
         say(&job, big, dim(t.text));
         say(&date, small.clone(), t.text_dim);
-        say(why.map_or(ends, String::as_str), small, t.text_dim);
+        let last = why.map_or(ends, String::as_str);
+        if more > 0.0 {
+            let text = RichText::new(last).font(small).color(t.text_dim);
+            ui.add(egui::Label::new(text).selectable(false).wrap());
+        } else {
+            say(last, small, t.text_dim);
+        }
         r
     }
 
@@ -644,6 +658,12 @@ mod tests {
         assert_eq!(ended(&JobEnd::Done, true), DRAWN);
         assert_eq!(ended(&JobEnd::Done, false), CUT);
         assert_eq!(ended(&JobEnd::Stopped, true), STOPPED);
+        let failed = |reason: &str| JobEnd::Failed {
+            reason: reason.into(),
+        };
+        assert_eq!(ended(&failed("The cable is out"), true), FAILED);
+        let unknown = failed(cutlog::CLOSED_WHILE_CUT);
+        assert_eq!(ended(&unknown, false), cutlog::CLOSED_WHILE_CUT);
     }
 
     fn ids(of: &[&str]) -> Vec<String> {

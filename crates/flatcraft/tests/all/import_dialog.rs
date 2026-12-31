@@ -471,6 +471,28 @@ fn dropped_svg_is_imported() {
     assert_eq!(app(&h).ui.workspace, Workspace::Layout);
 }
 
+/// The files would go into the design behind the dialog.
+#[test]
+fn files_dropped_on_a_dialog_are_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = dir.path().join("a.svg");
+    std::fs::write(&a, common::SQUARE_SVG).unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    let undo = undo_len(&s);
+    common::app_mut(&mut h).ui.show_settings = true;
+    h.run_plan();
+    drop_files(&mut h, std::slice::from_ref(&a));
+    let why = "Close the open window first, then drop the files again.";
+    assert_eq!(toast_texts(&h), [why]);
+    assert_eq!(undo_len(&s), undo);
+    assert!(s.lock().unwrap().doc().document.objects.is_empty());
+    common::app_mut(&mut h).ui.show_settings = false;
+    h.run_plan();
+    drop_files(&mut h, &[a]);
+    assert_eq!(s.lock().unwrap().doc().document.objects.len(), 1);
+}
+
 #[test]
 fn dropped_files_that_fail_are_listed_in_one_toast() {
     let dir = tempfile::tempdir().unwrap();

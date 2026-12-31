@@ -330,6 +330,29 @@ fn the_reset_mark_is_saved_before_the_first_job_byte() {
     assert!(!r.marked_on_disk(), "and the clean end clears it");
 }
 
+/// Through the transport of the app: the question before the job is no cut,
+/// and with its first byte the job is noted with its outline.
+#[test]
+fn a_job_is_noted_right_before_its_first_byte() {
+    use flatcraft_engine::{begun, outlines};
+    let mut r = rig();
+    let files =
+        |dir: &std::path::Path| std::fs::read_dir(dir).map_or(0, |files| files.flatten().count());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (to, dir) = (Arc::clone(&seen), r.config.path().to_path_buf());
+    r.finder.on_write(PORT, move |bytes| {
+        let now = [begun::DIR, outlines::DIR].map(|of| files(&dir.join(of)));
+        to.lock().unwrap().push((bytes == ESC_ENQ, now));
+    });
+    let id = r.send(Origin::User);
+    assert_eq!(r.start_and_finish(id), JobState::Done);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0], (true, [0, 0]));
+    let job: Vec<_> = seen.iter().filter(|(asks, _)| !asks).collect();
+    assert!(!job.is_empty() && job.iter().all(|(_, now)| *now == [1, 1]));
+    assert_eq!(files(&r.config.path().join(begun::DIR)), 0);
+}
+
 #[test]
 fn done_clears_the_mark() {
     let mut r = rig();

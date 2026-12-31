@@ -22,6 +22,7 @@ macro_rules! say_on_stderr {
 
 pub mod auto_group;
 pub mod basic_shape;
+pub mod begun;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod bridge;

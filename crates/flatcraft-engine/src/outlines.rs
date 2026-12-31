@@ -5,7 +5,8 @@
 //! on the mat still shows what is cut out of it.
 //!
 //! Only jobs that went to a plotter leave one: done, stopped or failed after
-//! the send began, test cuts and calibration cuts too. A job that is not
+//! the send began, test cuts and calibration cuts too, and those that
+//! FlatCraft did not see the end of ([`crate::begun`]). A job that is not
 //! done is kept whole, with the steps that never ran. A job that was saved as
 //! a file leaves one when the person rates it ([`keep_rated`]).
 //!
@@ -34,8 +35,8 @@ use flatcraft_path::grid::segment_distance;
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
-use crate::cutlog::{self, JobEnd};
-use crate::jobs::state::{FrozenJob, Payload};
+use crate::cutlog::{self, CutEntry, JobEnd};
+use crate::jobs::state::{FrozenJob, Payload, StepState};
 use crate::jobs::stored::{
     self, Budget, PathKind, Unusable, WriteError, delete, from_json, is_old, micrometres,
     millimetres, pack, plain_id, temp_target, to_json, unfit,
@@ -169,6 +170,28 @@ pub fn write(
     entry_id: &str,
     end: &JobEnd,
 ) -> Result<(), WriteError> {
+    write_steps(config_dir, job, entry_id, end, &|_| true)
+}
+
+/// [`write`] for a job that is still being cut, logged as `entry`: only the
+/// lines of the steps it began, since nobody knows whether more will follow.
+pub(crate) fn write_begun(
+    config_dir: &Path,
+    job: &FrozenJob,
+    entry: &CutEntry,
+) -> Result<(), WriteError> {
+    let end = entry.end.as_ref().ok_or_else(|| unfit("no end"))?;
+    let begun = |i: usize| (entry.steps.get(i)).is_some_and(|s| s.state != StepState::Pending);
+    write_steps(config_dir, job, &entry.id, end, &begun)
+}
+
+fn write_steps(
+    config_dir: &Path,
+    job: &FrozenJob,
+    entry_id: &str,
+    end: &JobEnd,
+    with: &dyn Fn(usize) -> bool,
+) -> Result<(), WriteError> {
     let path = path(config_dir, entry_id).ok_or_else(|| unfit("the id is no plain name"))?;
     if !takes_room(job) {
         return Err(unfit("the job is not for a plotter"));
@@ -177,7 +200,7 @@ pub fn write(
     if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
         return Err(unfit("the folder cut-outlines is a link to another place"));
     }
-    let bytes = to_bytes(job, entry_id, end)?;
+    let bytes = to_bytes(job, entry_id, end, with)?;
     std::fs::create_dir_all(&dir)?;
     fsio::write_atomic(&path, &bytes)?;
     Ok(())
@@ -187,10 +210,16 @@ pub(crate) fn on_a_roll(job: &FrozenJob) -> bool {
     (job.steps.iter()).any(|s| s.media().is_some_and(|m| m.is_roll()))
 }
 
-fn to_bytes(job: &FrozenJob, entry_id: &str, end: &JobEnd) -> Result<Vec<u8>, WriteError> {
+/// The file, with the lines of the steps that `with` picks.
+fn to_bytes(
+    job: &FrozenJob,
+    entry_id: &str,
+    end: &JobEnd,
+    with: &dyn Fn(usize) -> bool,
+) -> Result<Vec<u8>, WriteError> {
     let first = job.steps.first().ok_or_else(|| unfit("no steps"))?;
     let mut paths = Vec::new();
-    for (step, s) in job.steps.iter().enumerate() {
+    for (step, s) in job.steps.iter().enumerate().filter(|(i, _)| with(*i)) {
         let (toolpaths, _) = s.toolpaths().ok_or_else(|| unfit("a step without lines"))?;
         for t in toolpaths.iter().filter(|t| !t.points.is_empty()) {
             let points = thinned(&t.points)
@@ -284,13 +313,15 @@ pub(crate) fn keep(config_dir: &Path, job: &FrozenJob, entry_id: &str, end: &Job
 /// Lets the oldest outlines go after the job `entry_id`. Its own stays: it is
 /// the newest one, whatever the clock says. So do those that are ticked as
 /// earlier cuts, in another window too: they are read from the file right
-/// before, and while it cannot be read none goes.
+/// before, and while it cannot be read none goes. Those of the jobs that are
+/// cut now stay as well.
 pub(crate) fn clean_up(config_dir: &Path, entry_id: &str) {
     guarded(|| {
         let Some(mut stay) = crate::earlier::ticked(config_dir) else {
             return;
         };
         stay.push(entry_id.to_string());
+        stay.extend(crate::begun::noted(config_dir));
         sweep(config_dir, &stay);
     });
 }

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::jobs::Pick;
 use flatcraft::ui::jobs::again;
 use flatcraft::ui::jobs::cut_list as list;
 use flatcraft::ui::jobs::together::{
@@ -21,6 +22,7 @@ use flatcraft::ui::{Action, Workspace, cut, cut_bar};
 use flatcraft_core::document::{Mirror, ObjectId};
 use flatcraft_device::ProfileStore;
 use flatcraft_device::link::fake::FakeFinder;
+use flatcraft_engine::cut_list::ticks::Row;
 use flatcraft_engine::cut_list::{CutDesign, CutList, Entry, EntryId, store, take};
 use flatcraft_engine::cutlog::{self, Target};
 use flatcraft_engine::jobs::JobId;
@@ -73,6 +75,17 @@ fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
 /// Puts `designs` on the list of `s`, the first on top, as rectangles of
 /// `material` on `media`. Their ids are their names in lower case.
 fn fill(s: &SharedSession, machine: &MachineId, media: &str, material: &str, designs: &[Design]) {
+    fill_of(s, machine, media, material, designs, false);
+}
+
+fn fill_of(
+    s: &SharedSession,
+    machine: &MachineId,
+    media: &str,
+    material: &str,
+    designs: &[Design],
+    two: bool,
+) {
     run(s, "job.set_media", json!({ "id": media }));
     run(s, "job.set_material", json!({ "id": material }));
     let step = s.lock().unwrap().doc().document.job.steps[0].id.0;
@@ -89,9 +102,22 @@ fn fill(s: &SharedSession, machine: &MachineId, media: &str, material: &str, des
         );
         let made = run(s, "object.import_svg", json!({ "svg": svg, "name": name }));
         let id = made["id"].as_u64().unwrap();
+        let mut only = BTreeSet::from([ObjectId(id)]);
+        if two {
+            let hole = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9mm" height="9mm" viewBox="0 0 9 9"><path d="M0 0h9v9h-9z"/></svg>"#;
+            let hole = run(
+                s,
+                "object.import_svg",
+                json!({ "svg": hole, "name": "hole" }),
+            );
+            let hole = hole["id"].as_u64().unwrap();
+            let second = run(s, "steps.add", json!({ "ids": [hole] }))["id"].clone();
+            let values = json!({ "id": second, "speed": 5, "force": 10, "passes": 1 });
+            run(s, "steps.set", values);
+            only.insert(ObjectId(hole));
+        }
         let taken = {
             let s = s.lock().unwrap();
-            let only = BTreeSet::from([ObjectId(id)]);
             take::snapshot(&s, s.doc().id(), Some(only), Some(&machine.0)).unwrap()
         };
         let (entry, design, picture) = taken.finish().unwrap();
@@ -116,10 +142,15 @@ struct Window {
 
 /// Jobs with `designs` on the list for the test machine.
 fn window(media: &str, material: &str, designs: &[Design]) -> Window {
+    window_of(media, material, designs, false)
+}
+
+/// [`window`], with `two` of designs with a second step that has a hole.
+fn window_of(media: &str, material: &str, designs: &[Design], two: bool) -> Window {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let machine = test_machine(&s);
-    fill(&s, &machine, media, material, designs);
+    fill_of(&s, &machine, media, material, designs, two);
     let (mut h, clock) = harness_with_clock(&dir, s.clone());
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
@@ -400,6 +431,200 @@ fn ticks_of_a_job_that_broke_off_come_with_a_warning() {
     assert!(back_note(&view.name, Some(&view)).ends_with(LOOK));
     view.steps = of(StepState::Pending, StepState::Pending);
     assert!(!back_note(&view.name, Some(&view)).contains(LOOK));
+}
+
+/// [`common::held::Hold`] on which a job can run again.
+struct Repeats(common::held::Hold, std::path::PathBuf);
+
+impl flatcraft_engine::jobs::TransportFactory for Repeats {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        self.0.open(machine, profile, folder, estimate_s)
+    }
+
+    fn profile_now(&self, machine: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
+        common::held::preset_now(&self.1, machine)
+    }
+}
+
+/// A job of `designs` on the test machine that was stopped while it was cut:
+/// its pieces are back, and its log entry.
+fn broken_off(media: &str, designs: &[Design]) -> (Window, common::held::Hold, String) {
+    broken_off_of(media, designs, false)
+}
+
+/// [`broken_off`], with `two` of designs that are cut in two steps.
+fn broken_off_of(
+    media: &str,
+    designs: &[Design],
+    two: bool,
+) -> (Window, common::held::Hold, String) {
+    let mut w = window_of(media, CARD, designs, two);
+    let hold = common::held::Hold::default();
+    let transports = Repeats(hold.clone(), w.dir.path().into());
+    w.s.lock().unwrap().use_transports(Box::new(transports));
+    w.tick_all(designs);
+    w.press(CUT);
+    let id = waits_at_its_check(&mut w);
+    let runner = common::held::runner(&w.s);
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(
+        &mut w.h,
+        "the job runs",
+        |_| matches!(runner.get(id).unwrap().state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    runner.stop(id);
+    step_until(&mut w.h, "the ticks are back", |h| {
+        notes(h, "ticked again") == 1
+    });
+    steps(&mut w.h, 5);
+    let entry = runner.get(id).unwrap().cut_log_entry.unwrap();
+    (w, hold, entry)
+}
+
+/// Takes "Run it again" for the job `entry`; the new job at its check.
+fn run_it_again(w: &mut Window, entry: &str) -> JobId {
+    app_mut(&mut w.h).ui.jobs.picked = Some(Pick::new(RowKey::Entry(entry.into()), None));
+    asked_again(w)
+}
+
+/// [`run_it_again`] for what is picked.
+fn asked_again(w: &mut Window) -> JobId {
+    w.rest();
+    let before = w.jobs().len();
+    w.h.run_plan();
+    w.press(again::RUN_AGAIN);
+    let s = w.s.clone();
+    let newest = |s: &SharedSession| common::held::runner(s).jobs().pop().unwrap();
+    step_until(&mut w.h, "the job is there again", |h| {
+        common::held::runner(&s).jobs().len() > before
+            && app(h).ui.jobs.running_again.is_none()
+            && matches!(newest(&s).state, JobState::Waiting(_))
+    });
+    w.h.run_plan();
+    newest(&s).id
+}
+
+fn runs_to_its_end(w: &mut Window, id: JobId) {
+    let runner = common::held::runner(&w.s);
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(&mut w.h, "the job is done", |_| {
+        runner.get(id).unwrap().state == JobState::Done
+    });
+    steps(&mut w.h, 5);
+}
+
+/// Its pieces are back on the list. Cut by "Run it again" they must not be
+/// asked for a second time.
+#[test]
+fn run_it_again_counts_the_pieces_that_came_back() {
+    // 6 of 8 fit.
+    let (mut w, hold, entry) = broken_off(MAT, &LARGE);
+    assert_eq!((w.ticked(), w.on_disk("Rocket").left), (1, None));
+    let id = run_it_again(&mut w, &entry);
+    hold.release();
+    runs_to_its_end(&mut w, id);
+    assert_eq!((w.ticked(), w.on_disk("Rocket").left), (1, Some(2)));
+    assert_eq!(notes(&w.h, "ticked again"), 1, "only of the first job");
+    // Nothing comes off for a job that ended well.
+    let done = w.jobs().pop().unwrap().cut_log_entry.unwrap();
+    let id = run_it_again(&mut w, &done);
+    runs_to_its_end(&mut w, id);
+    assert_eq!((w.ticked(), w.on_disk("Rocket").left), (1, Some(2)));
+
+    // All of them fit: the ticks go as after "Cut together".
+    let (mut w, hold, entry) = broken_off(ROLL, &THREE);
+    assert_eq!(w.ticked(), 3);
+    // It breaks off once more, and then it ends well.
+    let id = run_it_again(&mut w, &entry);
+    common::held::runner(&w.s).cancel(id);
+    w.h.run_plan();
+    assert_eq!(w.ticked(), 3);
+    let id = run_it_again(&mut w, &entry);
+    hold.release();
+    runs_to_its_end(&mut w, id);
+    assert_eq!(w.ticked(), 0);
+    assert_eq!(w.on_disk("Rocket").left, None);
+}
+
+/// The person changed the list since the job broke off.
+#[test]
+fn run_it_again_takes_no_more_than_the_list_asks_for() {
+    let (mut w, hold, entry) = broken_off(ROLL, &THREE);
+    type_into(&mut w.h, "Rocket", "3");
+    w.h.key_press(Key::Enter);
+    type_into(&mut w.h, "Star", "5");
+    w.h.key_press(Key::Enter);
+    w.h.run_plan();
+    w.press(&list::remove_name("Moon"));
+    let id = run_it_again(&mut w, &entry);
+    hold.release();
+    runs_to_its_end(&mut w, id);
+    assert_eq!(w.on_disk("Rocket").left, None);
+    assert_eq!(w.on_disk("Star").left, Some(2));
+    let ticked = app(&w.h).ui.jobs.cut.ticks.ticked().to_vec();
+    assert_eq!(ticked, [Row::Entry(EntryId("star".into()))]);
+    let list = CutList::load(w.dir.path());
+    assert!(list.entries().iter().all(|e| e.name != "Moon"));
+}
+
+/// Whether the card of the job `id`, or of the entry it became, says that its
+/// pieces stay on the cut list.
+fn says_they_stay(w: &mut Window) -> bool {
+    let rows = &app(&w.h).ui.jobs.rows;
+    let row = rows.iter().find(|r| r.again_of.is_some()).unwrap();
+    let name = row.name.clone();
+    let nodes: Vec<_> =
+        w.h.query_all_by_label(&name)
+            .map(|n| n.rect().center())
+            .collect();
+    nodes
+        .into_iter()
+        .any(|at| card_says(&mut w.h, at, "Its pieces stay on the cut list."))
+}
+
+/// After a restart nobody knows any more what came back from the job.
+#[test]
+fn run_it_again_says_when_the_pieces_stay_on_the_list() {
+    let (mut w, hold, entry) = broken_off(ROLL, &THREE);
+    let mut later = next_start(w.dir.path());
+    let ctx = later.h.ctx.clone();
+    ctx.global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let transports = Repeats(hold.clone(), later.dir.path().into());
+    later.s.lock().unwrap().use_transports(Box::new(transports));
+    // This run counts them.
+    let id = run_it_again(&mut w, &entry);
+    assert!(!says_they_stay(&mut w));
+    hold.release();
+    runs_to_its_end(&mut w, id);
+    assert!(!says_they_stay(&mut w));
+
+    let id = run_it_again(&mut later, &entry);
+    assert!(says_they_stay(&mut later));
+    runs_to_its_end(&mut later, id);
+    assert!(says_they_stay(&mut later));
+    // Not without its designs on the list.
+    for (name, ..) in THREE {
+        later.press(&list::remove_name(name));
+    }
+    assert!(!says_they_stay(&mut later));
+}
+
+/// One step of several cuts no piece whole.
+#[test]
+fn one_step_again_says_that_the_pieces_stay_on_the_list() {
+    let (mut w, hold, entry) = broken_off_of(ROLL, &THREE, true);
+    app_mut(&mut w.h).ui.jobs.picked = Some(Pick::new(RowKey::Entry(entry.clone()), Some(0)));
+    let id = asked_again(&mut w);
+    hold.release();
+    runs_to_its_end(&mut w, id);
+    assert!(says_they_stay(&mut w));
+    assert_eq!(w.ticked(), 3);
 }
 
 /// Nothing went out: one note with the reason, and the row is as before the

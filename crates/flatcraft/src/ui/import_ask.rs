@@ -108,6 +108,23 @@ impl ImportAsks {
         self.current.as_ref().is_some_and(|a| !a.open) || !self.next.is_empty()
     }
 
+    /// What is looked at, for the question before quitting; `None` when no
+    /// file is.
+    pub fn looks_into(&self) -> Option<String> {
+        if !self.looking() {
+            return None;
+        }
+        let (asks, waiting) = (self.current.iter(), self.next.iter());
+        let files: Vec<&Path> = asks
+            .flat_map(|a| a.files.iter().map(|f| f.path.as_path()))
+            .chain(waiting.flat_map(|r| r.files.iter().map(PathBuf::as_path)))
+            .collect();
+        Some(match files.as_slice() {
+            [one] => format!("Looking into {}", display_name(one)),
+            files => format!("Looking into {} files", files.len()),
+        })
+    }
+
     /// True while a dialog is up: the window, or the one that says the files
     /// are looked at.
     pub fn shows(&self) -> bool {
@@ -1240,7 +1257,9 @@ impl FlatCraftApp {
                 ask.want_pictures(ctx, &t);
                 answer
             }
-            Some(ask) if ask.slow => ask.show_looking(ctx, &t),
+            // The question before closing stands alone: this window would come
+            // over it and take its keys.
+            Some(ask) if ask.slow && self.ui.unsaved.is_none() => ask.show_looking(ctx, &t),
             _ => None,
         };
         match answer {

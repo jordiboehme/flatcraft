@@ -45,13 +45,15 @@
 //! restore lines of entries and the result lines `read` counts never leave
 //! the log, since the material tips read only the log.
 //!
-//! Three more folders stand beside the log, with files named by entry id:
+//! Four more folders stand beside the log, with files named by entry id:
 //! the pictures of the jobs (`cut-log-thumbnails/`, [`THUMBNAIL_DIR`]), what
 //! the jobs in Recent need to run again (`recent-jobs/`,
 //! [`crate::jobs::stored`]) and where the jobs of a plotter cut
 //! (`cut-outlines/`, [`crate::outlines`]). The second is deleted as soon as
 //! Recent does not show the job any more or the person removes it; its log
-//! line stays. The third stays longer, but goes with a removal too.
+//! line stays. The third stays longer, but goes with a removal too. The
+//! fourth (`cutting/`, [`crate::begun`]) has a note for each job that is cut
+//! right now, and becomes a line here when FlatCraft does not see the end.
 //!
 //! A line that cannot be read (a crash cut it short, a hand edit broke it)
 //! is skipped and named in [`CutLog::diagnostics`]; the rest of the log
@@ -137,6 +139,20 @@ pub enum JobEnd {
     /// The person cancelled the job on the plotter's own panel: never
     /// rated ([`CANCELLED_NOT_RATED`]).
     CancelledAtPlotter,
+}
+
+impl JobEnd {
+    /// The end of a job that FlatCraft did not see the end of.
+    pub(crate) fn closed_while_cut() -> Self {
+        Self::Failed {
+            reason: CLOSED_WHILE_CUT.into(),
+        }
+    }
+
+    /// Whether nobody knows how the job ended ([`CLOSED_WHILE_CUT`]).
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Failed { reason } if reason == CLOSED_WHILE_CUT)
+    }
 }
 
 /// One step of a logged job, with the settings it ran with.
@@ -234,6 +250,14 @@ pub const PEN_NOT_RATED: &str = "This job only drew with the pen, so there is no
 /// Why a job that did not finish cannot be rated.
 pub const NOT_DONE_NOT_RATED: &str =
     "This job did not finish, so its cut cannot be rated. Send it again and rate that one.";
+
+/// Why a job failed that FlatCraft did not see the end of: it crashed, was
+/// killed or was closed meanwhile ([`crate::begun`]). A reason and not an end
+/// of its own ([`JobEnd`]), so FlatCraft 0.5.0 reads the line and says the
+/// same. This text is saved data: it is in people's cut logs, and
+/// [`JobEnd::is_unknown`] compares it. Never change it.
+pub const CLOSED_WHILE_CUT: &str =
+    "FlatCraft was closed while this was cut. Maybe not all of it is cut.";
 
 /// Why a job cancelled on the plotter's own panel cannot be rated.
 pub const CANCELLED_NOT_RATED: &str =
@@ -625,6 +649,9 @@ impl CutEntry {
         }
         if self.end == Some(JobEnd::CancelledAtPlotter) {
             return Err(CANCELLED_NOT_RATED);
+        }
+        if self.end.as_ref().is_some_and(JobEnd::is_unknown) {
+            return Err(CLOSED_WHILE_CUT);
         }
         if self.end != Some(JobEnd::Done) {
             return Err(NOT_DONE_NOT_RATED);
@@ -3656,6 +3683,17 @@ mod tests {
         assert!(log.get("c0").is_none(), "the log was compacted");
         assert!((0..100).all(|i| log.get(&format!("s{i}")).is_some()));
         assert!(archived(dir.path(), 2025).is_empty());
+    }
+
+    /// It is in the logs of people: with other words those jobs would be plain
+    /// failures ([`JobEnd::is_unknown`]).
+    #[test]
+    fn the_words_of_an_unknown_end_never_change() {
+        assert_eq!(
+            CLOSED_WHILE_CUT,
+            "FlatCraft was closed while this was cut. Maybe not all of it is cut."
+        );
+        assert!(JobEnd::closed_while_cut().is_unknown());
     }
 
     #[test]

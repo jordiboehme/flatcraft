@@ -95,6 +95,10 @@ pub struct Earlier {
     /// When it ended, in seconds since 1970; `None` when the log does not
     /// have it any more.
     pub at: Option<i64>,
+    /// It is known that it was not done.
+    pub broke_off: bool,
+    /// The job itself, when it is of this run.
+    pub job: Option<JobId>,
 }
 
 /// Where a row's job is.
@@ -324,10 +328,14 @@ fn earlier(log: &CutLog, of: &str, document: &str, path: Option<&Path>) -> Earli
         Some(e) => Earlier {
             name: person_name(&e.document, e.path.is_some()),
             at: Some(seconds(Some(&e.date))).filter(|at| *at > 0),
+            broke_off: e.end.as_ref().is_some_and(|end| *end != JobEnd::Done),
+            job: None,
         },
         None => Earlier {
             name: person_name(document, path.is_some()),
             at: None,
+            broke_off: false,
+            job: None,
         },
     }
 }
@@ -437,7 +445,12 @@ pub fn build(input: TreeInput<'_>, cleared: &HashSet<RowKey>) -> Vec<JobRow> {
     ended.retain(|r| !cleared.contains(&r.key));
     now_rows.extend(next);
     now_rows.extend(ended);
-    now_rows.iter_mut().for_each(JobRow::cut_names);
+    for row in &mut now_rows {
+        if let (Some(of), Some(earlier)) = (&row.again_of, &mut row.earlier) {
+            earlier.job = by_entry.get(of).map(|j| j.id);
+        }
+        row.cut_names();
+    }
     now_rows
 }
 
@@ -1275,6 +1288,8 @@ pub(super) mod tests {
         let first = Earlier {
             name: "Fox at first".into(),
             at: Some(NOW - 7200),
+            broke_off: false,
+            job: None,
         };
         let job = |id| RowKey::Job(JobId(id));
         let e = |id: &str| RowKey::Entry(id.into());
@@ -1293,6 +1308,8 @@ pub(super) mod tests {
                 Some(Earlier {
                     name: "Doc second".into(),
                     at: Some(NOW - 3600),
+                    broke_off: false,
+                    job: None,
                 }),
             ),
             (
@@ -1301,6 +1318,8 @@ pub(super) mod tests {
                 Some(Earlier {
                     name: "Unsaved design".into(),
                     at: None,
+                    broke_off: false,
+                    job: None,
                 }),
             ),
         ];

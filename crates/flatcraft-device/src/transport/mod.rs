@@ -101,6 +101,11 @@ pub trait RunControl {
     fn progress(&mut self, done: f64);
     /// Blocks while the job is paused; returns `Stop` when it was stopped.
     fn checkpoint(&mut self) -> Checkpoint;
+    /// Called once per job, right before its first byte goes to a plotter:
+    /// from here on something may be cut. The job waits until it returns. No
+    /// default: a control around another one has to pass it on, or a crash in
+    /// the middle of the cut leaves no trace of it.
+    fn begins(&mut self);
     /// What the plotter does while the transport watches the end of a job
     /// after `H`. Called once each time it changes.
     fn watching(&mut self, _w: EndWatch) {}
@@ -116,6 +121,8 @@ impl RunControl for NoControl {
     fn checkpoint(&mut self) -> Checkpoint {
         Checkpoint::Go
     }
+
+    fn begins(&mut self) {}
 }
 
 pub trait Transport {

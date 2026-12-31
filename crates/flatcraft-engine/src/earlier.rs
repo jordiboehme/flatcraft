@@ -685,22 +685,44 @@ fn try_tick(
     if outlines::on_a_roll(job) {
         return Ok(false);
     }
+    let parts = parts_of(job.steps.iter().enumerate().map(|(i, s)| {
+        let state = states.get(i).copied().unwrap_or(StepState::Done);
+        ((&s.step).into(), s.step.mat_stays_loaded, state)
+    }));
+    tick_saved(config_dir, &job.machine, &job.mat_id, entry_id, &parts)
+}
+
+/// Ticks the job of the log entry `e`, which FlatCraft did not see the end of,
+/// as [`tick`] does. `stays`: for each step, whether the next one was cut on
+/// the same sheet.
+pub(crate) fn tick_logged(config_dir: &Path, e: &CutEntry, stays: &[bool]) -> Result<bool, String> {
+    let Some(machine) = &e.machine_id else {
+        return Ok(false);
+    };
+    let steps = e.steps.iter().zip(stays);
+    let parts = parts_of(steps.map(|(s, stays)| (from(s), *stays, s.state)));
+    tick_saved(config_dir, machine, &e.mat_id, &e.id, &parts)
+}
+
+fn tick_saved(
+    config_dir: &Path,
+    machine: &MachineId,
+    mat_id: &str,
+    entry_id: &str,
+    parts: &[Part],
+) -> Result<bool, String> {
     let all = match Machines::read_checked(config_dir) {
         Ok(all) => all,
         // It is off.
         Err(ReadError::Missing(_)) => return Ok(false),
         Err(e) => return Err(e.message(&config_dir.join(machines::FILE_NAME))),
     };
-    let parts = parts_of(job.steps.iter().enumerate().map(|(i, s)| {
-        let state = states.get(i).copied().unwrap_or(StepState::Done);
-        ((&s.step).into(), s.step.mat_stays_loaded, state)
-    }));
     // Off, as for most jobs: nothing is written.
-    if !tick_in(&mut all.clone(), job, entry_id, &parts) {
+    if !tick_in(&mut all.clone(), machine, mat_id, entry_id, parts) {
         return Ok(false);
     }
     let (_, written) = Machines::update(config_dir, &all, |all| {
-        tick_in(all, job, entry_id, &parts);
+        tick_in(all, machine, mat_id, entry_id, parts);
     });
     written.map(|()| true).map_err(|e| e.to_string())
 }
@@ -713,8 +735,14 @@ fn try_tick(
 /// came out for a new one, so what was ticked until then is off the mat. With
 /// another sheet between them the first one was put back, and all ticks stay.
 /// A sheet that only may be the remembered one takes no tick away.
-fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) -> bool {
-    let machine = all.list.iter_mut().find(|m| m.id == job.machine);
+fn tick_in(
+    all: &mut Machines,
+    machine: &MachineId,
+    mat_id: &str,
+    entry_id: &str,
+    parts: &[Part],
+) -> bool {
+    let machine = all.list.iter_mut().find(|m| m.id == *machine);
     let Some(earlier) = machine.map(|m| &mut m.remembered.earlier) else {
         return false;
     };
@@ -724,14 +752,14 @@ fn tick_in(all: &mut Machines, job: &FrozenJob, entry_id: &str, parts: &[Part]) 
     let was = earlier.clone();
     for p in parts.iter().filter(|p| p.begun) {
         for c in p.colours.clone().unwrap_or_else(|| vec![None]) {
-            if find(&earlier.sheets, &job.mat_id, &p.material_id, c).is_none() {
-                let new = earlier.begins(&job.mat_id, &p.material_id, c);
+            if find(&earlier.sheets, mat_id, &p.material_id, c).is_none() {
+                let new = earlier.begins(mat_id, &p.material_id, c);
                 earlier.sheets.push(new);
             }
         }
     }
     let sheets = earlier.sheets.iter_mut();
-    for sheet in sheets.filter(|e| e.mat_id == job.mat_id) {
+    for sheet in sheets.filter(|e| e.mat_id == mat_id) {
         let mut last: Option<Begun> = None;
         for b in sheets_of(entry_id, parts, &sheet.material_id, &[sheet.colour]) {
             let one_colour =

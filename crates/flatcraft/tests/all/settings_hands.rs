@@ -863,3 +863,27 @@ fn a_model_of_0_5_0_gets_its_sample() {
     assert_eq!(kept, Some(scribble(4)));
     assert!(!d.on("Apply"));
 }
+
+/// A model that is being added is lost with a quit.
+#[test]
+fn a_close_names_a_model_that_is_added() {
+    let mut d = desk();
+    d.open();
+    *d.meter.held.lock().unwrap() = true;
+    let one = files(&d, &["one.pth"]);
+    d.picker.several.lock().unwrap().push(one);
+    d.add();
+    d.meter.begun.recv_timeout(WORKER_TIMEOUT).unwrap();
+    let root = d.h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    root.or_default().events.push(egui::ViewportEvent::Close);
+    let got = capture(&mut d.h, |h| h.step());
+    assert!(got.viewport.contains(&egui::ViewportCommand::CancelClose));
+    d.h.step();
+    let note = checking("one.pth", 1, 1);
+    assert!(d.has(&format!("FlatCraft is still at it: {note}")));
+    // It is in the list then, but not kept before the person says OK.
+    d.meter.go.send(()).unwrap();
+    d.until("its row", |d| rows(d).len() == 1);
+    assert!(!app(&d.h).ui.closing && app(&d.h).ui.unsaved.is_none());
+    assert!(app(&d.h).ui.show_settings);
+}

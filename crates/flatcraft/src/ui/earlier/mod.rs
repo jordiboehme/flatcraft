@@ -933,6 +933,17 @@ impl FlatCraftApp {
             if e.reading.is_none() {
                 if std::mem::take(&mut e.again) {
                     e.failed = false;
+                    let left = around::left_behind(&lock(&self.session));
+                    if let Some(config_dir) = left {
+                        // The machines file changes with it, and the next
+                        // frame reads what is ticked then.
+                        let ctx = ctx.clone();
+                        let _ = (e.worker.0)(Box::new(move || {
+                            if around::take_in_left(&config_dir) {
+                                ctx.request_repaint();
+                            }
+                        }));
+                    }
                     let reading = Reading::of(&lock(&self.session), true);
                     e.read(ctx, reading);
                 } else if !e.failed {

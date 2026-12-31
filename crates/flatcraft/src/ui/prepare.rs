@@ -3439,7 +3439,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 let blade = s.plotter_of_step(st.document.job.primary(), p, pick);
                 let input = JobInput::from_parts_on(&st.document, blade, m, sheet.as_ref())
                     .with_seed(st.cached_cut_geometry())
-                    .with_mirror(mirror.clone());
+                    .to_be_mirrored(&st.document, mirror.clone());
                 let input = in_job(input);
                 Ok(if on_its_preset {
                     input.shared(cut_key)

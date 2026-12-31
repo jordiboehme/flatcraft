@@ -469,6 +469,13 @@ impl Issue {
         self.severity != Severity::Error
             && !self.object_ids.is_empty()
             && self.code.hiding() != Hiding::Never
+            && !self.is_only_in_the_cut()
+    }
+
+    /// True for a pair that is far enough apart in the design and not in the
+    /// cut ([`crossing_in_the_cut`]).
+    fn is_only_in_the_cut(&self) -> bool {
+        self.fixes.iter().any(|f| f.command == SET_MIRROR)
     }
 
     /// True if the hints `input` hides cover this issue.
@@ -525,6 +532,9 @@ pub(crate) fn hide_issue(list: &mut Vec<HiddenIssue>, code: Code, hint: HiddenIs
         list.sort();
     }
 }
+
+/// The command that sets how the cut is mirrored.
+const SET_MIRROR: &str = "job.set_mirror";
 
 /// The commands that hide a hint.
 const IGNORE_ISSUE: &str = "document.ignore_issue";
@@ -1306,9 +1316,10 @@ fn check_light_until(
         }
     }
     report.issues.extend(overflow_issues(input, ids));
+    let sides = Sides::of(input);
     report
         .issues
-        .extend(pair_issues(input, ids, &limits, skip, stop)?);
+        .extend(pair_issues(&sides, ids, &limits, skip, stop)?);
     report.issues.extend(nowhere_for(&input.cut_nowhere, ids));
     report.issues.extend(handwriting_under_a_blade(input, ids));
     report.issues.extend(on_earlier_cuts(input, ids));
@@ -1435,7 +1446,13 @@ pub fn check_selection_until(
     let n = objects.len();
     // Boxes that hold all an object cuts, without cutting it: a box too
     // large only adds an object, never leaves one out.
-    let boxes: Vec<Option<Rect>> = objects.iter().map(cutgeom::loose_bounds).collect();
+    // And one that flips counts on both sides.
+    let boxed = |o: &JobObject| {
+        let b = cutgeom::loose_bounds(o)?;
+        let axis = input.in_place.as_ref().and_then(|p| p.flip.axes.get(&o.id));
+        Some(axis.map_or(b, |x| b.union(reflected(b, *x))))
+    };
+    let boxes: Vec<Option<Rect>> = objects.iter().map(boxed).collect();
     let near = |a: Option<Rect>, b: Option<Rect>, by: f64| matches!((a, b), (Some(a), Some(b)) if a.inflate(by, by).overlaps(b));
     // Merged and visible outlines are cut with the objects over them,
     // and those with theirs: a walk from every needed object.
@@ -3658,6 +3675,100 @@ fn drawn(input: &JobInput, o: &JobObject) -> bool {
 /// A pair inside a group, and whether its hint is turned off.
 type GroupPair = ([ObjectId; 2], bool);
 
+/// `b` on the other side of the vertical line at `x`.
+fn reflected(b: Rect, x: f64) -> Rect {
+    Rect::new(2.0 * x - b.x1, b.y0, 2.0 * x - b.x0, b.y1)
+}
+
+/// The job as it is cut, and the design where the cut mirrors each group in
+/// place and that may bring two objects together or apart.
+struct Sides<'a> {
+    cut: std::borrow::Cow<'a, JobInput>,
+    design: Option<std::borrow::Cow<'a, JobInput>>,
+}
+
+impl<'a> Sides<'a> {
+    fn of(input: &'a JobInput) -> Self {
+        use std::borrow::Cow;
+        let own = Cow::Borrowed(input);
+        let moves = |p: &&crate::job::InPlace| moves_a_pair(input, &p.flip);
+        let Some(in_place) = input.in_place.as_ref().filter(moves) else {
+            return Self {
+                cut: own,
+                design: None,
+            };
+        };
+        let other = Cow::Owned(input.turned_in_place(&in_place.flip));
+        let (cut, design) = match in_place.done {
+            true => (own, other),
+            false => (other, own),
+        };
+        Self {
+            cut,
+            design: Some(design),
+        }
+    }
+}
+
+/// Whether `flip` can change how two objects lie to each other: they flip
+/// across different lines, and on one of their sides they are near.
+fn moves_a_pair(input: &JobInput, flip: &crate::mirror::CutFlip) -> bool {
+    let cut = input.cut_geometry();
+    let reach = gap_limit_mm(Limits::of(input).min_feature_mm) / 2.0;
+    let (axes, boxes): (Vec<Option<f64>>, Vec<Rect>) = input
+        .objects
+        .iter()
+        .filter(|o| o.visible && o.cut_enabled && !crate::bridge::is_bridge(o))
+        .filter_map(|o| {
+            let b = cut.bounds(o.id)?;
+            let axis = flip.axes.get(&o.id).copied();
+            let both = axis.map_or(b, |x| b.union(reflected(b, x)));
+            Some((axis, both.inflate(reach, reach)))
+        })
+        .unzip();
+    touching_boxes(&boxes)
+        .into_iter()
+        .any(|(i, j)| axes[i] != axes[j])
+}
+
+/// The pairs that are far enough apart in the design and meet in the cut,
+/// which mirrors each group in place, for the plan of that cut. The other
+/// pairs are for the check of the design ([`check`]).
+pub(crate) fn crossing_in_the_cut(input: &JobInput) -> Vec<Issue> {
+    if input.in_place.as_ref().is_none_or(|p| !p.done) {
+        return Vec::new();
+    }
+    let sides = Sides::of(input);
+    if sides.design.is_none() {
+        return Vec::new();
+    }
+    let all = pair_issues(&sides, None, &Limits::of(input), &|_, _| false, &|| false);
+    let mut all = all.unwrap_or_default();
+    all.retain(Issue::is_only_in_the_cut);
+    all
+}
+
+/// What becomes of two objects that overlap; `pen`: they are drawn.
+fn cuts_both(pen: bool) -> &'static str {
+    match pen {
+        true => "the pen draws both, one over the other",
+        false => "the knife cuts through both",
+    }
+}
+
+/// The hint about a pair that only the cut brings together.
+const IN_PLACE_HINT: &str = "Set Mirror to Whole layout, then everything keeps its place to each other. Or move the two apart, or arrange the design again.";
+
+/// "Mirror the whole sheet": the answer that keeps the design as it lies.
+fn whole_sheet_fix() -> Fix {
+    Fix {
+        label: "Mirror the whole sheet".into(),
+        description: "Sets Mirror to Whole layout, so the whole cut is flipped as one piece. The design does not change. One undo step.".into(),
+        command: SET_MIRROR.into(),
+        args: json!({ "mirror": "layout" }),
+    }
+}
+
 /// The hints about pairs of objects that nearly touch or overlap, for
 /// the pairs with at least one object of `ids` (every pair when `None`),
 /// but not the pairs `skip` names.
@@ -3671,13 +3782,17 @@ type GroupPair = ([ObjectId; 2], bool);
 /// (`Document::ignored_groups`) is marked as hidden here; a pair turned off
 /// (`Document::ignored_pairs`) counts in its group's hint only when all of
 /// them are, which hides that hint too.
+///
+/// It is about the job as it is cut. A pair that meets there and not in the
+/// design gets words of its own, and nothing hides it.
 fn pair_issues(
-    input: &JobInput,
+    sides: &Sides<'_>,
     ids: Option<&[ObjectId]>,
     limits: &Limits,
     skip: &dyn Fn(ObjectId, ObjectId) -> bool,
     stop: &dyn Fn() -> bool,
 ) -> Option<Vec<Issue>> {
+    let input: &JobInput = &sides.cut;
     let cut = input.cut_geometry();
     let tolerance = limits.tolerance_mm.max(0.01);
     let limit = gap_limit_mm(limits.min_feature_mm);
@@ -3720,8 +3835,25 @@ fn pair_issues(
         l.per_bridge.keys().map(|id| l.hosts_of(*id)).collect()
     });
     let cutting = cutting_steps(input);
+    // Whether the pair is as near in the design: true without one of its own.
+    let in_design = |a: &JobObject, b: &JobObject, overlap: bool| {
+        let Some(design) = sides.design.as_deref() else {
+            return true;
+        };
+        let cut = design.cut_geometry();
+        let lines = |o: &JobObject| Lines::of(cut.pieces(o.id), tolerance);
+        let (Some(la), Some(lb)) = (lines(a), lines(b)) else {
+            return false;
+        };
+        match pair_of(&la, &lb, limit, tolerance) {
+            Some(Pair::Overlap) => true,
+            Some(Pair::Close { .. }) => !overlap,
+            None => false,
+        }
+    };
     let ctx = PairContext {
         input,
+        design: sides.design.as_deref().unwrap_or(input),
         cutting: &cutting,
         limits,
         limit,
@@ -3792,6 +3924,45 @@ fn pair_issues(
             }
             continue;
         }
+        let only_in_the_cut = match &pair {
+            Some(p) => !in_design(a, b, matches!(p, Pair::Overlap)),
+            None => false,
+        };
+        if let (true, Some(p)) = (only_in_the_cut, &pair) {
+            let names = [capitalized(&seen_name(&cut, a)), seen_name(&cut, b)];
+            let (code, how) = match p {
+                Pair::Overlap => (
+                    Code::ObjectsOverlap,
+                    format!(
+                        "overlap once each is flipped in its place, so {}",
+                        cuts_both(pen)
+                    ),
+                ),
+                Pair::Close { gap } => (
+                    Code::ObjectsClose,
+                    format!(
+                        "are only {} apart once each is flipped in its place, so the blade may tear the strip between them",
+                        mm(*gap)
+                    ),
+                ),
+            };
+            out.push(Issue {
+                code,
+                severity: match pen {
+                    true => Severity::Info,
+                    false => Severity::Warning,
+                },
+                hidden: false,
+                object_ids: vec![a.id.0, b.id.0],
+                paths: 0,
+                message: format!("{} and {} {how}.", names[0], names[1]),
+                hint: IN_PLACE_HINT.into(),
+                fixes: std::iter::once(whole_sheet_fix())
+                    .chain(move_apart_fix(&ctx, &lines_of, i, j))
+                    .collect(),
+            });
+            continue;
+        }
         match pair {
             Some(Pair::Overlap) => {
                 out.push(Issue {
@@ -3804,11 +3975,7 @@ fn pair_issues(
                         "{} and {} overlap, so {}.",
                         capitalized(&seen_name(&cut, a)),
                         seen_name(&cut, b),
-                        if pen {
-                            "the pen draws both, one over the other"
-                        } else {
-                            "the knife cuts through both"
-                        }
+                        cuts_both(pen)
                     ),
                     hint: OBJECTS_OVERLAP_HINT.into(),
                     fixes: merge_fix(input, a, b)
@@ -3908,6 +4075,8 @@ fn pair_issues(
 /// grown box and which boxes touch.
 struct PairContext<'a> {
     input: &'a JobInput,
+    /// Where the objects are for a command that moves them.
+    design: &'a JobInput,
     cutting: &'a std::collections::BTreeSet<StepId>,
     limits: &'a Limits,
     limit: f64,
@@ -4064,13 +4233,13 @@ fn move_apart_fix<'a>(
             o.unit == unit
         }
     };
-    let movers: Vec<&JobObject> = ctx.input.objects.iter().filter(|o| moves(o)).collect();
+    let movers: Vec<&JobObject> = ctx.design.objects.iter().filter(|o| moves(o)).collect();
     let any_shown = movers.iter().any(|o| o.visible);
     let start = movers
         .iter()
         .filter(|o| o.visible || !any_shown)
         .map(|o| {
-            object_bounds(ctx.input, o)
+            object_bounds(ctx.design, o)
                 .unwrap_or_else(|| Rect::from_points(o.transform.center_mm, o.transform.center_mm))
         })
         .reduce(|x, y| x.union(y))?;

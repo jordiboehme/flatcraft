@@ -1176,6 +1176,9 @@ fn note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -> Option<Stri
     .then(|| "Copies that land off the mat still arrive. The red pill tells you how many.".into())
 }
 
+/// Under Arrange once by shape while the question how to mirror is open.
+pub const BOTH_SIDES: &str = "Each shape keeps room for both sides while Mirror in Prepare has no answer, so an answer first saves material.";
+
 /// What Arrange once says: how far by shape is and what it saves, and how many
 /// objects do not fit.
 fn arrange_once_note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -> Option<String> {
@@ -1195,6 +1198,10 @@ fn arrange_once_note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -
     };
     if left > 0 {
         lines.push(did_not_fit_note(left));
+    }
+    let boxes = shown.is_some_and(|s| s.reply()["fit_used"] == "boxes");
+    if by_shape && !boxes && snap.mirror.asks() {
+        lines.push(BOTH_SIDES.into());
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }

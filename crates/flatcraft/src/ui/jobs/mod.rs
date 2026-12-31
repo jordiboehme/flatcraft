@@ -52,6 +52,8 @@ pub const FAILED: &str = "Failed";
 pub const STOPPED: &str = "Stopped";
 /// The state of a job cancelled on the plotter's touchscreen.
 pub const CANCELLED_AT_PLOTTER: &str = "Cancelled on the plotter";
+/// FlatCraft was closed while the job was cut.
+pub const END_UNKNOWN: &str = "End unknown";
 /// The first line of the card of [`CANCELLED_AT_PLOTTER`].
 const CANCELLED_WHILE_IT_RAN: &str =
     "Someone cancelled this job on the plotter's touchscreen while it ran.";

@@ -16,8 +16,9 @@
 //!   read-change-write of `machines.toml` (`Machines::update`), so a change
 //!   another process makes in between is never written over. The lock of the
 //!   cut list ([`CutListLock`]) does the same for the entries of the list.
-//! - A process that has pieces of the cut list out in a job holds a
-//!   [`RunLock`]. The entries name it, so a later start knows whether that
+//! - A process that has pieces of the cut list out in a job, or cuts one on
+//!   a plotter, holds a [`RunLock`]. The entries and the notes
+//!   ([`crate::begun`]) name it, so a later start knows whether that
 //!   process is still there ([`is_running`]). A process id would not do: the
 //!   system gives it to another program after a crash.
 
@@ -223,17 +224,44 @@ impl CutListLock {
     }
 
     fn wait_for(config_dir: &Path, most: Duration) -> Option<Self> {
-        let file = open_lock_file(&config_dir.join(LOCKS_DIR).join("cut-list.lock")).ok()?;
-        let until = Instant::now() + most;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Some(Self { file }),
-                Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(PROBE_PAUSE);
-                }
-                Err(_) => return None,
+        locked_within(config_dir, "cut-list.lock", most).map(|file| Self { file })
+    }
+}
+
+/// The lock file `name`, locked; `None` when that does not work within `most`.
+fn locked_within(config_dir: &Path, name: &str, most: Duration) -> Option<File> {
+    let file = open_lock_file(&config_dir.join(LOCKS_DIR).join(name)).ok()?;
+    let until = Instant::now() + most;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(PROBE_PAUSE);
             }
+            Err(_) => return None,
         }
+    }
+}
+
+/// Held while the notes of runs that are gone become entries of the cut log
+/// ([`crate::begun::take_in`]), so two windows that start at once do not add
+/// one twice.
+#[derive(Debug)]
+pub(crate) struct NotesLock {
+    file: File,
+}
+
+impl Drop for NotesLock {
+    fn drop(&mut self) {
+        // Unlocked before the file closes (Windows).
+        let _ = self.file.unlock();
+    }
+}
+
+impl NotesLock {
+    /// Waits as [`CutListLock::wait`] does, and `None` means the same.
+    pub(crate) fn wait(config_dir: &Path) -> Option<Self> {
+        locked_within(config_dir, "cutting.lock", CUT_LIST_WAIT).map(|file| Self { file })
     }
 }
 

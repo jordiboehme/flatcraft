@@ -193,14 +193,26 @@ pub fn catch_up(session: &Mutex<Session>, again: bool) {
 /// [`catch_up`] for the open design `doc`, else the active one.
 pub(crate) fn catch_up_in(session: &Mutex<Session>, doc: Option<u64>, again: bool) {
     let lock = || session.lock().unwrap_or_else(PoisonError::into_inner);
+    let of = |s: &Session| doc.map_or(Ok(s.active), |id| s.doc_index(id));
+    // What another FlatCraft cut that crashed meanwhile, before the ticks are
+    // read.
+    let on = {
+        let s = lock();
+        let index = of(&s)
+            .ok()
+            .filter(|i| switched_on(&s, &s.docs[*i]).is_some());
+        index.map(|_| s.config_dir.clone())
+    };
+    if let Some(config_dir) = on {
+        crate::begun::take_in_more(&config_dir);
+    }
     let mut again = again;
     // A job may end or a tick change while the files are read.
     for _ in 0..3 {
         let reading = {
             let mut s = lock();
             s.follow_machines();
-            let index = doc.map_or(Ok(s.active), |id| s.doc_index(id));
-            let Ok(index) = index else {
+            let Ok(index) = of(&s) else {
                 return;
             };
             Reading::of_design(&s, &s.docs[index], again)
@@ -212,6 +224,20 @@ pub(crate) fn catch_up_in(session: &Mutex<Session>, doc: Option<u64>, again: boo
         hand_in(&mut lock(), read);
         again = false;
     }
+}
+
+/// The config dir, when what another FlatCraft left that crashed counts for
+/// the active design ([`take_in_left`]). Cheap.
+pub fn left_behind(s: &Session) -> Option<std::path::PathBuf> {
+    switched_on(s, s.doc())?;
+    (!crate::begun::noted(&s.config_dir).is_empty()).then(|| s.config_dir.clone())
+}
+
+/// Makes earlier cuts of what a FlatCraft left that crashed in the middle of
+/// a cut; whether there was any. Slow: never on the UI thread or under the
+/// session lock. The machines follow by [`Session::follow_tools`].
+pub fn take_in_left(config_dir: &std::path::Path) -> bool {
+    crate::begun::take_in_more(config_dir)
 }
 
 /// The mat of the design `st` when it is on for its machine; `None` on a

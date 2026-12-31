@@ -4235,10 +4235,7 @@ impl flatcraft_engine::jobs::TransportFactory for NoWait {
     }
 
     fn profile_now(&self, machine: &MachineId) -> Option<flatcraft_device::PlotterProfile> {
-        let machines = Machines::read(&self.0).ok()?;
-        let preset = &machines.get(machine)?.profile_id;
-        let profiles = flatcraft_device::ProfileStore::load(&self.0.join("profiles")).ok()?;
-        profiles.plotter(preset).ok()
+        common::held::preset_now(&self.0, machine)
     }
 }
 

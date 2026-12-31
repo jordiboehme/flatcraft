@@ -1367,7 +1367,7 @@ impl FlatCraftApp {
             self.apply(ctx, vec![Action::Quit]);
         }
         let ask = !self.ui.closing
-            && (self.long.busy()
+            && (self.at_work().is_some()
                 || self.unfinished_jobs() > 0
                 || !self.dirty_docs().is_empty()
                 || !self.docs_with_words(&[]).is_empty()
@@ -1384,6 +1384,19 @@ impl FlatCraftApp {
     pub fn pump_awake(&mut self) {
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         self.awake.set(runner.knife_at_work());
+    }
+
+    /// What still runs or waits, apart from jobs, and is lost when FlatCraft
+    /// quits now: a long command, files that are looked at for an import, a
+    /// handwriting that is added, or an OK of Arrange once by shape.
+    fn at_work(&self) -> Option<String> {
+        if self.long.busy() {
+            return Some(self.long.note().unwrap_or_else(|| "Working...".into()));
+        }
+        let shapes = &self.ui.prepare.shape_preview;
+        (self.ui.import_ask.looks_into())
+            .or_else(|| self.ui.settings.handwriting.checks())
+            .or_else(|| (shapes.ok_waits()).then(|| shape_preview::ARRANGING.into()))
     }
 
     /// How many jobs are not finished (preparing, queued, waiting,
@@ -4796,7 +4809,7 @@ impl FlatCraftApp {
                     self.ui.unsaved = Some(Unsaved::QuitWords {
                         answered: Vec::new(),
                     });
-                } else if self.long.busy() {
+                } else if self.at_work().is_some() {
                     self.ui.unsaved = Some(Unsaved::Busy {
                         answered: Vec::new(),
                     });
@@ -5070,7 +5083,9 @@ impl FlatCraftApp {
             }
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
-            None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
+            None if self.at_work().is_some() => {
+                self.ui.unsaved = Some(Unsaved::Busy { answered });
+            }
             None if self.unfinished_jobs() > 0 => self.ask_about_jobs(answered, true),
             None => self.close_window(ctx),
         }
@@ -6387,10 +6402,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // A quit that waited for a long command or for jobs goes on once
     // they are done.
     match &app.ui.unsaved {
-        Some(Unsaved::Busy { answered }) if !app.long.busy() => {
+        Some(Unsaved::Busy { answered }) if app.at_work().is_none() => {
             let answered = answered.clone();
             app.ui.unsaved = None;
-            app.ask_next_or_quit(&ctx, answered);
+            // The pages of a file or a checked handwriting need the person.
+            let news = app.ui.show_settings && app.ui.settings.handwriting.has_news();
+            if !news && !app.ui.import_ask.shows() {
+                app.ask_next_or_quit(&ctx, answered);
+            }
         }
         Some(Unsaved::Jobs { answered }) => {
             let answered = answered.clone();
@@ -6427,7 +6446,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         let events = std::mem::take(&mut app.injected);
         ctx.input_mut(|i| i.events.extend(events));
     }
-    dropped_files(&ctx, &mut actions);
+    if dropped_files(&ctx, modal_dialog_open(&app.ui), &mut actions) {
+        app.toast(Toast::warning(DROP_LATER));
+    }
     let focus_event = |want: bool| {
         ctx.input(|i| {
             i.raw
@@ -7170,7 +7191,7 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
         return;
     }
     let dirty = app.dirty_docs();
-    let busy = app.long.busy();
+    let busy = app.at_work().is_some();
     let jobs = app.unfinished_jobs() > 0;
     let words = !app.docs_with_words(&[]).is_empty();
     if dirty.is_empty() && !words && !busy && !jobs {
@@ -7230,8 +7251,7 @@ pub const KEEP_OPEN_WORDS_HINT: &str =
 pub const WORDS_CLOSED: &str =
     "A project was closed, and its new words for handwriting are gone. They were not written yet.";
 /// The cards of "Quit while FlatCraft is still working?".
-pub const QUIT_BUSY_HINT: &str =
-    "Quits FlatCraft now. The import, trace or export that runs is lost.";
+pub const QUIT_BUSY_HINT: &str = "Quits FlatCraft now. The work that still runs is lost.";
 pub const STAY_BUSY_HINT: &str = "Keeps FlatCraft open, so you go on working. Nothing quits.";
 /// The title of the question before quitting with jobs that are not
 /// finished.
@@ -7316,14 +7336,14 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
     use dialog::{Dialog, Kind};
     let doc = match asked {
         Unsaved::Busy { .. } => {
-            let note = app.long.note().unwrap_or_else(|| "Working...".into());
+            let note = app.at_work().unwrap_or_else(|| "Working...".into());
             return Dialog::new(
                 "unsaved",
                 Kind::Warning,
                 "Quit while FlatCraft is still working?",
             )
             .body(format!("FlatCraft is still at it: {note}"))
-            .body("FlatCraft quits by itself when it is done. If you quit now, that work is lost: an import is not added and an export is not written.")
+            .body("FlatCraft quits by itself when it is done, unless it needs you. If you quit now, that work is lost.")
             .secondary("Quit anyway", false)
             .secondary_hint(QUIT_BUSY_HINT)
             .cancel_hint(STAY_BUSY_HINT);
@@ -7459,8 +7479,10 @@ fn follow_tips(
 }
 
 /// Files dropped on the window this frame become one action; while files
-/// hover over the window, a hint says what dropping does.
-fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
+/// hover over the window, a hint says what dropping does. While a dialog is
+/// open (`modal`) they would go into the design behind it: none is taken, and
+/// the answer is true when there were some.
+fn dropped_files(ctx: &egui::Context, modal: bool, actions: &mut Vec<Action>) -> bool {
     let (dropped, hovering) = ctx.input(|i| {
         let dropped: Vec<PathBuf> = i
             .raw
@@ -7470,7 +7492,8 @@ fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
             .collect();
         (dropped, !i.raw.hovered_files.is_empty())
     });
-    if !dropped.is_empty() {
+    let refused = modal && !dropped.is_empty();
+    if !dropped.is_empty() && !modal {
         actions.push(Action::Dropped(dropped));
     }
     if hovering {
@@ -7483,13 +7506,18 @@ fn dropped_files(ctx: &egui::Context, actions: &mut Vec<Action>) {
         // The window is dark under it in both themes.
         let ink = Tokens::dark().text;
         let font = fonts::medium(metrics::TEXT_DISPLAY);
-        let mut job = egui::text::LayoutJob::simple(DROP_HINT.into(), font, ink, f32::INFINITY);
+        let hint = if modal { DROP_LATER } else { DROP_HINT };
+        let mut job = egui::text::LayoutJob::simple(hint.into(), font, ink, f32::INFINITY);
         job.halign = egui::Align::Center;
         let galley = painter.layout_job(job);
         let top = rect.center().y - galley.size().y / 2.0;
         painter.galley(egui::pos2(rect.center().x, top), galley, ink);
     }
+    refused
 }
+
+/// Files were dropped, or are held, over an open dialog.
+pub const DROP_LATER: &str = "Close the open window first, then drop the files again.";
 
 /// What the window says while files are held over it.
 const DROP_HINT: &str =
