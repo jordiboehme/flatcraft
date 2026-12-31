@@ -1052,7 +1052,7 @@ impl Look {
         let ticked: HashSet<&str> = self.sheet.jobs.iter().map(|id| entry_of(id)).collect();
         let cuts = self.log.entries.iter().rev();
         let mut offers: Vec<Offer> = cuts
-            .filter(|e| e.reached_plotter() == Some(true))
+            .filter(|e| e.reached_plotter() == Some(true) && !e.is_cross())
             .enumerate()
             .filter(|(_, e)| here(e))
             .flat_map(|(age, e)| {

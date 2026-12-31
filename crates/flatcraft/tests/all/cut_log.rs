@@ -325,6 +325,20 @@ fn a_calibration_cut_is_not_asked_about() {
     );
 }
 
+/// The same for a cross of the assistant that lines up a mat.
+#[test]
+fn a_cross_is_not_asked_about() {
+    let (dir, s, _h) = sent_once();
+    let mut e = cutlog::read(dir.path()).entries[0].clone();
+    e.target = Target::Usb;
+    e.calibration = Some(cutlog::Calibration::Cross {
+        planned_mm: [50.0, 50.0],
+    });
+    assert!(outcome::after_send(&e, &s.lock().unwrap()).is_none());
+    let text = outcome::cut_text(&e);
+    assert!(text.contains(", cross to line up a mat, "), "{text}");
+}
+
 /// A calibration cut has no question to open, says why, and the session
 /// refuses its rating too.
 #[test]

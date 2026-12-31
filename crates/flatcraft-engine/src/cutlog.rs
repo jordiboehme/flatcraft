@@ -235,10 +235,17 @@ pub enum Calibration {
     /// A blade offset test series (`tools.offset_series`): one tile per
     /// host offset, left to right.
     OffsetSeries { offsets_mm: Vec<f64> },
+    /// A cross that finds the zero of a plotter ([`crate::assistant`]): its
+    /// centre on the grid of the mat, as it was planned.
+    Cross { planned_mm: [f64; 2] },
 }
 
 /// Why a calibration cut cannot be rated good or bad.
 pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a cut of your design, so it is not rated good or bad. Look at the tiles, pick the one that came out best and put its offset into the plotter preset in Machines, under Presets.";
+
+/// Why a cross of the assistant cannot be rated good or bad.
+pub const CROSS_NOT_RATED: &str =
+    "This was a cross to line up a mat, not a cut of your design, so it is not rated good or bad.";
 
 /// Why a test machine job cannot be rated good or bad.
 pub const TEST_NOT_RATED: &str =
@@ -592,6 +599,12 @@ impl CutEntry {
         self.calibration.is_some()
     }
 
+    /// True for a cross of the assistant that lines up a mat
+    /// ([`Calibration::Cross`]).
+    pub fn is_cross(&self) -> bool {
+        matches!(self.calibration, Some(Calibration::Cross { .. }))
+    }
+
     /// True for a job on the test machine, which cut nothing.
     pub fn is_test(&self) -> bool {
         self.target == Target::Test
@@ -635,12 +648,16 @@ impl CutEntry {
     /// Whether the person can rate this entry: a cut of a design that
     /// ended done, with at least one blade step ([`PEN_NOT_RATED`]
     /// otherwise). Calibration cuts and test machine jobs say why
-    /// themselves ([`CALIBRATION_NOT_RATED`], [`TEST_NOT_RATED`]), and so
+    /// themselves ([`CALIBRATION_NOT_RATED`], [`CROSS_NOT_RATED`],
+    /// [`TEST_NOT_RATED`]), and so
     /// does a job cancelled on the plotter ([`CANCELLED_NOT_RATED`]). A job
     /// that was saved as a file can be rated: the person cuts it later. The
     /// one guard for every way to rate: nothing makes such an entry
     /// rateable later.
     pub fn rateable(&self) -> Result<(), &'static str> {
+        if self.is_cross() {
+            return Err(CROSS_NOT_RATED);
+        }
         if self.is_calibration() {
             return Err(CALIBRATION_NOT_RATED);
         }

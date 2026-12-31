@@ -6,6 +6,7 @@
 //! `every_test_file_is_part_of_the_program` fails when the line is missing.
 
 mod alignment;
+mod assistant;
 mod auto_arrange;
 mod auto_copy;
 mod auto_group;

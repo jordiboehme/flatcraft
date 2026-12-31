@@ -185,8 +185,9 @@ fn never_kept(job: &FrozenJob) -> Option<&'static str> {
     match stored::not_kept(job)? {
         stored::NotKept::Ladder => Some(LADDER_NOT_KEPT),
         stored::NotKept::TestCut => Some(TEST_NOT_KEPT),
-        // Refused before: the Simulator saves no file.
-        stored::NotKept::Simulator => None,
+        // Refused before: the Simulator saves no file, and the assistant only
+        // cuts.
+        stored::NotKept::Simulator | stored::NotKept::Assistant => None,
     }
 }
 

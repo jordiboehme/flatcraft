@@ -37,6 +37,9 @@ pub const LOOKING: &str = "FlatCraft is looking for this job's data.";
 pub const LADDER_WHY: &str = "A force ladder writes its own test series, so it does not run again from here. Send the test pattern again from Prepare.";
 /// Why a test cut of "Send selected" does not run again.
 pub const TEST_CUT_WHY: &str = "A test cut writes its own test series, so it does not run again from here. Send the test pattern again from Prepare.";
+/// Why a cross of the assistant that lines up a mat does not run again.
+pub const CROSS_WHY: &str =
+    "A cross to line up a mat is measured only once, so it does not run again.";
 /// Why a job that never started has nothing to run again.
 pub const NEVER_RAN: &str =
     "Nothing of this job was sent, so there is nothing to run again. Send it again from Prepare.";
@@ -288,6 +291,8 @@ pub fn can_run(
 ) -> CanRun {
     let why = if e.test_cut {
         TEST_CUT_WHY.to_string()
+    } else if e.is_cross() {
+        CROSS_WHY.to_string()
     } else if e.steps.iter().any(|s| s.ladder.is_some()) {
         LADDER_WHY.to_string()
     } else if let Some(why) = not_stored {
@@ -1402,6 +1407,10 @@ pub(super) mod tests {
         test.test_cut = true;
         let mut both = ladder.clone();
         both.test_cut = true;
+        let mut cross = plain.clone();
+        cross.calibration = Some(cutlog::Calibration::Cross {
+            planned_mm: [50.0, 50.0],
+        });
         let no = |t: &str| CanRun::No(t.into());
         let not_stored = no(&format!("{NOT_STORED}."));
         let missing = Err(Unusable::Missing);
@@ -1453,6 +1462,7 @@ pub(super) mod tests {
             ("ladder", &ladder, None, Some(NOT_STORED), no(LADDER_WHY)),
             ("test cut", &test, Some(missing), None, no(TEST_CUT_WHY)),
             ("a test cut first", &both, None, None, no(TEST_CUT_WHY)),
+            ("cross", &cross, Some(missing), None, no(CROSS_WHY)),
         ];
         let mut wrong = Vec::new();
         for (name, e, kept, not_stored, want) in cases {

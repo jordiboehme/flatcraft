@@ -132,7 +132,7 @@ fn goes_to_machine(s: &Session) -> Result<(Option<Machine>, PlotterProfile), Com
 
 /// Puts `tool` of the list into `step`: a pen brings its speed and force,
 /// as far as `preset` allows them.
-fn put_tool(step: &mut Step, tool: &MachineTool, preset: &PlotterProfile) {
+pub(crate) fn put_tool(step: &mut Step, tool: &MachineTool, preset: &PlotterProfile) {
     let pen = tool.is_pen();
     let (speed, force) = if pen {
         tool.pen_values(preset)

@@ -493,9 +493,12 @@ pub fn day_in(date: &str, tz: &jiff::tz::TimeZone) -> String {
 }
 
 /// "26 Nov 2026, Vinyl on File Output (GPGL Cameo 2), force 12, 2 passes",
-/// with "offset test series, " after the day for a calibration cut.
+/// with "offset test series, " or "cross to line up a mat, " after the day for
+/// a calibration cut.
 pub fn cut_text(e: &CutEntry) -> String {
-    let what = if e.is_calibration() {
+    let what = if e.is_cross() {
+        "cross to line up a mat, "
+    } else if e.is_calibration() {
         "offset test series, "
     } else {
         ""

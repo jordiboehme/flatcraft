@@ -1268,10 +1268,11 @@ impl JobRunner {
 
     /// Notes in `machines.toml` that the tool of step `i` of `job` is in its
     /// machine: the step begins, so the person put it in. Only on a machine
-    /// with a list of tools. An export is cut by another app.
+    /// with a list of tools. An export is cut by another app, and a cross of
+    /// the assistant takes the tool that is in.
     fn put_tool_in(&self, job: &FrozenJob, i: usize) {
         let Some(dir) = &self.config_dir else { return };
-        if machines::kind(&job.profile) == MachineKind::Export {
+        if job.assistant || machines::kind(&job.profile) == MachineKind::Export {
             return;
         }
         let Ok(current) = Machines::read(dir) else {
@@ -2037,6 +2038,10 @@ impl JobRunner {
         // The job before it may have been ticked since it was planned.
         let knife_on_mat = begun::is_noted(job);
         let ahead = || {
+            // A cross looks at no earlier cut.
+            if job.assistant {
+                return None;
+            }
             let dir = self.folders.as_ref().filter(|_| i == 0 && !folder)?;
             // Another FlatCraft may have crashed in the middle of a cut.
             if knife_on_mat && begun::take_in_more(dir) {
@@ -2464,6 +2469,7 @@ impl JobRunner {
         let logged = (self.lock().entry(id)).and_then(|e| e.cut_log_entry.clone());
         if reached
             && kind == MachineKind::Usb
+            && !job.assistant
             && let (Some(folders), Some(entry)) = (&self.folders, &logged)
         {
             outlines::keep(&folders.config, job, entry, &end);
@@ -2710,7 +2716,8 @@ impl JobRunner {
     /// The job goes on whatever happens in here. Never with the state lock.
     fn note(&self, id: JobId, job: &FrozenJob) {
         let Some(dir) = &self.config_dir else { return };
-        if !begun::is_noted(job) {
+        // The next start would make an earlier cut of a cross.
+        if job.assistant || !begun::is_noted(job) {
             return;
         }
         outlines::guarded(|| {
@@ -2824,8 +2831,10 @@ impl JobRunner {
                     true if begun::is_noted(job) && noted() => {
                         ", so it becomes an earlier cut of its sheet at the next start of FlatCraft"
                     }
-                    true => ", so it is not among the earlier cuts of its sheet either",
-                    false => "",
+                    true if !job.assistant => {
+                        ", so it is not among the earlier cuts of its sheet either"
+                    }
+                    _ => "",
                 };
                 Err(format!(
                     "The job was sent, but the cut log could not be written{not_earlier}: {e}"
@@ -2839,6 +2848,11 @@ impl JobRunner {
             }
             e.not_stored = unkept.data;
             e.design_not_kept = unkept.design;
+        }
+        // A cross changes nothing in the settings: the tool is the one that
+        // was in, and the rest is saved when the person says that it fits.
+        if job.assistant {
+            return;
         }
         // The last step that ran is what the machine holds now.
         let last = steps

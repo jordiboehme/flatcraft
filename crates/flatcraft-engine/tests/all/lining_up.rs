@@ -127,7 +127,7 @@ fn bytes(job: &FrozenJob) -> Vec<u8> {
 
 /// The points of a Cameo 2 job in mm on the plotter: x across, y in the
 /// feed.
-fn points(bytes: &[u8]) -> Vec<[f64; 2]> {
+pub(crate) fn points(bytes: &[u8]) -> Vec<[f64; 2]> {
     let text = String::from_utf8_lossy(bytes);
     let mut all = Vec::new();
     for c in text.split('\u{3}') {
@@ -299,7 +299,7 @@ fn recorded() -> Value {
 
 /// `text` with made-up values: every plotter model over USB with its zero
 /// and, with `mats`, a measured mat of its maker for every size.
-fn values(mats: bool) -> String {
+pub(crate) fn values(mats: bool) -> String {
     let measured = "measured = { by = \"Test\", on = \"2026-01-02\", times = 3 }";
     let store = ProfileStore::system();
     let mut text = String::new();

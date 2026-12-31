@@ -544,6 +544,7 @@ pub fn freeze(
         goes_back: same_place_again && !part,
         earlier,
         designs: Vec::new(),
+        assistant: false,
         design: DesignSlot::new(Design::Frozen {
             document: Arc::new(take::as_saved(s, st)),
             only: only.map(|ids| Arc::new(ids.clone())),
@@ -1060,6 +1061,7 @@ pub fn freeze_built(
         goes_back,
         earlier: Ahead::default(),
         designs: Vec::new(),
+        assistant: false,
         design: design.map_or_else(DesignSlot::default, |document| {
             DesignSlot::new(Design::Frozen {
                 document: Arc::new(document),

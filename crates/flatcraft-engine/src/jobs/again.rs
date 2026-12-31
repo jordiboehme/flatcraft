@@ -729,6 +729,7 @@ pub fn rebuild(
         earlier: Default::default(),
         // One step alone was cut for every design, too.
         designs: was.designs.clone(),
+        assistant: false,
         design: was.design.clone(),
     })
 }

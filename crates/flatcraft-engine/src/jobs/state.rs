@@ -712,6 +712,9 @@ pub struct FrozenJob {
     /// What the job's design under Recent is made of once it ran
     /// ([`super::stored::design`]).
     pub design: DesignSlot,
+    /// A cross of the assistant that lines up a mat ([`crate::assistant`]):
+    /// a cut of no design. Not stored, since such a job is never kept.
+    pub assistant: bool,
 }
 
 /// What a job's design under Recent is made of.

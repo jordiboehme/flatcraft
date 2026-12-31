@@ -4971,6 +4971,7 @@ fn no_text_of_running_again_talks_only_of_knives() {
         tree::LOOKING,
         tree::LADDER_WHY,
         tree::TEST_CUT_WHY,
+        tree::CROSS_WHY,
         tree::NEVER_RAN,
         tree::SIMULATOR_WHY,
         tree::NOT_ENDED,

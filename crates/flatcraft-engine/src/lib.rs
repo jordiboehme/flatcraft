@@ -20,6 +20,7 @@ macro_rules! say_on_stderr {
     }};
 }
 
+pub mod assistant;
 pub mod auto_group;
 pub mod basic_shape;
 pub mod begun;

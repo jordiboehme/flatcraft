@@ -168,6 +168,9 @@ pub enum NotKept {
     Ladder,
     /// "Send selected" of test patterns.
     TestCut,
+    /// A cross of the assistant that lines up a mat: it is measured once and
+    /// means nothing after that.
+    Assistant,
 }
 
 /// Why a job could not be written.
@@ -235,6 +238,8 @@ pub fn not_kept(job: &FrozenJob) -> Option<NotKept> {
             .any(|s| matches!(s.payload, Payload::Simulate(_)))
     {
         Some(NotKept::Simulator)
+    } else if job.assistant {
+        Some(NotKept::Assistant)
     } else if job
         .steps
         .iter()
@@ -777,6 +782,7 @@ impl StepFile {
             })
             && match &self.calibration {
                 Some(Calibration::OffsetSeries { offsets_mm }) => finite(offsets_mm),
+                Some(Calibration::Cross { planned_mm }) => finite(planned_mm),
                 None => true,
             }
     }
@@ -1420,6 +1426,7 @@ pub fn read(config_dir: &Path, entry_id: &str) -> Result<StoredJob, Unusable> {
             goes_back: false,
             earlier: Default::default(),
             designs: job.designs,
+            assistant: false,
             design: DesignSlot::default(),
         }),
         media,

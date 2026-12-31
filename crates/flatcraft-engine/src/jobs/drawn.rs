@@ -86,7 +86,7 @@ fn host_offsets_mm(s: &FrozenStep, then: &PlotterProfile) -> Option<[f64; 2]> {
     }
     let tiles = match s.calibration() {
         Some(Calibration::OffsetSeries { offsets_mm }) => &offsets_mm[..],
-        None => &[],
+        Some(Calibration::Cross { .. }) | None => &[],
     };
     let of = |pick: fn(f64, f64) -> f64| {
         let picked = tiles.iter().fold(offset_mm, |a, b| pick(a, *b));

@@ -27,10 +27,12 @@ use std::sync::Arc;
 
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::{PlotterProfile, TransportSpec};
+use kurbo::Point;
 use serde_json::{Value, json};
 
 use super::runner::JobRunner;
 use super::state::{DesignSlot, FrozenJob, JobId, JobState, JobView, Joined, Payload};
+use crate::cutlog::Calibration;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
 use crate::machines::{self, Machine, MachineId, MachineKind, SaveTo};
@@ -274,6 +276,8 @@ pub struct Click {
     origin: Origin,
     /// What a joined job has from its sheet ([`Click::of_designs`]).
     joined: Joined,
+    /// The middle of the cross this job cuts ([`Click::of_assistant`]).
+    cross: Option<Point>,
     runner: Arc<JobRunner>,
     snapshot: Session,
 }
@@ -365,6 +369,7 @@ fn click_to(
         knife,
         origin,
         joined: Joined::default(),
+        cross: None,
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
@@ -429,6 +434,16 @@ impl Click {
     /// the job points to none, and is called by its name everywhere.
     pub(crate) fn of_designs(self, joined: Joined) -> Self {
         Self { joined, ..self }
+    }
+
+    /// The job is a cross of the assistant that lines up a mat, with its
+    /// middle at `planned` ([`crate::assistant`]). Its document is not one of
+    /// the person's, so the job points to none and keeps no design.
+    pub(crate) fn of_assistant(self, planned: Point) -> Self {
+        Self {
+            cross: Some(planned),
+            ..self
+        }
     }
 
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
@@ -540,6 +555,16 @@ impl Click {
             job.design = DesignSlot::default();
             let first = &mut job.steps[0].summary.warnings;
             first.splice(0..0, self.joined.warnings.iter().cloned());
+        }
+        if let Some(planned) = self.cross {
+            job.assistant = true;
+            job.document.clone_from(&job.name);
+            job.at_click = None;
+            job.design = DesignSlot::default();
+            let planned_mm = [planned.x, planned.y];
+            for result in job.steps.iter_mut().filter_map(|s| s.result.as_mut()) {
+                Arc::make_mut(result).calibration = Some(Calibration::Cross { planned_mm });
+            }
         }
     }
 }

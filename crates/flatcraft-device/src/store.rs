@@ -1485,13 +1485,36 @@ impl ProfileStore {
         field: MatField,
         value: Option<OwnValue>,
     ) -> Result<(), ProfileError> {
-        let next = self
-            .lining_up
+        let next = self.next_mat_value(mat, field, value)?;
+        self.write_lining_up(&mat.name, next)
+    }
+
+    /// A copy of these presets where `mat` has the value
+    /// ([`Self::set_mat_value`]), to try it out: nothing is written, and these
+    /// ones stay as they are.
+    pub fn with_mat_value(
+        &self,
+        mat: &Media,
+        field: MatField,
+        value: Option<OwnValue>,
+    ) -> Result<Self, ProfileError> {
+        let mut copy = self.clone();
+        copy.lining_up = self.next_mat_value(mat, field, value)?;
+        copy.changed();
+        Ok(copy)
+    }
+
+    fn next_mat_value(
+        &self,
+        mat: &Media,
+        field: MatField,
+        value: Option<OwnValue>,
+    ) -> Result<LiningUp, ProfileError> {
+        self.lining_up
             .with_value(mat, field, value, |mat| {
                 (self.plotters.keys()).any(|p| self.held_mats(p).iter().any(|m| m == mat))
             })
-            .map_err(|e| mat_error(&mat.name, e))?;
-        self.write_lining_up(&mat.name, next)
+            .map_err(|e| mat_error(&mat.name, e))
     }
 
     /// Saves a mat of the person and gives its id. An empty `id` makes a new
