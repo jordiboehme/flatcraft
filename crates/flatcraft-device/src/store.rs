@@ -9,8 +9,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
+use crate::lining_up::{self, LiningUp, MATS_FILE, MatField, MatType, OwnValue, catalogue_id};
 use crate::presets;
-use crate::profile::{PlotterProfile, Protocol, TransportSpec, imitated, simulator_id};
+use crate::profile::{
+    Media, PlotterProfile, Protocol, TransportSpec, imitated, imitated_or_self, simulator_id,
+};
 
 const PLOTTER_REPLACE_KEYS: &[&str] = &[
     "protocol",
@@ -55,6 +58,8 @@ pub enum ProfileError {
     Invalid { id: String, reason: String },
     #[error("your preset '{id}' has the id of a built-in preset")]
     ShadowsSystem { id: String },
+    #[error("mat '{name}': {reason}")]
+    Mat { name: String, reason: String },
     #[error("preset file {path} has no id")]
     MissingId { path: PathBuf },
 }
@@ -66,7 +71,7 @@ pub struct PresetDiagnostic {
     pub reason: String,
     /// The preset id the file is for: its own `id` when that could be
     /// read, else its file name (a preset file is named after its id).
-    /// `None` for files that are not presets (the notes file).
+    /// `None` for files that are not presets (the notes, the mats).
     pub id: Option<String>,
     /// The file was skipped because a built-in preset has its id.
     pub shadows_system: bool,
@@ -517,6 +522,8 @@ pub struct ProfileStore {
     diagnostics: Vec<PresetDiagnostic>,
     /// The person's notes on system presets ([`PRESET_NOTES_FILE`]).
     system_notes: SystemNotes,
+    /// The mats of the brands and the person, and the measured values.
+    lining_up: LiningUp,
     /// Counts saves and deletes.
     revision: u64,
     /// Resolved profiles of this revision, so a GUI can ask every frame.
@@ -541,6 +548,7 @@ impl Clone for ProfileStore {
             plotters: self.plotters.clone(),
             diagnostics: self.diagnostics.clone(),
             system_notes: self.system_notes.clone(),
+            lining_up: self.lining_up.clone(),
             revision: self.revision,
             cache: Mutex::new(self.resolved().clone()),
         }
@@ -628,6 +636,19 @@ fn invalid(id: &str, reason: String) -> ProfileError {
     }
 }
 
+fn mat_error(name: &str, reason: String) -> ProfileError {
+    ProfileError::Mat {
+        name: name.to_string(),
+        reason,
+    }
+}
+
+/// The shipped mats and values `text`. Broken ones are an error, never a
+/// panic, as for a preset.
+fn parse_shipped(text: &str) -> Result<LiningUp, ProfileError> {
+    LiningUp::parse_shipped(text).map_err(|e| invalid("shipped mats", e))
+}
+
 fn id_of(t: &Table) -> Option<&str> {
     t.get("id").and_then(Value::as_str)
 }
@@ -639,13 +660,26 @@ impl ProfileStore {
     }
 
     /// Load the system presets and the user presets under `user_dir`
-    /// (`plotters/*.toml`). A missing dir is fine.
+    /// (`plotters/*.toml`), with the notes and the mats beside them. A
+    /// missing dir is fine.
     pub fn load(user_dir: &Path) -> Result<Self, ProfileError> {
+        Self::load_with(user_dir, lining_up::SHIPPED)
+    }
+
+    /// [`ProfileStore::load`] with other shipped mats and values, for the
+    /// tests.
+    #[doc(hidden)]
+    pub fn load_with(user_dir: &Path, shipped: &str) -> Result<Self, ProfileError> {
+        Self::load_from(user_dir, parse_shipped(shipped)?)
+    }
+
+    fn load_from(user_dir: &Path, lining_up: LiningUp) -> Result<Self, ProfileError> {
         let mut store = ProfileStore {
             user_dir: user_dir.to_path_buf(),
             plotters: BTreeMap::new(),
             diagnostics: Vec::new(),
             system_notes: SystemNotes::default(),
+            lining_up,
             revision: 0,
             cache: Mutex::default(),
         };
@@ -662,6 +696,15 @@ impl ProfileStore {
                 });
             }
         }
+        let mats_path = user_dir.join(MATS_FILE);
+        if let Err(reason) = store.lining_up.read_own(&mats_path) {
+            store.diagnostics.push(PresetDiagnostic {
+                path: mats_path,
+                reason,
+                id: None,
+                shadows_system: false,
+            });
+        }
         store.insert_system()?;
         store.load_user_dir(Kind::Plotter)?;
         Ok(store)
@@ -675,6 +718,8 @@ impl ProfileStore {
             plotters: BTreeMap::new(),
             diagnostics: Vec::new(),
             system_notes: SystemNotes::default(),
+            lining_up: parse_shipped(lining_up::SHIPPED)
+                .expect("the shipped mats parse (a test guards it)"),
             revision: 0,
             cache: Mutex::default(),
         };
@@ -707,7 +752,7 @@ impl ProfileStore {
     /// the revision moves on.
     pub fn reload(&mut self) -> Result<(), ProfileError> {
         let revision = self.revision;
-        *self = Self::load(&self.user_dir)?;
+        *self = Self::load_from(&self.user_dir, self.lining_up.shipped_only())?;
         self.revision = revision + 1;
         Ok(())
     }
@@ -1165,6 +1210,11 @@ impl ProfileStore {
     /// with that id, the name "Simulator (<name>)" and
     /// [`TransportSpec::Simulator`]; every other value is the plotter's. Only
     /// a real plotter has one: File Output and a simulator do not.
+    ///
+    /// Behind the mats of the preset stand the mats of the catalogue
+    /// ([`ProfileStore::mat_types`]) in a size the preset has: a copy of the
+    /// first mat of that size, with the id `mat:<mat type id>`, its own name
+    /// and no colour.
     pub fn plotter(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
         if imitated(id).is_some() {
             return self.simulator(id);
@@ -1176,13 +1226,14 @@ impl ProfileStore {
         if let Some(p) = self.resolved().plotters.get(id) {
             return Ok(p.clone());
         }
-        let p: PlotterProfile = self.resolve(Kind::Plotter, id)?;
+        let mut p: PlotterProfile = self.resolve(Kind::Plotter, id)?;
         validate_media(id, &p)?;
         // The ids first: a cutter FlatCraft cannot drive is the more basic
         // refusal than a value of its preset.
         hpgl_usb_ids_only(&p)?;
         p.validate_values().map_err(|reason| invalid(id, reason))?;
         no_simulator_transport(&p)?;
+        self.lining_up.add_to(&mut p.media);
         self.resolved().plotters.insert(id.to_string(), p.clone());
         Ok(p)
     }
@@ -1215,7 +1266,8 @@ impl ProfileStore {
     }
 
     /// The plotter preset `id` with inheritance resolved but without the
-    /// value checks (mats, tolerances), so Machines can load a
+    /// value checks (mats, tolerances) and the mats of the catalogue, which
+    /// are not part of the preset, so Machines can load a
     /// preset with a bad value and let the person fix it. Jobs use
     /// [`ProfileStore::plotter`].
     pub fn plotter_unchecked(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
@@ -1223,6 +1275,142 @@ impl ProfileStore {
             return self.simulator_of(id, |inner| self.resolve(Kind::Plotter, inner));
         }
         self.resolve(Kind::Plotter, id)
+    }
+
+    /// The mats of the catalogue: the shipped ones, then the person's own.
+    pub fn mat_types(&self) -> Vec<MatType> {
+        self.lining_up.mat_types()
+    }
+
+    /// The value of `field` of `mat` that counts: the person's own, else the
+    /// shipped one. `None` when there is none, when the person removed it,
+    /// and for a roll.
+    pub fn mat_value(&self, mat: &Media, field: MatField) -> Option<lining_up::Value> {
+        self.lining_up.value(mat, field)
+    }
+
+    /// The person's own value of `field` of `mat`. With `at: None` it says
+    /// that the person removed the value.
+    pub fn own_mat_value(&self, mat: &Media, field: MatField) -> Option<&OwnValue> {
+        self.lining_up.own_value(mat, field)
+    }
+
+    /// The shipped value of `field` of `mat`, whatever the person set. A
+    /// size without a measured zero takes that of its maker when all
+    /// measured sizes agree.
+    pub fn shipped_mat_value(&self, mat: &Media, field: MatField) -> Option<lining_up::Value> {
+        self.lining_up.shipped_value(mat, field)
+    }
+
+    /// How far from the printed zero `mat` holds material, width and height
+    /// in mm: the smaller of printed grid and glue per side. The grid of the
+    /// preset stands in for one nobody measured; `None` when neither grid
+    /// nor glue was measured.
+    pub fn mat_hold_mm(&self, mat: &Media) -> Option<[f64; 2]> {
+        let at = |f| self.mat_value(mat, f).map(|v| v.at);
+        lining_up::hold_mm(mat, at(MatField::Grid), at(MatField::Glue))
+    }
+
+    /// The shipped value of the plotter `preset_id`: where its zero lands on
+    /// a mat. A preset has that of the built-in preset it is or inherits
+    /// from while it writes the same plotter language, over USB also to the
+    /// same USB ids. A simulator has that of the plotter it imitates.
+    pub fn shipped_plotter_value(&self, preset_id: &str) -> Option<lining_up::Value> {
+        let id = imitated_or_self(preset_id);
+        let spoken = |id: &str| -> Option<(Protocol, TransportSpec)> {
+            let t = self
+                .resolve_table(Kind::Plotter, id, &mut Vec::new())
+                .ok()?;
+            let protocol = t.get("protocol")?.clone().try_into().ok()?;
+            let transport = t.get("transport")?.clone().try_into().ok()?;
+            Some((protocol, transport))
+        };
+        let (protocol, transport) = spoken(id)?;
+        let mut at = id;
+        // Resolving it above found no cycle.
+        loop {
+            let e = self.plotters.get(at)?;
+            if e.system
+                && let Some(value) = self.lining_up.plotter_value(at)
+            {
+                let (of, reached) = spoken(at)?;
+                let same = protocol.language() == of.language()
+                    && (!matches!(transport, TransportSpec::Usb { .. }) || transport == reached);
+                return same.then_some(value);
+            }
+            at = e.table.get("inherits").and_then(Value::as_str)?;
+        }
+    }
+
+    /// Sets the person's value of `field` of `mat`, or goes back to the
+    /// shipped one (`None`). An [`OwnValue`] with `at: None` removes the
+    /// value. It belongs to the mat in every plotter: to its type for a mat
+    /// of the catalogue, else to its id and physical size.
+    pub fn set_mat_value(
+        &mut self,
+        mat: &Media,
+        field: MatField,
+        value: Option<OwnValue>,
+    ) -> Result<(), ProfileError> {
+        let next = self
+            .lining_up
+            .with_value(mat, field, value)
+            .map_err(|e| mat_error(&mat.name, e))?;
+        self.write_lining_up(&mat.name, next)
+    }
+
+    /// Saves a mat of the person and gives its id. An empty `id` makes a new
+    /// mat, the id of an own mat changes that one. A measured field that
+    /// differs from the saved one counts as typed in, one that is `None` is
+    /// taken away, and one that is the same keeps its source and its day.
+    pub fn save_own_mat(&mut self, mat: MatType) -> Result<String, ProfileError> {
+        let in_presets: Vec<String> = self
+            .plotters
+            .keys()
+            .filter_map(|id| self.plotter_unchecked(id).ok())
+            .flat_map(|p| p.media)
+            .map(|m| m.name)
+            .collect();
+        let name = mat.name.clone();
+        let (next, id) = self
+            .lining_up
+            .with_own_mat(mat, &in_presets)
+            .map_err(|e| mat_error(&name, e))?;
+        self.write_lining_up(&name, next)?;
+        Ok(id)
+    }
+
+    /// Deletes the person's mat `id` (of [`MatType`]) and its values.
+    pub fn delete_own_mat(&mut self, id: &str) -> Result<(), ProfileError> {
+        let next = self
+            .lining_up
+            .without_own_mat(id)
+            .map_err(|e| mat_error(id, e))?;
+        self.write_lining_up(id, next)
+    }
+
+    /// Writes the person's part of `next` to [`MATS_FILE`] and takes it.
+    fn write_lining_up(&mut self, name: &str, next: LiningUp) -> Result<(), ProfileError> {
+        let path = self.user_dir.join(MATS_FILE);
+        if self.lining_up.broken {
+            return Err(mat_error(
+                name,
+                format!(
+                    "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in Machines, under Presets.",
+                    path.display()
+                ),
+            ));
+        }
+        let io = |path: &Path, source| ProfileError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        let text = next.own_toml()?;
+        fs::create_dir_all(&self.user_dir).map_err(|e| io(&self.user_dir, e))?;
+        crate::fsio::write_atomic(&path, text.as_bytes()).map_err(|e| io(&path, e))?;
+        self.lining_up = next;
+        self.changed();
+        Ok(())
     }
 
     fn modified(&self, kind: Kind, id: &str) -> Vec<String> {
@@ -1465,6 +1653,10 @@ impl ProfileStore {
         profile: &PlotterProfile,
         parent: Option<&str>,
     ) -> Result<(), ProfileError> {
+        // The mats of the catalogue are not part of any preset.
+        let mut profile = profile.clone();
+        profile.media.retain(|m| catalogue_id(&m.id).is_none());
+        let profile = &profile;
         validate_media(&profile.id, profile)?;
         profile
             .validate_values()

@@ -1,0 +1,21 @@
+# The mats of the brands and the measured values of mats and plotters.
+#
+# Only real measurements go in here, never a guess and never a number from a
+# data sheet. A value without its `measured` line does not pass the tests.
+# A mat without a value may stand here by its name: it says that nobody
+# measured it.
+#
+# All numbers are mm, sideways and down. `zero` counts from the top left
+# corner of the mat, `grid` and `glue` are the width and height from the
+# printed zero, `outline` is the whole mat from edge to edge.
+#
+# [[mat]]
+# id = "<maker>-<size>"                 never starts with "own-"
+# maker = "<maker>"
+# name = "<name as the lists show it>"
+# size_in = [<width>, <height>]         whole inches, as the maker sells it
+# zero = { at = [<x>, <y>], measured = { by = "<who>", on = "<YYYY-MM-DD>", times = <n> } }
+# grid = ..., glue = ..., outline = ...  in the same form, each optional
+#
+# [plotter.<preset id>]
+# zero = { at = [<x>, <y>], measured = { ... } }
